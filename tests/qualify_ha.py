@@ -1314,11 +1314,39 @@ class HttpHandler(BaseHTTPRequestHandler):
         pass
 
 
+def qualification_origin(hass):
+    """Use HA's effective HTTP configuration, not a guessed listening port."""
+    api = hass.config.api
+    assert api is not None, "Qualification HTTP API was not configured"
+    assert api.port == 18123, f"Unexpected qualification HTTP port: {api.port}"
+    return f"http://127.0.0.1:{api.port}"
+
+
+async def qualify_http_ready(hass):
+    """Fail at startup if the real HTTP/frontend/WebSocket endpoints are absent."""
+    from aiohttp import ClientError, ClientSession, ClientTimeout
+
+    origin = qualification_origin(hass)
+    async with ClientSession(timeout=ClientTimeout(total=5)) as session:
+        async with asyncio.timeout(30):
+            while True:
+                try:
+                    async with session.get(origin + "/") as response:
+                        assert response.status == 200, "HA frontend not served"
+                    async with session.ws_connect(origin + "/api/websocket") as ws:
+                        message = await ws.receive_json(timeout=5)
+                        assert message["type"] == "auth_required"
+                    break
+                except (ClientError, TimeoutError):
+                    await asyncio.sleep(0.25)
+    print(f"ISOLATED_HA HTTP/frontend/WebSocket ready at {origin}", flush=True)
+
+
 async def qualify_native_browser(hass, user, entry_id, *, heating_mode=None):
     """Exercise the installed panel in a real HA frontend, not mocked callWS."""
     from aiohttp import ClientSession
 
-    origin = "http://127.0.0.1:18123"
+    origin = qualification_origin(hass)
     refresh = await hass.auth.async_create_refresh_token(user, client_id=origin + "/")
     token_data = {
         "hassUrl": origin,
@@ -1499,9 +1527,13 @@ async def qualify(directory, phase):
             "time_zone": "UTC",
         },
         "deltasol": {},
+        "frontend": {},
     }
+    # HA 2026.11 migrates HTTP YAML only once, including when no YAML
+    # is supplied. Set the loopback endpoint before the predecessor boots.
+    if phase == "baseline":
+        config["http"] = {"server_host": "127.0.0.1", "server_port": 18123}
     if phase in ("upgrade", "restart"):
-        config.update({"http": {"server_port": 18123}, "frontend": {}})
         # The baseline fixture already represents a commissioned installation.
         # Complete only the isolated HA onboarding metadata, not product state.
         from homeassistant.components.onboarding.const import STEPS
@@ -1609,6 +1641,7 @@ async def qualify(directory, phase):
             assert await bootstrap.async_from_config_dict(config, hass) is hass
             await hass.async_start()
             await hass.async_block_till_done()
+            await qualify_http_ready(hass)
             if phase == "upgrade":
                 (initial_entry,) = hass.config_entries.async_entries("deltasol")
                 initial = initial_entry.runtime_data
@@ -2647,12 +2680,12 @@ async def qualify(directory, phase):
 
         async def dashboard_request(user, command, **payload):
             token = await hass.auth.async_create_refresh_token(
-                user, client_id="http://127.0.0.1:18123/"
+                user, client_id=qualification_origin(hass) + "/"
             )
             access_token = hass.auth.async_create_access_token(token)
             async with (
                 ClientSession() as session,
-                session.ws_connect("http://127.0.0.1:18123/api/websocket") as ws,
+                session.ws_connect(qualification_origin(hass) + "/api/websocket") as ws,
             ):
                 assert (await ws.receive_json())["type"] == "auth_required"
                 await ws.send_json({"type": "auth", "access_token": access_token})
@@ -2665,12 +2698,12 @@ async def qualify(directory, phase):
         # A resident subscription receives native coordinator updates without
         # another VBus session or registry mutation.
         token = await hass.auth.async_create_refresh_token(
-            resident, client_id="http://127.0.0.1:18123/"
+            resident, client_id=qualification_origin(hass) + "/"
         )
         access_token = hass.auth.async_create_access_token(token)
         async with (
             ClientSession() as session,
-            session.ws_connect("http://127.0.0.1:18123/api/websocket") as ws,
+            session.ws_connect(qualification_origin(hass) + "/api/websocket") as ws,
         ):
             assert (await ws.receive_json())["type"] == "auth_required"
             await ws.send_json({"type": "auth", "access_token": access_token})
