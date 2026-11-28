@@ -436,10 +436,33 @@ class ResolDashboard extends HTMLElement {
     this.render();
     const active=()=>this.engineeringRequest===request&&this.context===request.id&&this.tab==="engineering"&&this.current()?.engineering;
     try{
-      const report=await this._hass.callWS({type:"deltasol/dashboard/engineering",entry_id:request.id});
+      const payload=await this._hass.callWS({type:"deltasol/dashboard/engineering",entry_id:request.id});
+      if(!active())return;
+      const report=await this.decodeEngineeringReport(payload);
       if(active())this.report=report;
     }catch{if(active())this.notice=this.t("error");}
     if(active())this.render();
+  }
+  async decodeEngineeringReport(payload){
+    if(payload.encoding!=="gzip+base64")return payload;
+    const bytes=Uint8Array.from(atob(payload.data),char=>char.charCodeAt(0));
+    const stream=new Blob([bytes]).stream().pipeThrough(new DecompressionStream("gzip"));
+    return new Response(stream).json();
+  }
+  engineeringRow(row){
+    if(!row||row.metadata_ref===undefined)return row;
+    const {metadata_ref,...rest}=row;
+    const [scalar,refs]=this.report.metadata_pool[metadata_ref];
+    const metadata={...scalar};
+    for(const [key,index] of Object.entries(refs))metadata[key]=this.report.metadata_values[index];
+    return {...rest,metadata};
+  }
+  engineeringExport(){
+    const {metadata_pool,metadata_values,...report}=this.report;
+    const expand=rows=>Object.fromEntries(Object.entries(rows).map(([key,row])=>[key,this.engineeringRow(row)]));
+    if(report.reference_inventory)report.reference_inventory=expand(report.reference_inventory);
+    if(report.configuration_discovery?.parameters)report.configuration_discovery={...report.configuration_discovery,parameters:expand(report.configuration_discovery.parameters)};
+    return report;
   }
   engineeringView(){
     if(!this.report)return '<p>'+escape(this.t("loading"))+'</p>';
@@ -487,7 +510,7 @@ class ResolDashboard extends HTMLElement {
     const link=row.link;
     const safeControl=link&&row.liveVerified&&this.allowed(link.row);
     const navigation=link?'<p><button data-parameter-entity="'+escape(link.row.entity_id)+'">'+escape(this.t("open_native_control"))+'</button> '+escape(this.objectTitle(link.asset))+(safeControl?"":' · '+escape(this.t("not_writable")))+'</p>':row.liveVerified?'<p class="muted">'+escape(this.t("entity_not_exposed"))+'</p>':"";
-    return navigation+variants.map(variant=>'<details><summary>'+escape(variant.kind+' · '+variant.storage_action)+'</summary>'+(variant.limits?'<p>'+escape(this.t("range_limits")+": "+variant.limits[0]+" – "+variant.limits[1]+(variant.unit?" "+variant.unit:"")+" · "+this.t("increment")+" "+variant.limits[2])+'</p>':"")+(variant.options?.length?'<p>'+escape(variant.options.join(", "))+'</p>':"")+(variant.relative_constraints?.length?'<p>'+escape(this.t("relative_conditions"))+'</p><ul>'+variant.relative_constraints.map(rule=>'<li>'+escape(rule.parameter+" · "+rule.operation)+'</li>').join("")+'</ul>':"")+(variant.prerequisites?.length?'<p>'+escape(this.t("prerequisites"))+'</p><ul>'+variant.prerequisites.map(rule=>'<li>'+escape(rule.parameter+" · "+rule.reference_index)+'</li>').join("")+'</ul>':"")+'<p class="muted">'+escape(this.t("live_recheck"))+'</p></details>').join("")+'<details><summary>'+escape(this.t("source"))+'</summary><pre>'+escape(JSON.stringify({...row,link:link?{object_id:link.asset.id,entity_id:link.row.entity_id}:null},null,2))+'</pre></details>';
+    return navigation+variants.map(variant=>'<details><summary>'+escape(variant.kind+' · '+variant.storage_action)+'</summary>'+(variant.limits?'<p>'+escape(this.t("range_limits")+": "+variant.limits[0]+" – "+variant.limits[1]+(variant.unit?" "+variant.unit:"")+" · "+this.t("increment")+" "+variant.limits[2])+'</p>':"")+(variant.options?.length?'<p>'+escape(variant.options.join(", "))+'</p>':"")+(variant.relative_constraints?.length?'<p>'+escape(this.t("relative_conditions"))+'</p><ul>'+variant.relative_constraints.map(rule=>'<li>'+escape(rule.parameter+" · "+rule.operation)+'</li>').join("")+'</ul>':"")+(variant.prerequisites?.length?'<p>'+escape(this.t("prerequisites"))+'</p><ul>'+variant.prerequisites.map(rule=>'<li>'+escape(rule.parameter+" · "+rule.reference_index)+'</li>').join("")+'</ul>':"")+'<p class="muted">'+escape(this.t("live_recheck"))+'</p></details>').join("")+'<details><summary>'+escape(this.t("source"))+'</summary><pre>'+escape(JSON.stringify({...row,reference:this.engineeringRow(row.reference),capture:this.engineeringRow(row.capture),link:link?{object_id:link.asset.id,entity_id:link.row.entity_id}:null},null,2))+'</pre></details>';
   }
   renderInventory(){
     const host=this.shadowRoot.querySelector("#inventory");
@@ -604,7 +627,7 @@ class ResolDashboard extends HTMLElement {
     else if(d.save!==undefined&&this.editor?.review){this.action(this.row(this.editor.id),this.editor.review.value);}
     else if(d.reportRefresh!==undefined){this.engineering();}
     else if(d.page!==undefined){this.page+=Number(d.page);this.renderInventory();}
-    else if(d.export!==undefined&&this.report){const url=URL.createObjectURL(new Blob([JSON.stringify(this.report,null,2)],{type:"application/json"}));const a=document.createElement("a");a.href=url;a.download="resol-diagnostics.json";a.click();setTimeout(()=>URL.revokeObjectURL(url),0);}
+    else if(d.export!==undefined&&this.report){const url=URL.createObjectURL(new Blob([JSON.stringify(this.engineeringExport(),null,2)],{type:"application/json"}));const a=document.createElement("a");a.href=url;a.download="resol-diagnostics.json";a.click();setTimeout(()=>URL.revokeObjectURL(url),0);}
   }
 }
 if(!customElements.get("deltasol-dashboard"))customElements.define("deltasol-dashboard",ResolDashboard);

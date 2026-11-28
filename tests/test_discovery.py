@@ -2,9 +2,12 @@
 
 import ast
 import asyncio
+import base64
+import gzip
 import hashlib
 import importlib
 import io
+import json
 import logging
 import os
 import re
@@ -1966,6 +1969,84 @@ class DiscoveryTests(unittest.TestCase):
         # JNI is not the integration's transport. These four VBus blocks
         # establish byte order and immediate mutation, not
         # permission, commit durability or live physical recovery.
+
+    @unittest.skipUnless(os.environ.get("RPT_ARCHIVE"), "real archive not provided")
+    def test_full_engineering_report_transport(self):
+        parsed = catalog.load_catalog(os.environ["RPT_ARCHIVE"])
+        parameters = importlib.import_module(f"{PACKAGE}.parameters")
+        diagnostics = importlib.import_module(f"{PACKAGE}.diagnostics")
+        profile = parameters.PROFILES[0]
+        path = Path(package.__path__[0]) / "dashboard.py"
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        tree.body = [
+            node
+            for node in tree.body
+            if isinstance(node, ast.FunctionDef)
+            and node.name in ("engineering_catalogue", "pack_engineering_report")
+        ]
+        namespace = {
+            "base64": base64,
+            "gzip": gzip,
+            "json": json,
+            "HomeAssistantError": ValueError,
+            "is_sensitive": catalog.is_sensitive,
+            "configuration_evidence": catalog.configuration_evidence,
+            "menu_parameter_reason": diagnostics.menu_parameter_reason,
+        }
+        exec(compile(tree, str(path), "exec"), namespace)  # noqa: S102
+        contracts, inventory = namespace["engineering_catalogue"](
+            profile, parsed, SimpleNamespace(changeset=catalog.BX_PLUS_CHANGESET)
+        )
+        sensitive = {
+            row.index
+            for row in parsed.definitions
+            if row.index is not None and catalog.is_sensitive(row)
+        }
+        self.assertEqual(
+            set(inventory),
+            {
+                row.name
+                for row in parsed.definitions
+                if not catalog.is_sensitive(row) and row.index not in sensitive
+            },
+        )
+        capture = discovery.ConfigurationCapture(
+            parsed, SimpleNamespace(address=0x7112)
+        ).export(True)
+        # Stress the maximum metadata duplication, even for unread definitions.
+        for name, row in capture["parameters"].items():
+            if name in inventory:
+                row["metadata"] = inventory[name]["metadata"]
+        report = {
+            "reference_inventory": inventory,
+            "operational_contracts": contracts,
+            "configuration_discovery": capture,
+        }
+        original = json.dumps(report, ensure_ascii=False, separators=(",", ":"))
+        payload = namespace["pack_engineering_report"](report)
+        self.assertEqual(payload["encoding"], "gzip+base64")
+        wire_size = len(json.dumps(payload).encode())
+        self.assertLess(wire_size, 4 * 1024 * 1024 - 512)
+        unpacked = json.loads(gzip.decompress(base64.b64decode(payload["data"])))
+        pool = unpacked.pop("metadata_pool")
+        values = unpacked.pop("metadata_values")
+        for rows in (
+            unpacked["reference_inventory"],
+            unpacked["configuration_discovery"]["parameters"],
+        ):
+            for row in rows.values():
+                if "metadata_ref" in row:
+                    scalar, refs = pool[row.pop("metadata_ref")]
+                    row["metadata"] = {
+                        **scalar,
+                        **{key: values[index] for key, index in refs.items()},
+                    }
+        self.assertEqual(unpacked, json.loads(original))
+        print(
+            f"ENGINEERING_REPORT definitions={len(inventory)} "
+            f"original={len(original.encode())} wire={wire_size}",
+            flush=True,
+        )
 
     @unittest.skipUnless(os.environ.get("RPT_ARCHIVE"), "real archive not provided")
     def test_exact_vendor_archive(self):

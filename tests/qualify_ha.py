@@ -6,6 +6,8 @@ It is an independent protocol test, not physical RESOL evidence.
 
 import ast
 import asyncio
+import base64
+import gzip
 import json
 import shutil
 import socketserver
@@ -1527,7 +1529,7 @@ async def qualify_native_browser(
                         "return original.call(URL,blob);};"
                         "try{p.shadowRoot.querySelector('[data-export]').click();"
                         "return exported.then(data=>"
-                        "JSON.stringify(JSON.parse(data))===JSON.stringify(p.report)"
+                        "JSON.stringify(JSON.parse(data))===JSON.stringify(p.engineeringExport())"
                         "&&!['local-test','http-test','test-auth'].some("
                         "secret=>data.includes(secret)));}"
                         "finally{URL.createObjectURL=original;}"
@@ -2885,11 +2887,19 @@ async def qualify(directory, phase):
             admin, "deltasol/dashboard/engineering", entry_id=entry.entry_id
         )
         assert report["success"]
-        assert report["result"]["operational_contracts_source"]["changeset"] == (
+        payload = report["result"]
+        assert payload["encoding"] == "gzip+base64"
+        wire_size = len(json.dumps(payload).encode())
+        assert wire_size < 4 * 1024 * 1024 - 512
+        decoded = json.loads(gzip.decompress(base64.b64decode(payload["data"])))
+        assert decoded["operational_contracts_source"]["changeset"] == (
             f"{CHANGESET:08X}"
         )
-        assert "Schema" in report["result"]["reference_inventory"]
-        report_json = json.dumps(report["result"])
+        assert "Schema" in decoded["reference_inventory"]
+        assert len(decoded["reference_inventory"]) > 7000
+        assert decoded["metadata_pool"] and decoded["metadata_values"]
+        report_json = json.dumps(decoded)
+        print(f"ISOLATED_HA Engineering report wire={wire_size} bytes", flush=True)
         assert all(
             secret not in report_json
             for secret in ("local-test", "http-test", "test-auth")

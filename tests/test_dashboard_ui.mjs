@@ -3,9 +3,11 @@ import {readFileSync} from "node:fs";
 import {spawnSync} from "node:child_process";
 import test from "node:test";
 import vm from "node:vm";
+import {gzipSync} from "node:zlib";
 
 let Panel;
 const scope = {
+  atob, Uint8Array, Blob, Response, DecompressionStream,
   HTMLElement: class {},
   customElements: {get:()=>undefined,define:(_name,cls)=>{Panel=cls;}},
 };
@@ -336,4 +338,20 @@ test("Recorder charts never mix historical units or infer missing units from cur
   assert.ok(chart.includes("°C")&&chart.includes("°F"));
   assert.equal(p.historyCharts([{lu:1,s:"99"}]),"");
   assert.equal((p.historyCharts([{lu:1,s:"10",a:{}}]).match(/<svg /g)||[]).length,1);
+});
+
+test("compressed Engineering metadata is lossless for details and full export",async()=>{
+  const p=model(true,true);
+  const metadata={unit:"°C",value_text:[{value:"1",label:"Auto"}],menu_refs:[{menu:"Heating"}]};
+  const packed={reference_inventory:{Schema:{reference_index:86,metadata_ref:0}},configuration_discovery:{parameters:{Schema:{status:"read",raw_value:1,metadata_ref:0}}},metadata_pool:[[{unit:"°C"},{value_text:0,menu_refs:1}]],metadata_values:[metadata.value_text,metadata.menu_refs]};
+  p.report=await p.decodeEngineeringReport({encoding:"gzip+base64",data:gzipSync(JSON.stringify(packed)).toString("base64")});
+  p.query="86";p.filter="all";
+  const row=p.inventoryEntries()[0][1];
+  assert.ok(p.inventoryDetails(row).includes("Heating"));
+  assert.equal(JSON.stringify(p.engineeringRow(row.reference).metadata),JSON.stringify(metadata));
+  const exported=p.engineeringExport();
+  assert.equal(JSON.stringify(exported.reference_inventory.Schema.metadata),JSON.stringify(metadata));
+  assert.equal(JSON.stringify(exported.configuration_discovery.parameters.Schema.metadata),JSON.stringify(metadata));
+  assert.equal(exported.metadata_pool,undefined);
+  assert.equal(p.report.reference_inventory.Schema.metadata_ref,0);
 });

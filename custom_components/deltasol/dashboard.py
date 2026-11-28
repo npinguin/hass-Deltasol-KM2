@@ -8,6 +8,9 @@ See DASHBOARD-LICENSE.txt.
 from __future__ import annotations
 
 import asyncio
+import base64
+import gzip
+import json
 import re
 from hashlib import sha256
 from math import isclose
@@ -644,11 +647,57 @@ async def ws_engineering(hass, connection, msg):
             "changeset": f"{discovery.changeset:08X}",
             "digest": catalog.digest,
         }
-    # Recheck opt-in and lifecycle after the asynchronous diagnostics call.
+    # Compress and intern only the new report, never the native snapshot.
+    payload = await hass.async_add_executor_job(pack_engineering_report, report)
+    # Recheck permission and lifecycle after the asynchronous work.
     if not engineering_enabled(entry, connection.user):
         connection.send_error(msg["id"], "not_allowed", "Engineering is not enabled")
         return
-    connection.send_result(msg["id"], report)
+    connection.send_result(msg["id"], payload)
+
+
+def pack_engineering_report(report):
+    """Intern repeated catalogue metadata and compress large read-only reports."""
+    metadata_pool = []
+    value_pool = []
+    metadata_ids = {}
+    value_ids = {}
+
+    def intern(value, ids, pool):
+        key = json.dumps(value, sort_keys=True, separators=(",", ":"))
+        if key not in ids:
+            ids[key] = len(pool)
+            pool.append(value)
+        return ids[key]
+
+    for rows in (
+        report.get("reference_inventory", {}),
+        report.get("configuration_discovery", {}).get("parameters", {}),
+    ):
+        for name, row in rows.items():
+            if "metadata" not in row:
+                continue
+            scalar = {}
+            references = {}
+            for key, value in row["metadata"].items():
+                if isinstance(value, (dict, list, tuple)):
+                    references[key] = intern(value, value_ids, value_pool)
+                else:
+                    scalar[key] = value
+            ident = intern([scalar, references], metadata_ids, metadata_pool)
+            rows[name] = {key: value for key, value in row.items() if key != "metadata"}
+            rows[name]["metadata_ref"] = ident
+    if metadata_pool:
+        report["metadata_pool"] = metadata_pool
+        report["metadata_values"] = value_pool
+    raw = json.dumps(report, ensure_ascii=False, separators=(",", ":")).encode()
+    if len(raw) <= 128 * 1024:
+        return report
+    data = base64.b64encode(gzip.compress(raw, compresslevel=3, mtime=0)).decode()
+    # Leave space for the native WebSocket response envelope. Never truncate.
+    if len(data) > 4 * 1024 * 1024 - 1024:
+        raise HomeAssistantError("Engineering report exceeds supported transport size")
+    return {"encoding": "gzip+base64", "data": data}
 
 
 def engineering_catalogue(profile, catalog, discovery):
