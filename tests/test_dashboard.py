@@ -1,7 +1,10 @@
 """Source-level dashboard authorization and native action contract regression."""
 
 import ast
+import base64
+import gzip
 import importlib
+import json
 import re
 import sys
 import types
@@ -34,6 +37,7 @@ class DashboardTests(unittest.TestCase):
             "inherit_object_section",
             "project_assignments",
             "engineering_catalogue",
+            "pack_engineering_report",
             "object_kind",
             "observed_result",
             "scoped_control",
@@ -51,6 +55,9 @@ class DashboardTests(unittest.TestCase):
             "HomeAssistantError": ValueError,
             "isclose": isclose,
             "re": re,
+            "base64": base64,
+            "gzip": gzip,
+            "json": json,
         }
         tree.body = [
             node
@@ -250,6 +257,32 @@ class DashboardTests(unittest.TestCase):
             inventory["Schema"]["write_access_reason"],
             "hardware_or_topology_assignment",
         )
+
+    def test_engineering_pack_projects_catalogue_and_preserves_redaction(self):
+        public = SimpleNamespace(
+            name="Schema", index=1, type_id="enum", storage="persistent", metadata={}
+        )
+        secret = SimpleNamespace(
+            name="Password", index=2, type_id="text", storage="persistent", metadata={}
+        )
+        self.ns.update(
+            is_sensitive=lambda item: item.name == "Password",
+            configuration_evidence=lambda *_: {"write_access": "not_verified"},
+            menu_parameter_reason=lambda *_: "hardware_or_topology_assignment",
+        )
+        profile = SimpleNamespace(settings=(), binding_review=lambda *_: ((), {}))
+        catalog = SimpleNamespace(definitions=(public, secret), digest="verified")
+        snapshot = SimpleNamespace(profile=profile, changeset=1)
+        pack = self.ns["pack_engineering_report"]
+        result = pack({"payload": "x" * 150000}, catalog, snapshot)
+        self.assertEqual(result["encoding"], "gzip+base64")
+        report = json.loads(gzip.decompress(base64.b64decode(result["data"])))
+        self.assertEqual(set(report["reference_inventory"]), {"Schema"})
+        self.assertEqual(
+            report["operational_contracts_source"],
+            {"changeset": "00000001", "digest": "verified"},
+        )
+        self.assertEqual(pack({"status": "not_started"}), {"status": "not_started"})
 
     def test_native_subscription_coalesces_updates_and_detaches_on_unload(self):
         tree = ast.parse(PATH.read_text(encoding="utf-8"))

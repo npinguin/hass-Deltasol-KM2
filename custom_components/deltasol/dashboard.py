@@ -632,32 +632,38 @@ async def ws_engineering(hass, connection, msg):
     if not engineering_enabled(entry, connection.user):
         connection.send_error(msg["id"], "not_allowed", "Engineering is not enabled")
         return
+    runtime = entry.runtime_data
     report = await async_get_config_entry_diagnostics(hass, entry)
-    # Include the operational contracts even when no engineering capture can
-    # be restored. This is an admin-only projection of the existing catalogue.
-    relay = entry.runtime_data.relay_coordinator
+    relay = runtime.relay_coordinator
     discovery = relay.data if relay else None
     catalog = relay._configuration_catalog() if relay else None
+    # The static projection and packing are CPU work. Pass only the captured
+    # catalogue/snapshot and the private report, never HA registry access.
+    payload = await hass.async_add_executor_job(
+        pack_engineering_report, report, catalog, discovery
+    )
+    # Recheck permission and lifecycle after the asynchronous work.
+    if (
+        not engineering_enabled(entry, connection.user)
+        or entry.runtime_data is not runtime
+    ):
+        connection.send_error(msg["id"], "not_allowed", "Engineering is not enabled")
+        return
+    connection.send_result(msg["id"], payload)
+
+
+def pack_engineering_report(report, catalog=None, discovery=None):
+    """Project static metadata, intern and compress the read-only report."""
     if catalog and discovery and discovery.profile:
-        profile = discovery.profile
-        contracts, inventory = engineering_catalogue(profile, catalog, discovery)
+        contracts, inventory = engineering_catalogue(
+            discovery.profile, catalog, discovery
+        )
         report["operational_contracts"] = contracts
         report["reference_inventory"] = inventory
         report["operational_contracts_source"] = {
             "changeset": f"{discovery.changeset:08X}",
             "digest": catalog.digest,
         }
-    # Compress and intern only the new report, never the native snapshot.
-    payload = await hass.async_add_executor_job(pack_engineering_report, report)
-    # Recheck permission and lifecycle after the asynchronous work.
-    if not engineering_enabled(entry, connection.user):
-        connection.send_error(msg["id"], "not_allowed", "Engineering is not enabled")
-        return
-    connection.send_result(msg["id"], payload)
-
-
-def pack_engineering_report(report):
-    """Intern repeated catalogue metadata and compress large read-only reports."""
     metadata_pool = []
     value_pool = []
     metadata_ids = {}
