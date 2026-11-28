@@ -501,6 +501,29 @@ def temperature_wire(celsius_raw, fahrenheit):
     return celsius_raw * 9 // 5 + 320 if fahrenheit else celsius_raw
 
 
+ROOM_SETPOINT = 13824
+
+
+def room_setpoint_wire(raw, source_fahrenheit, target_fahrenheit):
+    """Fixture-only unit switching; active native values remain exact.
+
+    Inactive aliases use the nearest valid grid point. This deterministic peer
+    policy does not establish the vendor's physical cross-unit rounding.
+    """
+    if source_fahrenheit == target_fahrenheit:
+        return raw
+    if target_fahrenheit:
+        return 20 * round((raw * 9 / 5 + 320) / 20)
+    return 10 * round((raw - 320) * 5 / 90)
+
+
+def validate_room_setpoint(raw, fahrenheit):
+    """Independently enforce the pinned native room setpoint grid."""
+    low, high, step = (500, 860, 20) if fahrenheit else (100, 300, 10)
+    assert low <= raw <= high and (raw - low) % step == 0
+    return raw
+
+
 class Peer:
     """Network-side test state; never connect to site devices."""
 
@@ -569,7 +592,13 @@ def peer_scalar(index):
     Peer.reads += 1
     if index in _TEMPERATURE_BY_INDEX:
         parent, delta = _TEMPERATURE_BY_INDEX[index]
+        if parent == ROOM_SETPOINT:
+            return room_setpoint_wire(
+                Peer.settings[parent], Peer.settings[60], delta == 2
+            )
         return temperature_wire(Peer.settings[parent], delta == 2)
+    if index == ROOM_SETPOINT:
+        return Peer.settings[index]
     if index in TEMPERATURE_PARENTS:
         return temperature_wire(Peer.settings[index], Peer.settings[60])
     if index in _COMPOUND_BY_INDEX:
@@ -958,7 +987,15 @@ class VBusHandler(socketserver.StreamRequestHandler):
                     elif index == 13827:
                         assert Peer.extra_values[13819] == 1
                         assert Peer.settings[13820] == 1
-                if index in TEMPERATURE_PARENTS:
+                if index == ROOM_SETPOINT:
+                    assert Peer.extra_values[13819] == 1
+                    assert Peer.settings[13820] in (1, 2)
+                    assert Peer.extra_values[13823] == 0
+                    assert Peer.extra_values[13834] > 0
+                    stored_value = validate_room_setpoint(value, Peer.settings[60])
+                    if Peer.settings[60]:
+                        low, high = 500, 860
+                elif index in TEMPERATURE_PARENTS:
                     if index in (11408, 11411):
                         assert Peer.extra_values[11266] == 4
                         assert Peer.settings[11273] == 1
@@ -1176,6 +1213,10 @@ class VBusHandler(socketserver.StreamRequestHandler):
                         assert Peer.settings[3417] == 0
                         if index == 3421:
                             assert Peer.settings[3420] == 1
+                if index == 60:
+                    Peer.settings[ROOM_SETPOINT] = room_setpoint_wire(
+                        Peer.settings[ROOM_SETPOINT], Peer.settings[60], stored_value
+                    )
                 Peer.settings[index] = stored_value
                 Peer.saves += 1
                 Peer.events.append("save")
@@ -1369,6 +1410,7 @@ async def qualify_native_browser(
     heating_mode=None,
     history_sensor=None,
     numeric_control=None,
+    numeric_peer_index=None,
     schedule_control=None,
     readonly_control=None,
 ):
@@ -1594,6 +1636,10 @@ async def qualify_native_browser(
                         )
                         assert float(hass.states.get(entity_id).state) == value
                         assert Peer.saves == before_save + 1
+                        if numeric_peer_index is not None:
+                            assert Peer.settings[numeric_peer_index] == round(
+                                value * 10
+                            )
                 if schedule_control:
                     entity_id, starts = schedule_control
                     edit = json.dumps(f'[data-edit="{entity_id}"]')
@@ -3972,15 +4018,18 @@ async def qualify(directory, phase):
         step = float(room_state.attributes["step"])
         updated = round(original + step, 6)
         assert updated <= float(room_state.attributes["max"])
-        raw_before = Peer.settings[13824]
+        assert Peer.settings[60] == 1
+        assert original == 68 and updated == 70 and step == 2
+        raw_before = Peer.settings[ROOM_SETPOINT]
         before_room = Peer.saves
         await qualify_native_browser(
             hass,
             resident,
             entry.entry_id,
             numeric_control=(room_target, (updated, original)),
+            numeric_peer_index=ROOM_SETPOINT,
         )
-        assert Peer.settings[13824] == raw_before
+        assert Peer.settings[ROOM_SETPOINT] == raw_before
         assert Peer.saves == before_room + 2
         print("ISOLATED_HA resident setpoint and restored readback PASS", flush=True)
         for native, choices, index in (

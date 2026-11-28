@@ -1970,6 +1970,18 @@ class DiscoveryTests(unittest.TestCase):
         # establish byte order and immediate mutation, not
         # permission, commit durability or live physical recovery.
 
+    def test_independent_peer_room_setpoint_native_grids(self):
+        peer = importlib.import_module("qualify_ha")
+        self.assertEqual(peer.room_setpoint_wire(200, False, True), 680)
+        self.assertEqual(peer.room_setpoint_wire(680, True, False), 200)
+        # A valid 70°F request has no exact whole-Celsius representation.
+        self.assertEqual(peer.validate_room_setpoint(700, True), 700)
+        self.assertEqual(peer.room_setpoint_wire(700, True, True), 700)
+        self.assertEqual(peer.validate_room_setpoint(210, False), 210)
+        for raw, fahrenheit in ((690, True), (205, False), (880, True), (90, False)):
+            with self.assertRaises(AssertionError):
+                peer.validate_room_setpoint(raw, fahrenheit)
+
     @unittest.skipUnless(os.environ.get("RPT_ARCHIVE"), "real archive not provided")
     def test_full_engineering_report_transport(self):
         parsed = catalog.load_catalog(os.environ["RPT_ARCHIVE"])
@@ -2146,6 +2158,17 @@ class DiscoveryTests(unittest.TestCase):
         # The independent HA peer must match the actual vendor catalogue,
         # not just its own fixture maps or the integration's assumptions.
         peer = importlib.import_module("qualify_ha")
+        room = "Heizung_Heizkreis1_Raumthermostat1_TRaum"
+        for suffix, fahrenheit, low, high, step in (
+            ("_C", False, 100, 300, 10),
+            ("_F", True, 500, 860, 20),
+        ):
+            definition = definitions[room + suffix]
+            for raw in range(low, high + 1, step):
+                self.assertEqual(
+                    catalog.encode_numeric_value(definition, Decimal(raw) / 10),
+                    peer.validate_room_setpoint(raw, fahrenheit),
+                )
         for group in (
             peer.CONFIG_SELECTORS,
             peer.CONFIG_SETTINGS,

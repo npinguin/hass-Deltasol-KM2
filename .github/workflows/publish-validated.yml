@@ -145,8 +145,26 @@ jobs:
             --user-data-dir="$Q/chrome" about:blank >"$Q/chrome.log" 2>&1 &
           CHROME_PID=$!
           trap 'kill "$CHROME_PID" 2>/dev/null || true' EXIT
-          curl --fail --silent --retry 15 --retry-connrefused --retry-delay 1 \
-            http://127.0.0.1:9222/json/version >/dev/null
+          # A live Chrome process can take longer to expose CDP on a busy runner.
+          # Keep a bounded readiness check and emit the actual startup error.
+          chrome_ready=false
+          for attempt in $(seq 1 60); do
+            if curl --fail --silent --max-time 2 \
+              http://127.0.0.1:9222/json/version >/dev/null; then
+              chrome_ready=true
+              break
+            fi
+            if ! kill -0 "$CHROME_PID" 2>/dev/null; then
+              break
+            fi
+            sleep 1
+          done
+          if [[ "$chrome_ready" != true ]]; then
+            echo "::error::Chromium CDP startup failed"
+            tail -100 "$Q/chrome.log"
+            exit 1
+          fi
+          echo "QUALIFICATION_BROWSER CDP ready after $attempt attempts"
           install_zip() {
             rm -rf "$Q/config/custom_components/deltasol"
             mkdir -p "$Q/config/custom_components/deltasol"
