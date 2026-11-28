@@ -527,12 +527,12 @@ class ResolDashboard extends HTMLElement {
   }
   async openHistory(row,days=1){
     if(!row)return;
-    const history={id:row.entity_id,name:this.capabilityLabel(row),items:null,days,unit:this.state(row)?.attributes?.unit_of_measurement||"",error:false};
+    const history={id:row.entity_id,name:this.capabilityLabel(row),items:null,days,error:false};
     this.history=history;
     this.render();
     try{
       const end=new Date(), start=new Date(end.getTime()-days*86400000);
-      const result=await this._hass.callWS({type:"history/history_during_period",start_time:start.toISOString(),end_time:end.toISOString(),entity_ids:[row.entity_id],minimal_response:true,no_attributes:true,significant_changes_only:false});
+      const result=await this._hass.callWS({type:"history/history_during_period",start_time:start.toISOString(),end_time:end.toISOString(),entity_ids:[row.entity_id],minimal_response:false,no_attributes:false,significant_changes_only:false});
       if(this.history===history)history.items=result[row.entity_id]||[];
     }catch{if(this.history===history){history.error=true;history.items=[];}}
     this.render();
@@ -543,11 +543,17 @@ class ResolDashboard extends HTMLElement {
       const time=typeof stamp==="number"?stamp*1000:Date.parse(stamp);
       const raw=item.s??item.state;
       const value=raw==null||String(raw).trim()===""?NaN:Number(raw);
-      return {time,value,raw};
+      const attributes=item.a??item.attributes;
+      const unit=attributes&&typeof attributes==="object"?(attributes.unit_of_measurement??""):null;
+      return {time,value,raw,unit};
     }).filter(point=>Number.isFinite(point.time)).sort((a,b)=>a.time-b.time);
   }
-  historyChart(items,unit){
+  historyCharts(items){
     const points=this.historyPoints(items);
+    const units=[...new Set(points.filter(p=>Number.isFinite(p.value)&&p.unit!==null).map(p=>p.unit))];
+    return units.map(unit=>this.historyChart(points.map(p=>({...p,value:p.unit===unit?p.value:NaN})),unit)).join("");
+  }
+  historyChart(points,unit){
     const observed=points.filter(point=>Number.isFinite(point.value));
     if(!observed.length)return "";
     const first=points[0].time,last=points[points.length-1].time;
@@ -561,11 +567,11 @@ class ResolDashboard extends HTMLElement {
     }
     if(current.length)segments.push(current);
     const lines=segments.map(segment=>'<polyline fill="none" stroke="var(--primary-color)" stroke-width="2" points="'+segment.map(p=>x(p).toFixed(2)+","+y(p).toFixed(2)).join(" ")+'"/>'+(segment.length===1?'<circle cx="'+x(segment[0]).toFixed(2)+'" cy="'+y(segment[0]).toFixed(2)+'" r="3" fill="var(--primary-color)"/>':"")).join("");
-    return '<svg role="img" aria-label="'+escape(this.t("recorded_values")+" "+unit)+'" viewBox="0 0 610 190" width="100%" style="max-height:280px"><line x1="48" x2="588" y1="18" y2="18" stroke="var(--divider-color)"/><line x1="48" x2="588" y1="160" y2="160" stroke="var(--divider-color)"/><text x="44" y="22" text-anchor="end" fill="currentColor" font-size="11">'+escape(String(max))+'</text><text x="44" y="164" text-anchor="end" fill="currentColor" font-size="11">'+escape(String(min))+'</text>'+lines+'<text x="48" y="180" font-size="10" fill="currentColor">'+escape(new Date(first).toLocaleDateString(this._hass?.language))+'</text><text x="588" y="180" text-anchor="end" font-size="10" fill="currentColor">'+escape(new Date(last).toLocaleDateString(this._hass?.language))+'</text></svg>';
+    return '<svg role="img" aria-label="'+escape(this.t("recorded_values")+" "+unit)+'" viewBox="0 0 610 190" width="100%" style="max-height:280px"><text x="48" y="12" font-size="10" fill="currentColor">'+escape(unit)+'</text><line x1="48" x2="588" y1="18" y2="18" stroke="var(--divider-color)"/><line x1="48" x2="588" y1="160" y2="160" stroke="var(--divider-color)"/><text x="44" y="22" text-anchor="end" fill="currentColor" font-size="11">'+escape(String(max))+'</text><text x="44" y="164" text-anchor="end" fill="currentColor" font-size="11">'+escape(String(min))+'</text>'+lines+'<text x="48" y="180" font-size="10" fill="currentColor">'+escape(new Date(first).toLocaleDateString(this._hass?.language))+'</text><text x="588" y="180" text-anchor="end" font-size="10" fill="currentColor">'+escape(new Date(last).toLocaleDateString(this._hass?.language))+'</text></svg>';
   }
   historyView(){
     const h=this.history;
-    return '<section class="card"><div class="toolbar"><h2 class="grow">'+escape(this.t("history")+' — '+h.name)+'</h2><select id="history-range" aria-label="'+escape(this.t("range"))+'">'+[[1,"day"],[7,"week"],[30,"month"]].map(([days,key])=>'<option value="'+days+'" '+(h.days===days?"selected":"")+'>'+escape(this.t(key))+'</option>').join("")+'</select><button data-close-history>'+escape(this.t("close"))+'</button></div>'+(h.items===null?'<p>'+escape(this.t("loading"))+'</p>':h.error?'<p class="warning">'+escape(this.t("history_error"))+'</p>':h.items.length?this.historyChart(h.items,h.unit)+'<details><summary>'+escape(this.t("recorded_values"))+'</summary><div class="technical"><table><tbody>'+h.items.slice(-200).reverse().map(item=>{const ts=item.lu??item.last_updated??item.last_changed;const date=typeof ts==="number"?new Date(ts*1000):new Date(ts);return '<tr><td>'+escape(Number.isNaN(date.getTime())?"":date.toLocaleString(this._hass?.language))+'</td><td>'+escape(item.s??item.state)+'</td></tr>';}).join("")+'</tbody></table></div></details>':'<p>'+escape(this.t("no_history"))+'</p>')+'</section>';
+    return '<section class="card"><div class="toolbar"><h2 class="grow">'+escape(this.t("history")+' — '+h.name)+'</h2><select id="history-range" aria-label="'+escape(this.t("range"))+'">'+[[1,"day"],[7,"week"],[30,"month"]].map(([days,key])=>'<option value="'+days+'" '+(h.days===days?"selected":"")+'>'+escape(this.t(key))+'</option>').join("")+'</select><button data-close-history>'+escape(this.t("close"))+'</button></div>'+(h.items===null?'<p>'+escape(this.t("loading"))+'</p>':h.error?'<p class="warning">'+escape(this.t("history_error"))+'</p>':h.items.length?this.historyCharts(h.items)+'<details><summary>'+escape(this.t("recorded_values"))+'</summary><div class="technical"><table><tbody>'+h.items.slice(-200).reverse().map(item=>{const ts=item.lu??item.last_updated??item.last_changed;const date=typeof ts==="number"?new Date(ts*1000):new Date(ts);return '<tr><td>'+escape(Number.isNaN(date.getTime())?"":date.toLocaleString(this._hass?.language))+'</td><td>'+escape(item.s??item.state)+'</td><td>'+escape((item.a??item.attributes)?.unit_of_measurement??"")+'</td></tr>';}).join("")+'</tbody></table></div></details>':'<p>'+escape(this.t("no_history"))+'</p>')+'</section>';
   }
   change(event){
     const target=event.target;
