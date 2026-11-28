@@ -1530,10 +1530,11 @@ async def qualify_native_browser(
                         "return true;"
                     )
                     target = json.dumps(readonly_control)
+                    selector = json.dumps(f'[data-input="{readonly_control}"]')
                     await ready(f"return !!p?.row({target});")
                     assert await panel(
                         f"return !p.row({target}).control && "
-                        f"!p.shadowRoot.querySelector('[data-input='+{target}+']');"
+                        f"!p.shadowRoot.querySelector({selector});"
                     )
                 if heating_mode:
                     selector = json.dumps(f'[data-input="{heating_mode}"]')
@@ -1596,7 +1597,7 @@ async def qualify_native_browser(
                         )
                         await panel(
                             "const input=p.shadowRoot.querySelector("
-                            "'[data-window=\"0\"][data-edge=\"0\"]');"
+                            '\'[data-window="0"][data-edge="0"]\');'
                             f"input.value={json.dumps(start)};"
                             "input.dispatchEvent(new Event('change',{bubbles:true}));"
                             "p.shadowRoot.querySelector('[data-preview]').click();"
