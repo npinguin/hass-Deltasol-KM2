@@ -6,12 +6,15 @@ It is an independent protocol test, not physical RESOL evidence.
 
 import ast
 import asyncio
+import base64
+import gzip
 import json
 import shutil
 import socketserver
 import struct
 import sys
 import threading
+import time
 from contextlib import ExitStack, nullcontext
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -498,9 +501,34 @@ def temperature_wire(celsius_raw, fahrenheit):
     return celsius_raw * 9 // 5 + 320 if fahrenheit else celsius_raw
 
 
+ROOM_SETPOINT = 13824
+
+
+def room_setpoint_wire(raw, source_fahrenheit, target_fahrenheit):
+    """Fixture-only unit switching; active native values remain exact.
+
+    Inactive aliases use the nearest valid grid point. This deterministic peer
+    policy does not establish the vendor's physical cross-unit rounding.
+    """
+    if source_fahrenheit == target_fahrenheit:
+        return raw
+    if target_fahrenheit:
+        return 20 * round((raw * 9 / 5 + 320) / 20)
+    return 10 * round((raw - 320) * 5 / 90)
+
+
+def validate_room_setpoint(raw, fahrenheit):
+    """Independently enforce the pinned native room setpoint grid."""
+    low, high, step = (500, 860, 20) if fahrenheit else (100, 300, 10)
+    assert low <= raw <= high and (raw - low) % step == 0
+    return raw
+
+
 class Peer:
     """Network-side test state; never connect to site devices."""
 
+    temperature = (42.0, "°C")
+    thermal_power = (1000.0, "W")
     mode = 4
     em_mode = 2
     em_present = True
@@ -564,7 +592,13 @@ def peer_scalar(index):
     Peer.reads += 1
     if index in _TEMPERATURE_BY_INDEX:
         parent, delta = _TEMPERATURE_BY_INDEX[index]
+        if parent == ROOM_SETPOINT:
+            return room_setpoint_wire(
+                Peer.settings[parent], Peer.settings[60], delta == 2
+            )
         return temperature_wire(Peer.settings[parent], delta == 2)
+    if index == ROOM_SETPOINT:
+        return Peer.settings[index]
     if index in TEMPERATURE_PARENTS:
         return temperature_wire(Peer.settings[index], Peer.settings[60])
     if index in _COMPOUND_BY_INDEX:
@@ -953,7 +987,15 @@ class VBusHandler(socketserver.StreamRequestHandler):
                     elif index == 13827:
                         assert Peer.extra_values[13819] == 1
                         assert Peer.settings[13820] == 1
-                if index in TEMPERATURE_PARENTS:
+                if index == ROOM_SETPOINT:
+                    assert Peer.extra_values[13819] == 1
+                    assert Peer.settings[13820] in (1, 2)
+                    assert Peer.extra_values[13823] == 0
+                    assert Peer.extra_values[13834] > 0
+                    stored_value = validate_room_setpoint(value, Peer.settings[60])
+                    if Peer.settings[60]:
+                        low, high = 500, 860
+                elif index in TEMPERATURE_PARENTS:
                     if index in (11408, 11411):
                         assert Peer.extra_values[11266] == 4
                         assert Peer.settings[11273] == 1
@@ -1171,6 +1213,10 @@ class VBusHandler(socketserver.StreamRequestHandler):
                         assert Peer.settings[3417] == 0
                         if index == 3421:
                             assert Peer.settings[3420] == 1
+                if index == 60:
+                    Peer.settings[ROOM_SETPOINT] = room_setpoint_wire(
+                        Peer.settings[ROOM_SETPOINT], Peer.settings[60], stored_value
+                    )
                 Peer.settings[index] = stored_value
                 Peer.saves += 1
                 Peer.events.append("save")
@@ -1231,8 +1277,13 @@ class VBusServer(socketserver.ThreadingTCPServer):
 class HttpHandler(BaseHTTPRequestHandler):
     def do_GET(self):
         assert self.path == "/cgi-bin/get_resol_device_information"
+        serial = (
+            "isolated-secondary"
+            if self.server.server_port == 18081
+            else "isolated-gateway"
+        )
         data = (
-            'product = "KM2"\nvendor = "RESOL"\nserial = "isolated-gateway"\n'
+            f'product = "KM2"\nvendor = "RESOL"\nserial = "{serial}"\n'
             'version = "2.0"\nbuild = "test"\nname = "KM2"\nfeatures = "VBus"\n'
         )
         self.send(data.encode())
@@ -1255,7 +1306,11 @@ class HttpHandler(BaseHTTPRequestHandler):
                         "destination_name": "Broadcast",
                         "source_name": "DeltaSol BX Plus",
                         "fields": [
-                            {"id": "000_2_0", "name": "Temperature S1", "unit": "°C"},
+                            {
+                                "id": "000_2_0",
+                                "name": "Temperature S1",
+                                "unit": Peer.temperature[1],
+                            },
                             {"id": "043_1_0", "name": "Relay 4", "unit": "%"},
                         ],
                     }
@@ -1263,7 +1318,12 @@ class HttpHandler(BaseHTTPRequestHandler):
                 "headersets": [
                     {
                         "packets": [
-                            {"field_values": [{"raw_value": 42.0}, {"raw_value": 100}]}
+                            {
+                                "field_values": [
+                                    {"raw_value": Peer.temperature[0]},
+                                    {"raw_value": 100},
+                                ]
+                            }
                         ]
                     }
                 ],
@@ -1274,11 +1334,17 @@ class HttpHandler(BaseHTTPRequestHandler):
                     "description": "HQM #1",
                     "destination_name": "Broadcast",
                     "source_name": "DeltaSol BX Plus [HQM #1]",
-                    "fields": [{"id": "004_4_0", "name": "Power", "unit": "W"}],
+                    "fields": [
+                        {
+                            "id": "004_4_0",
+                            "name": "Power",
+                            "unit": Peer.thermal_power[1],
+                        }
+                    ],
                 }
             )
             result["headersets"][0]["packets"].append(
-                {"field_values": [{"raw_value": 1000.0}]}
+                {"field_values": [{"raw_value": Peer.thermal_power[0]}]}
             )
             if Peer.em_present:
                 result["headers"].append(
@@ -1308,13 +1374,360 @@ class HttpHandler(BaseHTTPRequestHandler):
         pass
 
 
+def qualification_origin(hass):
+    """Use HA's effective HTTP configuration, not a guessed listening port."""
+    api = hass.config.api
+    assert api is not None, "Qualification HTTP API was not configured"
+    assert api.port == 18123, f"Unexpected qualification HTTP port: {api.port}"
+    return f"http://127.0.0.1:{api.port}"
+
+
+async def confirm_qualification_http(store, *, initial_boot):
+    """Confirm the isolated HA HTTP trial, not any product configuration."""
+    if store.pending is not None:
+        assert initial_boot, "Unexpected pending HTTP config after initial boot"
+        assert store.active_config_type == "pending"
+        assert store.pending["server_port"] == 18123
+        assert store.pending["server_host"] == ["127.0.0.1"]
+        assert store.pending["error"] is None
+        # This is the same native operation as http/config/promote. Only call
+        # it after the real HTTP and WebSocket endpoints have responded.
+        await store.async_promote_pending()
+    assert store.active_config_type == "stable"
+    assert store.stable["server_port"] == 18123
+    assert store.stable["server_host"] == ["127.0.0.1"]
+    assert store.pending is None and store.revert_deadline is None
+    assert store.yaml_migration_done
+
+
+async def qualify_http_ready(hass, *, initial_boot):
+    """Fail at startup if the real HTTP/frontend/WebSocket endpoints are absent."""
+    from aiohttp import ClientError, ClientSession, ClientTimeout
+    from homeassistant.const import MAJOR_VERSION, MINOR_VERSION
+
+    origin = qualification_origin(hass)
+    async with ClientSession(timeout=ClientTimeout(total=5)) as session:
+        async with asyncio.timeout(30):
+            while True:
+                try:
+                    async with session.get(origin + "/") as response:
+                        assert response.status == 200, "HA frontend not served"
+                    async with session.ws_connect(origin + "/api/websocket") as ws:
+                        message = await ws.receive_json(timeout=5)
+                        assert message["type"] == "auth_required"
+                    break
+                except (ClientError, TimeoutError):
+                    await asyncio.sleep(0.25)
+    if (MAJOR_VERSION, MINOR_VERSION) >= (2026, 11):
+        from homeassistant.components.http.config import async_get_and_load_store
+
+        store = await async_get_and_load_store(hass)
+        await confirm_qualification_http(store, initial_boot=initial_boot)
+        print("ISOLATED_HA HTTP config stable; no pending trial", flush=True)
+    print(f"ISOLATED_HA HTTP/frontend/WebSocket ready at {origin}", flush=True)
+
+
+async def qualify_native_browser(
+    hass,
+    user,
+    entry_id,
+    *,
+    heating_mode=None,
+    history_sensor=None,
+    numeric_control=None,
+    numeric_peer_index=None,
+    schedule_control=None,
+    readonly_control=None,
+):
+    """Exercise the installed panel in a real HA frontend, not mocked callWS."""
+    from aiohttp import ClientSession
+
+    origin = qualification_origin(hass)
+    refresh = await hass.auth.async_create_refresh_token(user, client_id=origin + "/")
+    token_data = {
+        "hassUrl": origin,
+        "clientId": origin + "/",
+        "access_token": hass.auth.async_create_access_token(refresh),
+        "refresh_token": refresh.token,
+        "expires_in": 1800,
+        "expires": int(time.time() * 1000) + 1800000,
+        "token_type": "Bearer",
+    }
+    async with ClientSession() as session:
+        async with session.get("http://127.0.0.1:9222/json/list") as response:
+            pages = await response.json()
+        page = next(item for item in pages if item["type"] == "page")
+        async with session.ws_connect(page["webSocketDebuggerUrl"]) as ws:
+            counter = 0
+
+            async def cdp(method, **params):
+                nonlocal counter
+                counter += 1
+                await ws.send_json({"id": counter, "method": method, "params": params})
+                async with asyncio.timeout(20):
+                    while True:
+                        result = await ws.receive_json()
+                        if result.get("id") == counter:
+                            if "error" in result:
+                                raise AssertionError(
+                                    f"Browser command failed: {method}"
+                                )
+                            return result["result"]
+
+            async def evaluate(expression):
+                result = await cdp(
+                    "Runtime.evaluate",
+                    expression=expression,
+                    returnByValue=True,
+                    awaitPromise=True,
+                )
+                if "exceptionDetails" in result:
+                    raise AssertionError("Browser panel evaluation failed")
+                return result["result"].get("value")
+
+            find_panel = """const find = root => {
+              const direct = root.querySelector('deltasol-dashboard');
+              if (direct) return direct;
+              for (const node of root.querySelectorAll('*')) {
+                if (node.shadowRoot) {
+                  const found = find(node.shadowRoot);
+                  if (found) return found;
+                }
+              }
+              return null;
+            };
+            const p = find(document);"""
+
+            async def panel(expression):
+                return await evaluate("(()=>{" + find_panel + expression + "})()")
+
+            async def ready(expression):
+                async with asyncio.timeout(90):
+                    while True:
+                        try:
+                            if await panel(expression):
+                                return
+                        except AssertionError:
+                            # The document may be replaced during navigation.
+                            pass
+                        await asyncio.sleep(0.25)
+
+            await cdp("Page.enable")
+            # Seed only this isolated browser's native HA authentication
+            # storage. Never log or persist these test credentials in GitHub.
+            script = await cdp(
+                "Page.addScriptToEvaluateOnNewDocument",
+                source=(
+                    f"if(location.origin==={json.dumps(origin)})"
+                    "localStorage.setItem('hassTokens',"
+                    f"{json.dumps(json.dumps(token_data))});"
+                ),
+            )
+            try:
+                await cdp("Page.navigate", url=origin + "/resol")
+                await ready(
+                    "return !!p?.loaded && !!p.shadowRoot && "
+                    f"p.current()?.id==={json.dumps(entry_id)};"
+                )
+                assert await panel(
+                    "return p.current().engineering==="
+                    + json.dumps(user.is_admin)
+                    + " && p.current().settings==="
+                    + json.dumps(user.is_admin)
+                    + ";"
+                )
+                for width in (390, 768, 1280):
+                    await cdp(
+                        "Emulation.setDeviceMetricsOverride",
+                        width=width,
+                        height=900,
+                        deviceScaleFactor=1,
+                        mobile=width == 390,
+                    )
+                    await panel("p.render();return true;")
+                    assert await panel(
+                        "return p.shadowRoot.querySelector('main').scrollWidth"
+                        "<=p.getBoundingClientRect().width+2;"
+                    ), f"Native HA panel overflows at width {width}"
+                assert await panel(
+                    "return !!p.shadowRoot.querySelector('[data-tab=energy]');"
+                )
+                await panel(
+                    "p.shadowRoot.querySelector('[data-tab=energy]').click();"
+                    "return true;"
+                )
+                assert await panel(
+                    "return p.tab==='energy' && "
+                    "!!p.shadowRoot.querySelector('[data-history]');"
+                )
+                if history_sensor:
+                    history_button = json.dumps(f'[data-history="{history_sensor}"]')
+                    await ready(
+                        f"return !!p?.shadowRoot.querySelector({history_button});"
+                    )
+                    await panel(
+                        f"p.shadowRoot.querySelector({history_button}).click();"
+                        "return true;"
+                    )
+                    await ready(
+                        "return !!p?.history && p.history.items!==null && "
+                        "!p.history.error && p.history.items.length>0;"
+                    )
+                    assert await panel(
+                        "return p.history.id==="
+                        + json.dumps(history_sensor)
+                        + " && p.history.items.some(item=>Number(item.s??item.state)===42)"
+                        " && !!p.shadowRoot.querySelector('svg[role=img]');"
+                    )
+                if user.is_admin:
+                    await panel(
+                        "p.shadowRoot.querySelector('[data-tab=engineering]').click();"
+                        "return true;"
+                    )
+                    await ready("return !!p?.report && p.tab==='engineering';")
+                    assert await panel(
+                        "return !!p.shadowRoot.querySelector('#inventory');"
+                    )
+                    # Observe the bytes produced by the real export handler.
+                    assert await panel(
+                        "const original=URL.createObjectURL;"
+                        "let exported;"
+                        "URL.createObjectURL=blob=>{exported=blob.text();"
+                        "return original.call(URL,blob);};"
+                        "try{p.shadowRoot.querySelector('[data-export]').click();"
+                        "return exported.then(data=>"
+                        "JSON.stringify(JSON.parse(data))===JSON.stringify(p.engineeringExport())"
+                        "&&!['local-test','http-test','test-auth'].some("
+                        "secret=>data.includes(secret)));}"
+                        "finally{URL.createObjectURL=original;}"
+                    )
+                else:
+                    assert await panel(
+                        "return !p.shadowRoot.querySelector('[data-tab=engineering]')"
+                        " && !p.shadowRoot.querySelector('[data-tab=settings]');"
+                    )
+                if readonly_control:
+                    await panel(
+                        "p.shadowRoot.querySelector('[data-tab=heating]').click();"
+                        "return true;"
+                    )
+                    target = json.dumps(readonly_control)
+                    selector = json.dumps(f'[data-input="{readonly_control}"]')
+                    await ready(f"return !!p?.row({target});")
+                    assert await panel(
+                        f"return !p.row({target}).control && "
+                        f"!p.shadowRoot.querySelector({selector});"
+                    )
+                if heating_mode:
+                    selector = json.dumps(f'[data-input="{heating_mode}"]')
+                    apply = json.dumps(f'[data-apply="{heating_mode}"]')
+                    await panel(
+                        "p.shadowRoot.querySelector('[data-tab=heating]').click();"
+                        "return true;"
+                    )
+                    await ready(f"return !!p?.shadowRoot.querySelector({selector});")
+                    assert await panel(
+                        f"const input=p.shadowRoot.querySelector({selector});"
+                        "input.value='Day';"
+                        f"p.shadowRoot.querySelector({apply}).click();return true;"
+                    )
+                    await ready(
+                        "return !!p && !p.pending && "
+                        f"p._hass.states[{json.dumps(heating_mode)}]?.state==='Day';"
+                    )
+                    assert hass.states.get(heating_mode).state == "Day"
+                if numeric_control:
+                    entity_id, values = numeric_control
+                    selector = json.dumps(f'[data-input="{entity_id}"]')
+                    apply = json.dumps(f'[data-apply="{entity_id}"]')
+                    tab = "settings" if user.is_admin else "heating"
+                    await panel(
+                        f"p.shadowRoot.querySelector('[data-tab={tab}]').click();"
+                        "return true;"
+                    )
+                    await ready(f"return !!p?.shadowRoot.querySelector({selector});")
+                    for value in values:
+                        before_save = Peer.saves
+                        assert await panel(
+                            f"const input=p.shadowRoot.querySelector({selector});"
+                            f"input.value={json.dumps(str(value))};"
+                            "if(!input.checkValidity())return false;"
+                            f"p.shadowRoot.querySelector({apply}).click();return true;"
+                        )
+                        await ready(
+                            "return !!p && !p.pending && "
+                            f"Number(p._hass.states[{json.dumps(entity_id)}]?.state)"
+                            f"==={json.dumps(value)};"
+                        )
+                        assert float(hass.states.get(entity_id).state) == value
+                        assert Peer.saves == before_save + 1
+                        if numeric_peer_index is not None:
+                            assert Peer.settings[numeric_peer_index] == round(
+                                value * 10
+                            )
+                if schedule_control:
+                    entity_id, starts = schedule_control
+                    edit = json.dumps(f'[data-edit="{entity_id}"]')
+                    await panel(
+                        "p.shadowRoot.querySelector('[data-tab=settings]').click();"
+                        "return true;"
+                    )
+                    for start in starts:
+                        before_save = Peer.bulk_saves
+                        await ready(f"return !!p?.shadowRoot.querySelector({edit});")
+                        await panel(
+                            f"p.shadowRoot.querySelector({edit}).click();return true;"
+                        )
+                        assert await panel(
+                            "return !!p.editor && "
+                            "p.shadowRoot.querySelector('[data-save]').disabled;"
+                        )
+                        await panel(
+                            "const input=p.shadowRoot.querySelector("
+                            '\'[data-window="0"][data-edge="0"]\');'
+                            f"input.value={json.dumps(start)};"
+                            "input.dispatchEvent(new Event('change',{bubbles:true}));"
+                            "p.shadowRoot.querySelector('[data-preview]').click();"
+                            "return true;"
+                        )
+                        await ready("return !!p && !p.pending && !!p.editor?.review;")
+                        assert Peer.bulk_saves == before_save
+                        assert await panel(
+                            "return p.editor.review.references.length===2 && "
+                            "!p.shadowRoot.querySelector('[data-save]').disabled;"
+                        )
+                        expected = f"{start}-10:00, 18:00-20:00"
+                        await panel(
+                            "p.shadowRoot.querySelector('[data-save]').click();"
+                            "return true;"
+                        )
+                        await ready(
+                            "return !!p && !p.pending && !p.editor && "
+                            f"p._hass.states[{json.dumps(entity_id)}]?.state"
+                            f"==={json.dumps(expected)};"
+                        )
+                        assert hass.states.get(entity_id).state == expected
+                        assert Peer.bulk_saves == before_save + 1
+            finally:
+                hass.auth.async_remove_refresh_token(refresh)
+                await cdp(
+                    "Page.removeScriptToEvaluateOnNewDocument",
+                    identifier=script["identifier"],
+                )
+                await evaluate(
+                    "if(location.protocol==='http:')localStorage.removeItem('hassTokens');true"
+                )
+                await cdp("Page.navigate", url="about:blank")
+
+
 async def qualify(directory, phase):
     from homeassistant import bootstrap, loader
     from homeassistant.config_entries import ConfigEntry, ConfigEntryState
-    from homeassistant.core import HomeAssistant
+    from homeassistant.core import Context, HomeAssistant
     from homeassistant.exceptions import HomeAssistantError
     from homeassistant.helpers import entity_registry as er
 
+    phase_started = time.time()
     hass = HomeAssistant(str(directory))
     loader.async_setup(hass)
     hass.config.skip_pip = True
@@ -1328,7 +1741,23 @@ async def qualify(directory, phase):
             "time_zone": "UTC",
         },
         "deltasol": {},
+        "frontend": {},
+        "recorder": {},
+        "history": {},
     }
+    # HA 2026.11 migrates HTTP YAML once as a pending five-minute trial.
+    # Readiness confirms it on baseline only; later boots require stable storage.
+    if phase == "baseline":
+        config["http"] = {"server_host": "127.0.0.1", "server_port": 18123}
+    if phase in ("upgrade", "restart"):
+        # The baseline fixture already represents a commissioned installation.
+        # Complete only the isolated HA onboarding metadata, not product state.
+        from homeassistant.components.onboarding.const import STEPS
+        from homeassistant.helpers.storage import Store
+
+        await Store(hass, 4, "onboarding", private=True).async_save(
+            {"done": list(STEPS)}
+        )
     # Load the installed candidate's own catalogue types from the actual
     # isolated HA config directory, before entry setup can start Discovery.
     sys.path.insert(0, str(directory))
@@ -1428,13 +1857,14 @@ async def qualify(directory, phase):
             assert await bootstrap.async_from_config_dict(config, hass) is hass
             await hass.async_start()
             await hass.async_block_till_done()
+            await qualify_http_ready(hass, initial_boot=phase == "baseline")
             if phase == "upgrade":
                 (initial_entry,) = hass.config_entries.async_entries("deltasol")
                 initial = initial_entry.runtime_data
-                assert initial.auto_start_task is not None
-                await initial.auto_start_task
-                assert initial.capture_task is not None
-                await initial.capture_task
+                if initial.auto_start_task:
+                    await initial.auto_start_task
+                if initial.capture_task:
+                    await initial.capture_task
                 assert initial.capture.status == "complete"
                 assert initial.capture.offset == 3 and Peer.writes == 0
         if phase == "baseline":
@@ -1465,11 +1895,19 @@ async def qualify(directory, phase):
             options = hass.config_entries.options
             result = await options.async_init(entry.entry_id)
             assert result["step_id"] == "init", result
-            result = await options.async_configure(
-                result["flow_id"], {"vbus_password": "local-test"}
-            )
-            assert result["type"] == "create_entry", result
-            await hass.async_block_till_done()
+            with patch("custom_components.deltasol.load_catalog", return_value=fixture):
+                result = await options.async_configure(
+                    result["flow_id"], {"vbus_password": "local-test"}
+                )
+                assert result["type"] == "create_entry", result
+                await hass.async_block_till_done()
+                initial = entry.runtime_data
+                if initial.auto_start_task:
+                    await initial.auto_start_task
+                if initial.capture_task:
+                    await initial.capture_task
+                assert initial.capture.status == "complete"
+                assert initial.capture.offset == 3
         assert entry.options["vbus_password"] == "local-test"
         assert entry.state == ConfigEntryState.LOADED
         select = registry.async_get_entity_id("select", "deltasol", SELECT_UID)
@@ -1634,7 +2072,7 @@ async def qualify(directory, phase):
         if phase == "restart":
             assert (
                 diagnostic["configuration_discovery"]["checkpoint_error"]
-                == "checkpoint_incompatible"
+                == "checkpoint_catalogue_unavailable"
             )
         with (
             nullcontext()
@@ -2298,6 +2736,327 @@ async def qualify(directory, phase):
         archive = directory / "deltasol" / "BXPLUS_2.08.zip"
         archive.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile("/reference/BXPLUS_2.08.zip", archive)
+        # Reproduce the field regression with the existing private checkpoint
+        # from the earlier fixture, whose catalogue identity is incompatible
+        # with the actual verified archive. Reload through native HA.
+        before = (Peer.writes, Peer.saves)
+        assert await hass.config_entries.async_reload(entry.entry_id)
+        runtime = entry.runtime_data
+        assert runtime.capture is None
+        assert runtime.checkpoint_error == "checkpoint_incompatible"
+        assert runtime.rejected_capture is not None
+        assert runtime.relay_coordinator._configuration_catalog().matches(
+            ADDRESS, CHANGESET
+        )
+        for _ in range(32):
+            await runtime.relay_coordinator.async_refresh()
+            await hass.async_block_till_done()
+            if any(
+                cap.setting.name.startswith("Anlage_Wf1_")
+                for cap in runtime.relay_coordinator.data.configuration.values()
+            ):
+                break
+        else:
+            raise AssertionError(
+                "Native function not recovered without historical capture"
+            )
+        assert runtime.capture is None
+        assert (Peer.writes, Peer.saves) == before
+        print("ISOLATED_HA independent live capability recovery PASS", flush=True)
+        from homeassistant.auth.const import (
+            GROUP_ID_ADMIN,
+            GROUP_ID_READ_ONLY,
+            GROUP_ID_USER,
+        )
+        from homeassistant.components.frontend import DATA_PANELS
+
+        from custom_components.deltasol.dashboard import (
+            dashboard_objects,
+            scoped_control,
+        )
+
+        admin = await hass.auth.async_create_user(
+            "Qualification administrator", group_ids=[GROUP_ID_ADMIN]
+        )
+        resident = await hass.auth.async_create_user(
+            "Qualification resident", group_ids=[GROUP_ID_USER]
+        )
+        readonly = await hass.auth.async_create_user(
+            "Qualification reader", group_ids=[GROUP_ID_READ_ONLY]
+        )
+        assert not resident.is_admin and not readonly.is_admin
+        assert not dashboard_objects(hass, admin)
+        assert "resol" not in hass.data.get(DATA_PANELS, {})
+        options = hass.config_entries.options
+        result = await options.async_init(entry.entry_id)
+        result = await options.async_configure(
+            result["flow_id"],
+            {
+                "vbus_password": "local-test",
+                "enable_dashboard": True,
+                "show_engineering": True,
+            },
+        )
+        assert result["type"] == "create_entry"
+        await hass.async_block_till_done()
+        assert entry.state == ConfigEntryState.LOADED
+        assert "resol" in hass.data[DATA_PANELS]
+        (admin_view,) = dashboard_objects(hass, admin)
+        (resident_view,) = dashboard_objects(hass, resident)
+        (reader_view,) = dashboard_objects(hass, readonly)
+        assert admin_view["engineering"] and admin_view["settings"]
+        # Every readable, enabled native entity in this installed fixture must
+        # occur exactly once in the administrator's scoped projection.
+        from homeassistant.helpers import device_registry as dashboard_devices
+
+        devices = dashboard_devices.async_get(hass)
+        expected_entities = {
+            row.entity_id
+            for row in registry.entities.values()
+            if row.config_entry_id == entry.entry_id
+            and row.platform == "deltasol"
+            and row.disabled_by is None
+            and row.hidden_by is None
+            and row.device_id
+            and (device := devices.async_get(row.device_id))
+            and device.config_entry_id == entry.entry_id
+            and any(domain == "deltasol" for domain, _ in device.identifiers)
+        }
+        projected_entities = [
+            row["entity_id"]
+            for asset in admin_view["objects"]
+            for row in asset["capabilities"]
+        ]
+        assert len(projected_entities) == len(set(projected_entities))
+        assert set(projected_entities) == expected_entities
+        admin_sensor = next(
+            row
+            for asset in admin_view["objects"]
+            for row in asset["capabilities"]
+            if row["entity_id"] == sensor
+        )
+        assert admin_sensor["telemetry_packet"] == SENSOR_UID.split("__")[0]
+        assert admin_sensor["telemetry_field"] == SENSOR_UID.split("__")[1]
+        assert all(
+            "telemetry_packet" not in row
+            for asset in resident_view["objects"]
+            for row in asset["capabilities"]
+        )
+        assert not resident_view["engineering"] and not resident_view["settings"]
+        assert not reader_view["engineering"]
+        assert all(
+            not row["control"]
+            for asset in reader_view["objects"]
+            for row in asset["capabilities"]
+        )
+        assert any(
+            row["entity_id"] == sensor
+            for asset in resident_view["objects"]
+            for row in asset["capabilities"]
+        )
+        assert scoped_control(hass, admin, entry.entry_id, select)["control"]
+        second = ConfigEntry(
+            version=entry.version,
+            minor_version=entry.minor_version,
+            domain="deltasol",
+            title="Second installation",
+            data={**entry.data, "port": 18081},
+            source="user",
+            unique_id="isolated-secondary",
+            options={"enable_dashboard": True, "show_engineering": False},
+            discovery_keys=MappingProxyType({}),
+            subentries_data=None,
+        )
+        await hass.config_entries.async_add(second)
+        await hass.async_block_till_done()
+        assert second.state == ConfigEntryState.LOADED
+        second_sensor = registry.async_get_entity_id(
+            "sensor", "deltasol", f"isolated-secondary_{SENSOR_UID}"
+        )
+        assert second_sensor and second_sensor != sensor
+        assert registry.async_get(second_sensor).config_entry_id == second.entry_id
+        assert float(hass.states.get(second_sensor).state) == 42
+        views = {view["id"]: view for view in dashboard_objects(hass, admin)}
+        assert set(views) == {entry.entry_id, second.entry_id}
+        assert views[entry.entry_id]["engineering"]
+        assert not views[second.entry_id]["engineering"]
+        assert "resol" in hass.data[DATA_PANELS]
+        assert await hass.config_entries.async_remove(second.entry_id)
+        assert "resol" in hass.data[DATA_PANELS]
+        assert len(dashboard_objects(hass, admin)) == 1
+        assert registry.async_get(sensor).config_entry_id == entry.entry_id
+        for user, ident in ((resident, entry.entry_id), (admin, "other-entry")):
+            try:
+                scoped_control(hass, user, ident, select)
+            except HomeAssistantError:
+                pass
+            else:
+                raise AssertionError("Engineering or foreign entry control leaked")
+        from aiohttp import ClientSession
+
+        async def dashboard_request(user, command, **payload):
+            token = await hass.auth.async_create_refresh_token(
+                user, client_id=qualification_origin(hass) + "/"
+            )
+            access_token = hass.auth.async_create_access_token(token)
+            try:
+                async with (
+                    ClientSession() as session,
+                    session.ws_connect(
+                        qualification_origin(hass) + "/api/websocket"
+                    ) as ws,
+                ):
+                    assert (await ws.receive_json())["type"] == "auth_required"
+                    await ws.send_json({"type": "auth", "access_token": access_token})
+                    assert (await ws.receive_json())["type"] == "auth_ok"
+                    await ws.send_json({"id": 1, "type": command, **payload})
+                    response = await ws.receive_json(timeout=15)
+                    assert response["id"] == 1
+                    return response
+            finally:
+                hass.auth.async_remove_refresh_token(token)
+
+        # A resident subscription receives native coordinator updates without
+        # another VBus session or registry mutation.
+        token = await hass.auth.async_create_refresh_token(
+            resident, client_id=qualification_origin(hass) + "/"
+        )
+        access_token = hass.auth.async_create_access_token(token)
+        async with (
+            ClientSession() as session,
+            session.ws_connect(qualification_origin(hass) + "/api/websocket") as ws,
+        ):
+            assert (await ws.receive_json())["type"] == "auth_required"
+            await ws.send_json({"type": "auth", "access_token": access_token})
+            assert (await ws.receive_json())["type"] == "auth_ok"
+            sessions_before = Peer.sessions
+            await ws.send_json({"id": 1, "type": "deltasol/dashboard/subscribe"})
+            assert (await ws.receive_json())["success"]
+            initial = (await ws.receive_json())["event"][0]
+            assert not initial["engineering"]
+            assert initial["health"]["parameter_current"]
+            relay = entry.runtime_data.relay_coordinator
+            relay.async_set_update_error(HomeAssistantError("qualification outage"))
+            changed = (await ws.receive_json(timeout=5))["event"][0]
+            assert not changed["health"]["parameter_current"]
+            relay.async_set_updated_data(relay.data)
+            recovered = (await ws.receive_json(timeout=5))["event"][0]
+            assert recovered["health"]["parameter_current"]
+            assert Peer.sessions == sessions_before
+            await ws.send_json(
+                {"id": 2, "type": "unsubscribe_events", "subscription": 1}
+            )
+            assert (await ws.receive_json())["success"]
+        hass.auth.async_remove_refresh_token(token)
+
+        # Authenticate against the real HA websocket and exercise registration,
+        # schemas, permissions and the native action context, not just wrappers.
+        listed = await dashboard_request(admin, "deltasol/dashboard/list")
+        assert listed["success"]
+        assert listed["result"][0]["id"] == entry.entry_id
+        report = await dashboard_request(
+            admin, "deltasol/dashboard/engineering", entry_id=entry.entry_id
+        )
+        assert report["success"]
+        payload = report["result"]
+        assert payload["encoding"] == "gzip+base64"
+        wire_size = len(json.dumps(payload).encode())
+        assert wire_size < 4 * 1024 * 1024 - 512
+        decoded = json.loads(gzip.decompress(base64.b64decode(payload["data"])))
+        assert decoded["operational_contracts_source"]["changeset"] == (
+            f"{CHANGESET:08X}"
+        )
+        assert "Schema" in decoded["reference_inventory"]
+        assert len(decoded["reference_inventory"]) > 7000
+        assert decoded["metadata_pool"] and decoded["metadata_values"]
+        report_json = json.dumps(decoded)
+        print(f"ISOLATED_HA Engineering report wire={wire_size} bytes", flush=True)
+        assert all(
+            secret not in report_json
+            for secret in ("local-test", "http-test", "test-auth")
+        )
+        denied = await dashboard_request(
+            resident, "deltasol/dashboard/engineering", entry_id=entry.entry_id
+        )
+        assert not denied["success"]
+        from datetime import UTC, datetime, timedelta
+
+        from homeassistant.components.recorder import get_instance
+
+        await hass.async_block_till_done()
+        await get_instance(hass).async_block_till_done()
+        now = datetime.now(UTC)
+        for user in (admin, resident):
+            recorded = await dashboard_request(
+                user,
+                "history/history_during_period",
+                entity_ids=[sensor],
+                start_time=(now - timedelta(days=1)).isoformat(),
+                end_time=now.isoformat(),
+                include_start_time_state=False,
+                minimal_response=False,
+                no_attributes=False,
+                significant_changes_only=False,
+            )
+            assert recorded["success"]
+            observations = recorded["result"][sensor]
+            assert any(
+                float(row.get("lu", row.get("lc", phase_started))) < phase_started
+                and row.get("s") in ("42", "42.0")
+                and "a" in row
+                for row in observations
+            ), "Native predecessor history was not retained"
+        await qualify_native_browser(hass, admin, entry.entry_id, history_sensor=sensor)
+        print("ISOLATED_HA actual admin frontend browser and history PASS", flush=True)
+        response = await dashboard_request(
+            admin,
+            "deltasol/dashboard/action",
+            entry_id=entry.entry_id,
+            entity_id=select,
+            value=hass.states.get(select).state,
+        )
+        assert response["success"]
+        assert response["result"] == {
+            "outcome": "observed",
+            "value": hass.states.get(select).state,
+        }
+        response = await dashboard_request(
+            resident,
+            "deltasol/dashboard/action",
+            entry_id=entry.entry_id,
+            entity_id=select,
+            value="Off",
+        )
+        assert not response["success"]
+        assert (Peer.writes, Peer.saves) == before
+        # Disable using the native options flow, verify single panel removal.
+        result = await options.async_init(entry.entry_id)
+        result = await options.async_configure(
+            result["flow_id"],
+            {
+                "vbus_password": "local-test",
+                "enable_dashboard": False,
+                "show_engineering": False,
+            },
+        )
+        assert result["type"] == "create_entry"
+        await hass.async_block_till_done()
+        assert entry.state == ConfigEntryState.LOADED
+        assert "resol" not in hass.data.get(DATA_PANELS, {})
+        assert not dashboard_objects(hass, admin)
+        assert (Peer.writes, Peer.saves) == before
+        print("ISOLATED_HA native dashboard lifecycle and role scope PASS", flush=True)
+        result = await options.async_init(entry.entry_id)
+        result = await options.async_configure(
+            result["flow_id"],
+            {
+                "vbus_password": "local-test",
+                "enable_dashboard": True,
+                "show_engineering": True,
+            },
+        )
+        assert result["type"] == "create_entry"
+        await hass.async_block_till_done()
         await hass.services.async_call(
             "button", "press", {"entity_id": button}, blocking=True
         )
@@ -3036,7 +3795,40 @@ async def qualify(directory, phase):
         before = Peer.saves
         await reject_mode(heating_mode, "Holiday")
         assert Peer.saves == before
-        await set_mode(heating_mode, "Day")
+        denied = await dashboard_request(
+            readonly,
+            "deltasol/dashboard/action",
+            entry_id=entry.entry_id,
+            entity_id=heating_mode,
+            value="Day",
+        )
+        assert not denied["success"] and Peer.saves == before
+        await qualify_native_browser(
+            hass, readonly, entry.entry_id, readonly_control=heating_mode
+        )
+        assert Peer.saves == before
+        # The resident actually changes the mode from the installed HA UI.
+        await qualify_native_browser(
+            hass,
+            resident,
+            entry.entry_id,
+            heating_mode=heating_mode,
+            history_sensor=sensor,
+        )
+        assert Peer.saves == before + 1 and Peer.settings[14014] == 1
+        print("ISOLATED_HA actual resident frontend action PASS", flush=True)
+        # Repeat via the authenticated endpoint: it must remain a no-op.
+        changed = await dashboard_request(
+            resident,
+            "deltasol/dashboard/action",
+            entry_id=entry.entry_id,
+            entity_id=heating_mode,
+            value="Day",
+        )
+        assert changed["success"] and changed["result"] == {
+            "outcome": "observed",
+            "value": "Day",
+        }
         await set_mode(heating_mode, "Day")
         assert Peer.saves == before + 1 and Peer.settings[14014] == 1
         await number("Urlaubsfunktion_Tage", 7)
@@ -3244,6 +4036,27 @@ async def qualify(directory, phase):
         await set_mode(room_activation, "Activated")
         assert Peer.settings[13820] == 1
         assert Peer.saves == before_room + 2
+        room_target = entity("Heizung_Heizkreis1_Raumthermostat1_TRaum", "number")
+        assert room_target
+        room_state = hass.states.get(room_target)
+        original = float(room_state.state)
+        step = float(room_state.attributes["step"])
+        updated = round(original + step, 6)
+        assert updated <= float(room_state.attributes["max"])
+        assert Peer.settings[60] == 1
+        assert original == 68 and updated == 70 and step == 2
+        raw_before = Peer.settings[ROOM_SETPOINT]
+        before_room = Peer.saves
+        await qualify_native_browser(
+            hass,
+            resident,
+            entry.entry_id,
+            numeric_control=(room_target, (updated, original)),
+            numeric_peer_index=ROOM_SETPOINT,
+        )
+        assert Peer.settings[ROOM_SETPOINT] == raw_before
+        assert Peer.saves == before_room + 2
+        print("ISOLATED_HA resident setpoint and restored readback PASS", flush=True)
         for native, choices, index in (
             ("Heizung_RelaisPumpe1_Anlauf_Modus", ("Temperature", "Time"), 11178),
             ("Heizung_Heizkreis1_Nachheizung_Modus", ("On/Off", "Thermostat"), 13706),
@@ -3385,12 +4198,68 @@ async def qualify(directory, phase):
         assert hass.states.get(schedule).attributes["active_references"] == [
             "Anlage_Wf4_SchaltuhrNr"
         ]
-        await hass.services.async_call(
-            "text",
-            "set_value",
-            {"entity_id": schedule, "value": "08:30-10:00, 18:00-20:00"},
-            blocking=True,
+        request = {
+            "entry_id": entry.entry_id,
+            "entity_id": schedule,
+            "value": "08:30-10:00, 18:00-20:00",
+        }
+        preview = await dashboard_request(
+            admin, "deltasol/dashboard/action", preview=True, **request
         )
+        assert preview["success"] and Peer.bulk_saves == 0
+        review = preview["result"]
+        assert review["expected"] == "08:00-10:00, 18:00-20:00"
+        assert len(review["references"]) == 2
+        denial = await dashboard_request(
+            resident, "deltasol/dashboard/action", preview=True, **request
+        )
+        assert not denial["success"] and Peer.bulk_saves == 0
+        # The reviewed HA action itself must reject an unauthorized caller,
+        # independently of dashboard visibility and websocket checks.
+        try:
+            await hass.services.async_call(
+                "deltasol",
+                "save_reviewed_weekly_program",
+                {
+                    **request,
+                    "expected": review["expected"],
+                    "reference_token": review["reference_token"],
+                },
+                blocking=True,
+                context=Context(user_id=resident.id),
+            )
+        except HomeAssistantError:
+            pass
+        else:
+            raise AssertionError("Resident invoked reviewed weekly service")
+        assert Peer.bulk_saves == 0
+        stale = await dashboard_request(
+            admin,
+            "deltasol/dashboard/action",
+            **request,
+            expected="",
+            references=review["references"],
+            reference_token=review["reference_token"],
+        )
+        assert not stale["success"] and Peer.bulk_saves == 0
+        # Two independently authenticated dashboard clients review the same
+        # old day. Exactly one may commit, even when both request the same value.
+        competing = await asyncio.gather(
+            *(
+                dashboard_request(
+                    admin,
+                    "deltasol/dashboard/action",
+                    **request,
+                    expected=review["expected"],
+                    references=review["references"],
+                    reference_token=review["reference_token"],
+                )
+                for _ in range(2)
+            )
+        )
+        successful = [result for result in competing if result["success"]]
+        assert len(successful) == 1, competing
+        assert successful[0]["result"]["outcome"] == "observed"
         assert hass.states.get(schedule).state == "08:30-10:00, 18:00-20:00"
         assert Peer.weekly_words[18419] == [0x50482822, -1, -1]
         assert Peer.bulk_saves == 1
@@ -3426,6 +4295,27 @@ async def qualify(directory, phase):
         assert entity("Wsu1_Schaltuhr_Woche_TagMo_Daten", "text") == schedule
         assert hass.states.get(schedule).state == "08:30-10:00, 18:00-20:00"
 
+        # Use the real admin panel after the native concurrency/negative cases.
+        # Restore both values through the same UI so all downstream lifecycle
+        # and rollback assertions continue from the original fixture state.
+        numeric = entity("Anlage_Wf1_Mischer_dtIntervall", "number")
+        original = float(hass.states.get(numeric).state)
+        raw_before = Peer.settings[6625]
+        saves_before = Peer.saves
+        bulk_before = Peer.bulk_saves
+        await qualify_native_browser(
+            hass,
+            admin,
+            entry.entry_id,
+            numeric_control=(numeric, (original + 1, original)),
+            schedule_control=(schedule, ("08:00", "08:30")),
+        )
+        assert Peer.settings[6625] == raw_before
+        assert Peer.saves == saves_before + 2
+        assert Peer.bulk_saves == bulk_before + 2
+        assert Peer.weekly_words[18419] == [0x50482822, -1, -1]
+        print("ISOLATED_HA actual owner numeric and reviewed schedule PASS", flush=True)
+
         matrix_checkpoint("weekly program PASS")
         # Restore production pacing before the uncertain packed write and
         # active capture shutdown/restart lifecycle cases.
@@ -3437,7 +4327,7 @@ async def qualify(directory, phase):
         Peer.fail_bulk_subindex = 0
         error = await rejected_schedule("06:00-07:00, 09:00-10:00, 11:00-12:00")
         assert "outcome uncertain: partial" in error
-        assert Peer.bulk_saves == 1
+        assert Peer.bulk_saves == bulk_before + 2
         assert Peer.weekly_words[18419] == [0x28241C18, -1, -1]
         assert hass.states.get(schedule).state == "06:00-07:00, 09:00-10:00"
         # Explicit subsequent operator action, never an automatic retry.
@@ -3447,7 +4337,7 @@ async def qualify(directory, phase):
             {"entity_id": schedule, "value": "08:30-10:00, 18:00-20:00"},
             blocking=True,
         )
-        assert Peer.bulk_saves == 2
+        assert Peer.bulk_saves == bulk_before + 3
         assert json.loads(Peer.weekly_file.read_text(encoding="utf-8"))["18419"] == [
             0x50482822,
             -1,
@@ -3491,6 +4381,234 @@ async def qualify(directory, phase):
             candidate_filter.__exit__(None, None, None)
 
 
+async def developer_smoke(directory, phase):
+    """Short real-HA startup/auth/panel check; not artifact qualification."""
+    from datetime import UTC, datetime, timedelta
+
+    from aiohttp import ClientSession
+    from homeassistant import bootstrap, loader
+    from homeassistant.auth.const import GROUP_ID_ADMIN, GROUP_ID_USER
+    from homeassistant.components.frontend import DATA_PANELS
+    from homeassistant.components.recorder import get_instance
+    from homeassistant.config_entries import ConfigEntryState
+    from homeassistant.core import HomeAssistant
+    from homeassistant.helpers import entity_registry as er
+
+    phase_started = time.time()
+    hass = HomeAssistant(str(directory))
+    loader.async_setup(hass)
+    hass.config.skip_pip = True
+    config = {
+        "homeassistant": {
+            "name": "Isolated DeltaSol developer smoke",
+            "latitude": 0,
+            "longitude": 0,
+            "elevation": 0,
+            "unit_system": "metric",
+            "time_zone": "UTC",
+        },
+        "deltasol": {},
+        "frontend": {},
+        "recorder": {
+            "exclude": {"entities": ["sensor.qualification_history_excluded"]}
+        },
+        "history": {},
+    }
+    # Legacy HA still reads YAML on every boot. Current HA confirms the
+    # initial trial and must reuse stable storage with no YAML on restart.
+    if phase != "smoke-restart-stored":
+        config["http"] = {"server_host": "127.0.0.1", "server_port": 18123}
+    sys.path.insert(0, str(directory))
+    try:
+        assert await bootstrap.async_from_config_dict(config, hass) is hass
+        await hass.async_start()
+        await hass.async_block_till_done()
+        await qualify_http_ready(hass, initial_boot=phase == "smoke")
+        if phase == "smoke":
+            assert "resol" not in hass.data.get(DATA_PANELS, {})
+            flow = hass.config_entries.flow
+            result = await flow.async_init(
+                "deltasol",
+                context={"source": "user"},
+                data={"host": "127.0.0.1", "port": 18080},
+            )
+            assert result["step_id"] == "auth"
+            result = await flow.async_configure(
+                result["flow_id"], {"username": "admin", "password": "http-test"}
+            )
+            assert result["step_id"] == "options"
+            result = await flow.async_configure(
+                result["flow_id"], {"scan_interval": 60}
+            )
+            assert result["type"] == "create_entry"
+        await hass.async_block_till_done()
+        (entry,) = hass.config_entries.async_entries("deltasol")
+        assert entry.state == ConfigEntryState.LOADED
+        registry = er.async_get(hass)
+        sensor = registry.async_get_entity_id(
+            "sensor", "deltasol", f"isolated-gateway_{SENSOR_UID}"
+        )
+        assert sensor and float(hass.states.get(sensor).state) == 42
+
+        async def options(enabled):
+            flow = hass.config_entries.options
+            result = await flow.async_init(entry.entry_id)
+            assert result["step_id"] == "init"
+            result = await flow.async_configure(
+                result["flow_id"],
+                {"enable_dashboard": enabled, "show_engineering": enabled},
+            )
+            assert result["type"] == "create_entry"
+            await hass.async_block_till_done()
+            assert entry.state == ConfigEntryState.LOADED
+
+        identity = directory / "developer-smoke-identity.json"
+        current = {"entry": entry.entry_id, "sensor": sensor}
+        if phase == "smoke":
+            assert "resol" not in hass.data.get(DATA_PANELS, {})
+            await options(True)
+            identity.write_text(json.dumps(current), encoding="utf-8")
+        else:
+            assert json.loads(identity.read_text(encoding="utf-8")) == current
+        assert "resol" in hass.data[DATA_PANELS]
+
+        from custom_components.deltasol.dashboard import module_url
+
+        if phase == "smoke":
+            coordinator = entry.runtime_data.coordinator
+            power = registry.async_get_entity_id(
+                "sensor", "deltasol", f"isolated-gateway_{HQM_SENSOR_UID}"
+            )
+            assert power and float(hass.states.get(power).state) == 1000
+            Peer.temperature = (122.0, "°F")
+            Peer.thermal_power = (2.0, "kW")
+            await coordinator.async_refresh()
+            assert float(hass.states.get(sensor).state) == 50
+            assert hass.states.get(sensor).attributes["unit_of_measurement"] == "°C"
+            assert float(hass.states.get(power).state) == 2000
+            assert hass.states.get(power).attributes["unit_of_measurement"] == "W"
+            Peer.temperature = (3.0, "bar")
+            await coordinator.async_refresh()
+            assert hass.states.get(sensor).state == "unavailable"
+            Peer.temperature = (42.0, "°C")
+            Peer.thermal_power = (1000.0, "W")
+            await coordinator.async_refresh()
+            assert float(hass.states.get(sensor).state) == 42
+            assert registry.async_get(sensor).config_entry_id == entry.entry_id
+        hass.states.async_set("sensor.qualification_history_excluded", "17")
+        await hass.async_block_till_done()
+        await get_instance(hass).async_block_till_done()
+
+        origin = qualification_origin(hass)
+        url = module_url(directory / "custom_components/deltasol/frontend")
+        async with ClientSession() as session:
+            async with session.get(origin + url) as response:
+                assert response.status == 200
+                assert "deltasol-dashboard" in await response.text()
+            for group in (GROUP_ID_ADMIN, GROUP_ID_USER):
+                user = await hass.auth.async_create_user(
+                    "Disposable smoke user", group_ids=[group]
+                )
+                token = await hass.auth.async_create_refresh_token(
+                    user, client_id=origin + "/"
+                )
+                try:
+                    async with session.ws_connect(origin + "/api/websocket") as ws:
+                        assert (await ws.receive_json())["type"] == "auth_required"
+                        await ws.send_json(
+                            {
+                                "type": "auth",
+                                "access_token": hass.auth.async_create_access_token(
+                                    token
+                                ),
+                            }
+                        )
+                        assert (await ws.receive_json())["type"] == "auth_ok"
+                        await ws.send_json(
+                            {"id": 1, "type": "deltasol/dashboard/subscribe"}
+                        )
+                        assert (await ws.receive_json(timeout=5))["success"]
+                        initial = (await ws.receive_json(timeout=5))["event"]
+                        (view,) = initial
+                        assert view["id"] == entry.entry_id
+                        assert view["engineering"] == user.is_admin
+                        assert any(
+                            row["entity_id"] == sensor
+                            for asset in view["objects"]
+                            for row in asset["capabilities"]
+                        )
+                        await ws.send_json(
+                            {
+                                "id": 2,
+                                "type": "deltasol/dashboard/engineering",
+                                "entry_id": entry.entry_id,
+                            }
+                        )
+                        report = await ws.receive_json(timeout=10)
+                        assert report["success"] == user.is_admin
+                        await ws.send_json(
+                            {"id": 3, "type": "unsubscribe_events", "subscription": 1}
+                        )
+                        assert (await ws.receive_json(timeout=5))["success"]
+                        now = datetime.now(UTC)
+                        await ws.send_json(
+                            {
+                                "id": 4,
+                                "type": "history/history_during_period",
+                                "entity_ids": [
+                                    sensor,
+                                    "sensor.qualification_history_excluded",
+                                    "sensor.qualification_never_recorded",
+                                ],
+                                "start_time": (now - timedelta(days=1)).isoformat(),
+                                "end_time": now.isoformat(),
+                                "include_start_time_state": False,
+                                "minimal_response": False,
+                                "no_attributes": False,
+                                "significant_changes_only": False,
+                            }
+                        )
+                        history = await ws.receive_json(timeout=15)
+                        assert history["success"]
+                        observed = history["result"][sensor]
+                        assert not history["result"].get(
+                            "sensor.qualification_history_excluded"
+                        )
+                        assert not history["result"].get(
+                            "sensor.qualification_never_recorded"
+                        )
+                        assert any(row["s"] == "unavailable" for row in observed)
+                        assert any(
+                            row["s"] in ("50", "50.0")
+                            and row.get("a", {}).get("unit_of_measurement") == "°C"
+                            and (
+                                phase == "smoke"
+                                or row.get("lu", row.get("lc", phase_started))
+                                < phase_started
+                            )
+                            for row in observed
+                        ), "Recorder did not retain the correctly converted value"
+                        assert all(
+                            row.get("a", {}).get("unit_of_measurement") == "°C"
+                            for row in observed
+                            if row["s"] in ("42", "42.0", "50", "50.0")
+                        )
+                finally:
+                    hass.auth.async_remove_refresh_token(token)
+        assert Peer.sessions == 0 and Peer.writes == 0 and Peer.saves == 0
+        if phase != "smoke":
+            await options(False)
+            assert "resol" not in hass.data.get(DATA_PANELS, {})
+            assert registry.async_get(sensor).config_entry_id == entry.entry_id
+            assert float(hass.states.get(sensor).state) == 42
+            await options(True)
+            assert "resol" in hass.data[DATA_PANELS]
+            assert await hass.config_entries.async_remove(entry.entry_id)
+            assert "resol" not in hass.data.get(DATA_PANELS, {})
+    finally:
+        await hass.async_stop(force=True)
+
+
 def main():
     directory = Path(sys.argv[1])
     phase = sys.argv[2]
@@ -3514,11 +4632,15 @@ def main():
         }
     with (
         ThreadingHTTPServer(("127.0.0.1", 18080), HttpHandler) as http,
+        ThreadingHTTPServer(("127.0.0.1", 18081), HttpHandler) as secondary,
         VBusServer(("127.0.0.1", 7053), VBusHandler) as vbus,
     ):
-        for server in (http, vbus):
+        for server in (http, secondary, vbus):
             threading.Thread(target=server.serve_forever, daemon=True).start()
-        asyncio.run(qualify(directory, phase))
+        if phase.startswith("smoke"):
+            asyncio.run(developer_smoke(directory, phase))
+        else:
+            asyncio.run(qualify(directory, phase))
     print(f"ISOLATED_HA {phase} PASS (controlled loopback protocol peer)")
 
 
