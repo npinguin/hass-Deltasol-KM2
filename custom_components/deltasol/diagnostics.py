@@ -102,7 +102,11 @@ async def async_get_config_entry_diagnostics(hass, entry):
         cached.update(
             (
                 cap.key,
-                (cap, discovery.observation_times.get(uid, discovery.observed_at), True),
+                (
+                    cap,
+                    discovery.observation_times.get(uid, discovery.observed_at),
+                    True,
+                ),
             )
             for uid, cap in discovery.capabilities.items()
         )

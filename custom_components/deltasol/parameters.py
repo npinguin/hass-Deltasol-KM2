@@ -316,7 +316,10 @@ class RelayDiscovery:
             return {
                 **{uid: item for uid, item in historical.items() if uid not in current},
                 **{
-                    uid: (cap, previous.observation_times.get(uid, previous.observed_at))
+                    uid: (
+                        cap,
+                        previous.observation_times.get(uid, previous.observed_at),
+                    )
                     for uid, cap in old.items()
                     if uid not in current
                 },

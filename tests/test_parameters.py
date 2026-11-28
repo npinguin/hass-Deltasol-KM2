@@ -4178,7 +4178,9 @@ class ParameterTests(unittest.TestCase):
         self.assertFalse(
             replace(
                 recovered, changeset=12346, retained_relays={}, retained_settings={}
-            ).reconcile(recovered).retained_settings
+            )
+            .reconcile(recovered)
+            .retained_settings
         )
         self.session.write_verified.assert_not_called()
 
