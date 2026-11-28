@@ -6,9 +6,9 @@ do not require a running Home Assistant instance.
 
 import ast
 import logging
-from math import isfinite
 import unittest
 from datetime import UTC, date, datetime
+from math import isfinite
 from pathlib import Path
 from types import SimpleNamespace
 

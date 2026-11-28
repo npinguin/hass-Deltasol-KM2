@@ -4135,6 +4135,8 @@ async def qualify(directory, phase):
 
 async def developer_smoke(directory, phase):
     """Short real-HA startup/auth/panel check; not artifact qualification."""
+    from datetime import UTC, datetime, timedelta
+
     from aiohttp import ClientSession
     from homeassistant import bootstrap, loader
     from homeassistant.auth.const import GROUP_ID_ADMIN, GROUP_ID_USER
@@ -4143,8 +4145,6 @@ async def developer_smoke(directory, phase):
     from homeassistant.config_entries import ConfigEntryState
     from homeassistant.core import HomeAssistant
     from homeassistant.helpers import entity_registry as er
-
-    from datetime import UTC, datetime, timedelta
 
     phase_started = time.time()
     hass = HomeAssistant(str(directory))
