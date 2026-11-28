@@ -2570,7 +2570,7 @@ async def qualify(directory, phase):
             and row.hidden_by is None
             and row.device_id
             and (device := devices.async_get(row.device_id))
-            and entry.entry_id in device.config_entries
+            and device.config_entry_id == entry.entry_id
             and any(domain == "deltasol" for domain, _ in device.identifiers)
         }
         projected_entities = [

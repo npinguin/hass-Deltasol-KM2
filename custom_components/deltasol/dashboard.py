@@ -312,6 +312,13 @@ def telemetry_evidence(row, device, sources):
     return {"telemetry_packet": packet, "telemetry_field": field}
 
 
+def device_belongs_to_entry(device, entry_id):
+    """Support the current single-entry registry and the declared older HA floor."""
+    if hasattr(device, "config_entry_id"):
+        return device.config_entry_id == entry_id
+    return entry_id in device.config_entries
+
+
 def dashboard_objects(hass, user):
     """One scoped projection of existing device and entity registry objects."""
     registry = er.async_get(hass)
@@ -353,7 +360,7 @@ def dashboard_objects(hass, user):
             device = devices.async_get(row.device_id)
             if (
                 not device
-                or entry.entry_id not in device.config_entries
+                or not device_belongs_to_entry(device, entry.entry_id)
                 or not any(domain == DOMAIN for domain, _ in device.identifiers)
             ):
                 continue

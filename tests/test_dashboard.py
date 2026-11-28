@@ -40,6 +40,7 @@ class DashboardTests(unittest.TestCase):
             "service_request",
             "telemetry_sources",
             "telemetry_evidence",
+            "device_belongs_to_entry",
         }
         cls.ns = {
             "ConfigEntryState": SimpleNamespace(LOADED="loaded"),
@@ -428,3 +429,19 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(section(setting, None, confirmed=True), "heating")
         setting.installed_by.allowed = (4,)
         self.assertEqual(section(setting, None, confirmed=True), "hot_water")
+
+    def test_device_registry_scope_uses_current_api_without_deprecated_access(self):
+        class CurrentDevice:
+            config_entry_id = "entry"
+
+            @property
+            def config_entries(self):
+                raise AssertionError("Deprecated property must not be accessed")
+
+        belongs = self.ns["device_belongs_to_entry"]
+        self.assertTrue(belongs(CurrentDevice(), "entry"))
+        self.assertFalse(belongs(CurrentDevice(), "other"))
+        self.assertFalse(belongs(SimpleNamespace(config_entry_id=None), "entry"))
+        legacy = SimpleNamespace(config_entries={"entry", "other"})
+        self.assertTrue(belongs(legacy, "entry"))
+        self.assertFalse(belongs(legacy, "foreign"))
