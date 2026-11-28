@@ -103,9 +103,18 @@ class DeltasolRelaySelect(CoordinatorEntity, SelectEntity):
     @property
     def extra_state_attributes(self):
         cap = self.capability
+        snapshot = self.coordinator.data
+        known, stamp = (
+            snapshot.last_observation(self.unique_id) if snapshot else (None, None)
+        )
+        evidence = {
+            "last_observed_mode": OBSERVED_MODES.get(known.value) if known else None,
+            "last_observed_at": stamp.isoformat() if stamp else None,
+        }
         if cap is None:
-            return {}
+            return evidence
         return {
+            **evidence,
             "observed_mode": OBSERVED_MODES[cap.value],
             "observed_mode_value": cap.value,
             "speed_control": cap.speed_control,

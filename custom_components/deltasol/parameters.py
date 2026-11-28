@@ -303,6 +303,18 @@ class RelayDiscovery:
     )
     observation_times: dict[str, datetime | None] = field(default_factory=dict)
 
+    def last_observation(self, uid):
+        """Return historical evidence; this is never a live capability gate."""
+        for live, retained in (
+            (self.capabilities, self.retained_relays),
+            (self.configuration, self.retained_settings),
+        ):
+            if uid in live:
+                return live[uid], self.observation_times.get(uid, self.observed_at)
+            if uid in retained:
+                return retained[uid]
+        return None, None
+
     def reconcile(self, previous, *, verified_uid=None):
         """Retain missing observations separately from live write capabilities."""
         if (

@@ -52,6 +52,8 @@ async def async_get_config_entry_diagnostics(hass, entry):
         and relay.last_update_success
         and telemetry.last_update_success
         and controller
+        and discovery
+        and discovery.controller == controller
     )
     if not configured:
         status = "not_configured"
@@ -64,7 +66,7 @@ async def async_get_config_entry_diagnostics(hass, entry):
     elif not current or discovery is None:
         status = "unavailable"
     elif not discovery.capabilities:
-        status = "no_supported_relays"
+        status = "unavailable" if discovery.retained_relays else "no_supported_relays"
     else:
         status = "supported"
 
@@ -111,8 +113,11 @@ async def async_get_config_entry_diagnostics(hass, entry):
             for uid, cap in discovery.capabilities.items()
         )
     relays = {}
-    if profile:
-        for group in profile.groups:
+    # When telemetry loses the controller, keep the known relay inventory
+    # visible as history; the live authorization gate remains closed.
+    relay_profile = profile or (discovery.profile if discovery else None)
+    if relay_profile:
+        for group in relay_profile.groups:
             for number in range(1, len(group.indices) + 1):
                 key = (
                     f"R{number}"
@@ -130,9 +135,10 @@ async def async_get_config_entry_diagnostics(hass, entry):
                         discovery.group_status.get(group.key, "not_discovered")
                         if current
                         and discovery
-                        and discovery.group_status.get(group.key) != "supported"
+                        and discovery.group_status.get(group.key)
+                        not in (None, "supported")
                         else "stale"
-                        if cap and not live
+                        if cap and not valid
                         else "not_discovered"
                         if current
                         else "not_confirmed"

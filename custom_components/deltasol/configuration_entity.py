@@ -114,7 +114,13 @@ class ConfigurationEntity(CoordinatorEntity):
     @property
     def extra_state_attributes(self):
         capability = self.capability
+        snapshot = self.coordinator.data
+        known, stamp = (
+            snapshot.last_observation(self.unique_id) if snapshot else (None, None)
+        )
         attributes = {
+            "last_observed_value": known.value if known else None,
+            "last_observed_at": stamp.isoformat() if stamp else None,
             "parameter": self.setting.name,
             "native_function_slot": (
                 self.setting.native_slot[0] if self.setting.native_slot else None
