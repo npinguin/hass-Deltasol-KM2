@@ -23,6 +23,14 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: ${{ matrix.python-version }}
+      - name: Ruff check
+        uses: astral-sh/ruff-action@v4.1.0
+        with:
+          args: check
+      - name: Ruff format check
+        uses: astral-sh/ruff-action@v4.1.0
+        with:
+          args: format --check --diff
       - name: Regression tests
         run: python -m unittest discover -s tests -p "test_*.py" -v
       - name: Dashboard frontend regression
@@ -40,14 +48,6 @@ jobs:
           RPT="$RUNNER_TEMP/BXPLUS_2.08.zip"
           curl --fail --location --retry 2 --connect-timeout 10 --max-time 60 https://www.mastersolar.rs/wp-content/uploads/2021/02/BXPLUS_2.08.zip -o "$RPT"
           RPT_ARCHIVE="$RPT" python -m unittest discover -s tests -p "test_discovery.py" -v
-      - name: Ruff check
-        uses: astral-sh/ruff-action@v4.1.0
-        with:
-          args: check
-      - name: Ruff format check
-        uses: astral-sh/ruff-action@v4.1.0
-        with:
-          args: format --check --diff
 
       - name: Targeted native HA developer smoke
         shell: bash
@@ -159,6 +159,7 @@ jobs:
             if [[ "$1" == "upgrade" ]]; then
               phase_timeout=1800
             fi
+            local started=$SECONDS
             echo "QUALIFICATION_PHASE $1 (limit ${phase_timeout}s)"
             timeout "$phase_timeout" docker run --rm --network host --entrypoint python3 \
               -e PYTHONDONTWRITEBYTECODE=1 \
@@ -166,6 +167,7 @@ jobs:
               -v "$GITHUB_WORKSPACE/tests/qualify_ha.py:/qualify.py:ro" \
               -v "$Q/BXPLUS_2.08.zip:/reference/BXPLUS_2.08.zip:ro" \
               "$HA_IMAGE" /qualify.py /qualification "$1"
+            echo "QUALIFICATION_PHASE $1 completed in $((SECONDS - started))s"
           }
           install_zip "$Q/rollback/deltasol.zip"
           run_phase baseline

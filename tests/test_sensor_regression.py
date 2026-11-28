@@ -231,9 +231,7 @@ class DeltasolSensorRegressionTests(unittest.TestCase):
                 self.assertEqual(
                     sensor.extra_state_attributes["Measurement status"], "unit_mismatch"
                 )
-        sensor.coordinator.data = {
-            "vbus-field-1": SimpleNamespace(value=43, unit="°C")
-        }
+        sensor.coordinator.data = {"vbus-field-1": SimpleNamespace(value=43, unit="°C")}
         sensor._handle_coordinator_update()
         self.assertTrue(sensor.available)
         self.assertEqual(sensor.native_value, 43)

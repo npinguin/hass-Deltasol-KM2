@@ -1292,7 +1292,11 @@ class HttpHandler(BaseHTTPRequestHandler):
                     "destination_name": "Broadcast",
                     "source_name": "DeltaSol BX Plus [HQM #1]",
                     "fields": [
-                        {"id": "004_4_0", "name": "Power", "unit": Peer.thermal_power[1]}
+                        {
+                            "id": "004_4_0",
+                            "name": "Power",
+                            "unit": Peer.thermal_power[1],
+                        }
                     ],
                 }
             )
@@ -1356,7 +1360,15 @@ async def qualify_http_ready(hass):
 
 
 async def qualify_native_browser(
-    hass, user, entry_id, *, heating_mode=None, history_sensor=None
+    hass,
+    user,
+    entry_id,
+    *,
+    heating_mode=None,
+    history_sensor=None,
+    numeric_control=None,
+    schedule_control=None,
+    readonly_control=None,
 ):
     """Exercise the installed panel in a real HA frontend, not mocked callWS."""
     from aiohttp import ClientSession
@@ -1512,6 +1524,17 @@ async def qualify_native_browser(
                         "return !p.shadowRoot.querySelector('[data-tab=engineering]')"
                         " && !p.shadowRoot.querySelector('[data-tab=settings]');"
                     )
+                if readonly_control:
+                    await panel(
+                        "p.shadowRoot.querySelector('[data-tab=heating]').click();"
+                        "return true;"
+                    )
+                    target = json.dumps(readonly_control)
+                    await ready(f"return !!p?.row({target});")
+                    assert await panel(
+                        f"return !p.row({target}).control && "
+                        f"!p.shadowRoot.querySelector('[data-input='+{target}+']');"
+                    )
                 if heating_mode:
                     selector = json.dumps(f'[data-input="{heating_mode}"]')
                     apply = json.dumps(f'[data-apply="{heating_mode}"]')
@@ -1530,7 +1553,75 @@ async def qualify_native_browser(
                         f"p._hass.states[{json.dumps(heating_mode)}]?.state==='Day';"
                     )
                     assert hass.states.get(heating_mode).state == "Day"
+                if numeric_control:
+                    entity_id, values = numeric_control
+                    selector = json.dumps(f'[data-input="{entity_id}"]')
+                    apply = json.dumps(f'[data-apply="{entity_id}"]')
+                    await panel(
+                        "p.shadowRoot.querySelector('[data-tab=settings]').click();"
+                        "return true;"
+                    )
+                    await ready(f"return !!p?.shadowRoot.querySelector({selector});")
+                    for value in values:
+                        before_save = Peer.saves
+                        assert await panel(
+                            f"const input=p.shadowRoot.querySelector({selector});"
+                            f"input.value={json.dumps(str(value))};"
+                            "if(!input.checkValidity())return false;"
+                            f"p.shadowRoot.querySelector({apply}).click();return true;"
+                        )
+                        await ready(
+                            "return !!p && !p.pending && "
+                            f"Number(p._hass.states[{json.dumps(entity_id)}]?.state)"
+                            f"==={json.dumps(value)};"
+                        )
+                        assert float(hass.states.get(entity_id).state) == value
+                        assert Peer.saves == before_save + 1
+                if schedule_control:
+                    entity_id, starts = schedule_control
+                    edit = json.dumps(f'[data-edit="{entity_id}"]')
+                    await panel(
+                        "p.shadowRoot.querySelector('[data-tab=settings]').click();"
+                        "return true;"
+                    )
+                    for start in starts:
+                        before_save = Peer.bulk_saves
+                        await ready(f"return !!p?.shadowRoot.querySelector({edit});")
+                        await panel(
+                            f"p.shadowRoot.querySelector({edit}).click();return true;"
+                        )
+                        assert await panel(
+                            "return !!p.editor && "
+                            "p.shadowRoot.querySelector('[data-save]').disabled;"
+                        )
+                        await panel(
+                            "const input=p.shadowRoot.querySelector("
+                            "'[data-window=\"0\"][data-edge=\"0\"]');"
+                            f"input.value={json.dumps(start)};"
+                            "input.dispatchEvent(new Event('change',{bubbles:true}));"
+                            "p.shadowRoot.querySelector('[data-preview]').click();"
+                            "return true;"
+                        )
+                        await ready("return !!p && !p.pending && !!p.editor?.review;")
+                        assert Peer.bulk_saves == before_save
+                        assert await panel(
+                            "return p.editor.review.references.length===2 && "
+                            "!p.shadowRoot.querySelector('[data-save]').disabled;"
+                        )
+                        expected = f"{start}-10:00, 18:00-20:00"
+                        await panel(
+                            "p.shadowRoot.querySelector('[data-save]').click();"
+                            "return true;"
+                        )
+                        await ready(
+                            "return !!p && !p.pending && !p.editor && "
+                            f"p._hass.states[{json.dumps(entity_id)}]?.state"
+                            f"==={json.dumps(expected)};"
+                        )
+                        assert hass.states.get(entity_id).state == expected
+                        assert Peer.bulk_saves == before_save + 1
             finally:
+                hass.auth.async_remove_refresh_token(refresh)
                 await cdp(
                     "Page.removeScriptToEvaluateOnNewDocument",
                     identifier=script["identifier"],
@@ -2720,17 +2811,22 @@ async def qualify(directory, phase):
                 user, client_id=qualification_origin(hass) + "/"
             )
             access_token = hass.auth.async_create_access_token(token)
-            async with (
-                ClientSession() as session,
-                session.ws_connect(qualification_origin(hass) + "/api/websocket") as ws,
-            ):
-                assert (await ws.receive_json())["type"] == "auth_required"
-                await ws.send_json({"type": "auth", "access_token": access_token})
-                assert (await ws.receive_json())["type"] == "auth_ok"
-                await ws.send_json({"id": 1, "type": command, **payload})
-                response = await ws.receive_json()
-                assert response["id"] == 1
-                return response
+            try:
+                async with (
+                    ClientSession() as session,
+                    session.ws_connect(
+                        qualification_origin(hass) + "/api/websocket"
+                    ) as ws,
+                ):
+                    assert (await ws.receive_json())["type"] == "auth_required"
+                    await ws.send_json({"type": "auth", "access_token": access_token})
+                    assert (await ws.receive_json())["type"] == "auth_ok"
+                    await ws.send_json({"id": 1, "type": command, **payload})
+                    response = await ws.receive_json(timeout=15)
+                    assert response["id"] == 1
+                    return response
+            finally:
+                hass.auth.async_remove_refresh_token(token)
 
         # A resident subscription receives native coordinator updates without
         # another VBus session or registry mutation.
@@ -2763,6 +2859,7 @@ async def qualify(directory, phase):
                 {"id": 2, "type": "unsubscribe_events", "subscription": 1}
             )
             assert (await ws.receive_json())["success"]
+        hass.auth.async_remove_refresh_token(token)
 
         # Authenticate against the real HA websocket and exercise registration,
         # schemas, permissions and the native action context, not just wrappers.
@@ -3601,6 +3698,10 @@ async def qualify(directory, phase):
             value="Day",
         )
         assert not denied["success"] and Peer.saves == before
+        await qualify_native_browser(
+            hass, readonly, entry.entry_id, readonly_control=heating_mode
+        )
+        assert Peer.saves == before
         # The resident actually changes the mode from the installed HA UI.
         await qualify_native_browser(
             hass,
@@ -4068,6 +4169,27 @@ async def qualify(directory, phase):
         assert entity("Wsu1_Schaltuhr_Woche_TagMo_Daten", "text") == schedule
         assert hass.states.get(schedule).state == "08:30-10:00, 18:00-20:00"
 
+        # Use the real admin panel after the native concurrency/negative cases.
+        # Restore both values through the same UI so all downstream lifecycle
+        # and rollback assertions continue from the original fixture state.
+        numeric = entity("Anlage_Wf1_Mischer_dtIntervall", "number")
+        original = float(hass.states.get(numeric).state)
+        raw_before = Peer.settings[6625]
+        saves_before = Peer.saves
+        bulk_before = Peer.bulk_saves
+        await qualify_native_browser(
+            hass,
+            admin,
+            entry.entry_id,
+            numeric_control=(numeric, (original + 1, original)),
+            schedule_control=(schedule, ("08:00", "08:30")),
+        )
+        assert Peer.settings[6625] == raw_before
+        assert Peer.saves == saves_before + 2
+        assert Peer.bulk_saves == bulk_before + 2
+        assert Peer.weekly_words[18419] == [0x50482822, -1, -1]
+        print("ISOLATED_HA actual owner numeric and reviewed schedule PASS", flush=True)
+
         matrix_checkpoint("weekly program PASS")
         # Restore production pacing before the uncertain packed write and
         # active capture shutdown/restart lifecycle cases.
@@ -4079,7 +4201,7 @@ async def qualify(directory, phase):
         Peer.fail_bulk_subindex = 0
         error = await rejected_schedule("06:00-07:00, 09:00-10:00, 11:00-12:00")
         assert "outcome uncertain: partial" in error
-        assert Peer.bulk_saves == 1
+        assert Peer.bulk_saves == bulk_before + 2
         assert Peer.weekly_words[18419] == [0x28241C18, -1, -1]
         assert hass.states.get(schedule).state == "06:00-07:00, 09:00-10:00"
         # Explicit subsequent operator action, never an automatic retry.
@@ -4089,7 +4211,7 @@ async def qualify(directory, phase):
             {"entity_id": schedule, "value": "08:30-10:00, 18:00-20:00"},
             blocking=True,
         )
-        assert Peer.bulk_saves == 2
+        assert Peer.bulk_saves == bulk_before + 3
         assert json.loads(Peer.weekly_file.read_text(encoding="utf-8"))["18419"] == [
             0x50482822,
             -1,
