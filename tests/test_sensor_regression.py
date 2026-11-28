@@ -6,6 +6,7 @@ do not require a running Home Assistant instance.
 
 import ast
 import logging
+from math import isfinite
 import unittest
 from datetime import UTC, date, datetime
 from pathlib import Path
@@ -39,6 +40,11 @@ def load_sensor_properties():
         "_handle_coordinator_update",
         "native_value",
         "device_class",
+        "_normalized_unit",
+        "_unit_converter",
+        "_compatible_measurement",
+        "native_unit_of_measurement",
+        "extra_state_attributes",
     }
     entity.bases = []
     entity.keywords = []
@@ -54,7 +60,23 @@ def load_sensor_properties():
         "dt_util": SimpleNamespace(now=lambda: UPDATE_TIME),
         "_LOGGER": logging.getLogger(__name__),
         "SensorDeviceClass": SensorDeviceClass,
-        "UnitOfTemperature": SimpleNamespace(CELSIUS="°C"),
+        "UnitOfTemperature": SimpleNamespace(CELSIUS="°C", FAHRENHEIT="°F"),
+        "TemperatureConverter": SimpleNamespace(
+            convert=lambda value, source, target: (
+                (value - 32) * 5 / 9 if target == "°C" else value * 9 / 5 + 32
+            )
+        ),
+        "EnergyConverter": SimpleNamespace(VALID_UNITS={"Wh", "kWh"}),
+        "PowerConverter": SimpleNamespace(
+            VALID_UNITS={"W", "kW"},
+            convert=lambda value, source, target: (
+                value * 1000 if target == "W" else value / 1000
+            ),
+        ),
+        "VolumeFlowRateConverter": SimpleNamespace(VALID_UNITS={"L/h"}),
+        "Mapping": dict,
+        "Any": object,
+        "isfinite": isfinite,
         "UnitOfEnergy": SimpleNamespace(WATT_HOUR="Wh"),
         "UnitOfPower": SimpleNamespace(WATT="W"),
         "UnitOfVolumeFlowRate": SimpleNamespace(LITERS_PER_HOUR="L/h"),
@@ -95,7 +117,11 @@ class DeltasolSensorRegressionTests(unittest.TestCase):
             last_update_success=success,
             data=data,
         )
-        sensor._endpoint = SimpleNamespace(value=initial_value)
+        if data:
+            for endpoint in data.values():
+                if not hasattr(endpoint, "unit"):
+                    endpoint.unit = unit
+        sensor._endpoint = SimpleNamespace(value=initial_value, unit=unit)
         sensor._unit = unit
         sensor._last_updated = INITIAL_TIME
         sensor.state_writes = []
@@ -148,7 +174,7 @@ class DeltasolSensorRegressionTests(unittest.TestCase):
         sensor._handle_coordinator_update()
         self.assertEqual(sensor._last_updated, INITIAL_TIME)
         self.assertEqual(len(sensor.state_writes), 1)
-        sensor.coordinator.data = {"vbus-field-1": SimpleNamespace(value=22.5)}
+        sensor.coordinator.data = {"vbus-field-1": SimpleNamespace(value=22.5, unit="")}
         sensor._handle_coordinator_update()
         self.assertTrue(sensor.available)
         self.assertEqual(sensor.native_value, 22.5)
@@ -172,6 +198,47 @@ class DeltasolSensorRegressionTests(unittest.TestCase):
     def test_temperature_class_is_stable_while_field_missing(self):
         sensor = self.make_sensor({}, initial_value=20, unit="°C")
         self.assertEqual(sensor.device_class, SensorDeviceClass.TEMPERATURE)
+
+    def test_compatible_unit_change_preserves_identity_and_native_unit(self):
+        sensor = self.make_sensor(
+            {"vbus-field-1": SimpleNamespace(value=122, unit="°F")}, unit="°C"
+        )
+        self.assertTrue(sensor.available)
+        self.assertEqual(sensor.native_value, 50)
+        self.assertEqual(sensor.native_unit_of_measurement, "°C")
+        self.assertEqual(sensor.unique_id, "gateway_vbus-field-1")
+        self.assertEqual(sensor.extra_state_attributes["Source unit"], "°F")
+        self.assertNotIn("Measurement status", sensor.extra_state_attributes)
+
+    def test_power_unit_change_preserves_native_watts(self):
+        sensor = self.make_sensor(
+            {"vbus-field-1": SimpleNamespace(value=2, unit="kW")}, unit="W"
+        )
+        self.assertEqual(sensor.native_value, 2000)
+        self.assertEqual(sensor.native_unit_of_measurement, "W")
+
+    def test_incompatible_or_invalid_measurement_is_unavailable_and_recovers(self):
+        sensor = self.make_sensor({}, unit="°C")
+        for value, unit in ((3, "bar"), (122, ""), ("122", "°F"), (float("inf"), "°F")):
+            with self.subTest(value=value, unit=unit):
+                sensor.coordinator.data = {
+                    "vbus-field-1": SimpleNamespace(value=value, unit=unit)
+                }
+                sensor._handle_coordinator_update()
+                self.assertFalse(sensor.available)
+                self.assertIsNone(sensor.native_value)
+                self.assertEqual(sensor._last_updated, INITIAL_TIME)
+                self.assertEqual(
+                    sensor.extra_state_attributes["Measurement status"], "unit_mismatch"
+                )
+        sensor.coordinator.data = {
+            "vbus-field-1": SimpleNamespace(value=43, unit="°C")
+        }
+        sensor._handle_coordinator_update()
+        self.assertTrue(sensor.available)
+        self.assertEqual(sensor.native_value, 43)
+        self.assertEqual(sensor._last_updated, UPDATE_TIME)
+        self.assertNotIn("Measurement status", sensor.extra_state_attributes)
 
     def test_none_data_is_handled(self):
         sensor = self.make_sensor(None)

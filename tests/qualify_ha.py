@@ -502,6 +502,8 @@ def temperature_wire(celsius_raw, fahrenheit):
 class Peer:
     """Network-side test state; never connect to site devices."""
 
+    temperature = (42.0, "°C")
+    thermal_power = (1000.0, "W")
     mode = 4
     em_mode = 2
     em_present = True
@@ -1261,7 +1263,11 @@ class HttpHandler(BaseHTTPRequestHandler):
                         "destination_name": "Broadcast",
                         "source_name": "DeltaSol BX Plus",
                         "fields": [
-                            {"id": "000_2_0", "name": "Temperature S1", "unit": "°C"},
+                            {
+                                "id": "000_2_0",
+                                "name": "Temperature S1",
+                                "unit": Peer.temperature[1],
+                            },
                             {"id": "043_1_0", "name": "Relay 4", "unit": "%"},
                         ],
                     }
@@ -1269,7 +1275,12 @@ class HttpHandler(BaseHTTPRequestHandler):
                 "headersets": [
                     {
                         "packets": [
-                            {"field_values": [{"raw_value": 42.0}, {"raw_value": 100}]}
+                            {
+                                "field_values": [
+                                    {"raw_value": Peer.temperature[0]},
+                                    {"raw_value": 100},
+                                ]
+                            }
                         ]
                     }
                 ],
@@ -1280,11 +1291,13 @@ class HttpHandler(BaseHTTPRequestHandler):
                     "description": "HQM #1",
                     "destination_name": "Broadcast",
                     "source_name": "DeltaSol BX Plus [HQM #1]",
-                    "fields": [{"id": "004_4_0", "name": "Power", "unit": "W"}],
+                    "fields": [
+                        {"id": "004_4_0", "name": "Power", "unit": Peer.thermal_power[1]}
+                    ],
                 }
             )
             result["headersets"][0]["packets"].append(
-                {"field_values": [{"raw_value": 1000.0}]}
+                {"field_values": [{"raw_value": Peer.thermal_power[0]}]}
             )
             if Peer.em_present:
                 result["headers"].append(
@@ -4126,10 +4139,14 @@ async def developer_smoke(directory, phase):
     from homeassistant import bootstrap, loader
     from homeassistant.auth.const import GROUP_ID_ADMIN, GROUP_ID_USER
     from homeassistant.components.frontend import DATA_PANELS
+    from homeassistant.components.recorder import get_instance
     from homeassistant.config_entries import ConfigEntryState
     from homeassistant.core import HomeAssistant
     from homeassistant.helpers import entity_registry as er
 
+    from datetime import UTC, datetime, timedelta
+
+    phase_started = time.time()
     hass = HomeAssistant(str(directory))
     loader.async_setup(hass)
     hass.config.skip_pip = True
@@ -4207,6 +4224,30 @@ async def developer_smoke(directory, phase):
 
         from custom_components.deltasol.dashboard import module_url
 
+        if phase == "smoke":
+            coordinator = entry.runtime_data.coordinator
+            power = registry.async_get_entity_id(
+                "sensor", "deltasol", f"isolated-gateway_{HQM_SENSOR_UID}"
+            )
+            assert power and float(hass.states.get(power).state) == 1000
+            Peer.temperature = (122.0, "°F")
+            Peer.thermal_power = (2.0, "kW")
+            await coordinator.async_refresh()
+            assert float(hass.states.get(sensor).state) == 50
+            assert hass.states.get(sensor).attributes["unit_of_measurement"] == "°C"
+            assert float(hass.states.get(power).state) == 2000
+            assert hass.states.get(power).attributes["unit_of_measurement"] == "W"
+            Peer.temperature = (3.0, "bar")
+            await coordinator.async_refresh()
+            assert hass.states.get(sensor).state == "unavailable"
+            Peer.temperature = (42.0, "°C")
+            Peer.thermal_power = (1000.0, "W")
+            await coordinator.async_refresh()
+            assert float(hass.states.get(sensor).state) == 42
+            assert registry.async_get(sensor).config_entry_id == entry.entry_id
+        await hass.async_block_till_done()
+        await get_instance(hass).async_block_till_done()
+
         origin = qualification_origin(hass)
         url = module_url(directory / "custom_components/deltasol/frontend")
         async with ClientSession() as session:
@@ -4258,6 +4299,39 @@ async def developer_smoke(directory, phase):
                             {"id": 3, "type": "unsubscribe_events", "subscription": 1}
                         )
                         assert (await ws.receive_json(timeout=5))["success"]
+                        now = datetime.now(UTC)
+                        await ws.send_json(
+                            {
+                                "id": 4,
+                                "type": "history/history_during_period",
+                                "entity_ids": [sensor],
+                                "start_time": (now - timedelta(days=1)).isoformat(),
+                                "end_time": now.isoformat(),
+                                "include_start_time_state": False,
+                                "minimal_response": False,
+                                "no_attributes": False,
+                                "significant_changes_only": False,
+                            }
+                        )
+                        history = await ws.receive_json(timeout=15)
+                        assert history["success"]
+                        observed = history["result"][sensor]
+                        assert any(row["s"] == "unavailable" for row in observed)
+                        assert any(
+                            row["s"] in ("50", "50.0")
+                            and row.get("a", {}).get("unit_of_measurement") == "°C"
+                            and (
+                                phase == "smoke"
+                                or row.get("lu", row.get("lc", phase_started))
+                                < phase_started
+                            )
+                            for row in observed
+                        ), "Recorder did not retain the correctly converted value"
+                        assert all(
+                            row.get("a", {}).get("unit_of_measurement") == "°C"
+                            for row in observed
+                            if row["s"] in ("42", "42.0", "50", "50.0")
+                        )
                 finally:
                     hass.auth.async_remove_refresh_token(token)
         assert Peer.sessions == 0 and Peer.writes == 0 and Peer.saves == 0
