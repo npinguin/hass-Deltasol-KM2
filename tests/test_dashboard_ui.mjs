@@ -137,9 +137,9 @@ test("cached values are not presented as current when native availability is los
 test("recorded numeric trends preserve gaps and do not invent readings",()=>{
   const p=model(true,true),items=[{lu:1,s:"42"},{lu:2,s:"unavailable"},{lu:3,s:"44"},{lu:4,s:"45"}];
   assert.equal(p.historyPoints(items).filter(x=>Number.isFinite(x.value)).length,3);
-  const chart=p.historyChart(items,"°C");
+  const chart=p.historyChart(p.historyPoints(items),"°C");
   assert.equal((chart.match(/<polyline/g)||[]).length,2);
-  assert.equal(p.historyChart([{lu:1,s:"Auto"},{lu:2,s:"Off"}],""),"");
+  assert.equal(p.historyChart(p.historyPoints([{lu:1,s:"Auto"},{lu:2,s:"Off"}]),""),"");
 });
 
 test("object relations use a readable source object and do not fabricate sensor readings",()=>{
@@ -325,4 +325,15 @@ print(json.dumps({"labels": labels, "options": options}))
     assert.deepEqual(inventory.options.filter(value=>!p.optionTranslation(value)),[],lang+" native options");
   }
   console.log("RESOL_LOCALIZATION_PASS "+inventory.labels.length+" labels / "+inventory.options.length+" options");
+});
+
+
+test("Recorder charts never mix historical units or infer missing units from current state",()=>{
+  const p=model(true,true),items=[{lu:1,s:"42",a:{unit_of_measurement:"°C"}},{lu:2,s:"44",a:{unit_of_measurement:"°C"}},{lu:3,s:"111",a:{unit_of_measurement:"°F"}},{lu:4,s:"99"},{lu:5,s:"43",a:{unit_of_measurement:"°C"}}];
+  const chart=p.historyCharts(items);
+  assert.equal((chart.match(/<svg /g)||[]).length,2);
+  assert.equal((chart.match(/<polyline/g)||[]).length,3);
+  assert.ok(chart.includes("°C")&&chart.includes("°F"));
+  assert.equal(p.historyCharts([{lu:1,s:"99"}]),"");
+  assert.equal((p.historyCharts([{lu:1,s:"10",a:{}}]).match(/<svg /g)||[]).length,1);
 });
