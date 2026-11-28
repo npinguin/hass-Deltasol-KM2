@@ -1342,7 +1342,9 @@ async def qualify_http_ready(hass):
     print(f"ISOLATED_HA HTTP/frontend/WebSocket ready at {origin}", flush=True)
 
 
-async def qualify_native_browser(hass, user, entry_id, *, heating_mode=None):
+async def qualify_native_browser(
+    hass, user, entry_id, *, heating_mode=None, history_sensor=None
+):
     """Exercise the installed panel in a real HA frontend, not mocked callWS."""
     from aiohttp import ClientSession
 
@@ -1464,6 +1466,25 @@ async def qualify_native_browser(hass, user, entry_id, *, heating_mode=None):
                     "return p.tab==='energy' && "
                     "!!p.shadowRoot.querySelector('[data-history]');"
                 )
+                if history_sensor:
+                    history_button = json.dumps(f'[data-history="{history_sensor}"]')
+                    await ready(
+                        f"return !!p?.shadowRoot.querySelector({history_button});"
+                    )
+                    await panel(
+                        f"p.shadowRoot.querySelector({history_button}).click();"
+                        "return true;"
+                    )
+                    await ready(
+                        "return !!p?.history && p.history.items!==null && "
+                        "!p.history.error && p.history.items.length>0;"
+                    )
+                    assert await panel(
+                        "return p.history.id==="
+                        + json.dumps(history_sensor)
+                        + " && p.history.items.some(item=>Number(item.s??item.state)===42)"
+                        " && !!p.shadowRoot.querySelector('svg[role=img]');"
+                    )
                 if user.is_admin:
                     await panel(
                         "p.shadowRoot.querySelector('[data-tab=engineering]').click();"
@@ -1514,6 +1535,7 @@ async def qualify(directory, phase):
     from homeassistant.exceptions import HomeAssistantError
     from homeassistant.helpers import entity_registry as er
 
+    phase_started = time.time()
     hass = HomeAssistant(str(directory))
     loader.async_setup(hass)
     hass.config.skip_pip = True
@@ -1528,6 +1550,8 @@ async def qualify(directory, phase):
         },
         "deltasol": {},
         "frontend": {},
+        "recorder": {},
+        "history": {},
     }
     # HA 2026.11 migrates HTTP YAML only once, including when no YAML
     # is supplied. Set the loopback endpoint before the predecessor boots.
@@ -2744,8 +2768,33 @@ async def qualify(directory, phase):
             resident, "deltasol/dashboard/engineering", entry_id=entry.entry_id
         )
         assert not denied["success"]
-        await qualify_native_browser(hass, admin, entry.entry_id)
-        print("ISOLATED_HA actual admin frontend browser PASS", flush=True)
+        from datetime import UTC, datetime, timedelta
+
+        now = datetime.now(UTC)
+        for user in (admin, resident):
+            recorded = await dashboard_request(
+                user,
+                "history/history_during_period",
+                entity_ids=[sensor],
+                start_time=(now - timedelta(days=1)).isoformat(),
+                end_time=now.isoformat(),
+                include_start_time_state=False,
+                minimal_response=False,
+                no_attributes=False,
+                significant_changes_only=False,
+            )
+            assert recorded["success"]
+            observations = recorded["result"][sensor]
+            assert any(
+                float(row.get("lu", row.get("lc", phase_started))) < phase_started
+                and row.get("s") in ("42", "42.0")
+                and "a" in row
+                for row in observations
+            ), "Native predecessor history was not retained"
+        await qualify_native_browser(
+            hass, admin, entry.entry_id, history_sensor=sensor
+        )
+        print("ISOLATED_HA actual admin frontend browser and history PASS", flush=True)
         response = await dashboard_request(
             admin,
             "deltasol/dashboard/action",
@@ -3543,7 +3592,11 @@ async def qualify(directory, phase):
         assert not denied["success"] and Peer.saves == before
         # The resident actually changes the mode from the installed HA UI.
         await qualify_native_browser(
-            hass, resident, entry.entry_id, heating_mode=heating_mode
+            hass,
+            resident,
+            entry.entry_id,
+            heating_mode=heating_mode,
+            history_sensor=sensor,
         )
         assert Peer.saves == before + 1 and Peer.settings[14014] == 1
         print("ISOLATED_HA actual resident frontend action PASS", flush=True)
