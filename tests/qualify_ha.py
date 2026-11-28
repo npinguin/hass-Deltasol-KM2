@@ -1382,9 +1382,28 @@ def qualification_origin(hass):
     return f"http://127.0.0.1:{api.port}"
 
 
-async def qualify_http_ready(hass):
+async def confirm_qualification_http(store, *, initial_boot):
+    """Confirm the isolated HA HTTP trial, not any product configuration."""
+    if store.pending is not None:
+        assert initial_boot, "Unexpected pending HTTP config after initial boot"
+        assert store.active_config_type == "pending"
+        assert store.pending["server_port"] == 18123
+        assert store.pending["server_host"] == ["127.0.0.1"]
+        assert store.pending["error"] is None
+        # This is the same native operation as http/config/promote. Only call
+        # it after the real HTTP and WebSocket endpoints have responded.
+        await store.async_promote_pending()
+    assert store.active_config_type == "stable"
+    assert store.stable["server_port"] == 18123
+    assert store.stable["server_host"] == ["127.0.0.1"]
+    assert store.pending is None and store.revert_deadline is None
+    assert store.yaml_migration_done
+
+
+async def qualify_http_ready(hass, *, initial_boot):
     """Fail at startup if the real HTTP/frontend/WebSocket endpoints are absent."""
     from aiohttp import ClientError, ClientSession, ClientTimeout
+    from homeassistant.const import MAJOR_VERSION, MINOR_VERSION
 
     origin = qualification_origin(hass)
     async with ClientSession(timeout=ClientTimeout(total=5)) as session:
@@ -1399,6 +1418,12 @@ async def qualify_http_ready(hass):
                     break
                 except (ClientError, TimeoutError):
                     await asyncio.sleep(0.25)
+    if (MAJOR_VERSION, MINOR_VERSION) >= (2026, 11):
+        from homeassistant.components.http.config import async_get_and_load_store
+
+        store = await async_get_and_load_store(hass)
+        await confirm_qualification_http(store, initial_boot=initial_boot)
+        print("ISOLATED_HA HTTP config stable; no pending trial", flush=True)
     print(f"ISOLATED_HA HTTP/frontend/WebSocket ready at {origin}", flush=True)
 
 
@@ -1720,8 +1745,8 @@ async def qualify(directory, phase):
         "recorder": {},
         "history": {},
     }
-    # HA 2026.11 migrates HTTP YAML only once, including when no YAML
-    # is supplied. Set the loopback endpoint before the predecessor boots.
+    # HA 2026.11 migrates HTTP YAML once as a pending five-minute trial.
+    # Readiness confirms it on baseline only; later boots require stable storage.
     if phase == "baseline":
         config["http"] = {"server_host": "127.0.0.1", "server_port": 18123}
     if phase in ("upgrade", "restart"):
@@ -1832,7 +1857,7 @@ async def qualify(directory, phase):
             assert await bootstrap.async_from_config_dict(config, hass) is hass
             await hass.async_start()
             await hass.async_block_till_done()
-            await qualify_http_ready(hass)
+            await qualify_http_ready(hass, initial_boot=phase == "baseline")
             if phase == "upgrade":
                 (initial_entry,) = hass.config_entries.async_entries("deltasol")
                 initial = initial_entry.runtime_data
@@ -4389,8 +4414,8 @@ async def developer_smoke(directory, phase):
         },
         "history": {},
     }
-    # Legacy HA still reads YAML on every boot. Current HA must reuse the
-    # stored port when the YAML is absent after the first boot.
+    # Legacy HA still reads YAML on every boot. Current HA confirms the
+    # initial trial and must reuse stable storage with no YAML on restart.
     if phase != "smoke-restart-stored":
         config["http"] = {"server_host": "127.0.0.1", "server_port": 18123}
     sys.path.insert(0, str(directory))
@@ -4398,7 +4423,7 @@ async def developer_smoke(directory, phase):
         assert await bootstrap.async_from_config_dict(config, hass) is hass
         await hass.async_start()
         await hass.async_block_till_done()
-        await qualify_http_ready(hass)
+        await qualify_http_ready(hass, initial_boot=phase == "smoke")
         if phase == "smoke":
             assert "resol" not in hass.data.get(DATA_PANELS, {})
             flow = hass.config_entries.flow

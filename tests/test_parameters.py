@@ -9,7 +9,7 @@ import types
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import MagicMock, Mock, patch
+from unittest.mock import AsyncMock, MagicMock, Mock, patch
 
 PACKAGE = "_deltasol_parameter_tests"
 package = types.ModuleType(PACKAGE)
@@ -57,6 +57,48 @@ class QualificationFixtureTests(unittest.TestCase):
         cls.fixture = vars(module)
         module.additional_relays()
         module.additional_configuration()
+
+    def test_http_trial_is_confirmed_once_and_later_boots_require_stable(self):
+        config = {"server_port": 18123, "server_host": ["127.0.0.1"], "error": None}
+        store = SimpleNamespace(
+            stable={"server_port": 8123},
+            pending=dict(config),
+            active_config_type="pending",
+            revert_deadline=object(),
+            yaml_migration_done=True,
+        )
+
+        async def promote():
+            store.stable = store.pending
+            store.pending = None
+            store.active_config_type = "stable"
+            store.revert_deadline = None
+
+        store.async_promote_pending = AsyncMock(side_effect=promote)
+        confirm = self.fixture["confirm_qualification_http"]
+        asyncio.run(confirm(store, initial_boot=True))
+        store.async_promote_pending.assert_awaited_once()
+        for _ in range(3):
+            asyncio.run(confirm(store, initial_boot=False))
+        store.async_promote_pending.assert_awaited_once()
+        store.pending = dict(config)
+        store.active_config_type = "pending"
+        with self.assertRaisesRegex(AssertionError, "Unexpected pending"):
+            asyncio.run(confirm(store, initial_boot=False))
+        for invalid in (
+            {"server_port": 8123},
+            {"server_host": ["0.0.0.0"]},
+            {"error": "apply_failed"},
+        ):
+            store.pending = {**config, **invalid}
+            with self.assertRaises(AssertionError):
+                asyncio.run(confirm(store, initial_boot=True))
+        store.pending = None
+        store.active_config_type = "stable"
+        store.stable = {**config, "server_port": 8123}
+        with self.assertRaises(AssertionError):
+            asyncio.run(confirm(store, initial_boot=False))
+        store.async_promote_pending.assert_awaited_once()
 
     def test_every_literal_peer_reference_has_correct_storage(self):
         peer = self.fixture["Peer"]
