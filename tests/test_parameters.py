@@ -81,10 +81,13 @@ class QualificationFixtureTests(unittest.TestCase):
         f = self.fixture
         peer = f["Peer"]
         saved_unit = peer.settings[60]
+        room = f["ROOM_SETPOINT"]
+        saved_room = peer.settings[room]
         saved_reads = peer.reads
         try:
-            for unit in (0, 1):
+            for unit, room_raw in ((0, 200), (1, 680)):
                 peer.settings[60] = unit
+                peer.settings[room] = room_raw
                 expected = {
                     0: f["CHANGESET"],
                     86: 1,
@@ -108,19 +111,29 @@ class QualificationFixtureTests(unittest.TestCase):
                     **{
                         parent: f["temperature_wire"](peer.settings[parent], unit)
                         for parent in f["TEMPERATURE_PARENTS"]
+                        if parent != room
                     },
                     **{
                         alias: f["temperature_wire"](peer.settings[parent], delta == 2)
                         for alias, parent, delta in f["TEMPERATURE_ALIASES"].values()
+                        if parent != room
                     },
+                    room: room_raw,
+                    room + 1: 200,
+                    room + 2: 680,
                 }
                 self.assertEqual(
                     {index: f["peer_scalar"](index) for index in expected}, expected
                 )
                 with self.assertRaises(KeyError):
                     f["peer_scalar"](-1)
+            peer.settings[room] = 700
+            self.assertEqual(f["peer_scalar"](room), 700)
+            self.assertEqual(f["peer_scalar"](room + 2), 700)
+            self.assertEqual(f["peer_scalar"](room + 1), 210)
         finally:
             peer.settings[60] = saved_unit
+            peer.settings[room] = saved_room
             peer.reads = saved_reads
 
     def test_all_fixture_indices_and_compound_unit_encodings(self):
