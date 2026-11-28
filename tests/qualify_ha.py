@@ -2791,9 +2791,7 @@ async def qualify(directory, phase):
                 and "a" in row
                 for row in observations
             ), "Native predecessor history was not retained"
-        await qualify_native_browser(
-            hass, admin, entry.entry_id, history_sensor=sensor
-        )
+        await qualify_native_browser(hass, admin, entry.entry_id, history_sensor=sensor)
         print("ISOLATED_HA actual admin frontend browser and history PASS", flush=True)
         response = await dashboard_request(
             admin,
@@ -4122,6 +4120,160 @@ async def qualify(directory, phase):
             candidate_filter.__exit__(None, None, None)
 
 
+async def developer_smoke(directory, phase):
+    """Short real-HA startup/auth/panel check; not artifact qualification."""
+    from aiohttp import ClientSession
+    from homeassistant import bootstrap, loader
+    from homeassistant.auth.const import GROUP_ID_ADMIN, GROUP_ID_USER
+    from homeassistant.components.frontend import DATA_PANELS
+    from homeassistant.config_entries import ConfigEntryState
+    from homeassistant.core import HomeAssistant
+    from homeassistant.helpers import entity_registry as er
+
+    hass = HomeAssistant(str(directory))
+    loader.async_setup(hass)
+    hass.config.skip_pip = True
+    config = {
+        "homeassistant": {
+            "name": "Isolated DeltaSol developer smoke",
+            "latitude": 0,
+            "longitude": 0,
+            "elevation": 0,
+            "unit_system": "metric",
+            "time_zone": "UTC",
+        },
+        "deltasol": {},
+        "frontend": {},
+        "recorder": {},
+        "history": {},
+    }
+    # Legacy HA still reads YAML on every boot. Current HA must reuse the
+    # stored port when the YAML is absent after the first boot.
+    if phase != "smoke-restart-stored":
+        config["http"] = {"server_host": "127.0.0.1", "server_port": 18123}
+    sys.path.insert(0, str(directory))
+    try:
+        assert await bootstrap.async_from_config_dict(config, hass) is hass
+        await hass.async_start()
+        await hass.async_block_till_done()
+        await qualify_http_ready(hass)
+        if phase == "smoke":
+            assert "resol" not in hass.data.get(DATA_PANELS, {})
+            flow = hass.config_entries.flow
+            result = await flow.async_init(
+                "deltasol",
+                context={"source": "user"},
+                data={"host": "127.0.0.1", "port": 18080},
+            )
+            assert result["step_id"] == "auth"
+            result = await flow.async_configure(
+                result["flow_id"], {"username": "admin", "password": "http-test"}
+            )
+            assert result["step_id"] == "options"
+            result = await flow.async_configure(
+                result["flow_id"], {"scan_interval": 60}
+            )
+            assert result["type"] == "create_entry"
+        await hass.async_block_till_done()
+        (entry,) = hass.config_entries.async_entries("deltasol")
+        assert entry.state == ConfigEntryState.LOADED
+        registry = er.async_get(hass)
+        sensor = registry.async_get_entity_id(
+            "sensor", "deltasol", f"isolated-gateway_{SENSOR_UID}"
+        )
+        assert sensor and float(hass.states.get(sensor).state) == 42
+
+        async def options(enabled):
+            flow = hass.config_entries.options
+            result = await flow.async_init(entry.entry_id)
+            assert result["step_id"] == "init"
+            result = await flow.async_configure(
+                result["flow_id"],
+                {"enable_dashboard": enabled, "show_engineering": enabled},
+            )
+            assert result["type"] == "create_entry"
+            await hass.async_block_till_done()
+            assert entry.state == ConfigEntryState.LOADED
+
+        identity = directory / "developer-smoke-identity.json"
+        current = {"entry": entry.entry_id, "sensor": sensor}
+        if phase == "smoke":
+            assert "resol" not in hass.data.get(DATA_PANELS, {})
+            await options(True)
+            identity.write_text(json.dumps(current), encoding="utf-8")
+        else:
+            assert json.loads(identity.read_text(encoding="utf-8")) == current
+        assert "resol" in hass.data[DATA_PANELS]
+
+        from custom_components.deltasol.dashboard import module_url
+
+        origin = qualification_origin(hass)
+        url = module_url(directory / "custom_components/deltasol/frontend")
+        async with ClientSession() as session:
+            async with session.get(origin + url) as response:
+                assert response.status == 200
+                assert "deltasol-dashboard" in await response.text()
+            for group in (GROUP_ID_ADMIN, GROUP_ID_USER):
+                user = await hass.auth.async_create_user(
+                    "Disposable smoke user", group_ids=[group]
+                )
+                token = await hass.auth.async_create_refresh_token(
+                    user, client_id=origin + "/"
+                )
+                try:
+                    async with session.ws_connect(origin + "/api/websocket") as ws:
+                        assert (await ws.receive_json())["type"] == "auth_required"
+                        await ws.send_json(
+                            {
+                                "type": "auth",
+                                "access_token": hass.auth.async_create_access_token(
+                                    token
+                                ),
+                            }
+                        )
+                        assert (await ws.receive_json())["type"] == "auth_ok"
+                        await ws.send_json(
+                            {"id": 1, "type": "deltasol/dashboard/subscribe"}
+                        )
+                        assert (await ws.receive_json(timeout=5))["success"]
+                        initial = (await ws.receive_json(timeout=5))["event"]
+                        (view,) = initial
+                        assert view["id"] == entry.entry_id
+                        assert view["engineering"] == user.is_admin
+                        assert any(
+                            row["entity_id"] == sensor
+                            for asset in view["objects"]
+                            for row in asset["capabilities"]
+                        )
+                        await ws.send_json(
+                            {
+                                "id": 2,
+                                "type": "deltasol/dashboard/engineering",
+                                "entry_id": entry.entry_id,
+                            }
+                        )
+                        report = await ws.receive_json(timeout=10)
+                        assert report["success"] == user.is_admin
+                        await ws.send_json(
+                            {"id": 3, "type": "unsubscribe_events", "subscription": 1}
+                        )
+                        assert (await ws.receive_json(timeout=5))["success"]
+                finally:
+                    hass.auth.async_remove_refresh_token(token)
+        assert Peer.sessions == 0 and Peer.writes == 0 and Peer.saves == 0
+        if phase != "smoke":
+            await options(False)
+            assert "resol" not in hass.data.get(DATA_PANELS, {})
+            assert registry.async_get(sensor).config_entry_id == entry.entry_id
+            assert float(hass.states.get(sensor).state) == 42
+            await options(True)
+            assert "resol" in hass.data[DATA_PANELS]
+            assert await hass.config_entries.async_remove(entry.entry_id)
+            assert "resol" not in hass.data.get(DATA_PANELS, {})
+    finally:
+        await hass.async_stop(force=True)
+
+
 def main():
     directory = Path(sys.argv[1])
     phase = sys.argv[2]
@@ -4150,7 +4302,10 @@ def main():
     ):
         for server in (http, secondary, vbus):
             threading.Thread(target=server.serve_forever, daemon=True).start()
-        asyncio.run(qualify(directory, phase))
+        if phase.startswith("smoke"):
+            asyncio.run(developer_smoke(directory, phase))
+        else:
+            asyncio.run(qualify(directory, phase))
     print(f"ISOLATED_HA {phase} PASS (controlled loopback protocol peer)")
 
 
