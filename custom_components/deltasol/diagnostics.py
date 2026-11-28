@@ -93,9 +93,19 @@ async def async_get_config_entry_diagnostics(hass, entry):
             }
         )
 
-    cached = (
-        {cap.key: cap for cap in discovery.capabilities.values()} if discovery else {}
-    )
+    cached = {}
+    if discovery:
+        cached.update(
+            (cap.key, (cap, stamp, False))
+            for cap, stamp in discovery.retained_relays.values()
+        )
+        cached.update(
+            (
+                cap.key,
+                (cap, discovery.observation_times.get(uid, discovery.observed_at), True),
+            )
+            for uid, cap in discovery.capabilities.items()
+        )
     relays = {}
     if profile:
         for group in profile.groups:
@@ -105,8 +115,8 @@ async def async_get_config_entry_diagnostics(hass, entry):
                     if group.key == "controller"
                     else f"{group.key}_R{number}"
                 )
-                cap = cached.get(key)
-                valid = bool(current and cap and cap.matches(inventory))
+                cap, stamp, live = cached.get(key, (None, None, False))
+                valid = bool(current and live and cap and cap.matches(inventory))
                 relays[key] = {
                     "parameter": group.parameter(number, "Handbetrieb"),
                     "device_address": f"0x{group.address:04X}",
@@ -117,6 +127,8 @@ async def async_get_config_entry_diagnostics(hass, entry):
                         if current
                         and discovery
                         and discovery.group_status.get(group.key) != "supported"
+                        else "stale"
+                        if cap and not live
                         else "not_discovered"
                         if current
                         else "not_confirmed"
@@ -126,6 +138,7 @@ async def async_get_config_entry_diagnostics(hass, entry):
                     "last_observed_mode": OBSERVED_MODES.get(cap.value)
                     if cap
                     else None,
+                    "last_observed_at": stamp.isoformat() if stamp else None,
                     "mode_value": cap.value if valid else None,
                     "speed_control": cap.speed_control if valid else None,
                     "registration_source": cap.registration_source if valid else None,
@@ -174,9 +187,24 @@ async def async_get_config_entry_diagnostics(hass, entry):
         )
     settings = {}
     if discovery:
-        for capability in discovery.configuration.values():
+        observations = {
+            **{
+                uid: (cap, stamp, False)
+                for uid, (cap, stamp) in discovery.retained_settings.items()
+            },
+            **{
+                uid: (
+                    cap,
+                    discovery.observation_times.get(uid, discovery.observed_at),
+                    True,
+                )
+                for uid, cap in discovery.configuration.items()
+            },
+        }
+        for capability, stamp, live in observations.values():
             valid = (
                 current
+                and live
                 and capability.controller == controller
                 and find_device(inventory, capability.device.address)
                 == capability.device
@@ -189,6 +217,7 @@ async def async_get_config_entry_diagnostics(hass, entry):
                 "storage_action": "save" if capability.setting.save else "volatile",
                 "value": capability.value if valid else None,
                 "last_observed_value": capability.value,
+                "last_observed_at": stamp.isoformat() if stamp else None,
             }
             if capability.setting.weekly_slot is not None:
                 settings[capability.setting.name].update(

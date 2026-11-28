@@ -7,6 +7,8 @@ import importlib.util
 import sys
 import types
 import unittest
+from dataclasses import replace
+from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, Mock, patch
@@ -4149,6 +4151,45 @@ class ParameterTests(unittest.TestCase):
         self.assertEqual(result[UID].current_option, "Auto")
         self.assertEqual(result[UID].index, 2019)
         self.session.write_verified.assert_not_called()
+
+    def test_partial_discovery_retains_only_historical_observations(self):
+        self.activate_modules()
+        data = {**telemetry(), **module(1)}
+        first = self.api.discover(data)
+        setting = SimpleNamespace(value=20)
+        first = replace(first, configuration={"setting": setting})
+        del self.values[M1_SPEED]
+        partial = self.api.discover(data).reconcile(first)
+        self.assertEqual(set(partial.capabilities), {UID})
+        self.assertEqual(
+            partial.retained_relays[M1_UID],
+            (first.capabilities[M1_UID], first.observed_at),
+        )
+        self.assertEqual(
+            partial.retained_settings["setting"], (setting, first.observed_at)
+        )
+        self.assertNotIn("setting", partial.configuration)
+        self.assertFalse(first.retained_relays)
+        self.values[M1_SPEED] = (2169, 1)
+        recovered = self.api.discover(data).reconcile(partial)
+        self.assertIn(M1_UID, recovered.capabilities)
+        self.assertNotIn(M1_UID, recovered.retained_relays)
+        self.assertIn("setting", recovered.retained_settings)
+        self.assertFalse(
+            replace(
+                recovered, changeset=12346, retained_relays={}, retained_settings={}
+            ).reconcile(recovered).retained_settings
+        )
+        self.session.write_verified.assert_not_called()
+
+    def test_write_invalidation_retains_evidence_without_refreshing_other_times(self):
+        first = self.api.discover(telemetry())
+        first = replace(first, configuration={"dependent": SimpleNamespace(value=20)})
+        updated = replace(first, configuration={}).reconcile(first, verified_uid=UID)
+        self.assertEqual(updated.retained_settings["dependent"][1], first.observed_at)
+        self.assertGreaterEqual(updated.observation_times[UID], first.observed_at)
+        self.assertLessEqual(updated.observation_times[UID], datetime.now(UTC))
+        self.assertNotIn("dependent", updated.configuration)
 
     def test_unknown_and_ambiguous_controller(self):
         self.assertEqual(self.discover(telemetry(address="1234")), {})

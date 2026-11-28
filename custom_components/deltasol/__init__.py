@@ -706,6 +706,11 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                 catalog=self._configuration_catalog(),
                 previous=self.data,
             )
+            if result.controller is None and self.data and self.data.controller:
+                # Missing/ambiguous telemetry is not a new empty installation.
+                # Keep the last snapshot but fail live authorization.
+                raise VBusError("Controller parameter access is unavailable")
+            result = result.reconcile(self.data)
         except VBusError as error:
             # Retry ordinary polling sooner while unavailable, not by issuing
             # additional writes or keeping the bus occupied.
@@ -852,7 +857,7 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                 replace(
                     self.data,
                     configuration={**remaining, unique_id: verified},
-                )
+                ).reconcile(self.data, verified_uid=unique_id)
             )
             return bool(dependents or affected_owners)
 
@@ -912,7 +917,7 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                     self.data,
                     capabilities={**self.data.capabilities, unique_id: capability},
                     configuration=remaining,
-                )
+                ).reconcile(self.data, verified_uid=unique_id)
             )
             # Returning to Auto can restore settings invalidated by a previous
             # manual operation, but do not add extra polls to unrelated relays.

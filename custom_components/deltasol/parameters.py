@@ -293,6 +293,55 @@ class RelayDiscovery:
     selector_hints: dict[str, ParameterObservation] = field(default_factory=dict)
     selector_cursor: int = 0
     selector_total: int = 0
+    # Historical-only entries are disjoint from the live capability maps.
+    # Neither a missing observation nor a changed condition deletes evidence.
+    retained_relays: dict[str, tuple[RelayCapability, datetime | None]] = field(
+        default_factory=dict
+    )
+    retained_settings: dict[str, tuple[ConfigurationCapability, datetime | None]] = (
+        field(default_factory=dict)
+    )
+    observation_times: dict[str, datetime | None] = field(default_factory=dict)
+
+    def reconcile(self, previous, *, verified_uid=None):
+        """Retain missing observations separately from live write capabilities."""
+        if (
+            previous is None
+            or self.controller != previous.controller
+            or self.changeset != previous.changeset
+        ):
+            return self
+
+        def retain(old, historical, current):
+            return {
+                **{uid: item for uid, item in historical.items() if uid not in current},
+                **{
+                    uid: (cap, previous.observation_times.get(uid, previous.observed_at))
+                    for uid, cap in old.items()
+                    if uid not in current
+                },
+            }
+
+        live = self.capabilities.keys() | self.configuration.keys()
+        if verified_uid is None:
+            times = dict.fromkeys(live, self.observed_at)
+        else:
+            times = {
+                uid: previous.observation_times.get(uid, previous.observed_at)
+                for uid in live
+            }
+            if verified_uid in times:
+                times[verified_uid] = datetime.now(UTC)
+        return replace(
+            self,
+            retained_relays=retain(
+                previous.capabilities, previous.retained_relays, self.capabilities
+            ),
+            retained_settings=retain(
+                previous.configuration, previous.retained_settings, self.configuration
+            ),
+            observation_times=times,
+        )
 
 
 SELECTORS_PER_REFRESH = 4
