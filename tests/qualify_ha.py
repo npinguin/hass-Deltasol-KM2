@@ -1519,6 +1519,19 @@ async def qualify_native_browser(
                     assert await panel(
                         "return !!p.shadowRoot.querySelector('#inventory');"
                     )
+                    # Observe the bytes produced by the real export handler.
+                    assert await panel(
+                        "const original=URL.createObjectURL;"
+                        "let exported;"
+                        "URL.createObjectURL=blob=>{exported=blob.text();"
+                        "return original.call(URL,blob);};"
+                        "try{p.shadowRoot.querySelector('[data-export]').click();"
+                        "return exported.then(data=>"
+                        "JSON.stringify(JSON.parse(data))===JSON.stringify(p.report)"
+                        "&&!['local-test','http-test','test-auth'].some("
+                        "secret=>data.includes(secret)));}"
+                        "finally{URL.createObjectURL=original;}"
+                    )
                 else:
                     assert await panel(
                         "return !p.shadowRoot.querySelector('[data-tab=engineering]')"
@@ -1558,8 +1571,9 @@ async def qualify_native_browser(
                     entity_id, values = numeric_control
                     selector = json.dumps(f'[data-input="{entity_id}"]')
                     apply = json.dumps(f'[data-apply="{entity_id}"]')
+                    tab = "settings" if user.is_admin else "heating"
                     await panel(
-                        "p.shadowRoot.querySelector('[data-tab=settings]').click();"
+                        f"p.shadowRoot.querySelector('[data-tab={tab}]').click();"
                         "return true;"
                     )
                     await ready(f"return !!p?.shadowRoot.querySelector({selector});")
@@ -2875,12 +2889,21 @@ async def qualify(directory, phase):
             f"{CHANGESET:08X}"
         )
         assert "Schema" in report["result"]["reference_inventory"]
+        report_json = json.dumps(report["result"])
+        assert all(
+            secret not in report_json
+            for secret in ("local-test", "http-test", "test-auth")
+        )
         denied = await dashboard_request(
             resident, "deltasol/dashboard/engineering", entry_id=entry.entry_id
         )
         assert not denied["success"]
         from datetime import UTC, datetime, timedelta
 
+        from homeassistant.components.recorder import get_instance
+
+        await hass.async_block_till_done()
+        await get_instance(hass).async_block_till_done()
         now = datetime.now(UTC)
         for user in (admin, resident):
             recorded = await dashboard_request(
@@ -3932,6 +3955,24 @@ async def qualify(directory, phase):
         await set_mode(room_activation, "Activated")
         assert Peer.settings[13820] == 1
         assert Peer.saves == before_room + 2
+        room_target = entity("Heizung_Heizkreis1_Raumthermostat1_TRaum", "number")
+        assert room_target
+        room_state = hass.states.get(room_target)
+        original = float(room_state.state)
+        step = float(room_state.attributes["step"])
+        updated = round(original + step, 6)
+        assert updated <= float(room_state.attributes["max"])
+        raw_before = Peer.settings[13824]
+        before_room = Peer.saves
+        await qualify_native_browser(
+            hass,
+            resident,
+            entry.entry_id,
+            numeric_control=(room_target, (updated, original)),
+        )
+        assert Peer.settings[13824] == raw_before
+        assert Peer.saves == before_room + 2
+        print("ISOLATED_HA resident setpoint and restored readback PASS", flush=True)
         for native, choices, index in (
             ("Heizung_RelaisPumpe1_Anlauf_Modus", ("Temperature", "Time"), 11178),
             ("Heizung_Heizkreis1_Nachheizung_Modus", ("On/Off", "Thermostat"), 13706),
@@ -4284,7 +4325,9 @@ async def developer_smoke(directory, phase):
         },
         "deltasol": {},
         "frontend": {},
-        "recorder": {},
+        "recorder": {
+            "exclude": {"entities": ["sensor.qualification_history_excluded"]}
+        },
         "history": {},
     }
     # Legacy HA still reads YAML on every boot. Current HA must reuse the
@@ -4368,6 +4411,7 @@ async def developer_smoke(directory, phase):
             await coordinator.async_refresh()
             assert float(hass.states.get(sensor).state) == 42
             assert registry.async_get(sensor).config_entry_id == entry.entry_id
+        hass.states.async_set("sensor.qualification_history_excluded", "17")
         await hass.async_block_till_done()
         await get_instance(hass).async_block_till_done()
 
@@ -4427,7 +4471,11 @@ async def developer_smoke(directory, phase):
                             {
                                 "id": 4,
                                 "type": "history/history_during_period",
-                                "entity_ids": [sensor],
+                                "entity_ids": [
+                                    sensor,
+                                    "sensor.qualification_history_excluded",
+                                    "sensor.qualification_never_recorded",
+                                ],
                                 "start_time": (now - timedelta(days=1)).isoformat(),
                                 "end_time": now.isoformat(),
                                 "include_start_time_state": False,
@@ -4439,6 +4487,12 @@ async def developer_smoke(directory, phase):
                         history = await ws.receive_json(timeout=15)
                         assert history["success"]
                         observed = history["result"][sensor]
+                        assert not history["result"].get(
+                            "sensor.qualification_history_excluded"
+                        )
+                        assert not history["result"].get(
+                            "sensor.qualification_never_recorded"
+                        )
                         assert any(row["s"] == "unavailable" for row in observed)
                         assert any(
                             row["s"] in ("50", "50.0")

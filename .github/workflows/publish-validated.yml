@@ -97,7 +97,8 @@ jobs:
       startsWith(github.event.head_commit.message, 'release:'))
     needs: [test-and-lint, validate-hassfest, validate-hacs]
     runs-on: ubuntu-latest
-    timeout-minutes: 50
+    # Four phase caps total 54 minutes; retain room for image/artifact setup.
+    timeout-minutes: 65
     env:
       GH_TOKEN: ${{ github.token }}
       HA_IMAGE: ghcr.io/home-assistant/home-assistant:2026.11.0
