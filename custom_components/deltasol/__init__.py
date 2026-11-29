@@ -971,7 +971,7 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
         self.initial_refresh = True
         self._pending_objects = set()
         self._pending_weekly_owners = set()
-        self._last_full_refresh = None
+        self._last_full_attempt = None
         super().__init__(
             hass,
             _LOGGER,
@@ -1057,10 +1057,11 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
         self._pending_weekly_owners.clear()
         was_current = self.last_update_success
         # Recovery is a normal coordinator refresh, not a second scheduler.
-        # At least every normal interval, verify the entire installation.
+        # The deadline tracks attempts, not completion. An interrupted scan
+        # retains its outstanding objects for targeted recovery.
         full_due = (
-            self._last_full_refresh is None
-            or monotonic() - self._last_full_refresh
+            self._last_full_attempt is None
+            or monotonic() - self._last_full_attempt
             >= max(self.telemetry.update_interval.total_seconds(), 60)
         )
         if previous and was_current and not full_due:
@@ -1114,7 +1115,7 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
             raise UpdateFailed(str(error)) from error
         else:
             if scope is None:
-                self._last_full_refresh = monotonic()
+                self._last_full_attempt = monotonic()
             self.update_interval = (
                 timedelta(seconds=30)
                 if result.incomplete or result.selector_coverage["pending"]

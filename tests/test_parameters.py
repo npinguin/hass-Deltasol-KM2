@@ -4315,7 +4315,7 @@ class ParameterTests(unittest.TestCase):
             partial_result = self.api.discover(telemetry(), hints).reconcile(initial)
             self.assertTrue(partial_result.incomplete)
             self.assertEqual(
-                partial_result.failed_objects, {other.object_key(profile.address)}
+                partial_result.failed_objects, (other.object_key(profile.address),)
             )
             self.assertNotIn(previous_other.unique_id, partial_result.configuration)
             self.assertEqual(
@@ -4356,6 +4356,27 @@ class ParameterTests(unittest.TestCase):
                 for name in call.args[1]
             }
             self.assertNotIn(first.name, read_names)
+
+            # An interruption of the first object must not prevent the
+            # later object from getting a turn on the next cycle.
+            def interrupt(address, names, changeset, **kwargs):
+                if first.name in names:
+                    raise parameters.VBusTransientError("failed", "connect")
+                return self.observe_parameters(address, names, changeset, **kwargs)
+
+            self.session.read_parameter_observations.side_effect = interrupt
+            interrupted = self.api.discover(telemetry(), hints).reconcile(initial)
+            self.assertEqual(
+                interrupted.failed_objects,
+                (other.object_key(profile.address), first.object_key(profile.address)),
+            )
+            next_cycle = self.api.discover(
+                telemetry(), hints, previous=interrupted
+            ).reconcile(interrupted)
+            self.assertEqual(next_cycle.configuration[previous_other.unique_id].raw, 1)
+            self.assertEqual(
+                next_cycle.failed_objects, (first.object_key(profile.address),)
+            )
         self.session.write_verified.assert_not_called()
 
     def test_native_inventory_checkpoint_restores_only_historical_controls(self):

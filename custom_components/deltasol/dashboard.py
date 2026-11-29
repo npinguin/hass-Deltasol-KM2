@@ -32,6 +32,7 @@ from .configuration import (
     ActorReferences,
     WeeklyReview,
     format_weekly_day,
+    is_operating_control,
     parse_weekly_day,
 )
 from .const import CONF_DASHBOARD, CONF_ENGINEERING, DOMAIN
@@ -255,19 +256,7 @@ def capability_access(registered, setting, state, user, engineering, *, relay=Fa
         depth = "engineering"
     elif domain in ("select", "number", "switch", "text"):
         depth = "settings"
-        if setting and (
-            setting.name.endswith("_Betriebsart")
-            or (
-                setting.kind == "number"
-                and (
-                    setting.name.endswith(("_TSoll", "_Tsoll", "_TVorlaufVorgabe"))
-                    or re.fullmatch(
-                        r"Heizung_Heizkreis\d+_Raumthermostat\d+_TRaum",
-                        setting.name,
-                    )
-                )
-            )
-        ):
+        if is_operating_control(setting):
             depth = "controls"
     else:
         depth = "status"
@@ -454,6 +443,7 @@ def dashboard_objects(hass, user):
                         else None
                     ),
                     "last_observed_at": stamp.isoformat() if stamp else None,
+                    "last_observed_unit": setting.unit if setting else None,
                     "native_label": setting.label if setting else None,
                     **(
                         {
@@ -535,9 +525,10 @@ def dashboard_objects(hass, user):
                         "catalogue": bool(
                             relay and relay._configuration_catalog() is not None
                         ),
-                        "selectors_observed": len(snapshot.selector_hints)
-                        if snapshot
-                        else 0,
+                        "selectors_observed": (
+                            snapshot.selector_coverage["observed"] if snapshot else 0
+                        ),
+                        "refresh_incomplete": bool(snapshot and snapshot.incomplete),
                         "selectors_total": snapshot.selector_total if snapshot else 0,
                         "checkpoint": entry.runtime_data.checkpoint_error,
                     },

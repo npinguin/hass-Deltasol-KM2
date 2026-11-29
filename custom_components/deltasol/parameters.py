@@ -304,7 +304,7 @@ class RelayDiscovery:
     )
     observation_times: dict[str, datetime | None] = field(default_factory=dict)
     incomplete: bool = False
-    failed_objects: frozenset[tuple[str, str | int]] = frozenset()
+    failed_objects: tuple[tuple[str, str | int], ...] = ()
 
     @property
     def selector_coverage(self):
@@ -1649,7 +1649,9 @@ class RelayParameters:
         )
 
         def grant_objects(batch):
-            return {setting.object_key(profile.address) for setting in batch}
+            return tuple(
+                dict.fromkeys(setting.object_key(profile.address) for setting in batch)
+            )
 
         # Failed objects take priority on the next ordinary cycle; a full
         # scan still visits the other objects to discover external changes.
@@ -1658,16 +1660,18 @@ class RelayParameters:
             if previous
             and previous.controller == controller
             and previous.changeset == changeset
-            else frozenset()
+            else ()
         )
+        priority = {key: index for index, key in enumerate(prior_failures)}
         grants.sort(
-            key=lambda grant: not bool(grant_objects(grant[0]) & prior_failures)
-        )
-        failed = set(prior_failures) if scoped else set()
-        if scoped:
-            failed.difference_update(
-                setting.object_key(profile.address) for setting in settings
+            key=lambda grant: min(
+                priority.get(key, len(priority)) for key in grant_objects(grant[0])
             )
+        )
+        selected = {setting.object_key(profile.address) for setting in settings}
+        failed = dict.fromkeys(
+            key for key in prior_failures if scoped and key not in selected
+        )
         for index, (batch, weekly_read) in enumerate(grants):
             try:
                 observed = yield partial(
@@ -1678,11 +1682,18 @@ class RelayParameters:
             except VBusTransientError as error:
                 # The failed grant has exhausted its own retries. Keep
                 # completed observations; unread controls remain historical.
-                failed.update(grant_objects(batch))
                 if error.phase != "response":
-                    for unread, _ in grants[index + 1 :]:
-                        failed.update(grant_objects(unread))
+                    # Give unattempted objects a turn before retrying the
+                    # same interruption. Preserve their native order.
+                    unread = {
+                        key: None
+                        for pending, _ in grants[index + 1 :]
+                        for key in grant_objects(pending)
+                    }
+                    failed = {**unread, **failed}
+                    failed.update(dict.fromkeys(grant_objects(batch)))
                     break
+                failed.update(dict.fromkeys(grant_objects(batch)))
                 continue
             configuration.update(observed)
             times.update(dict.fromkeys(observed, datetime.now(UTC)))
@@ -1691,7 +1702,7 @@ class RelayParameters:
             configuration=configuration,
             observation_times=times,
             incomplete=bool(failed),
-            failed_objects=frozenset(failed),
+            failed_objects=tuple(failed),
         )
 
     def read_configuration_batch(

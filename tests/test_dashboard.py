@@ -64,6 +64,13 @@ class DashboardTests(unittest.TestCase):
             for node in tree.body
             if isinstance(node, ast.FunctionDef) and node.name in functions
         ]
+        contract_path = PATH.with_name("configuration.py")
+        contract_tree = ast.parse(contract_path.read_text(encoding="utf-8"))
+        tree.body.extend(
+            node
+            for node in contract_tree.body
+            if isinstance(node, ast.FunctionDef) and node.name == "is_operating_control"
+        )
         exec(compile(tree, str(PATH), "exec"), cls.ns)  # noqa: S102
 
     def test_opt_in_and_admin_are_independent(self):

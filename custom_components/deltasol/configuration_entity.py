@@ -5,6 +5,7 @@ from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity import EntityCategory
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
+from .configuration import is_operating_control
 from .const import DOMAIN
 from .parameters import find_device
 
@@ -102,6 +103,8 @@ class ConfigurationEntity(CoordinatorEntity):
     def __init__(self, coordinator, capability):
         super().__init__(coordinator)
         self.setting = capability.setting
+        if is_operating_control(self.setting):
+            self._attr_entity_category = None
         self._attr_unique_id = capability.unique_id
         if key := _CONFIGURATION_NAMES.get(self.setting.name):
             self._attr_translation_key = key

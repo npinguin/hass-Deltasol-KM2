@@ -26,6 +26,27 @@ from .catalog import (
 from .vbus import VBusError
 
 
+def is_operating_control(setting):
+    """Identify everyday controls from the existing verified property contract."""
+    return bool(
+        setting
+        and setting.save
+        and (
+            setting.name.endswith("_Betriebsart")
+            or (
+                setting.kind == "number"
+                and (
+                    setting.name.endswith(("_TSoll", "_Tsoll", "_TVorlaufVorgabe"))
+                    or re.fullmatch(
+                        r"Heizung_Heizkreis\d+_Raumthermostat\d+_TRaum",
+                        setting.name,
+                    )
+                )
+            )
+        )
+    )
+
+
 def decode_native_day(payload):
     """Decode the day layout corroborated by BX Plus 2.08 native SET exports.
 

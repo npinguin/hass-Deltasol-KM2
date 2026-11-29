@@ -136,6 +136,18 @@ test("cached values are not presented as current when native availability is los
   assert.equal(p.value(row),"Niet beschikbaar");
   row.availability="available";assert.equal(p.value(row),"42 °C");
 });
+test("historical property value and time are explicit and never enable controls",()=>{
+  const p=model(true,true),row=p.row("select.heating");
+  row.availability="parameter_unavailable";
+  row.last_observed_value="Auto";
+  row.last_observed_at="2026-11-29T08:00:00Z";
+  assert.equal(p.allowed(row),false);
+  const html=p.detail(row,true);
+  assert.ok(html.includes("Laatst gekend"));
+  assert.ok(html.includes(p.optionLabel("Auto")));
+  assert.ok(html.includes(new Date(row.last_observed_at).toLocaleString("nl")));
+  assert.ok(html.includes("disabled"));
+});
 test("recorded numeric trends preserve gaps and do not invent readings",()=>{
   const p=model(true,true),items=[{lu:1,s:"42"},{lu:2,s:"unavailable"},{lu:3,s:"44"},{lu:4,s:"45"}];
   assert.equal(p.historyPoints(items).filter(x=>Number.isFinite(x.value)).length,3);
