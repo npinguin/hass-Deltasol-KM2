@@ -5037,7 +5037,9 @@ async def developer_smoke(directory, phase):
                     async with asyncio.timeout(60):
                         Peer.deny_http = Peer.deny = True
                         try:
-                            assert await hass.config_entries.async_reload(entry.entry_id)
+                            assert await hass.config_entries.async_reload(
+                                entry.entry_id
+                            )
                             await await_parameter_start(entry)
                             runtime = entry.runtime_data
                             assert not runtime.relay_coordinator.last_update_success
