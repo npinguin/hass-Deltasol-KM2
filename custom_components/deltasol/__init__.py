@@ -1071,6 +1071,7 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
         self._lock = asyncio.Lock()
         self.closing = False
         self.initial_refresh = True
+        self._dependency_refresh = None
         self._pending_names = set()
         self._pending_relay_recovery = set()
         self._pending_weekly_owners = set()
@@ -1079,7 +1080,7 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
             hass,
             _LOGGER,
             name="deltasol_relay_modes",
-            update_interval=max(telemetry.update_interval, timedelta(seconds=60)),
+            update_interval=timedelta(seconds=MIN_SCAN_INTERVAL),
         )
 
     def _check_open(self):
@@ -1090,7 +1091,7 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
         return max(self.telemetry.update_interval, timedelta(seconds=60))
 
     def _next_refresh_interval(self, result):
-        interval = self.telemetry.update_interval.total_seconds()
+        interval = MIN_SCAN_INTERVAL
         if result.incomplete or result.selector_coverage["pending"]:
             interval = min(interval, 30)
         if self._last_full_attempt is not None:
@@ -1108,8 +1109,19 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
         self.data = snapshot
         self.async_update_listeners()
 
+    def _queue_dependency_refresh(self):
+        """Wake the existing coordinator after publishing verified readback."""
+        if self.runtime.closing or self.closing:
+            return
+        if self._dependency_refresh is None or self._dependency_refresh.done():
+            self._dependency_refresh = self.hass.async_create_task(
+                self.async_request_refresh(), "deltasol_refresh_dependencies"
+            )
+
     async def async_close(self):
         self.closing = True
+        if self._dependency_refresh is not None:
+            await self._dependency_refresh
         # Drain any already-running command; do not let a replacement owner
         # reconnect before the physical gateway cooldown has elapsed.
         async with self._lock:
@@ -1214,7 +1226,7 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
             elif not full_due:
                 scope = previous.due_scope(
                     datetime.now(UTC),
-                    self.telemetry.update_interval,
+                    timedelta(seconds=MIN_SCAN_INTERVAL),
                     self._full_refresh_interval(),
                 )
                 if not scope.names and not scope.relays:
@@ -1357,7 +1369,7 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
             await self._async_action_failed(error)
             raise HomeAssistantError(str(error)) from error
         if refresh_dependents:
-            await self.async_refresh()
+            self._queue_dependency_refresh()
 
     async def _async_set_configuration(self, unique_id, value, *, review=None):
         async with self._lock:
@@ -1435,7 +1447,7 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
             await self._async_action_failed(error)
             raise HomeAssistantError(str(error)) from error
         if refresh_dependents:
-            await self.async_refresh()
+            self._queue_dependency_refresh()
 
     async def _async_set_mode(self, unique_id, option):
         async with self._lock:
