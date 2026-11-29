@@ -334,9 +334,9 @@ def telemetry_checkpoint(observations, serial):
         date_value = isinstance(value, datetime)
         if date_value:
             value = value.isoformat()
-        elif type(value) not in (str, int, float, bool, type(None)):
-            continue
-        elif type(value) is float and not isfinite(value):
+        elif type(value) not in (str, int, float, bool, type(None)) or (
+            type(value) is float and not isfinite(value)
+        ):
             continue
         rows[key] = {
             "fields": [
@@ -381,9 +381,9 @@ def restore_telemetry(stored, product):
                 value = datetime.fromisoformat(value)
                 if value.tzinfo is None:
                     continue
-            elif type(value) not in (str, int, float, bool, type(None)):
-                continue
-            elif type(value) is float and not isfinite(value):
+            elif type(value) not in (str, int, float, bool, type(None)) or (
+                type(value) is float and not isfinite(value)
+            ):
                 continue
             name, unit, description, destination, source = fields
             observations[key] = (
