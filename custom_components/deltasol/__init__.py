@@ -228,9 +228,12 @@ async def _async_start_parameters(hass, entry, runtime):
     # A compatible persisted capture can be displayed as historical evidence
     # even when live parameter communication is down.
     async with runtime.capture_lock:
-        if not runtime.closing and runtime.capture is None:
-            if await _async_restore_capture(hass, runtime, historical=True):
-                runtime.notify_capture()
+        if (
+            not runtime.closing
+            and runtime.capture is None
+            and await _async_restore_capture(hass, runtime, historical=True)
+        ):
+            runtime.notify_capture()
     if runtime.closing:
         return
 
