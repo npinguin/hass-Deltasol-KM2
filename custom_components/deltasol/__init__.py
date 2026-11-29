@@ -24,6 +24,8 @@ from homeassistant.const import (
     CONF_SCAN_INTERVAL,
     CONF_USERNAME,
     Platform,
+    UnitOfTemperature,
+    UnitOfVolumeFlowRate,
 )
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import (
@@ -37,6 +39,12 @@ from homeassistant.helpers.storage import Store
 from homeassistant.helpers.update_coordinator import (
     DataUpdateCoordinator,
     UpdateFailed,
+)
+from homeassistant.util.unit_conversion import (
+    EnergyConverter,
+    PowerConverter,
+    TemperatureConverter,
+    VolumeFlowRateConverter,
 )
 
 from .catalog import (
@@ -480,22 +488,38 @@ async def _async_restore_observations(hass, runtime, *, telemetry_only=False):
             historical = restore_telemetry(
                 stored.get("telemetry_observations"), telemetry.api.product_details
             )
-            historical.update(telemetry.telemetry_observations)
+            # The initial live fetch must not replace a compatible saved unit
+            # or the last valid observation with an empty/incompatible field.
+            current = telemetry.telemetry_observations
+            if current:
+                stamp = next(iter(current.values()))[1]
+                historical = reconcile_telemetry(
+                    historical,
+                    telemetry.data or {},
+                    telemetry.api.product_details["serial"],
+                    stamp,
+                )
             telemetry.telemetry_observations = historical
             return
         relay = runtime.relay_coordinator
         profile, controller = find_profile(telemetry.observed_inventory)
-        native = stored.get("native_observations")
-        if not relay or not controller or not isinstance(native, dict):
+        if not relay or not controller:
             return
-        if native["controller"] != [
+        native = stored.get("native_observations")
+        legacy = native is None and stored.get("native_inventory") is not None
+        if legacy:
+            changeset = stored["capture"]["changeset"]
+            payload = stored["native_inventory"]
+        elif isinstance(native, dict) and native["controller"] == [
             controller.channel,
             controller.address,
             controller.source,
             controller.serial,
         ]:
+            changeset = native["changeset"]
+            payload = native["inventory"]
+        else:
             return
-        changeset = native["changeset"]
         if type(changeset) is not int:
             return
         catalog = None
@@ -507,16 +531,26 @@ async def _async_restore_observations(hass, runtime, *, telemetry_only=False):
                 # Static verified profile contracts remain usable as historical
                 # metadata even when the optional local archive is missing.
                 pass
+        if legacy:
+            # Older checkpoints bound inventory to a validated capture.
+            # Read that format here only; never promote it to live authority.
+            if catalog is None:
+                return
+            ConfigurationCapture.restore(
+                stored["capture"], catalog, controller, changeset
+            )
         if runtime.closing:
             return
         inventory = RelayDiscovery.restore_inventory(
-            native["inventory"], profile, controller, changeset, catalog
+            payload, profile, controller, changeset, catalog
         )
         if relay.data is None:
             relay.last_update_success = False
             relay.data = inventory
-        elif relay.data.controller == controller and relay.data.changeset == changeset:
-            relay.data = relay.data.reconcile(inventory)
+        else:
+            # Restoration runs before the first parameter refresh. Never
+            # replace evidence already published by a concurrent live update.
+            return
         relay.async_update_listeners()
     except (CatalogError, OSError, ValueError, TypeError, KeyError, HomeAssistantError):
         _LOGGER.warning("Could not restore RESOL observation checkpoint")
@@ -647,28 +681,6 @@ async def _async_restore_capture(hass, runtime, *, catalog=None, historical=Fals
                 # current capture. Preserve the stored baseline until an
                 # explicit new capture is requested.
                 runtime.rejected_previous = previous
-        if stored.get("native_inventory") and not stored.get("native_observations"):
-            relay = runtime.relay_coordinator
-            profile, observed_controller = find_profile(
-                runtime.coordinator.observed_inventory
-            )
-            if relay and profile and observed_controller == controller:
-                inventory = RelayDiscovery.restore_inventory(
-                    stored["native_inventory"],
-                    profile,
-                    controller,
-                    source.changeset,
-                    catalog,
-                )
-                if relay.data is None:
-                    # Do not mark historical data as a successful live update.
-                    relay.data = inventory
-                elif (
-                    relay.data.controller == controller
-                    and relay.data.changeset == source.changeset
-                ):
-                    relay.data = relay.data.reconcile(inventory)
-                relay.async_update_listeners()
         runtime.capture = capture
         runtime.capture_needs_confirmation = historical
         runtime.resume_on_load = (
@@ -869,6 +881,33 @@ async def _start_capture(hass, entry, runtime):
     )
 
 
+def normalized_unit(unit):
+    """Keep the existing native flow-unit convention."""
+    if unit == UnitOfVolumeFlowRate.LITERS_PER_HOUR.lower():
+        return UnitOfVolumeFlowRate.LITERS_PER_HOUR
+    return unit
+
+
+def measurement_value(endpoint, target_unit):
+    """Return valid evidence in the stable native unit, or no observation."""
+    value = endpoint.value
+    if value is None or value == "" or (type(value) is float and not isfinite(value)):
+        return None
+    source = normalized_unit(endpoint.unit)
+    target = normalized_unit(target_unit)
+    if source == target:
+        return value
+    if type(value) not in (int, float) or not source or not target:
+        return None
+    temperatures = (UnitOfTemperature.CELSIUS, UnitOfTemperature.FAHRENHEIT)
+    if source in temperatures and target in temperatures:
+        return TemperatureConverter.convert(value, source, target)
+    for converter in (EnergyConverter, PowerConverter, VolumeFlowRateConverter):
+        if source in converter.VALID_UNITS and target in converter.VALID_UNITS:
+            return converter.convert(value, source, target)
+    return None
+
+
 def reconcile_telemetry(previous, current, serial, observed_at):
     """Keep prior observations only within the same verified gateway identity.
 
@@ -880,11 +919,19 @@ def reconcile_telemetry(previous, current, serial, observed_at):
         for key, observation in previous.items()
         if observation[0].product_details["serial"] == serial
     }
-    observations.update(
-        (key, (endpoint, observed_at))
-        for key, endpoint in current.items()
-        if endpoint.product_details["serial"] == serial
-    )
+    for key, endpoint in current.items():
+        if endpoint.product_details["serial"] != serial:
+            continue
+        prior = observations.get(key)
+        if prior and prior[0].bus_src != endpoint.bus_src:
+            continue
+        unit = prior[0].unit if prior else endpoint.unit
+        value = measurement_value(endpoint, unit)
+        if value is not None:
+            observations[key] = (
+                endpoint._replace(value=value, unit=unit),
+                observed_at,
+            )
     return observations
 
 

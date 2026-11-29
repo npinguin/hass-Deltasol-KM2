@@ -338,11 +338,15 @@ def dashboard_objects(hass, user):
         objects = {}
         assignments = {}
         visible_devices = {}
+        telemetry = entry.runtime_data.coordinator
         sources = (
-            telemetry_sources(registry, entry.entry_id, entry.runtime_data.coordinator)
-            if engineering
-            else {}
+            telemetry_sources(registry, entry.entry_id, telemetry) if engineering else {}
         )
+        observations = {}
+        for key, (endpoint, timestamp) in telemetry.telemetry_observations.items():
+            serial = endpoint.product_details["serial"]
+            uid = sensor_identity(registry, entry.entry_id, serial, key)
+            observations.setdefault(uid, []).append((endpoint, timestamp))
         for row in er.async_entries_for_config_entry(registry, entry.entry_id):
             if (
                 row.platform != DOMAIN
@@ -366,6 +370,19 @@ def dashboard_objects(hass, user):
                 snapshot.last_observation(row.unique_id) if snapshot else (None, None)
             )
             setting = getattr(known, "setting", None)
+            value = getattr(known, "value", None)
+            unit = setting.unit if setting else None
+            if row.entity_id.startswith("sensor."):
+                matches = [
+                    (endpoint, timestamp)
+                    for endpoint, timestamp in observations.get(row.unique_id, ())
+                    if (
+                        DOMAIN, f"{endpoint.product_details['serial']}_{endpoint.bus_src}"
+                    ) in device.identifiers
+                ]
+                if len(matches) == 1:
+                    endpoint, stamp = matches[0]
+                    value, unit = endpoint.value, endpoint.unit
             # Retain category when a previously discovered control is unavailable.
             if not setting and state:
                 setting = static_settings.get(state.attributes.get("parameter"))
@@ -438,12 +455,10 @@ def dashboard_objects(hass, user):
                     "last_observed_value": (
                         known.current_option
                         if relay_control and known
-                        else known.value
-                        if known
-                        else None
+                        else value
                     ),
                     "last_observed_at": stamp.isoformat() if stamp else None,
-                    "last_observed_unit": setting.unit if setting else None,
+                    "last_observed_unit": unit,
                     "native_label": setting.label if setting else None,
                     **(
                         {

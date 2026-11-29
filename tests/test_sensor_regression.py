@@ -39,13 +39,11 @@ def load_sensor_properties():
     )
     methods = {
         "available",
-        "_handle_coordinator_update",
         "native_value",
         "_value_from_endpoint",
         "device_class",
-        "_normalized_unit",
-        "_unit_converter",
-        "_compatible_measurement",
+        "_last_updated",
+        "_last_observed_value",
         "native_unit_of_measurement",
         "extra_state_attributes",
     }
@@ -85,6 +83,19 @@ def load_sensor_properties():
         "UnitOfVolumeFlowRate": SimpleNamespace(LITERS_PER_HOUR="L/h"),
         "PERCENTAGE": "%",
     }
+    coordinator_tree = ast.parse(
+        SENSOR_SOURCE.with_name("__init__.py").read_text(encoding="utf-8")
+    )
+    functions = [
+        node
+        for node in coordinator_tree.body
+        if isinstance(node, ast.FunctionDef)
+        and node.name in ("normalized_unit", "measurement_value", "reconcile_telemetry")
+    ]
+    exec(  # noqa: S102
+        compile(ast.Module(body=functions, type_ignores=[]), str(SENSOR_SOURCE), "exec"),
+        namespace,
+    )
     # Only our checked-in sensor.py methods are executed in this test harness.
     exec(  # noqa: S102
         compile(
@@ -94,7 +105,7 @@ def load_sensor_properties():
         ),
         namespace,
     )
-    return namespace["DeltasolSensor"]
+    return namespace["DeltasolSensor"], namespace["reconcile_telemetry"]
 
 
 class TelemetryContinuityTests(unittest.TestCase):
@@ -139,21 +150,10 @@ class TelemetryContinuityTests(unittest.TestCase):
         )
 
     def test_partial_empty_and_recovered_snapshots_preserve_evidence(self):
-        path = SENSOR_SOURCE.with_name("__init__.py")
-        tree = ast.parse(path.read_text(encoding="utf-8"))
-        function = next(
-            node
-            for node in tree.body
-            if isinstance(node, ast.FunctionDef) and node.name == "reconcile_telemetry"
-        )
-        ns = {}
-        exec(  # noqa: S102
-            compile(ast.Module(body=[function], type_ignores=[]), str(path), "exec"),
-            ns,
-        )
-        reconcile = ns["reconcile_telemetry"]
-        first = SimpleNamespace(product_details={"serial": "first"}, value=0)
-        second = SimpleNamespace(product_details={"serial": "first"}, value=42)
+        _, reconcile = load_sensor_properties()
+        endpoint = namedtuple("Endpoint", "product_details value unit bus_src")
+        first = endpoint({"serial": "first"}, 0, "°C", "controller")
+        second = first._replace(value=42)
         initial = reconcile({}, {"a": first, "b": second}, "first", INITIAL_TIME)
         current = {"b": second}
         partial = reconcile(initial, current, "first", UPDATE_TIME)
@@ -165,6 +165,16 @@ class TelemetryContinuityTests(unittest.TestCase):
         recovered = reconcile(partial, {"a": first}, "first", UPDATE_TIME)
         self.assertEqual(recovered["a"], (first, UPDATE_TIME))
         self.assertEqual(reconcile(recovered, {}, "replacement", UPDATE_TIME), {})
+        bad = second._replace(unit="bar")
+        self.assertEqual(reconcile(initial, {"b": bad}, "first", UPDATE_TIME), initial)
+        self.assertEqual(
+            reconcile(initial, {"b": second._replace(value="")}, "first", UPDATE_TIME),
+            initial,
+        )
+        converted = reconcile(
+            initial, {"b": second._replace(value=122, unit="°F")}, "first", UPDATE_TIME
+        )
+        self.assertEqual(converted["b"], (second._replace(value=50), UPDATE_TIME))
 
 
 class TelemetryNamingTests(unittest.TestCase):
@@ -201,7 +211,8 @@ class TelemetryNamingTests(unittest.TestCase):
 class DeltasolSensorRegressionTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.sensor_type = load_sensor_properties()
+        cls.sensor_type, reconcile = load_sensor_properties()
+        cls.reconcile = staticmethod(reconcile)
 
     def make_sensor(
         self,
@@ -221,16 +232,44 @@ class DeltasolSensorRegressionTests(unittest.TestCase):
             last_update_success=success,
             data=data,
         )
-        if data:
-            for endpoint in data.values():
-                if not hasattr(endpoint, "unit"):
-                    endpoint.unit = unit
-        sensor._endpoint = SimpleNamespace(value=initial_value, unit=unit)
+        endpoint_type = namedtuple("Endpoint", "value unit product_details bus_src")
+        product = {"serial": "gateway"}
+        sensor._endpoint = endpoint_type(initial_value, unit, product, "controller")
         sensor._unit = unit
-        sensor._last_updated = INITIAL_TIME
-        sensor._last_observed_value = initial_value
+        sensor.coordinator.telemetry_observations = {
+            sensor.data_key: (sensor._endpoint, INITIAL_TIME)
+        }
         sensor.state_writes = []
-        sensor.async_write_ha_state = lambda: sensor.state_writes.append(True)
+
+        def update():
+            if sensor.coordinator.last_update_success:
+                sensor.coordinator.telemetry_observations = self.reconcile(
+                    sensor.coordinator.telemetry_observations,
+                    sensor.coordinator.data or {},
+                    "gateway",
+                    UPDATE_TIME,
+                )
+            sensor.state_writes.append(True)
+
+        # The actual source reconciliation precedes HA's entity notification.
+        # Wrap assignments in the same endpoint type used by production.
+        def endpoints(values):
+            if not values:
+                return values
+            return {
+                key: endpoint_type(
+                    item.value, getattr(item, "unit", unit), product, "controller"
+                )
+                for key, item in values.items()
+            }
+
+        sensor.coordinator.data = endpoints(data)
+
+        def notify():
+            sensor.coordinator.data = endpoints(sensor.coordinator.data)
+            update()
+
+        sensor._handle_coordinator_update = notify
         return sensor
 
     def test_missing_field_is_unavailable_without_exception(self):
@@ -251,7 +290,7 @@ class DeltasolSensorRegressionTests(unittest.TestCase):
 
     def test_empty_string_returns_none(self):
         sensor = self.make_sensor({"vbus-field-1": SimpleNamespace(value="")})
-        self.assertTrue(sensor.available)
+        self.assertFalse(sensor.available)
         self.assertIsNone(sensor.native_value)
 
     def test_time_minutes_are_formatted_as_hh_mm(self):

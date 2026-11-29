@@ -5,7 +5,6 @@ import re
 from collections import defaultdict
 from collections.abc import Mapping
 from datetime import date
-from math import isfinite
 from typing import Any, ClassVar
 
 from homeassistant.components.sensor import (
@@ -28,19 +27,17 @@ from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity import EntityCategory
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
-from homeassistant.util import dt as dt_util
-from homeassistant.util.unit_conversion import (
-    EnergyConverter,
-    PowerConverter,
-    TemperatureConverter,
-    VolumeFlowRateConverter,
-)
 
-from . import DeltasolConfigEntry, DeltasolCoordinator
+from . import (
+    DeltasolConfigEntry,
+    DeltasolCoordinator,
+    measurement_value,
+    normalized_unit,
+)
 from .const import DOMAIN
 from .deltasolapi import DeltasolEndpoint
 from .diagnostics import ERROR_CODES
-from .parameters import device_inventory, find_profile
+from .parameters import find_profile
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -109,6 +106,7 @@ async def async_setup_entry(
         hw_version=product["build"],
     )
     registered = set()
+    discovery_registered = set()
 
     @callback
     def discover_entities():
@@ -165,7 +163,13 @@ async def async_setup_entry(
                 endpoint,
                 data_key=key,
             )
-            for key, (endpoint, _) in coordinator.telemetry_observations.items()
+            for key, endpoint in {
+                **coordinator.data,
+                **{
+                    key: endpoint
+                    for key, (endpoint, _) in coordinator.telemetry_observations.items()
+                },
+            }.items()
             if key not in registered
             and (
                 key in coordinator.data
@@ -177,20 +181,23 @@ async def async_setup_entry(
             )
         ]
         registered.update(entity.data_key for entity in new)
-        if new:
-            async_add_entities(new)
-
-    config.async_on_unload(coordinator.async_add_listener(discover_entities))
-    discover_entities()
-    if coordinator.api.supports_parameter_access:
-        _, controller = find_profile(device_inventory(coordinator.data))
-        if controller:
-            async_add_entities(
+        if (
+            coordinator.api.supports_parameter_access
+            and controller
+            and controller not in discovery_registered
+        ):
+            discovery_registered.add(controller)
+            new.extend(
                 [
                     DiscoveryStatusSensor(config, controller),
                     DiscoveryProgressSensor(config, controller),
                 ]
             )
+        if new:
+            async_add_entities(new)
+
+    config.async_on_unload(coordinator.async_add_listener(discover_entities))
+    discover_entities()
 
 
 class DiscoverySensor(SensorEntity):
@@ -381,8 +388,6 @@ class DeltasolSensor(CoordinatorEntity, SensorEntity):
         self.data_key = data_key if data_key is not None else unique_id
         self._endpoint = endpoint
 
-        self._last_updated = None
-        self._attr_unique_id = unique_id
         key, placeholders = telemetry_name_translation(endpoint.name, endpoint.unit)
         if key:
             self._attr_has_entity_name = True
@@ -393,92 +398,55 @@ class DeltasolSensor(CoordinatorEntity, SensorEntity):
         self._attr_icon = DeltasolSensor.icon_mapper[endpoint.unit]
 
         self._unit = endpoint.unit
-        self._last_observed_value = self.native_value
-        historical = coordinator.telemetry_observations.get(self.data_key)
-        if historical and self._compatible_measurement(historical[0]):
-            self._last_observed_value = self._value_from_endpoint(historical[0])
-            self._last_updated = historical[1]
-        elif self._last_observed_value is not None:
-            self._last_updated = dt_util.now()
-
         # Set entity category to diagnostic and disabled for sensors with no unit
         if not endpoint.unit:
             self._attr_entity_category = EntityCategory.DIAGNOSTIC
             self._attr_entity_registry_enabled_default = False
 
-    @staticmethod
-    def _normalized_unit(unit):
-        if unit == UnitOfVolumeFlowRate.LITERS_PER_HOUR.lower():
-            return UnitOfVolumeFlowRate.LITERS_PER_HOUR
-        return unit
-
-    def _unit_converter(self, source_unit):
-        """Use HA converters only for positively compatible measurement units."""
-        target = self._normalized_unit(self._unit)
-        source = self._normalized_unit(source_unit)
-        if not source or not target:
-            return None
-        temperatures = (UnitOfTemperature.CELSIUS, UnitOfTemperature.FAHRENHEIT)
-        if source in temperatures and target in temperatures:
-            return TemperatureConverter
-        for converter in (EnergyConverter, PowerConverter, VolumeFlowRateConverter):
-            if source in converter.VALID_UNITS and target in converter.VALID_UNITS:
-                return converter
-        return None
-
-    def _compatible_measurement(self, endpoint):
-        if self._normalized_unit(endpoint.unit) == self._normalized_unit(self._unit):
-            return True
-        return (
-            self._unit_converter(endpoint.unit) is not None
-            and type(endpoint.value) in (int, float)
-            and isfinite(endpoint.value)
-        )
-
     @property
     def available(self):
-        """Reject missing or dimensionally incompatible observations."""
+        """Only a valid current field is a live measurement."""
         return (
             self.coordinator.last_update_success
             and self.coordinator.data is not None
             and (endpoint := self.coordinator.data.get(self.data_key)) is not None
-            and self._compatible_measurement(endpoint)
+            and endpoint.product_details["serial"]
+            == self._endpoint.product_details["serial"]
+            and endpoint.bus_src == self._endpoint.bus_src
+            and measurement_value(endpoint, self._unit) is not None
         )
 
-    @callback
-    def _handle_coordinator_update(self) -> None:
-        """Handle updated data from the coordinator."""
-        value = self.native_value
-        if value is not None:
-            self._last_observed_value = value
-            self._last_updated = dt_util.now()
-        _LOGGER.debug("Updating %s", self.name)
-        self.async_write_ha_state()
+    @property
+    def _last_updated(self):
+        observation = self.coordinator.telemetry_observations.get(self.data_key)
+        return observation[1] if observation else None
+
+    @property
+    def _last_observed_value(self):
+        observation = self.coordinator.telemetry_observations.get(self.data_key)
+        return self._value_from_endpoint(observation[0]) if observation else None
 
     @property
     def native_value(self):
-        """Return the latest value, or None when the source field is missing."""
+        """Return the current measurement, never substitute a saved value."""
         if not self.available:
             return None
-
         return self._value_from_endpoint(self.coordinator.data[self.data_key])
 
     def _value_from_endpoint(self, endpoint):
-        value = endpoint.value
-        source = self._normalized_unit(endpoint.unit)
-        target = self._normalized_unit(self._unit)
-        if source != target:
-            value = self._unit_converter(source).convert(value, source, target)
-        # ggf. hier noch die anderen sprachen?
-        if getattr(self, "_attr_name", None) in ("system_time", "heure"):
+        value = measurement_value(endpoint, self._unit)
+        if value is not None and getattr(self, "_attr_name", None) in (
+            "system_time",
+            "heure",
+        ):
             hours, minutes = divmod(value, 60)
             value = f"{hours:02d}:{minutes:02d}"
-        return None if value == "" else value
+        return value
 
     @property
     def native_unit_of_measurement(self) -> str | None:
         """Return the unit of measurement of this entity, if any."""
-        return self._normalized_unit(self._unit) or None
+        return normalized_unit(self._unit) or None
 
     @property
     def device_class(self) -> SensorDeviceClass | None:
