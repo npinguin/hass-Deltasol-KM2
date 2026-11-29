@@ -1756,6 +1756,33 @@ async def qualify(directory, phase):
         )
         last_checkpoint = now
 
+    async def observed(label, operation):
+        """Bound short isolated scenarios, not product communication timeouts."""
+        phase_checkpoint(f"{label} start")
+        loop = asyncio.get_running_loop()
+        heartbeat = None
+
+        def progress():
+            nonlocal heartbeat
+            phase_checkpoint(f"{label} still running")
+            for task in asyncio.all_tasks():
+                frames = task.get_stack(limit=1)
+                if frames:
+                    frame = frames[0]
+                    print(
+                        f"  pending {frame.f_code.co_name}:{frame.f_lineno}",
+                        flush=True,
+                    )
+            heartbeat = loop.call_later(20, progress)
+
+        heartbeat = loop.call_later(20, progress)
+        try:
+            async with asyncio.timeout(120):
+                return await operation
+        finally:
+            heartbeat.cancel()
+            phase_checkpoint(f"{label} end")
+
     async def reload_entry():
         phase_checkpoint("reload start")
         try:
@@ -1858,6 +1885,16 @@ async def qualify(directory, phase):
         )
     candidate_filter.__enter__()
     semantic_pacing = ExitStack()
+
+    def accelerate_semantics():
+        # Only successful idle pacing changes; real TCP and all transport
+        # fault deadlines, retry backoff and safety checks remain active.
+        semantic_pacing.enter_context(
+            patch("custom_components.deltasol.parameters.SESSION_GAP_SECONDS", 0.05)
+        )
+        semantic_pacing.enter_context(
+            patch("custom_components.deltasol.DISCOVERY_BATCH_GAP_SECONDS", 0.02)
+        )
 
     fixture = Catalog(
         "isolated-test-catalogue",
@@ -2221,7 +2258,13 @@ async def qualify(directory, phase):
                 assert Peer.writes == 0
                 assert Peer.saves == 0
                 assert Peer.settings[60] == 1 and Peer.settings[56] == 0
-                await entry.runtime_data.relay_coordinator.async_refresh()
+                # Startup/resume above used production pacing; these checks
+                # exercise persisted values and alternative semantic variants.
+                accelerate_semantics()
+                await observed(
+                    "restart native refresh",
+                    entry.runtime_data.relay_coordinator.async_refresh(),
+                )
                 await hass.async_block_till_done()
                 for name, kind, value in (
                     ("Anlage_Wf1_Mischer_dtIntervall", "number", 5),
@@ -2466,13 +2509,20 @@ async def qualify(directory, phase):
             # Native storage must preserve the completed inventory and comparison
             # across a real config-entry unload/reload, without another scan.
             assert await reload_entry()
-            await await_parameter_start(entry)
-            await hass.async_block_till_done()
+            await observed(
+                "completed capture parameter startup", await_parameter_start(entry)
+            )
+            await observed(
+                "completed capture HA task drain", hass.async_block_till_done()
+            )
             assert entry.runtime_data.capture.status == "complete"
             assert entry.runtime_data.capture_task is None
-            restored = (await async_get_config_entry_diagnostics(hass, entry))[
-                "configuration_discovery"
-            ]
+            restored = (
+                await observed(
+                    "completed capture diagnostics",
+                    async_get_config_entry_diagnostics(hass, entry),
+                )
+            )["configuration_discovery"]
             assert restored["scanned_count"] == 3
             assert restored["summary"]["progress_percent"] == 100
             assert (
@@ -2496,7 +2546,10 @@ async def qualify(directory, phase):
             before = health["read_resync_successes"]
             sessions = Peer.sessions
             Peer.silence_relay_response = True
-            await entry.runtime_data.relay_coordinator.async_refresh()
+            await observed(
+                "same connection response recovery",
+                entry.runtime_data.relay_coordinator.async_refresh(),
+            )
             assert not Peer.silence_relay_response
             assert entry.runtime_data.relay_coordinator.last_update_success
             assert Peer.sessions >= sessions + 1
@@ -2504,7 +2557,10 @@ async def qualify(directory, phase):
             assert health["read_resync_successes"] == before + 1
             assert Peer.writes == 0
             Peer.drop_relay_response = True
-            await entry.runtime_data.relay_coordinator.async_refresh()
+            await observed(
+                "reconnect response recovery",
+                entry.runtime_data.relay_coordinator.async_refresh(),
+            )
             assert not Peer.drop_relay_response
             assert entry.runtime_data.relay_coordinator.last_update_success
             assert hass.states.get(select).state == "On"
@@ -2515,8 +2571,14 @@ async def qualify(directory, phase):
             assert em == json.loads(select_file.read_text(encoding="utf-8"))
             return
         select_file.write_text(json.dumps(em), encoding="utf-8")
+        # This block proves native values and readback, not idle pacing.
+        # Restore production pacing before the held-offer lifecycle test.
+        accelerate_semantics()
         Peer.presence_lookup = False
-        await entry.runtime_data.relay_coordinator.async_refresh()
+        await observed(
+            "module presence fallback",
+            entry.runtime_data.relay_coordinator.async_refresh(),
+        )
         assert hass.states.get(em).state == "Auto"
         assert (
             hass.states.get(em).attributes["registration_source"]
@@ -2524,13 +2586,18 @@ async def qualify(directory, phase):
         )
 
         async def set_mode(entity_id, option):
-            await hass.services.async_call(
-                "select",
-                "select_option",
-                {"entity_id": entity_id, "option": option},
-                blocking=True,
+            await observed(
+                f"native select {entity_id}",
+                hass.services.async_call(
+                    "select",
+                    "select_option",
+                    {"entity_id": entity_id, "option": option},
+                    blocking=True,
+                ),
             )
-            await hass.async_block_till_done()
+            await observed(
+                "native select HA task drain", hass.async_block_till_done()
+            )
 
         # Both actions use the independent peer's 0x0400 persistence path.
         await set_mode(display, "°F")
@@ -2538,8 +2605,11 @@ async def qualify(directory, phase):
         assert hass.states.get(display).state == "°F"
         await set_mode(display, "°F")
         assert Peer.saves == 1
-        await hass.services.async_call(
-            "switch", "turn_off", {"entity_id": daylight}, blocking=True
+        await observed(
+            "native daylight setting",
+            hass.services.async_call(
+                "switch", "turn_off", {"entity_id": daylight}, blocking=True
+            ),
         )
         assert Peer.saves == 2 and Peer.settings[56] == 0
         assert hass.states.get(daylight).state == "off"
@@ -2586,6 +2656,8 @@ async def qualify(directory, phase):
         assert telemetry.observed_inventory is not initial_inventory
         assert all(device.address != 0x6651 for device in telemetry.observed_inventory)
         Peer.em_present = True
+        semantic_pacing.close()
+        phase_checkpoint("native relay and setting semantics PASS")
         with patch("custom_components.deltasol.load_catalog", return_value=fixture):
             # Hold a real TCP offer during native reload. HA and HTTP
             # telemetry must be ready while parameter startup is pending.
@@ -2894,12 +2966,7 @@ async def qualify(directory, phase):
         # production pacing. For the extensive native semantic matrix below,
         # accelerate only idle gaps on the independent loopback peer. Every
         # actual TCP request, reply, save and verification is still executed.
-        semantic_pacing.enter_context(
-            patch("custom_components.deltasol.parameters.SESSION_GAP_SECONDS", 0.05)
-        )
-        semantic_pacing.enter_context(
-            patch("custom_components.deltasol.DISCOVERY_BATCH_GAP_SECONDS", 0.02)
-        )
+        accelerate_semantics()
         print("ISOLATED_HA native semantic matrix started", flush=True)
         from time import monotonic, process_time
 
