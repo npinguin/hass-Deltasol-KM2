@@ -76,11 +76,11 @@ def sensor_identity(registry, entry_id, serial, field):
     scoped = f"{serial}_{field}"
     legacy = registry.async_get_entity_id("sensor", DOMAIN, field)
     current = registry.async_get_entity_id("sensor", DOMAIN, scoped)
-    if current:
+    if current and registry.async_get(current).config_entry_id == entry_id:
         return scoped
     if legacy and registry.async_get(legacy).config_entry_id == entry_id:
         return field
-    return scoped
+    return None if current else scoped
 
 
 async def async_setup_entry(
@@ -157,29 +157,17 @@ async def async_setup_entry(
                 )
             if device == controller:
                 controller_device = existing
-        new = [
-            DeltasolSensor(
-                coordinator,
-                sensor_identity(
-                    registry,
-                    config.entry_id,
-                    endpoint.product_details["serial"],
-                    key,
-                ),
-                endpoint,
-                data_key=key,
+        new = []
+        for key, endpoint in {**coordinator.historical_data, **current}.items():
+            if key in registered:
+                continue
+            uid = sensor_identity(
+                registry, config.entry_id, endpoint.product_details["serial"], key
             )
-            for key, endpoint in {**current, **coordinator.historical_data}.items()
-            if key not in registered
-            and (
-                key in current
-                or registry.async_get_entity_id(
-                    "sensor",
-                    DOMAIN,
-                    sensor_identity(registry, config.entry_id, product["serial"], key),
-                )
-            )
-        ]
+            if uid is None:
+                continue
+            if key in current or registry.async_get_entity_id("sensor", DOMAIN, uid):
+                new.append(DeltasolSensor(coordinator, uid, endpoint, data_key=key))
         registered.update(entity.data_key for entity in new)
         if not current:
             _, controller = find_profile(device_inventory(coordinator.historical_data))

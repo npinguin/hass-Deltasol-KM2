@@ -206,6 +206,9 @@ class SensorIdentityTests(unittest.TestCase):
             identity(registry, "new", "gateway2", "field"), "gateway2_field"
         )
         ids["gateway2_field"] = "sensor.second"
+        owners["sensor.second"] = SimpleNamespace(config_entry_id="new")
+        self.assertEqual(identity(registry, "old", "gateway2", "field"), "field")
+        self.assertIsNone(identity(registry, "duplicate", "gateway2", "field"))
         del ids["field"]
         self.assertEqual(
             identity(registry, "new", "gateway2", "field"), "gateway2_field"
