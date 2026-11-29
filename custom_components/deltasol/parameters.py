@@ -1342,7 +1342,12 @@ class RelayParameters:
             return result
 
     def discover(
-        self, telemetry, configuration_hints=None, catalog=None, previous=None, scope=None
+        self,
+        telemetry,
+        configuration_hints=None,
+        catalog=None,
+        previous=None,
+        scope=None,
     ):
         """Run the same grant sequence synchronously for direct API callers."""
         batches = self.discovery_batches(
@@ -1367,7 +1372,12 @@ class RelayParameters:
             batches.close()
 
     def discovery_batches(
-        self, telemetry, configuration_hints=None, catalog=None, previous=None, scope=None
+        self,
+        telemetry,
+        configuration_hints=None,
+        catalog=None,
+        previous=None,
+        scope=None,
     ):
         """Plan successive dependency-complete grants for the existing owner."""
         inventory = device_inventory(telemetry)

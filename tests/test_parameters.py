@@ -4305,6 +4305,7 @@ class ParameterTests(unittest.TestCase):
             self.assertNotIn(other.installed_by.name, read_names)
             self.assertNotIn(NAME, read_names)
             # A late read failure must not erase the other successful object.
+
             def observe(address, names, changeset, **kwargs):
                 if other.name in names:
                     raise parameters.VBusTransientError("failed", "response")
