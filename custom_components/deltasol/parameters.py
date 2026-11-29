@@ -33,6 +33,7 @@ from .configuration import (
     WeeklyProgram,
     bind_setting,
     encode_action,
+    is_operating_control,
     observed_function_assignments,
 )
 from .vbus import (
@@ -531,6 +532,28 @@ class RelayDiscovery:
             except (KeyError, TypeError, ValueError):
                 continue
         return snapshot
+
+    def due_scope(self, now, interval, static_interval):
+        """Schedule observed properties by age, reserving capacity for static reads."""
+        operational = []
+        static = []
+        for uid, capability in self.configuration.items():
+            setting = capability.setting
+            stamp = self.observation_times.get(uid, self.observed_at)
+            urgent = is_operating_control(setting)
+            deadline = interval if urgent else static_interval
+            if stamp is None or now - stamp >= deadline:
+                target = operational if urgent else static
+                target.append(
+                    (stamp.timestamp() if stamp else float("-inf"), setting.name)
+                )
+        names = {name for _, name in sorted(operational)[:4] + sorted(static)[:1]}
+        relays = any(
+            (stamp := self.observation_times.get(uid, self.observed_at)) is None
+            or now - stamp >= interval
+            for uid in self.capabilities
+        )
+        return RefreshScope(names=frozenset(names), relays=relays)
 
     def invalidate_configuration(self, names):
         """Keep unrelated live evidence and retain only invalidated history."""

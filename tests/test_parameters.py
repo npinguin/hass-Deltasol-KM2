@@ -9,7 +9,7 @@ import sys
 import types
 import unittest
 from dataclasses import replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, Mock, patch
@@ -243,6 +243,32 @@ class QualificationFixtureTests(unittest.TestCase):
 
 
 class ParameterTests(unittest.TestCase):
+    def test_due_scope_preserves_fairness_and_recent_observations(self):
+        now = datetime.now(UTC)
+        interval = timedelta(seconds=5)
+        static_interval = timedelta(minutes=1)
+        names = [f"HC{i}_Betriebsart" for i in range(6)] + ["Display", "Logging"]
+        snapshot = parameters.RelayDiscovery(
+            None,
+            {"relay": None},
+            {},
+            observed_at=now,
+            configuration={
+                n: SimpleNamespace(
+                    setting=SimpleNamespace(name=n, save=True, kind="select")
+                )
+                for n in names
+            },
+            observation_times={n: now - static_interval for n in names},
+        )
+        first = snapshot.due_scope(now, interval, static_interval)
+        self.assertFalse(first.relays)
+        self.assertEqual(first.names, frozenset(names[:4] + ["Display"]))
+        snapshot.observation_times.update(dict.fromkeys(first.names, now))
+        second = snapshot.due_scope(now + interval, interval, static_interval)
+        self.assertTrue(second.relays)
+        self.assertTrue({names[4], names[5], "Logging"} <= second.names)
+
     def setUp(self):
         self.api = parameters.RelayParameters("gateway", "secret")
         self.session = MagicMock()

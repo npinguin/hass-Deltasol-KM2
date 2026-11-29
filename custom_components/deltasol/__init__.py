@@ -1090,7 +1090,7 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
         return max(self.telemetry.update_interval, timedelta(seconds=60))
 
     def _next_refresh_interval(self, result):
-        interval = self._full_refresh_interval().total_seconds()
+        interval = self.telemetry.update_interval.total_seconds()
         if result.incomplete or result.selector_coverage["pending"]:
             interval = min(interval, 30)
         if self._last_full_attempt is not None:
@@ -1211,6 +1211,15 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                 scope = RefreshScope(owners=frozenset(owners), names=frozenset(names))
             elif previous.failed_objects and not full_due:
                 scope = RefreshScope(objects=frozenset(previous.failed_objects))
+            elif not full_due:
+                scope = previous.due_scope(
+                    datetime.now(UTC),
+                    self.telemetry.update_interval,
+                    self._full_refresh_interval(),
+                )
+                if not scope.names and not scope.relays:
+                    self.update_interval = self._next_refresh_interval(previous)
+                    return previous
 
         def guard():
             self._check_open()
