@@ -2891,8 +2891,13 @@ async def qualify(directory, phase):
                 assert not relay_action.done() and not config_action.done()
             finally:
                 Peer.offer_release.set()
-            await asyncio.gather(relay_action, config_action)
-            await entry.runtime_data.capture_task
+            await observed(
+                "foreground concurrent actions",
+                asyncio.gather(relay_action, config_action),
+            )
+            await observed(
+                "foreground capture completion", entry.runtime_data.capture_task
+            )
             assert active.status == "complete" and active.offset == 3
             assert Peer.events.index("relay_write") < Peer.events.index("missing")
             assert Peer.events.index("save") < Peer.events.index("missing")
@@ -2910,10 +2915,10 @@ async def qualify(directory, phase):
                 )
             finally:
                 Peer.offer_release.set()
-            await entry.runtime_data.capture_task
+            await observed("capture pause", entry.runtime_data.capture_task)
             assert active.status == "paused" and 0 < active.offset < 3
-            assert await reload_entry()
-            await await_parameter_start(entry)
+            assert await observed("paused capture reload", reload_entry())
+            await observed("paused capture startup", await_parameter_start(entry))
             paused = entry.runtime_data.capture
             assert paused.started_at == started_at and paused.offset == active.offset
             assert paused.status == "paused"
@@ -2922,7 +2927,7 @@ async def qualify(directory, phase):
             await hass.services.async_call(
                 "button", "press", {"entity_id": button}, blocking=True
             )
-            await entry.runtime_data.capture_task
+            await observed("paused capture resume", entry.runtime_data.capture_task)
             assert paused.status == "complete" and paused.offset == 3
 
             phase_checkpoint("paused capture reload PASS")
@@ -2936,13 +2941,15 @@ async def qualify(directory, phase):
                 assert not reload_task.done()
             finally:
                 Peer.offer_release.set()
-            assert await reload_task
-            await await_parameter_start(entry)
+            assert await observed("active capture reload", reload_task)
+            await observed("active capture startup", await_parameter_start(entry))
             resumed = entry.runtime_data.capture
             assert resumed.started_at == started_at
             assert resumed.offset >= 1
             if entry.runtime_data.capture_task:
-                await entry.runtime_data.capture_task
+                await observed(
+                    "active capture resume", entry.runtime_data.capture_task
+                )
             assert resumed.status == "complete" and resumed.offset == 3
             assert float(hass.states.get(percent).state) == 100
 

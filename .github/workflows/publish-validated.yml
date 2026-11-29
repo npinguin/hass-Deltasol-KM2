@@ -32,7 +32,9 @@ jobs:
         with:
           args: format --check --diff
       - name: Regression tests
-        run: python -m unittest discover -s tests -p "test_*.py" -v
+        run: |
+          bash -n tests/qualify_phase.sh
+          python -m unittest discover -s tests -p "test_*.py" -v
       - name: Dashboard frontend regression
         run: |
           node --check custom_components/deltasol/frontend/dashboard.js
@@ -104,7 +106,7 @@ jobs:
       HA_IMAGE: ghcr.io/home-assistant/home-assistant:2026.11.0
     steps:
       - uses: actions/checkout@v7.0.1
-      - name: Assemble and qualify candidate, upgrade and rollback
+      - name: Assemble and verify candidate and predecessor artifacts
         shell: bash
         run: |
           set -euo pipefail
@@ -138,13 +140,18 @@ jobs:
           curl --fail --location --retry 2 --connect-timeout 10 --max-time 60 https://www.mastersolar.rs/wp-content/uploads/2021/02/BXPLUS_2.08.zip -o "$Q/BXPLUS_2.08.zip"
           echo "1bcc59cac3d4176c68de255fced3b95840bada06db33b0bdae0cddb007a9f079  $Q/BXPLUS_2.08.zip" | sha256sum -c -
           docker pull "$HA_IMAGE"
+      - name: Prepare isolated browser
+        shell: bash
+        run: |
+          set -euo pipefail
+          Q="$RUNNER_TEMP/deltasol-qualification"
           # Real native HA frontend qualification uses the runner's existing
           # Chromium, with a loopback-only debugging port and disposable profile.
           google-chrome --headless --no-sandbox --disable-dev-shm-usage \
             --remote-debugging-address=127.0.0.1 --remote-debugging-port=9222 \
-            --user-data-dir="$Q/chrome" about:blank >"$Q/chrome.log" 2>&1 &
+            --user-data-dir="$Q/chrome" about:blank </dev/null >"$Q/chrome.log" 2>&1 &
           CHROME_PID=$!
-          trap 'kill "$CHROME_PID" 2>/dev/null || true' EXIT
+          echo "$CHROME_PID" > "$Q/chrome.pid"
           # A live Chrome process can take longer to expose CDP on a busy runner.
           # Keep a bounded readiness check and emit the actual startup error.
           chrome_ready=false
@@ -165,37 +172,35 @@ jobs:
             exit 1
           fi
           echo "QUALIFICATION_BROWSER CDP ready after $attempt attempts"
-          install_zip() {
-            rm -rf "$Q/config/custom_components/deltasol"
-            mkdir -p "$Q/config/custom_components/deltasol"
-            unzip -q "$1" -d "$Q/config/custom_components/deltasol"
-          }
-          run_phase() {
-            # The expanded upgrade covers many more native journeys than the
-            # historical eight-minute budget. Keep the other phase limits
-            # and an explicit job ceiling; this changes no product timeout.
-            local phase_timeout=480
-            if [[ "$1" == "upgrade" ]]; then
-              phase_timeout=1800
-            fi
-            local started=$SECONDS
-            echo "QUALIFICATION_PHASE $1 (limit ${phase_timeout}s)"
-            timeout "$phase_timeout" docker run --rm --network host --entrypoint python3 \
-              -e PYTHONDONTWRITEBYTECODE=1 \
-              -v "$Q/config:/qualification" \
-              -v "$GITHUB_WORKSPACE/tests/qualify_ha.py:/qualify.py:ro" \
-              -v "$Q/BXPLUS_2.08.zip:/reference/BXPLUS_2.08.zip:ro" \
-              "$HA_IMAGE" /qualify.py /qualification "$1"
-            echo "QUALIFICATION_PHASE $1 completed in $((SECONDS - started))s"
-          }
-          install_zip "$Q/rollback/deltasol.zip"
-          run_phase baseline
-          install_zip "$PACKAGE"
-          run_phase upgrade
-          run_phase restart
-          install_zip "$Q/rollback/deltasol.zip"
-          run_phase rollback
-          (cd "$Q" && sha256sum deltasol.zip > deltasol.zip.sha256)
+      - name: Baseline — published predecessor
+        shell: bash
+        run: bash tests/qualify_phase.sh baseline
+      - name: Upgrade — candidate lifecycle and native functionality
+        shell: bash
+        run: bash tests/qualify_phase.sh upgrade
+      - name: Restart — persisted candidate state
+        shell: bash
+        run: bash tests/qualify_phase.sh restart
+      - name: Rollback — exact published predecessor
+        shell: bash
+        run: bash tests/qualify_phase.sh rollback
+      - name: Seal qualified candidate checksum
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/deltasol-qualification"
+          sha256sum deltasol.zip > deltasol.zip.sha256
+      - name: Stop isolated browser and containers
+        if: always()
+        shell: bash
+        run: |
+          Q="$RUNNER_TEMP/deltasol-qualification"
+          if [[ -f "$Q/chrome.pid" ]]; then
+            kill "$(cat "$Q/chrome.pid")" 2>/dev/null || true
+          fi
+          for phase in baseline upgrade restart rollback; do
+            docker rm -f "deltasol-qualification-$phase" >/dev/null 2>&1 || true
+          done
       - uses: actions/upload-artifact@v4
         with:
           name: qualified-deltasol
