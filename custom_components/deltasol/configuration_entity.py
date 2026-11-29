@@ -8,7 +8,6 @@ from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from .const import DOMAIN
 from .parameters import find_device
 
-
 # Exact existing profile parameter identities; presentation only.
 _CONFIGURATION_NAMES = {
     "Display_Invertiert": "invert_display",

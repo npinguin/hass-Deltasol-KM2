@@ -120,9 +120,7 @@ class TelemetryNamingTests(unittest.TestCase):
         self.assertEqual(
             translate("Temperatur_12", "°F"), ("temperature_channel", {"number": "12"})
         )
-        self.assertEqual(
-            translate("Relais_3", "%"), ("relay_output", {"number": "3"})
-        )
+        self.assertEqual(translate("Relais_3", "%"), ("relay_output", {"number": "3"}))
         self.assertEqual(translate("Relais_3", "°C"), (None, {}))
         self.assertEqual(translate("CV-haard temperatuur", "°C"), (None, {}))
         self.assertEqual(translate("Wärmemenge", "kWh"), ("heat_energy", {}))
