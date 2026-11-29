@@ -4772,7 +4772,9 @@ async def representative_refresh(hass, entry, registry, directory, button):
             await select_option(activity, "Activated")
             assert Peer.settings[6566] == 1
             assert hass.states.get(circulation).state == "Activated"
-            print("DEVELOPER_PERFORMANCE representative native actions PASS", flush=True)
+            print(
+                "DEVELOPER_PERFORMANCE representative native actions PASS", flush=True
+            )
 
 
 async def developer_smoke(directory, phase):
