@@ -1303,9 +1303,7 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                 # Initial readiness is bounded; it is not a full discovery.
                 # On restart, the next ordinary refresh must revalidate the
                 # retained inventory before switching to due-only polling.
-                self._last_full_attempt = (
-                    None if self.initial_refresh else monotonic()
-                )
+                self._last_full_attempt = None if self.initial_refresh else monotonic()
             if scope and scope.recovery_relays:
                 # A targeted success does not renew the full-scan deadline.
                 # Revalidate remaining historical capabilities on the next
