@@ -5267,7 +5267,9 @@ async def developer_smoke(directory, phase):
                             await relay.async_refresh()
                             assert relay.last_update_success
                         after = api.parameter_transport_health()
-                        assert after["reused_connections"] > before["reused_connections"]
+                        assert (
+                            after["reused_connections"] > before["reused_connections"]
+                        )
                         assert len(relay.data.configuration) >= 184
                         assert after["tcp_connections"] < after["sessions"]
                         await asyncio.sleep(0.7)
@@ -5280,7 +5282,9 @@ async def developer_smoke(directory, phase):
                         assert await hass.config_entries.async_reload(entry.entry_id)
                         assert api._parameters._connection_session is None
                         await await_parameter_start(entry)
-                        print("DEVELOPER_VBUS keep-connected lifecycle PASS", flush=True)
+                        print(
+                            "DEVELOPER_VBUS keep-connected lifecycle PASS", flush=True
+                        )
                 finally:
                     Peer.keep_connected = False
             assert await hass.config_entries.async_remove(entry.entry_id)

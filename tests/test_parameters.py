@@ -4889,8 +4889,8 @@ class ParameterTests(unittest.TestCase):
         with patch.object(parameters, "Timer"):
             try:
                 self.api._read_only_session(0x7112, lambda session: 42)
-                self.session.discard_idle_data.side_effect = parameters.VBusTransientError(
-                    "VBus connection closed", "receive"
+                self.session.discard_idle_data.side_effect = (
+                    parameters.VBusTransientError("VBus connection closed", "receive")
                 )
                 self.api._read_only_session(0x7112, lambda session: 42)
                 self.assertEqual(self.connect.call_count, 2)
