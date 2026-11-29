@@ -426,7 +426,7 @@ async def _async_save_observations(runtime):
             if (
                 telemetry.last_update_success
                 and find_profile(telemetry.observed_inventory)[1] == controller
-                and relay.last_update_success
+                and snapshot.observed_at is not None
             ):
                 changes["native_observations"] = {
                     "controller": [
@@ -480,9 +480,8 @@ async def _async_restore_observations(hass, runtime, *, telemetry_only=False):
             historical = restore_telemetry(
                 stored.get("telemetry_observations"), telemetry.api.product_details
             )
-            telemetry.telemetry_observations = {
-                **historical, **telemetry.telemetry_observations
-            }
+            historical.update(telemetry.telemetry_observations)
+            telemetry.telemetry_observations = historical
             return
         relay = runtime.relay_coordinator
         profile, controller = find_profile(telemetry.observed_inventory)
@@ -529,21 +528,11 @@ async def _async_save_capture(runtime):
     if runtime.capture is None or runtime.capture_needs_confirmation:
         return
     try:
-        relay = runtime.relay_coordinator
-        snapshot = relay.data if relay else None
         capture = runtime.capture
-        inventory = (
-            snapshot.inventory_checkpoint()
-            if snapshot
-            and snapshot.controller == capture.controller
-            and snapshot.changeset == capture.changeset
-            else {}
-        )
         await _async_merge_checkpoint(
             runtime,
             {
                 "capture": capture.storage_checkpoint(),
-                "native_inventory": inventory,
                 "previous": runtime.previous_capture.storage_checkpoint()
                 if runtime.previous_capture
                 else runtime.rejected_previous,

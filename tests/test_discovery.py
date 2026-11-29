@@ -3181,6 +3181,82 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
             await ns["_async_merge_checkpoint"](runtime, {"resume": False})
         self.assertTrue(stored["resume"])
 
+    async def test_native_observations_restore_without_capture(self):
+        path = Path(package.__path__[0]) / "__init__.py"
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        function = next(
+            node
+            for node in tree.body
+            if isinstance(node, ast.AsyncFunctionDef)
+            and node.name == "_async_restore_observations"
+        )
+        parameters = importlib.import_module(f"{PACKAGE}.parameters")
+        profile = parameters.PROFILES[0]
+        controller = parameters.DeviceIdentity(0, profile.address, "BX Plus", "gateway")
+        cap = parameters.RelayCapability(
+            profile.groups[0],
+            4,
+            profile.groups[0].indices[3],
+            profile.configuration_changeset,
+            controller,
+            controller,
+            False,
+            2,
+            "controller",
+        )
+        live = parameters.RelayDiscovery(
+            profile,
+            {cap.unique_id: cap},
+            {},
+            controller=controller,
+            changeset=profile.configuration_changeset,
+        )
+        stored = {
+            "native_observations": {
+                "controller": [
+                    0,
+                    controller.address,
+                    controller.source,
+                    controller.serial,
+                ],
+                "changeset": profile.configuration_changeset,
+                "inventory": live.inventory_checkpoint(),
+            }
+        }
+        runtime = SimpleNamespace(
+            coordinator=SimpleNamespace(observed_inventory={}),
+            relay_coordinator=SimpleNamespace(
+                data=None,
+                last_update_success=True,
+                async_update_listeners=MagicMock(),
+            ),
+            capture_store=SimpleNamespace(async_load=AsyncMock(return_value=stored)),
+            closing=False,
+        )
+        ns = {
+            "find_profile": lambda _: (profile, controller),
+            "RelayDiscovery": parameters.RelayDiscovery,
+            "_async_catalog": AsyncMock(side_effect=catalog.CatalogError("missing")),
+            "source_for": catalog.source_for,
+            "CatalogError": catalog.CatalogError,
+            "HomeAssistantError": RuntimeError,
+            "_LOGGER": logging.getLogger(__name__),
+        }
+        exec(  # noqa: S102
+            compile(ast.Module(body=[function], type_ignores=[]), str(path), "exec"),
+            ns,
+        )
+        await ns["_async_restore_observations"](None, runtime)
+        relay = runtime.relay_coordinator
+        self.assertFalse(relay.last_update_success)
+        self.assertFalse(relay.data.capabilities)
+        self.assertEqual(relay.data.known_relays, {cap.unique_id: cap})
+        relay.async_update_listeners.assert_called_once()
+        relay.data = None
+        stored["native_observations"]["controller"][-1] = "different"
+        await ns["_async_restore_observations"](None, runtime)
+        self.assertIsNone(relay.data)
+
     async def test_rejected_checkpoint_keeps_verified_runtime_catalogue(self):
         # Execute the actual integration restore and catalogue accessor, using
         # real catalog/capture classes and a private Store test double.
