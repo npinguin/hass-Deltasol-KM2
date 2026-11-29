@@ -101,8 +101,18 @@ test("native translations and safe action outcomes reuse existing presentation",
   const row=p.row("select.heating");
   Object.assign(row,{name:"Ingestelde verwarmingsmodus",translation_key:"heating_mode",native_label:"Heating circuit 1 configured mode"});
   assert.equal(p.capabilityLabel(row),"Ingestelde verwarmingsmodus");
-  p._hass.localize=(key)=>key.endsWith(".heating_mode.name")?"Mode de chauffage configuré":key;
+  let loads=0;
+  p._hass.loadBackendTranslation=async(category,integrations)=>{
+    loads++;
+    assert.equal(category,"entity");
+    assert.equal(integrations[0],"deltasol");
+    return (key,values)=>key.endsWith(".room_setpoint.name")?"Thermostat "+values.number:key.endsWith(".heating_mode.name")?"Mode de chauffage configuré":key;
+  };
+  await p.loadNativeLabels();
+  await p.loadNativeLabels();
+  assert.equal(loads,1);
   assert.equal(p.capabilityLabel(row),"Mode de chauffage configuré");
+  assert.equal(p.capabilityLabel({kind:"number",translation_key:"room_setpoint",translation_placeholders:{number:"3"}}),"Thermostat 3");
   row.renamed=true;row.name="My heating";
   assert.equal(p.capabilityLabel(row),"My heating");
   p.render=()=>{};

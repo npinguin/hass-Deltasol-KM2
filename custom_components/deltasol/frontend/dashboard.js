@@ -59,7 +59,7 @@ class ResolDashboard extends HTMLElement {
       if(event.target.id==="technical-search"){this.query=event.target.value;this.page=0;this.renderInventory();}
     });
   }
-  connectedCallback(){this.render();if(this._hass&&!this.loaded)this.load();this.subscribeProjection();}
+  connectedCallback(){this.render();if(this._hass&&!this.loaded)this.load();this.subscribeProjection();this.loadNativeLabels();}
   disconnectedCallback(){
     const subscription=this.projectionSubscription;
     this.projectionSubscription=null;
@@ -104,6 +104,7 @@ class ResolDashboard extends HTMLElement {
     this._hass=hass;
     if(!this.isConnected)return;
     this.subscribeProjection();
+    this.loadNativeLabels();
     if(!this.loaded&&!this.loading){this.load();return;}
     const rows=this.rows();
     // Compatibility fallback for a connection without native subscriptions.
@@ -112,6 +113,19 @@ class ResolDashboard extends HTMLElement {
     if(previous?.language!==hass.language||rows.some(row=>previous?.states?.[row.entity_id]!==hass.states?.[row.entity_id])){
       this.render();
     }
+  }
+  async loadNativeLabels(){
+    const hass=this._hass;
+    if(!hass?.loadBackendTranslation||this.nativeLabelsLanguage===hass.language)return;
+    const language=hass.language;
+    this.nativeLabelsLanguage=language;
+    this.nativeLocalize=null;
+    try{
+      const localize=await hass.loadBackendTranslation("entity",["deltasol"]);
+      if(this.nativeLabelsLanguage!==language)return;
+      this.nativeLocalize=localize;
+      if(this.isConnected&&!this.editor&&!this.pending)this.render();
+    }catch{/* The registry name remains the fallback. */}
   }
   language(){const code=(this._hass?.language||"en").slice(0,2);return TEXT[code]?code:"en";}
   t(key){return TEXT[this.language()][key]??TEXT.en[key]??key;}
@@ -184,8 +198,8 @@ class ResolDashboard extends HTMLElement {
     if(row.schedule&&row.program&&DAYS.includes(row.day))return this.t("program")+" "+row.program+" · "+this.t(row.day);
     if(row.translation_key){
       const key="component.deltasol.entity."+row.kind+"."+row.translation_key+".name";
-      const placeholders=Object.entries(row.translation_placeholders||{}).flat();
-      const label=this._hass?.localize?.(key,...placeholders);
+      const localize=this.nativeLocalize||this._hass?.localize;
+      const label=localize?.(key,row.translation_placeholders||{});
       if(label&&label!==key)return label;
       if(row.name)return row.name;
     }
