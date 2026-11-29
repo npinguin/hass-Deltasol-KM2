@@ -4902,6 +4902,26 @@ class ParameterTests(unittest.TestCase):
             finally:
                 self.api.close()
 
+    def test_keep_connected_closes_on_unconfirmed_release(self):
+        self.api.keep_connected = True
+        self.session.release_failed = False
+        self.session.release_confirmation = "controller_live_packet"
+        with patch.object(parameters, "Timer"):
+            try:
+                self.api._read_only_session(0x7112, lambda session: 42)
+                self.session.bus.return_value.__exit__.side_effect = (
+                    parameters.VBusTransientError("VBus release not confirmed", "release")
+                )
+                with self.assertRaises(parameters.VBusTransientError):
+                    self.api._read_only_session(0x7112, lambda session: 43)
+                self.assertIsNone(self.api._connection_session)
+                self.ctx.__exit__.assert_called_once()
+                self.session.bus.return_value.__exit__.side_effect = None
+                self.api._read_only_session(0x7112, lambda session: 44)
+                self.assertEqual(self.connect.call_count, 2)
+            finally:
+                self.api.close()
+
     def test_session_gap_applies_to_reads_and_writes(self):
         cap = self.discover()[UID]
         self.sleep.assert_not_called()

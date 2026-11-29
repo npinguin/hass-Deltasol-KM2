@@ -4650,6 +4650,11 @@ async def qualify(directory, phase):
             -1,
         ]
 
+        # The shipped candidate must exercise the optional mode as well as
+        # the complete original reconnect-mode matrix above.
+        await keep_connected_lifecycle(hass, entry, registry)
+        phase_checkpoint("both connection modes PASS")
+
         # Stop the actual HA process with an incomplete active capture. The
         # following restart phase must restore the same committed checkpoint.
         with (
@@ -4809,6 +4814,110 @@ async def representative_refresh(hass, entry, registry, directory, button):
             print(
                 "DEVELOPER_PERFORMANCE representative native actions PASS", flush=True
             )
+
+
+async def keep_connected_lifecycle(hass, entry, registry):
+    """Exercise both transport modes on the same installed native controls."""
+    relay = entry.runtime_data.relay_coordinator
+    controls = set(relay.data.configuration)
+    assert controls and not entry.options.get("keep_connected", False)
+    capture = entry.runtime_data.capture
+    capture_marker = (capture.started_at, capture.offset)
+    options = dict(entry.options)
+    flow = hass.config_entries.options
+
+    async def set_connection_mode(enabled):
+        result = await flow.async_init(entry.entry_id)
+        assert "keep_connected" in result["data_schema"].schema
+        result = await flow.async_configure(
+            result["flow_id"], {**options, "keep_connected": enabled}
+        )
+        assert result["type"] == "create_entry"
+        await hass.async_block_till_done()
+        await await_parameter_start(entry)
+        assert bool(entry.options["keep_connected"]) == enabled
+        assert entry.runtime_data.capture.status == "complete"
+        restored = entry.runtime_data.capture
+        assert (restored.started_at, restored.offset) == capture_marker
+        return entry.runtime_data.relay_coordinator
+
+    # Preserve the conservative default mode and the independent write
+    # reconnect contract. Accelerate only successful idle gaps on loopback.
+    Peer.keep_connected = True
+    try:
+        with (
+            qualification_capture_filter(),
+            patch("custom_components.deltasol.parameters.SESSION_GAP_SECONDS", 0.05),
+            patch("custom_components.deltasol.parameters.SESSION_IDLE_SECONDS", 2.0),
+        ):
+            relay = await set_connection_mode(True)
+            api = relay.api
+            before = api.parameter_transport_health()
+            sessions_before = Peer.sessions
+            started = time.monotonic()
+            async with asyncio.timeout(90):
+                await relay.async_refresh()
+                assert relay.last_update_success
+            after = api.parameter_transport_health()
+            grants = after["sessions"] - before["sessions"]
+            connections = after["tcp_connections"] - before["tcp_connections"]
+            reused = after["reused_connections"] - before["reused_connections"]
+            assert 0 <= connections < grants and reused > 0
+            assert controls <= relay.data.configuration.keys()
+            print(
+                f"ISOLATED_HA keep-connected refresh grants={grants} "
+                f"tcp={connections} peer_tcp={Peer.sessions - sessions_before} "
+                f"reused={reused} controls={len(relay.data.configuration)} "
+                f"elapsed={time.monotonic() - started:.2f}s",
+                flush=True,
+            )
+
+            # Fault on a retained connection, not just on a fresh connection.
+            assert api._parameters._connection_session is not None
+            Peer.drop_relay_response = True
+            async with asyncio.timeout(90):
+                await relay.async_refresh()
+                assert relay.last_update_success
+            assert not Peer.drop_relay_response
+            recovered = api.parameter_transport_health()
+            assert recovered["tcp_connections"] > after["tcp_connections"]
+            assert controls <= relay.data.configuration.keys()
+            await asyncio.sleep(2.2)
+            assert api._parameters._connection_session is None
+            assert not Peer.owner.locked()
+
+            # Actual native persistent write and restoration, one save each.
+            # Independent write/readback TCP connections remain mandatory.
+            daylight = registry.async_get_entity_id(
+                "switch", "deltasol", "isolated-gateway_7112_AutoSommerWinterzeit_configuration"
+            )
+            assert daylight
+            original = Peer.settings[56]
+            for wanted in (1 - original, original):
+                before = api.parameter_transport_health()
+                saves = Peer.saves
+                await hass.services.async_call(
+                    "switch",
+                    "turn_on" if wanted else "turn_off",
+                    {"entity_id": daylight},
+                    blocking=True,
+                )
+                assert Peer.settings[56] == wanted and Peer.saves == saves + 1
+                assert hass.states.get(daylight).state == ("on" if wanted else "off")
+                after = api.parameter_transport_health()
+                assert after["tcp_connections"] >= before["tcp_connections"] + 2
+
+            async with asyncio.timeout(90):
+                await relay.async_refresh()
+                assert relay.last_update_success
+            assert api._parameters._connection_session is not None
+            relay = await set_connection_mode(False)
+            assert api._parameters._connection_session is None
+            assert not relay.api._parameters.keep_connected
+            assert controls <= relay.data.configuration.keys()
+            print("DEVELOPER_VBUS keep-connected lifecycle PASS", flush=True)
+    finally:
+        Peer.keep_connected = False
 
 
 async def developer_smoke(directory, phase):
@@ -5235,58 +5344,7 @@ async def developer_smoke(directory, phase):
                     "DEVELOPER_VBUS offline recovery and paused reload PASS", flush=True
                 )
                 await representative_refresh(hass, entry, registry, directory, button)
-                # Exercise the optional mode through native HA options and
-                # the actual TCP peer. The old reconnect matrix stays intact.
-                Peer.keep_connected = True
-                try:
-                    with (
-                        qualification_capture_filter(),
-                        patch(
-                            "custom_components.deltasol.parameters.SESSION_GAP_SECONDS",
-                            0.05,
-                        ),
-                        patch(
-                            "custom_components.deltasol.parameters.SESSION_IDLE_SECONDS",
-                            0.5,
-                        ),
-                    ):
-                        flow = hass.config_entries.options
-                        result = await flow.async_init(entry.entry_id)
-                        assert "keep_connected" in result["data_schema"].schema
-                        result = await flow.async_configure(
-                            result["flow_id"],
-                            {**entry.options, "keep_connected": True},
-                        )
-                        assert result["type"] == "create_entry"
-                        await hass.async_block_till_done()
-                        await await_parameter_start(entry)
-                        relay = entry.runtime_data.relay_coordinator
-                        api = relay.api
-                        before = api.parameter_transport_health()
-                        async with asyncio.timeout(90):
-                            await relay.async_refresh()
-                            assert relay.last_update_success
-                        after = api.parameter_transport_health()
-                        assert (
-                            after["reused_connections"] > before["reused_connections"]
-                        )
-                        assert len(relay.data.configuration) >= 184
-                        assert after["tcp_connections"] < after["sessions"]
-                        await asyncio.sleep(0.7)
-                        assert api._parameters._connection_session is None
-                        Peer.drop_relay_response = True
-                        async with asyncio.timeout(90):
-                            await relay.async_refresh()
-                            assert relay.last_update_success
-                        assert not Peer.drop_relay_response
-                        assert await hass.config_entries.async_reload(entry.entry_id)
-                        assert api._parameters._connection_session is None
-                        await await_parameter_start(entry)
-                        print(
-                            "DEVELOPER_VBUS keep-connected lifecycle PASS", flush=True
-                        )
-                finally:
-                    Peer.keep_connected = False
+                await keep_connected_lifecycle(hass, entry, registry)
             assert await hass.config_entries.async_remove(entry.entry_id)
             assert "resol" not in hass.data.get(DATA_PANELS, {})
     finally:
