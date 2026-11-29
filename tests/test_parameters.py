@@ -4319,6 +4319,39 @@ class ParameterTests(unittest.TestCase):
                 refreshed.last_observation(setting_uid),
             )
 
+    def test_action_recovery_reads_only_target_and_retains_unverified_history(self):
+        setting = parameters_configuration.Setting("Test_A", 100, "A", "switch", True)
+        profile = replace(parameters.PROFILES[0], settings=(setting,))
+        self.session.read.return_value = profile.configuration_changeset
+        self.values[setting.name] = (100, 0)
+        with patch.object(parameters, "PROFILES", (profile,)):
+            initial = self.api.discover(telemetry())
+            (setting_uid,) = initial.configuration
+            self.values[NAME] = (2019, 0)
+            self.session.read_parameter_observations.reset_mock()
+            before = self.api.transport_health()["sessions"]
+            recovered = self.api.discover(
+                telemetry(),
+                previous=initial,
+                scope=parameters.RefreshScope(recovery_relays=frozenset({UID})),
+            ).reconcile(initial)
+            self.assertEqual(self.api.transport_health()["sessions"], before + 1)
+            self.assertEqual(set(recovered.capabilities), {UID})
+            self.assertEqual(recovered.capabilities[UID].current_option, "Off")
+            self.assertFalse(recovered.configuration)
+            self.assertEqual(
+                recovered.last_observation(setting_uid),
+                initial.last_observation(setting_uid),
+            )
+            read_names = {
+                name
+                for call in self.session.read_parameter_observations.call_args_list
+                for name in call.args[1]
+            }
+            self.assertIn(NAME, read_names)
+            self.assertNotIn(setting.name, read_names)
+            self.session.write_verified.assert_not_called()
+
     def test_relay_scope_revalidates_external_mode_dependencies(self):
         dependency = parameters_configuration.Dependency(NAME, 2019, (2,))
         setting = parameters_configuration.Setting(

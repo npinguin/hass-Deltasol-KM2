@@ -288,6 +288,7 @@ class RefreshScope:
     owners: frozenset[str] = frozenset()
     names: frozenset[str] = frozenset()
     relays: bool = False
+    recovery_relays: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True)
@@ -1693,6 +1694,51 @@ class RelayParameters:
                 session, profile, changeset, {"Schema": profile.schema_index}
             ):
                 raise VBusError("Controller changeset changed during discovery")
+            if scope.recovery_relays:
+                # Recover only the affected relay(s) after a channel failure.
+                # Other observations remain historical until revalidated.
+                capabilities = {}
+                status = {}
+                module_flags = {}
+                for group in profile.groups:
+                    numbers = sorted(
+                        {
+                            cap.number
+                            for uid, cap in previous.known_relays.items()
+                            if uid in scope.recovery_relays and cap.group == group
+                        }
+                    )
+                    if not numbers:
+                        continue
+                    device = find_device(inventory, group.address)
+                    if device is None or device.serial != controller.serial:
+                        status[group.key] = "not_observed_or_ambiguous"
+                        continue
+                    status[group.key], relays = _read_group(
+                        session,
+                        profile,
+                        changeset,
+                        group,
+                        controller,
+                        device,
+                        numbers,
+                        module_flags,
+                    )
+                    capabilities.update(relays)
+                return (
+                    replace(
+                        previous,
+                        capabilities=capabilities,
+                        configuration={},
+                        group_status=status,
+                        module_flags=module_flags,
+                        observation_times=dict.fromkeys(
+                            capabilities, datetime.now(UTC)
+                        ),
+                    ),
+                    (),
+                    {},
+                )
             objects = set(scope.objects)
             names = set(scope.names)
             owner_names = set(scope.owners)

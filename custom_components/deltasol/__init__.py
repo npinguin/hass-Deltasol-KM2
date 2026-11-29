@@ -1063,6 +1063,7 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
         self.closing = False
         self.initial_refresh = True
         self._pending_names = set()
+        self._pending_relay_recovery = set()
         self._pending_weekly_owners = set()
         self._last_full_attempt = None
         super().__init__(
@@ -1184,7 +1185,17 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
         )
         identity = find_profile(self.telemetry.observed_inventory)[1]
         scope = None
-        if previous and was_current and previous.controller == identity:
+        recovery = self._pending_relay_recovery.copy()
+        self._pending_relay_recovery.clear()
+        if previous and previous.controller == identity and recovery:
+            # An uncertain action is recovered before any broad scan. Do not
+            # restore unrelated stale capabilities from the old snapshot.
+            scope = RefreshScope(recovery_relays=frozenset(recovery))
+            self._pending_names.update(names)
+            self._pending_weekly_owners.update(owners)
+            names = set()
+            owners = set()
+        elif previous and was_current and previous.controller == identity:
             # An explicit action demand is not replaced by an overdue scan.
             # Keep failed-object recovery separate from the action's properties.
             if names or owners:
@@ -1226,6 +1237,10 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
             if find_profile(self.telemetry.observed_inventory)[1] == identity:
                 self._pending_names.update(names)
                 self._pending_weekly_owners.update(owners)
+                if scope and scope.recovery_relays and isinstance(
+                    error, (VBusTransientError, RefreshSuperseded)
+                ):
+                    self._pending_relay_recovery.update(recovery)
             self.update_interval = timedelta(seconds=30)
             if (
                 isinstance(error, RefreshSuperseded)
@@ -1238,7 +1253,14 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
         else:
             if scope is None:
                 self._last_full_attempt = monotonic()
-            self.update_interval = self._next_refresh_interval(result)
+            if scope and scope.recovery_relays:
+                # A targeted success does not renew the full-scan deadline.
+                # Revalidate remaining historical capabilities on the next
+                # ordinary coordinator cycle.
+                self._last_full_attempt = None
+                self.update_interval = timedelta(seconds=1)
+            else:
+                self.update_interval = self._next_refresh_interval(result)
             return result
         finally:
             self.initial_refresh = False
@@ -1421,6 +1443,7 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                     option,
                 )
             except VBusError as error:
+                self._pending_relay_recovery.add(unique_id)
                 self.async_set_update_error(error)
                 raise
             # Manual mode is a prerequisite of pump settings. Invalidate
