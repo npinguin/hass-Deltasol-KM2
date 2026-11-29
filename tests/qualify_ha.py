@@ -4960,6 +4960,67 @@ async def developer_smoke(directory, phase):
                     f"DEVELOPER_VBUS unit change PASS sessions={sessions}",
                     flush=True,
                 )
+                # Exercise the actual foreground contention chain from the
+                # cancelled full run, using production pacing and one owner.
+                button = registry.async_get_entity_id(
+                    "button", "deltasol", f"{entry.entry_id}_configuration_discovery"
+                )
+                select = registry.async_get_entity_id("select", "deltasol", SELECT_UID)
+                assert button and select
+                Peer.events.clear()
+                Peer.offer_waiting.clear()
+                Peer.offer_release.clear()
+                Peer.hold_next_offer = True
+                sessions_before = Peer.sessions
+
+                async def select_option(entity_id, option):
+                    await hass.services.async_call(
+                        "select",
+                        "select_option",
+                        {"entity_id": entity_id, "option": option},
+                        blocking=True,
+                    )
+
+                with (
+                    patch(
+                        "custom_components.deltasol.load_catalog", return_value=fixture
+                    ),
+                    patch("custom_components.deltasol.discovery.BATCH_SIZE", 1),
+                ):
+                    async with asyncio.timeout(45):
+                        try:
+                            await hass.services.async_call(
+                                "button", "press", {"entity_id": button}, blocking=True
+                            )
+                            assert await asyncio.to_thread(Peer.offer_waiting.wait, 10)
+                            capture = runtime.capture
+                            assert capture.status == "running"
+                            relay_action = asyncio.create_task(
+                                select_option(select, "Off")
+                            )
+                            unit_action = asyncio.create_task(
+                                select_option(display, "°C")
+                            )
+                            await asyncio.sleep(0.1)
+                            assert not relay_action.done() and not unit_action.done()
+                        finally:
+                            Peer.offer_release.set()
+                        await asyncio.gather(relay_action, unit_action)
+                        await runtime.capture_task
+                assert capture.status == "complete" and capture.offset == 3
+                assert Peer.events.index("relay_write") < Peer.events.index("missing")
+                assert Peer.events.index("save") < Peer.events.index("missing")
+                assert Peer.mode == 0 and Peer.settings[60] == 0
+                assert Peer.writes == 1 and Peer.saves == 2
+                assert hass.states.get(select).state == "Off"
+                assert hass.states.get(display).state == "°C"
+                assert float(hass.states.get(sensor).state) == 42
+                sessions = Peer.sessions - sessions_before
+                assert sessions <= 20, sessions
+                print(
+                    f"DEVELOPER_VBUS foreground contention PASS sessions={sessions}",
+                    flush=True,
+                )
             assert await hass.config_entries.async_remove(entry.entry_id)
             assert "resol" not in hass.data.get(DATA_PANELS, {})
     finally:
