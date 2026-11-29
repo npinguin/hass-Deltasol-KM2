@@ -66,8 +66,6 @@ def load_sensor_properties():
     namespace = {
         "callback": lambda function: function,
         "date": date,
-        "datetime": datetime,
-        "UTC": UTC,
         "dt_util": SimpleNamespace(now=lambda: UPDATE_TIME),
         "_LOGGER": logging.getLogger(__name__),
         "SensorDeviceClass": SensorDeviceClass,
@@ -571,7 +569,7 @@ class DeltasolSensorRegressionTests(unittest.TestCase):
         self.assertEqual(attrs["source_mapping"], sensor.data_key)
         self.assertEqual(attrs["observed_at"], UPDATE_TIME.isoformat())
         self.assertIsNone(attrs["captured_at"])
-        self.assertGreaterEqual(attrs["observation_age_seconds"], 0)
+        self.assertNotIn("observation_age_seconds", attrs)
         self.assertEqual(attrs["freshness"], "unknown")
         self.assertEqual(sensor.native_value, 0)
         sensor.coordinator.data = {}
@@ -585,7 +583,7 @@ class DeltasolSensorRegressionTests(unittest.TestCase):
         attrs = sensor.extra_state_attributes
         self.assertEqual(attrs["freshness"], "unavailable")
         self.assertIsNone(attrs["observed_at"])
-        self.assertIsNone(attrs["observation_age_seconds"])
+        self.assertNotIn("observation_age_seconds", attrs)
 
     def test_failed_poll_does_not_expose_cached_value(self):
         sensor = self.make_sensor(

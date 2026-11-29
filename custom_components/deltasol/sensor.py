@@ -4,7 +4,7 @@ import logging
 import re
 from collections import defaultdict
 from collections.abc import Mapping
-from datetime import UTC, date, datetime
+from datetime import date
 from typing import Any, ClassVar
 
 from homeassistant.components.sensor import (
@@ -509,7 +509,6 @@ class DeltasolSensor(CoordinatorEntity, SensorEntity):
         """Return the state attributes of this device."""
         stamp = self._last_updated
         available = self.available
-        age = (datetime.now(UTC) - stamp).total_seconds() if stamp else None
         # The HTTP adapter already owns the native packet/field identity.
         # Receipt of a gateway snapshot does not prove the controller's
         # capture time. Keep this evidence distinct from measurement age.
@@ -518,9 +517,6 @@ class DeltasolSensor(CoordinatorEntity, SensorEntity):
             "source_mapping": self.data_key,
             "observed_at": stamp.isoformat() if stamp else None,
             "captured_at": None,
-            "observation_age_seconds": (
-                round(age, 1) if age is not None and age >= 0 else None
-            ),
             "freshness": (
                 "unknown"
                 if available
