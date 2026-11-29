@@ -1,5 +1,7 @@
 """Native entity projection of the existing parameter coordinator."""
 
+import re
+
 from homeassistant.core import callback
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity import EntityCategory
@@ -19,7 +21,27 @@ _CONFIGURATION_NAMES = {
     "EnergySelector": "display_energy_unit",
     "SDKarte_Logging_Intervall": "logging_interval",
     "SDKarte_Logging_Methode": "logging_method",
+    "Heizung_Heizkreis1_Betriebsart": "coupled_heating_mode",
+    "Urlaubsfunktion_Tage": "holiday_remaining_days",
 }
+
+
+def configuration_name(setting):
+    """Localize exact everyday properties within their existing native device."""
+    if key := _CONFIGURATION_NAMES.get(setting.name):
+        return key, {}
+    if re.fullmatch(r"Heizung_Heizkreis[2-7]_Betriebsart", setting.name):
+        return "heating_mode", {}
+    if re.fullmatch(r"Heizung_Heizkreis[1-7]_TVorlaufVorgabe", setting.name):
+        return "flow_setpoint", {}
+    if re.fullmatch(r"Solar_Sp[1-5]_Tsoll", setting.name):
+        return "store_setpoint", {}
+    room = re.fullmatch(
+        r"Heizung_Heizkreis[1-7]_Raumthermostat([1-5])_TRaum", setting.name
+    )
+    if room:
+        return "room_setpoint", {"number": room[1]}
+    return None, {}
 
 
 def register_configuration_entities(entry, async_add_entities, kind, entity_type):
@@ -106,8 +128,10 @@ class ConfigurationEntity(CoordinatorEntity):
         if is_operating_control(self.setting):
             self._attr_entity_category = None
         self._attr_unique_id = capability.unique_id
-        if key := _CONFIGURATION_NAMES.get(self.setting.name):
+        key, placeholders = configuration_name(self.setting)
+        if key:
             self._attr_translation_key = key
+            self._attr_translation_placeholders = placeholders
         elif self.setting.weekly_slot is not None:
             day = self.setting.name.removesuffix("_Daten").rsplit("_Tag", 1)[-1]
             key = {
@@ -146,6 +170,12 @@ class ConfigurationEntity(CoordinatorEntity):
         ):
             return None
         return capability
+
+    @property
+    def _native_setting(self):
+        """Current verified metadata; fallback is presentation only."""
+        capability = self.capability
+        return capability.setting if capability else self.setting
 
     @property
     def available(self):

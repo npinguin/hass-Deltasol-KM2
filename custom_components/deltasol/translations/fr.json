@@ -137,6 +137,12 @@
       },
       "logging_method": {
         "name": "Méthode d’enregistrement sur carte SD"
+      },
+      "heating_mode": {
+        "name": "Mode de chauffage configuré"
+      },
+      "coupled_heating_mode": {
+        "name": "Mode de chauffage configuré (circuits couplés inclus)"
       }
     },
     "switch": {
@@ -150,6 +156,18 @@
     "number": {
       "logging_interval": {
         "name": "Intervalle d’enregistrement sur carte SD"
+      },
+      "flow_setpoint": {
+        "name": "Consigne constante de départ"
+      },
+      "store_setpoint": {
+        "name": "Température de consigne du ballon"
+      },
+      "room_setpoint": {
+        "name": "Consigne du thermostat d’ambiance {number}"
+      },
+      "holiday_remaining_days": {
+        "name": "Jours de vacances restants (régulateur entier)"
       }
     },
     "button": {

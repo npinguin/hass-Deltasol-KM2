@@ -137,6 +137,12 @@
       },
       "logging_method": {
         "name": "Logmethode SD-kaart"
+      },
+      "heating_mode": {
+        "name": "Ingestelde verwarmingsmodus"
+      },
+      "coupled_heating_mode": {
+        "name": "Ingestelde verwarmingsmodus (inclusief gekoppelde circuits)"
       }
     },
     "switch": {
@@ -150,6 +156,18 @@
     "number": {
       "logging_interval": {
         "name": "Loginterval SD-kaart"
+      },
+      "flow_setpoint": {
+        "name": "Vaste aanvoertemperatuur"
+      },
+      "store_setpoint": {
+        "name": "Gewenste boilertemperatuur"
+      },
+      "room_setpoint": {
+        "name": "Gewenste temperatuur kamerthermostaat {number}"
+      },
+      "holiday_remaining_days": {
+        "name": "Resterende vakantiedagen (hele regelaar)"
       }
     },
     "button": {

@@ -140,7 +140,7 @@ class ConfigurationSelect(ConfigurationEntity, SelectEntity):
 
     @property
     def options(self):
-        return [label for label, _ in self.setting.options]
+        return [label for label, _ in self._native_setting.options]
 
     @property
     def current_option(self):

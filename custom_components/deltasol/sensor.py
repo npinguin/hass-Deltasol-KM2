@@ -13,13 +13,7 @@ from homeassistant.components.sensor import (
     SensorStateClass,
 )
 from homeassistant.config_entries import SOURCE_IMPORT
-from homeassistant.const import (
-    PERCENTAGE,
-    UnitOfEnergy,
-    UnitOfPower,
-    UnitOfTemperature,
-    UnitOfVolumeFlowRate,
-)
+from homeassistant.const import UnitOfTemperature
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
@@ -27,6 +21,11 @@ from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity import EntityCategory
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
+from homeassistant.util.unit_conversion import (
+    EnergyConverter,
+    PowerConverter,
+    VolumeFlowRateConverter,
+)
 
 from . import (
     DeltasolConfigEntry,
@@ -448,14 +447,14 @@ class DeltasolSensor(CoordinatorEntity, SensorEntity):
         """Return the device class of this entity, if any."""
         if self._unit in (UnitOfTemperature.CELSIUS, UnitOfTemperature.FAHRENHEIT):
             return SensorDeviceClass.TEMPERATURE
-        if self._unit == PERCENTAGE:
-            return SensorDeviceClass.POWER_FACTOR
-        if self._unit == UnitOfEnergy.WATT_HOUR:
+        unit = normalized_unit(self._unit)
+        if unit in EnergyConverter.VALID_UNITS:
             return SensorDeviceClass.ENERGY
-        if self._unit == UnitOfPower.WATT:
+        if unit in PowerConverter.VALID_UNITS:
             return SensorDeviceClass.POWER
-        if self._unit == UnitOfVolumeFlowRate.LITERS_PER_HOUR.lower():
+        if unit in VolumeFlowRateConverter.VALID_UNITS:
             return SensorDeviceClass.VOLUME_FLOW_RATE
+        # Relay speed and other percentages are not electrical power factor.
         # Use the current value when the field is present. Fall back to the creation-time value when it disappears.
         current = (
             self.coordinator.data.get(self.data_key) if self.coordinator.data else None
@@ -468,14 +467,14 @@ class DeltasolSensor(CoordinatorEntity, SensorEntity):
     @property
     def state_class(self) -> SensorStateClass | str | None:
         """Return the state class of this entity, if any."""
-        if self._unit in (
-            UnitOfTemperature.CELSIUS,
-            UnitOfTemperature.FAHRENHEIT,
-            UnitOfPower.WATT,
-            UnitOfVolumeFlowRate.LITERS_PER_HOUR.lower(),
+        device_class = self.device_class
+        if device_class in (
+            SensorDeviceClass.TEMPERATURE,
+            SensorDeviceClass.POWER,
+            SensorDeviceClass.VOLUME_FLOW_RATE,
         ):
             return SensorStateClass.MEASUREMENT
-        if self._unit == UnitOfEnergy.WATT_HOUR:
+        if device_class == SensorDeviceClass.ENERGY:
             return SensorStateClass.TOTAL_INCREASING
         return None
 

@@ -137,6 +137,12 @@
       },
       "logging_method": {
         "name": "SD card logging method"
+      },
+      "heating_mode": {
+        "name": "Configured heating mode"
+      },
+      "coupled_heating_mode": {
+        "name": "Configured heating mode (including coupled circuits)"
       }
     },
     "switch": {
@@ -150,6 +156,18 @@
     "number": {
       "logging_interval": {
         "name": "SD card logging interval"
+      },
+      "flow_setpoint": {
+        "name": "Constant flow setpoint"
+      },
+      "store_setpoint": {
+        "name": "Store target temperature"
+      },
+      "room_setpoint": {
+        "name": "Room thermostat {number} setpoint"
+      },
+      "holiday_remaining_days": {
+        "name": "Controller-wide remaining holiday days"
       }
     },
     "button": {

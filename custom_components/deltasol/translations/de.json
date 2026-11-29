@@ -137,6 +137,12 @@
       },
       "logging_method": {
         "name": "SD-Karten-Aufzeichnungsmethode"
+      },
+      "heating_mode": {
+        "name": "Eingestellte Heizbetriebsart"
+      },
+      "coupled_heating_mode": {
+        "name": "Eingestellte Heizbetriebsart (inklusive gekoppelter Heizkreise)"
       }
     },
     "switch": {
@@ -150,6 +156,18 @@
     "number": {
       "logging_interval": {
         "name": "SD-Karten-Aufzeichnungsintervall"
+      },
+      "flow_setpoint": {
+        "name": "Konstanter Vorlaufsollwert"
+      },
+      "store_setpoint": {
+        "name": "Speichersolltemperatur"
+      },
+      "room_setpoint": {
+        "name": "Solltemperatur Raumthermostat {number}"
+      },
+      "holiday_remaining_days": {
+        "name": "Verbleibende Urlaubstage (gesamter Regler)"
       }
     },
     "button": {

@@ -24,10 +24,15 @@ UPDATE_TIME = datetime(2026, 1, 2, tzinfo=UTC)
 
 class SensorDeviceClass:
     TEMPERATURE = "temperature"
-    POWER_FACTOR = "power_factor"
     ENERGY = "energy"
     POWER = "power"
+    VOLUME_FLOW_RATE = "volume_flow_rate"
     DATE = "date"
+
+
+class SensorStateClass:
+    MEASUREMENT = "measurement"
+    TOTAL_INCREASING = "total_increasing"
 
 
 def load_sensor_properties():
@@ -43,6 +48,7 @@ def load_sensor_properties():
         "native_value",
         "_value_from_endpoint",
         "device_class",
+        "state_class",
         "_last_updated",
         "_last_observed_value",
         "native_unit_of_measurement",
@@ -62,6 +68,7 @@ def load_sensor_properties():
         "dt_util": SimpleNamespace(now=lambda: UPDATE_TIME),
         "_LOGGER": logging.getLogger(__name__),
         "SensorDeviceClass": SensorDeviceClass,
+        "SensorStateClass": SensorStateClass,
         "UnitOfTemperature": SimpleNamespace(CELSIUS="°C", FAHRENHEIT="°F"),
         "TemperatureConverter": SimpleNamespace(
             convert=lambda value, source, target: (
@@ -79,10 +86,7 @@ def load_sensor_properties():
         "Mapping": dict,
         "Any": object,
         "isfinite": isfinite,
-        "UnitOfEnergy": SimpleNamespace(WATT_HOUR="Wh"),
-        "UnitOfPower": SimpleNamespace(WATT="W"),
         "UnitOfVolumeFlowRate": SimpleNamespace(LITERS_PER_HOUR="L/h"),
-        "PERCENTAGE": "%",
     }
     coordinator_tree = ast.parse(
         SENSOR_SOURCE.with_name("__init__.py").read_text(encoding="utf-8")
@@ -467,6 +471,22 @@ class DeltasolSensorRegressionTests(unittest.TestCase):
         self.assertEqual(sensor.unique_id, "gateway_vbus-field-1")
         self.assertEqual(sensor.extra_state_attributes["Source unit"], "°F")
         self.assertNotIn("Measurement status", sensor.extra_state_attributes)
+
+    def test_native_measurement_metadata_is_unit_consistent(self):
+        for unit, device_class, state_class in (
+            ("%", None, None),
+            ("Wh", SensorDeviceClass.ENERGY, SensorStateClass.TOTAL_INCREASING),
+            ("kWh", SensorDeviceClass.ENERGY, SensorStateClass.TOTAL_INCREASING),
+            ("W", SensorDeviceClass.POWER, SensorStateClass.MEASUREMENT),
+            ("kW", SensorDeviceClass.POWER, SensorStateClass.MEASUREMENT),
+            ("l/h", SensorDeviceClass.VOLUME_FLOW_RATE, SensorStateClass.MEASUREMENT),
+            ("L/h", SensorDeviceClass.VOLUME_FLOW_RATE, SensorStateClass.MEASUREMENT),
+        ):
+            with self.subTest(unit=unit):
+                sensor = self.make_sensor({}, unit=unit)
+                self.assertEqual(sensor.device_class, device_class)
+                self.assertEqual(sensor.state_class, state_class)
+                self.assertEqual(sensor.unique_id, "gateway_vbus-field-1")
 
     def test_power_unit_change_preserves_native_watts(self):
         sensor = self.make_sensor(
