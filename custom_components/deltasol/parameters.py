@@ -1647,6 +1647,7 @@ class RelayParameters:
                 for owner in profile.weekly_owners
             )
         )
+
         def grant_objects(batch):
             return {setting.object_key(profile.address) for setting in batch}
 
