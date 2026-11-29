@@ -305,6 +305,7 @@ class RelayDiscovery:
     observation_times: dict[str, datetime | None] = field(default_factory=dict)
     incomplete: bool = False
     failed_objects: tuple[tuple[str, str | int], ...] = ()
+    property_reasons: dict[str, str] = field(default_factory=dict)
 
     @property
     def selector_coverage(self):
@@ -335,6 +336,47 @@ class RelayDiscovery:
             **{uid: cap for uid, (cap, _) in self.retained_settings.items()},
             **self.configuration,
         }
+
+    def affected_configuration(self, name, *, timer_owner=None):
+        """Reuse exact profile contracts and positively observed native links."""
+        contracts = (
+            self.profile.dependent_settings(self.changeset, name)
+            if self.profile
+            else ()
+        )
+        owners = (
+            self.profile.affected_weekly_owners(self.changeset, name)
+            if self.profile
+            else set()
+        )
+        if timer_owner:
+            owners.add(timer_owner)
+        dependents = {setting.name for setting in contracts if setting.name != name}
+        objects = {setting.object_key(self.controller.address) for setting in contracts}
+        for cap in self.known_settings.values():
+            if cap.setting.name == name:
+                continue
+            if (
+                cap.setting.name in dependents
+                or name in cap.setting.expected
+                or name in dict(cap.reference_context)
+                or owners.intersection(cap.owners)
+            ):
+                dependents.add(cap.setting.name)
+                objects.add(cap.setting.object_key(self.controller.address))
+        return dependents, objects, owners
+
+    def property_quality(self, uid):
+        """Describe retained evidence without granting live authority."""
+        if uid in self.configuration or uid in self.capabilities:
+            return "available"
+        known, _ = self.last_observation(uid)
+        setting = getattr(known, "setting", None)
+        if setting is None:
+            return "requirements_not_confirmed"
+        if setting.object_key(self.controller.address) in self.failed_objects:
+            return "parameter_unavailable"
+        return self.property_reasons.get(setting.name, "requirements_not_confirmed")
 
     def inventory_checkpoint(self):
         """Persist observations, not authorization or serialized contracts."""
@@ -692,13 +734,15 @@ def _read_settings(
     inventory,
     requested=None,
     relay_capabilities=None,
+    reasons=None,
 ):
     """Re-read exact hashes and conditional dependencies, never probe writes."""
     # Reuse relay registration evidence during ordinary polling. Before a
     # direct configuration action, independently re-read the specific relay
     # (including the existing EM registration exception) in the same session.
+    contracts = tuple(settings)
     eligible = []
-    for setting in settings:
+    for setting in contracts:
         if setting.owner_relay is not None:
             group = next(
                 (g for g in profile.groups if g.address == setting.owner_address),
@@ -875,6 +919,29 @@ def _read_settings(
             rejected.add(uid)
     if rejected.difference(ambiguous):
         raise VBusError("Configuration conditional constraint rejected")
+    if reasons is not None:
+        variants = {}
+        for setting in contracts:
+            variants.setdefault(setting.name, []).append(setting)
+        for name, candidates in variants.items():
+            if all(
+                (selector := setting.installed_by) is not None
+                and type(values.get(selector.name)) is int
+                and not selector.matches(values)
+                for setting in candidates
+            ):
+                reasons[name] = "inactive"
+            elif (
+                (row := observed.get(name)) is not None
+                and row.status in ("read_refused", "layout_mismatch")
+                and all(row.index == setting.index for setting in candidates)
+            ):
+                reasons[name] = row.status
+        for uid, cap in result.items():
+            if uid in ambiguous:
+                reasons[cap.setting.name] = "requirements_not_confirmed"
+            else:
+                reasons.pop(cap.setting.name, None)
     return {uid: cap for uid, cap in result.items() if uid not in ambiguous}
 
 
@@ -1469,6 +1536,11 @@ class RelayParameters:
                 configuration=configuration,
                 observation_times=times,
                 selector_hints=selector_hints,
+                property_reasons={
+                    name: reason
+                    for name, reason in previous.property_reasons.items()
+                    if name not in selected_names
+                },
             )
             return snapshot, settings, hints
 
@@ -1605,6 +1677,7 @@ class RelayParameters:
         )
         changeset = snapshot.changeset
         configuration = dict(snapshot.configuration)
+        reasons = dict(snapshot.property_reasons)
         times = (
             dict(snapshot.observation_times)
             if scoped
@@ -1619,14 +1692,24 @@ class RelayParameters:
             ):
                 raise VBusError("Unrecognized controller parameter layout")
             if weekly:
-                return _read_weekly_settings(
-                    session, profile, changeset, batch, controller, hints
+                return (
+                    _read_weekly_settings(
+                        session, profile, changeset, batch, controller, hints
+                    ),
+                    {},
                 )
-            # The relay grant has ended: re-read any required relay/actor
-            # evidence inside this grant, just as the typed writer does.
-            return _read_settings(
-                session, profile, changeset, batch, controller, inventory
+            # Evidence belongs to this completed grant, not the scheduling hints.
+            quality = {}
+            observed = _read_settings(
+                session,
+                profile,
+                changeset,
+                batch,
+                controller,
+                inventory,
+                reasons=quality,
             )
+            return observed, quality
 
         ordinary = (setting for setting in settings if setting.weekly_slot is None)
         weekly = {}
@@ -1674,7 +1757,7 @@ class RelayParameters:
         )
         for index, (batch, weekly_read) in enumerate(grants):
             try:
-                observed = yield partial(
+                observed, quality = yield partial(
                     self._read_only_session,
                     profile.address,
                     partial(checked_read, batch=batch, weekly=weekly_read),
@@ -1696,6 +1779,7 @@ class RelayParameters:
                 failed.update(dict.fromkeys(grant_objects(batch)))
                 continue
             configuration.update(observed)
+            reasons.update(quality)
             times.update(dict.fromkeys(observed, datetime.now(UTC)))
         return replace(
             snapshot,
@@ -1703,6 +1787,7 @@ class RelayParameters:
             observation_times=times,
             incomplete=bool(failed),
             failed_objects=tuple(failed),
+            property_reasons=reasons,
         )
 
     def read_configuration_batch(

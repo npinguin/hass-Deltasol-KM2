@@ -404,6 +404,10 @@ def dashboard_objects(hass, user):
             availability = capability_availability(
                 state, setting, cap, telemetry_current, parameter_current
             )
+            if availability == "requirements_not_confirmed" and snapshot and known:
+                reason = snapshot.property_quality(row.unique_id)
+                if reason != "available":
+                    availability = reason
             if availability != "available" and not (
                 row.entity_id.startswith("button.") and availability == "unknown"
             ):

@@ -1002,6 +1002,10 @@ class DeltasolCoordinator(DataUpdateCoordinator):
                 return data
 
 
+class RefreshSuperseded(VBusError):
+    """A newer verified action superseded an in-flight read sequence."""
+
+
 class DeltasolRelayCoordinator(DataUpdateCoordinator):
     """Independent native refresh for the slower VBus parameter channel.
 
@@ -1127,7 +1131,7 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
             if self.data is not previous or (
                 was_current and not self.last_update_success
             ):
-                raise VBusError("Parameter refresh superseded by action")
+                raise RefreshSuperseded("Parameter refresh superseded by action")
 
         try:
             result = await refresh_relay_modes(
@@ -1147,18 +1151,19 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                 raise VBusError("Controller parameter access is unavailable")
             result = result.reconcile(self.data)
         except VBusError as error:
+            # Keep the requested dependency scope until a successful refresh.
+            # Never carry pending object identities into a different controller.
+            if find_profile(self.telemetry.observed_inventory)[1] == identity:
+                self._pending_objects.update(objects)
+                self._pending_weekly_owners.update(owners)
+            self.update_interval = timedelta(seconds=30)
             if (
-                str(error) == "Parameter refresh superseded by action"
+                isinstance(error, RefreshSuperseded)
                 and self.data is not previous
                 and self.last_update_success
             ):
-                # Never overwrite verified action readback with older batch data.
-                self._pending_objects.update(objects)
-                self._pending_weekly_owners.update(owners)
                 return self.data
-            # Retry ordinary polling sooner while unavailable, not by issuing
-            # additional writes or keeping the bus occupied.
-            self.update_interval = timedelta(seconds=30)
+            # Retry ordinary polling, never replay the command.
             raise UpdateFailed(str(error)) from error
         else:
             if scope is None:
@@ -1272,47 +1277,35 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
             # read-only refresh. Never retain a capability derived from an old
             # condition, even if the next refresh fails.
             changed = verified.raw != capability.raw
-            contracts = (
-                self.data.profile.dependent_settings(
-                    verified.changeset, verified.setting.name
-                )
-                if changed and self.data.profile
-                else ()
-            )
-            dependents = {
-                setting.name
-                for setting in contracts
-                if setting.name != verified.setting.name
-            }
-            affected_owners = (
-                self.data.profile.affected_weekly_owners(
-                    verified.changeset, verified.setting.name
-                )
-                if changed and self.data.profile
-                else set()
-            )
             timer = verified.setting.timer_reference if changed else None
-            if timer:
-                affected_owners.add(timer.name)
+            dependents, objects, owners = (
+                self.data.affected_configuration(
+                    verified.setting.name,
+                    timer_owner=timer.name if timer else None,
+                )
+                if changed
+                else (set(), set(), set())
+            )
             remaining = {
                 uid: cap
                 for uid, cap in self.data.configuration.items()
                 if cap.setting.name not in dependents
-                and not affected_owners.intersection(cap.owners)
             }
             self.async_set_updated_data(
                 replace(
                     self.data,
                     configuration={**remaining, unique_id: verified},
+                    property_reasons={
+                        name: reason
+                        for name, reason in self.data.property_reasons.items()
+                        if name not in dependents
+                    },
                 ).reconcile(self.data, verified_uid=unique_id)
             )
-            if dependents or affected_owners:
-                address = verified.controller.address
-                self._pending_objects.update(
-                    setting.object_key(address) for setting in contracts
-                )
-                self._pending_objects.add(verified.setting.object_key(address))
-                self._pending_weekly_owners.update(affected_owners)
+            if dependents or owners:
+                objects.add(verified.setting.object_key(verified.controller.address))
+                self._pending_objects.update(objects)
+                self._pending_weekly_owners.update(owners)
                 return True
             return False
 
@@ -1357,36 +1350,32 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
             # Manual mode is a prerequisite of pump settings. Invalidate
             # dependent controls immediately rather than leave writable stale
             # projections until the next scheduled parameter refresh.
-            dependents = {
-                uid: cap
+            dependents, objects, owners = self.data.affected_configuration(
+                capability.name
+            )
+            removed = {
+                uid
                 for uid, cap in self.data.configuration.items()
-                if capability.name in cap.setting.expected
-            }
-            remaining = {
-                uid: cap
-                for uid, cap in self.data.configuration.items()
-                if uid not in dependents
+                if cap.setting.name in dependents
             }
             self.async_set_updated_data(
                 replace(
                     self.data,
                     capabilities={**self.data.capabilities, unique_id: capability},
-                    configuration=remaining,
+                    configuration={
+                        uid: cap
+                        for uid, cap in self.data.configuration.items()
+                        if uid not in removed
+                    },
+                    property_reasons={
+                        name: reason
+                        for name, reason in self.data.property_reasons.items()
+                        if name not in dependents
+                    },
                 ).reconcile(self.data, verified_uid=unique_id)
             )
-            # Returning to Auto can restore settings invalidated by a previous
-            # manual operation, but do not add extra polls to unrelated relays.
-            contracts = (
-                self.data.profile.dependent_settings(
-                    capability.changeset, capability.name
-                )
-                if self.data.profile
-                else ()
-            )
-            if dependents or (option == "Auto" and contracts):
-                self._pending_objects.update(
-                    setting.object_key(capability.controller.address)
-                    for setting in contracts
-                )
-                return bool(contracts)
+            if removed or (option == "Auto" and (objects or owners)):
+                self._pending_objects.update(objects)
+                self._pending_weekly_owners.update(owners)
+                return True
             return False

@@ -4278,6 +4278,12 @@ class ParameterTests(unittest.TestCase):
         with patch.object(parameters, "PROFILES", (profile,)):
             initial = self.api.discover(telemetry(), hints)
             self.assertEqual(len(initial.configuration), 2)
+            dependents, objects, owners = initial.affected_configuration(
+                first.installed_by.name
+            )
+            self.assertEqual(dependents, {first.name})
+            self.assertEqual(objects, {first.object_key(profile.address)})
+            self.assertFalse(owners)
             previous_other = next(
                 cap for cap in initial.configuration.values() if cap.setting == other
             )
@@ -4319,6 +4325,10 @@ class ParameterTests(unittest.TestCase):
             )
             self.assertNotIn(previous_other.unique_id, partial_result.configuration)
             self.assertEqual(
+                partial_result.property_quality(previous_other.unique_id),
+                "parameter_unavailable",
+            )
+            self.assertEqual(
                 partial_result.last_observation(previous_other.unique_id),
                 initial.last_observation(previous_other.unique_id),
             )
@@ -4356,6 +4366,22 @@ class ParameterTests(unittest.TestCase):
                 for name in call.args[1]
             }
             self.assertNotIn(first.name, read_names)
+            self.values[other.installed_by.name] = (201, 0)
+            inactive = self.api.discover(
+                telemetry(),
+                hints,
+                previous=recovered,
+                scope=({other.object_key(profile.address)}, set()),
+            ).reconcile(recovered)
+            self.assertEqual(
+                inactive.property_quality(previous_other.unique_id), "inactive"
+            )
+            self.assertNotIn(previous_other.unique_id, inactive.configuration)
+            self.assertEqual(
+                inactive.last_observation(previous_other.unique_id),
+                recovered.last_observation(previous_other.unique_id),
+            )
+            self.values[other.installed_by.name] = (201, 1)
 
             # An interruption of the first object must not prevent the
             # later object from getting a turn on the next cycle.
