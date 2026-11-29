@@ -931,14 +931,11 @@ def _read_settings(
                 for setting in candidates
             ):
                 reasons[name] = "inactive"
-            elif (
-                (row := observed.get(name)) is not None
-                and (
-                    row.status == "layout_mismatch"
-                    or (
-                        row.status == "read_refused"
-                        and all(row.index == setting.index for setting in candidates)
-                    )
+            elif (row := observed.get(name)) is not None and (
+                row.status == "layout_mismatch"
+                or (
+                    row.status == "read_refused"
+                    and all(row.index == setting.index for setting in candidates)
                 )
             ):
                 reasons[name] = row.status
