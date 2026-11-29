@@ -439,7 +439,7 @@ async def _async_save_observations(runtime):
             "gateway": gateway,
             "telemetry_observations": telemetry_checkpoint(
                 telemetry.telemetry_observations, product["serial"]
-            )
+            ),
         }
         relay = runtime.relay_coordinator
         snapshot = relay.data if relay else None
@@ -995,8 +995,7 @@ class DeltasolCoordinator(DataUpdateCoordinator):
     def historical_data(self):
         """Project retained endpoints, never the live HTTP map."""
         return {
-            key: endpoint
-            for key, (endpoint, _) in self.telemetry_observations.items()
+            key: endpoint for key, (endpoint, _) in self.telemetry_observations.items()
         }
 
     @property

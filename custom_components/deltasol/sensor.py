@@ -110,9 +110,7 @@ async def async_setup_entry(
 
     @callback
     def discover_entities():
-        current = (
-            coordinator.data or {} if coordinator.last_update_success else {}
-        )
+        current = coordinator.data or {} if coordinator.last_update_success else {}
         # Preserve existing hardware device IDs. Only live observations
         # can change the device hierarchy.
         inventory = coordinator.observed_inventory if current else {}
