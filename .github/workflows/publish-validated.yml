@@ -72,6 +72,7 @@ jobs:
           run_smoke smoke
           if [[ "$HA_IMAGE" == *:2026.11.0 ]]; then
             run_smoke smoke-restart-stored
+            run_smoke smoke-connection
           else
             run_smoke smoke-restart
           fi

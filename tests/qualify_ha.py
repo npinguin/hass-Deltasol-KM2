@@ -768,11 +768,28 @@ class VBusHandler(socketserver.StreamRequestHandler):
             Peer.hold_next_offer = False
             Peer.offer_waiting.set()
             assert Peer.offer_release.wait(timeout=10)
-        assert Peer.owner.acquire(blocking=False), "overlapping bus owners"
         Peer.sessions += 1
+        self.granted = False
+        self.keep_connected = Peer.keep_connected
         try:
             self.exchange()
+        except (ConnectionResetError, BrokenPipeError):
+            # Closing an idle socket with queued passive traffic can reset TCP.
+            # Do not hide unexpected interruption of an active grant.
+            if self.granted:
+                raise
         finally:
+            self._release_grant()
+
+    def _acquire_grant(self):
+        assert not self.granted
+        assert Peer.owner.acquire(blocking=False), "overlapping bus owners"
+        self.granted = True
+        Peer.grants += 1
+
+    def _release_grant(self):
+        if self.granted:
+            self.granted = False
             Peer.owner.release()
 
     def exchange(self):
@@ -780,17 +797,16 @@ class VBusHandler(socketserver.StreamRequestHandler):
         bulk_active = False
         resync_pending = False
         self.wfile.write(datagram(0, ADDRESS, 0x0500))
-        granted = False
         while True:
-            if Peer.keep_connected and not granted:
+            if self.keep_connected and not self.granted:
                 while not select.select([self.connection], [], [], 0.1)[0]:
-                    self.wfile.write(datagram(0, ADDRESS, 0x0500))
+                    if not Peer.owner.locked():
+                        self.wfile.write(datagram(0, ADDRESS, 0x0500))
             frame = self.rfile.read(16)
             if not frame:
                 return
-            if not granted:
-                Peer.grants += 1
-                granted = True
+            if not self.granted:
+                self._acquire_grant()
             assert len(frame) == 16 and frame[0] == 170
             assert sum(frame[1:]) & 127 == 127
             destination, source, proto, command = struct.unpack("<HHBH", frame[1:8])
@@ -1244,6 +1260,7 @@ class VBusHandler(socketserver.StreamRequestHandler):
                     resync_pending = False
                     # Resume the native bus, then issue a new offer on this
                     # same authenticated connection. No mutation occurred.
+                    self._release_grant()
                     self.wfile.write(live_packet(ADDRESS))
                     self.wfile.write(datagram(0, ADDRESS, 0x0500))
                     continue
@@ -1257,6 +1274,7 @@ class VBusHandler(socketserver.StreamRequestHandler):
                     # Regression: after a real write the master resumes with
                     # a fresh offer rather than a VBus 1.0 live-data packet.
                     packet = datagram(0, ADDRESS, 0x0500)
+                    self._release_grant()
                     self.wfile.write(packet[:9])
                     threading.Event().wait(0.03)
                     self.wfile.write(packet[9:])
@@ -1273,13 +1291,14 @@ class VBusHandler(socketserver.StreamRequestHandler):
                     self.wfile.write(live_packet(0x6651))
                     # The controller's real frame is late and fragmented.
                     threading.Event().wait(1.7)
+                    self._release_grant()
                     self.wfile.write(packet[:7])
                     threading.Event().wait(0.03)
                     self.wfile.write(packet[7:])
                 else:
+                    self._release_grant()
                     self.wfile.write(packet)
-                if Peer.keep_connected:
-                    granted = False
+                if self.keep_connected:
                     relay_changed = False
                     continue
                 return
@@ -4819,14 +4838,29 @@ async def representative_refresh(hass, entry, registry, directory, button):
 async def keep_connected_lifecycle(hass, entry, registry):
     """Exercise both transport modes on the same installed native controls."""
     relay = entry.runtime_data.relay_coordinator
-    controls = set(relay.data.configuration)
+    controls = dict(relay.data.configuration)
     assert controls and not entry.options.get("keep_connected", False)
+    entity_ids = {
+        uid: registry.async_get_entity_id(cap.setting.kind, "deltasol", uid)
+        for uid, cap in controls.items()
+    }
+    assert all(entity_ids.values())
     capture = entry.runtime_data.capture
     capture_marker = (capture.started_at, capture.offset)
     options = dict(entry.options)
     flow = hass.config_entries.options
 
+    def assert_parity(snapshot, *, live):
+        current = snapshot.configuration if live else snapshot.known_settings
+        missing = controls.keys() - current.keys()
+        assert not missing, sorted(missing)
+        for uid, cap in controls.items():
+            assert current[uid].raw == cap.raw, uid
+            entity_id = registry.async_get_entity_id(cap.setting.kind, "deltasol", uid)
+            assert entity_id == entity_ids[uid], uid
+
     async def set_connection_mode(enabled):
+        previous = entry.runtime_data.relay_coordinator.data
         result = await flow.async_init(entry.entry_id)
         assert "keep_connected" in result["data_schema"].schema
         result = await flow.async_configure(
@@ -4839,7 +4873,16 @@ async def keep_connected_lifecycle(hass, entry, registry):
         assert entry.runtime_data.capture.status == "complete"
         restored = entry.runtime_data.capture
         assert (restored.started_at, restored.offset) == capture_marker
-        return entry.runtime_data.relay_coordinator
+        await hass.async_block_till_done()
+        relay = entry.runtime_data.relay_coordinator
+        # Initial live readiness is intentionally bounded. Persisted observations
+        # retain identity and values, not permission to write an unverified control.
+        assert_parity(relay.data, live=False)
+        for uid in controls.keys() - relay.data.configuration.keys():
+            assert hass.states.get(entity_ids[uid]).state == "unavailable", uid
+            observed_at = relay.data.last_observation(uid)[1]
+            assert observed_at == previous.last_observation(uid)[1], uid
+        return relay
 
     # Preserve the conservative default mode and the independent write
     # reconnect contract. Accelerate only successful idle gaps on loopback.
@@ -4863,7 +4906,7 @@ async def keep_connected_lifecycle(hass, entry, registry):
             connections = after["tcp_connections"] - before["tcp_connections"]
             reused = after["reused_connections"] - before["reused_connections"]
             assert 0 <= connections < grants and reused > 0
-            assert controls <= relay.data.configuration.keys()
+            assert_parity(relay.data, live=True)
             print(
                 f"ISOLATED_HA keep-connected refresh grants={grants} "
                 f"tcp={connections} peer_tcp={Peer.sessions - sessions_before} "
@@ -4872,8 +4915,22 @@ async def keep_connected_lifecycle(hass, entry, registry):
                 flush=True,
             )
 
+            # The TCP connection remains open while another independent client
+            # takes and returns a bus grant. The peer locks grants, not sockets.
+            from custom_components.deltasol.vbus import open_vbus
+
+            def independent_read():
+                with open_vbus("127.0.0.1", "local-test") as connection:
+                    with connection.bus(ADDRESS):
+                        return connection.read(ADDRESS, 0)
+
+            retained = api._parameters._connection_session
+            assert retained is not None and not Peer.owner.locked()
+            assert await asyncio.to_thread(independent_read) == CHANGESET
+            assert api._parameters._connection_session is retained
+            assert not Peer.owner.locked()
+
             # Fault on a retained connection, not just on a fresh connection.
-            assert api._parameters._connection_session is not None
             Peer.drop_relay_response = True
             async with asyncio.timeout(90):
                 await relay.async_refresh()
@@ -4881,7 +4938,7 @@ async def keep_connected_lifecycle(hass, entry, registry):
             assert not Peer.drop_relay_response
             recovered = api.parameter_transport_health()
             assert recovered["tcp_connections"] > after["tcp_connections"]
-            assert controls <= relay.data.configuration.keys()
+            assert_parity(relay.data, live=True)
             await asyncio.sleep(2.2)
             assert api._parameters._connection_session is None
             assert not Peer.owner.locked()
@@ -4916,7 +4973,22 @@ async def keep_connected_lifecycle(hass, entry, registry):
             relay = await set_connection_mode(False)
             assert api._parameters._connection_session is None
             assert not relay.api._parameters.keep_connected
-            assert controls <= relay.data.configuration.keys()
+            before = relay.api.parameter_transport_health()
+            async with asyncio.timeout(90):
+                await relay.async_refresh()
+                assert relay.last_update_success
+            await hass.async_block_till_done()
+            assert_parity(relay.data, live=True)
+            after = relay.api.parameter_transport_health()
+            grants = after["sessions"] - before["sessions"]
+            connections = after["tcp_connections"] - before["tcp_connections"]
+            assert grants > 0 and connections == grants
+            assert after["reused_connections"] == before["reused_connections"]
+            print(
+                f"ISOLATED_HA reconnect refresh grants={grants} tcp={connections} "
+                f"controls={len(relay.data.configuration)}",
+                flush=True,
+            )
             print("DEVELOPER_VBUS keep-connected lifecycle PASS", flush=True)
     finally:
         Peer.keep_connected = False
@@ -4957,10 +5029,16 @@ async def developer_smoke(directory, phase):
     }
     # Legacy HA still reads YAML on every boot. Current HA confirms the
     # initial trial and must reuse stable storage with no YAML on restart.
-    if phase != "smoke-restart-stored":
+    if phase not in ("smoke-restart-stored", "smoke-connection"):
         config["http"] = {"server_host": "127.0.0.1", "server_port": 18123}
     sys.path.insert(0, str(directory))
+    connection_checks = ExitStack()
     try:
+        if phase == "smoke-connection":
+            connection_checks.enter_context(qualification_capture_filter())
+            connection_checks.enter_context(
+                patch("custom_components.deltasol.parameters.SESSION_GAP_SECONDS", 0.05)
+            )
         assert await bootstrap.async_from_config_dict(config, hass) is hass
         await hass.async_start()
         await hass.async_block_till_done()
@@ -4990,6 +5068,30 @@ async def developer_smoke(directory, phase):
             "sensor", "deltasol", f"isolated-gateway_{SENSOR_UID}"
         )
         assert sensor and float(hass.states.get(sensor).state) == 42
+
+        if phase == "smoke-connection":
+            marker = json.loads(
+                (directory / "developer-connection-start.json").read_text(
+                    encoding="utf-8"
+                )
+            )
+            assert entry.entry_id == marker["entry"]
+            await await_parameter_start(entry)
+            runtime = entry.runtime_data
+            assert runtime.capture.status == "complete"
+            assert runtime.capture.started_at == marker["started_at"]
+            assert runtime.capture.offset == marker["offset"]
+            relay = runtime.relay_coordinator
+            assert set(marker["controls"]) <= relay.data.known_settings.keys()
+            async with asyncio.timeout(90):
+                await relay.async_refresh()
+                assert relay.last_update_success
+            await hass.async_block_till_done()
+            assert set(marker["controls"]) <= relay.data.configuration.keys()
+            await keep_connected_lifecycle(hass, entry, registry)
+            assert await hass.config_entries.async_remove(entry.entry_id)
+            assert "resol" not in hass.data.get(DATA_PANELS, {})
+            return
 
         async def options(enabled):
             flow = hass.config_entries.options
@@ -5346,11 +5448,27 @@ async def developer_smoke(directory, phase):
                     "DEVELOPER_VBUS offline recovery and paused reload PASS", flush=True
                 )
                 await representative_refresh(hass, entry, registry, directory, button)
-                await keep_connected_lifecycle(hass, entry, registry)
+                runtime = entry.runtime_data
+                marker = {
+                    "entry": entry.entry_id,
+                    "started_at": runtime.capture.started_at,
+                    "offset": runtime.capture.offset,
+                    "controls": sorted(runtime.relay_coordinator.data.configuration),
+                }
+                (directory / "developer-connection-start.json").write_text(
+                    json.dumps(marker), encoding="utf-8"
+                )
+                # Persist through actual HA unload; the next bounded smoke
+                # process resumes this same entry, not a fabricated snapshot.
+                assert await hass.config_entries.async_unload(entry.entry_id)
+                return
             assert await hass.config_entries.async_remove(entry.entry_id)
             assert "resol" not in hass.data.get(DATA_PANELS, {})
     finally:
-        await hass.async_stop(force=True)
+        try:
+            await hass.async_stop(force=True)
+        finally:
+            connection_checks.close()
 
 
 def main():
