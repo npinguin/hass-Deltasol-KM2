@@ -1453,7 +1453,8 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
             self._publish_action(self.data.after_action(verified, dependents))
             if dependents or owners:
                 self._pending_names.update(dependents)
-                self._pending_names.add(verified.setting.name)
+                # Independent readback already verified the changed property.
+                # Only its invalidated dependents need another observation.
                 self._pending_weekly_owners.update(owners)
                 return True
             return False
