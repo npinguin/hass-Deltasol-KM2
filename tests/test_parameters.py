@@ -2530,9 +2530,7 @@ class ParameterTests(unittest.TestCase):
             patch.object(parameters, "PROFILES", (profile,)),
             patch.object(parameters, "INITIAL_SELECTORS_PER_REFRESH", 4),
         ):
-            before = self.connect.call_count
             first = self.api.discover(telemetry(), {}, vendor)
-            self.assertEqual(self.connect.call_count, before + 2)
             self.assertEqual(len(first.selector_hints), 4)
             self.assertEqual(first.selector_total, 5)
             self.assertEqual(
@@ -2557,29 +2555,6 @@ class ParameterTests(unittest.TestCase):
             capability = next(iter(second.configuration.values()))
             self.assertEqual(capability.setting.name, "Value4")
             self.assertEqual(capability.value, 5)
-
-            def interrupt_selectors(address, names, changeset, **kwargs):
-                if "Type0" in names:
-                    raise parameters.VBusTransientError("failed", "acquire")
-                return self.observe_parameters(address, names, changeset, **kwargs)
-
-            with patch.object(
-                self.session.read_parameter_observations,
-                "side_effect",
-                interrupt_selectors,
-            ):
-                interrupted = self.api.discover(
-                    telemetry(), {}, vendor, second
-                ).reconcile(second)
-            self.assertTrue(interrupted.incomplete)
-            self.assertEqual(interrupted.selector_coverage, second.selector_coverage)
-            self.assertEqual(interrupted.selector_cursor, second.selector_cursor)
-            self.assertIn(UID, interrupted.capabilities)
-            self.assertFalse(interrupted.configuration)
-            self.assertEqual(
-                interrupted.last_observation(capability.unique_id),
-                second.last_observation(capability.unique_id),
-            )
             self.values["Type0"] = (300, 1)
             self.values["Type4"] = (304, 0)
             third = self.api.discover(telemetry(), {}, vendor, second)

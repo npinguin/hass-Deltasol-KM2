@@ -1589,7 +1589,7 @@ class RelayParameters:
             )
             return snapshot, settings, hints
 
-        def read_relays(session):
+        def read(session):
             capabilities = {}
             status = {}
             module_flags = {}
@@ -1616,23 +1616,6 @@ class RelayParameters:
                     module_flags,
                 )
                 capabilities.update(relays)
-            return RelayDiscovery(
-                profile,
-                capabilities,
-                status,
-                module_flags,
-                controller,
-                changeset,
-                datetime.now(UTC),
-            )
-
-        def read_full():
-            # The initial relay grant ends before selector discovery starts.
-            # Foreground actions use the existing inter-grant scheduling window.
-            snapshot = yield partial(
-                self._read_only_session, profile.address, read_relays
-            )
-            changeset = snapshot.changeset
             contracts = profile.settings_for(changeset, catalog)
             selector_hints = {}
             fresh_selectors = {}
@@ -1688,43 +1671,13 @@ class RelayParameters:
                             for i in range(count)
                         )
                         cursor = (cursor + count) % len(selectors)
-                    def read_selectors(session):
-                        if session.read(profile.address, 0) != changeset:
-                            raise VBusError(
-                                "Controller changeset changed during discovery"
-                            )
-                        return session.read_parameter_observations(
-                            profile.address,
-                            batch,
-                            changeset,
-                            expected=batch,
-                            schema=profile.schema_index,
-                        )
-
-                    try:
-                        fresh_selectors = yield partial(
-                            self._read_only_session, profile.address, read_selectors
-                        )
-                    except VBusTransientError:
-                        # Keep completed relay observations. A failed selector
-                        # grant cannot authorize settings or advance coverage.
-                        return (
-                            replace(
-                                snapshot,
-                                selector_hints=selector_hints,
-                                selector_cursor=(
-                                    previous.selector_cursor
-                                    if previous
-                                    and previous.controller == controller
-                                    and previous.changeset == changeset
-                                    else 0
-                                ),
-                                selector_total=len(selectors),
-                                incomplete=True,
-                            ),
-                            (),
-                            {},
-                        )
+                    fresh_selectors = session.read_parameter_observations(
+                        profile.address,
+                        batch,
+                        changeset,
+                        expected=batch,
+                        schema=profile.schema_index,
+                    )
                     selector_hints.update(fresh_selectors)
             effective_hints = {
                 **(configuration_hints or {}),
@@ -1769,29 +1722,28 @@ class RelayParameters:
                 ),
                 "inactive",
             )
-            return (
-                replace(
-                    snapshot,
-                    selector_hints=selector_hints,
-                    selector_cursor=cursor,
-                    selector_total=len(selectors),
-                    property_reasons=reasons,
-                ),
-                settings,
-                effective_hints,
+            snapshot = RelayDiscovery(
+                profile,
+                capabilities,
+                status,
+                module_flags,
+                controller,
+                changeset,
+                datetime.now(UTC),
+                {},
+                selector_hints,
+                cursor,
+                len(selectors),
+                property_reasons=reasons,
             )
+            return snapshot, settings, effective_hints
 
         scoped = scope is not None and previous is not None
         if scoped and previous.controller != controller:
             raise VBusError("Controller identity changed during discovery")
-        if scoped:
-            snapshot, settings, hints = yield partial(
-                self._read_only_session, profile.address, read_scoped
-            )
-        else:
-            snapshot, settings, hints = yield from read_full()
-            if snapshot.incomplete:
-                return snapshot
+        snapshot, settings, hints = yield partial(
+            self._read_only_session, profile.address, read_scoped if scoped else read
+        )
         changeset = snapshot.changeset
         configuration = dict(snapshot.configuration)
         reasons = dict(snapshot.property_reasons)
