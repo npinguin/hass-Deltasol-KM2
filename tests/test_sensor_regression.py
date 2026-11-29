@@ -66,6 +66,8 @@ def load_sensor_properties():
     namespace = {
         "callback": lambda function: function,
         "date": date,
+        "datetime": datetime,
+        "UTC": UTC,
         "dt_util": SimpleNamespace(now=lambda: UPDATE_TIME),
         "_LOGGER": logging.getLogger(__name__),
         "SensorDeviceClass": SensorDeviceClass,
@@ -558,6 +560,32 @@ class DeltasolSensorRegressionTests(unittest.TestCase):
         self.assertEqual(sensor._last_observed_value, 50)
         self.assertNotIn("last_observed_value", sensor.extra_state_attributes)
         self.assertEqual(sensor.unique_id, "gateway_vbus-field-1")
+
+    def test_http_source_provenance_does_not_claim_controller_capture(self):
+        sensor = self.make_sensor(
+            {"vbus-field-1": SimpleNamespace(value=0, unit="°C")}, unit="°C"
+        )
+        sensor._handle_coordinator_update()
+        attrs = sensor.extra_state_attributes
+        self.assertEqual(attrs["source"], "http")
+        self.assertEqual(attrs["source_mapping"], sensor.data_key)
+        self.assertEqual(attrs["observed_at"], UPDATE_TIME.isoformat())
+        self.assertIsNone(attrs["captured_at"])
+        self.assertGreaterEqual(attrs["observation_age_seconds"], 0)
+        self.assertEqual(attrs["freshness"], "unknown")
+        self.assertEqual(sensor.native_value, 0)
+        sensor.coordinator.data = {}
+        sensor._handle_coordinator_update()
+        attrs = sensor.extra_state_attributes
+        self.assertEqual(attrs["freshness"], "stale_last_known")
+        self.assertEqual(attrs["observed_at"], UPDATE_TIME.isoformat())
+        self.assertIsNone(attrs["captured_at"])
+        self.assertIsNone(sensor.native_value)
+        sensor.coordinator.telemetry_observations.clear()
+        attrs = sensor.extra_state_attributes
+        self.assertEqual(attrs["freshness"], "unavailable")
+        self.assertIsNone(attrs["observed_at"])
+        self.assertIsNone(attrs["observation_age_seconds"])
 
     def test_failed_poll_does_not_expose_cached_value(self):
         sensor = self.make_sensor(

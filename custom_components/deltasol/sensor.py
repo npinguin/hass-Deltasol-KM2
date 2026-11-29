@@ -4,7 +4,7 @@ import logging
 import re
 from collections import defaultdict
 from collections.abc import Mapping
-from datetime import date
+from datetime import UTC, date, datetime
 from typing import Any, ClassVar
 
 from homeassistant.components.sensor import (
@@ -507,19 +507,40 @@ class DeltasolSensor(CoordinatorEntity, SensorEntity):
     @property
     def extra_state_attributes(self) -> Mapping[str, Any] | None:
         """Return the state attributes of this device."""
-        attr = {}
-        if self._last_updated is not None:
-            attr["Last Updated"] = self._last_updated
-        if not self.available:
+        stamp = self._last_updated
+        available = self.available
+        age = (datetime.now(UTC) - stamp).total_seconds() if stamp else None
+        # The HTTP adapter already owns the native packet/field identity.
+        # Receipt of a gateway snapshot does not prove the controller's
+        # capture time. Keep this evidence distinct from measurement age.
+        attr = {
+            "source": "http",
+            "source_mapping": self.data_key,
+            "observed_at": stamp.isoformat() if stamp else None,
+            "captured_at": None,
+            "observation_age_seconds": (
+                round(age, 1) if age is not None and age >= 0 else None
+            ),
+            "freshness": (
+                "unknown"
+                if available
+                else "stale_last_known"
+                if stamp
+                else "unavailable"
+            ),
+        }
+        if stamp is not None:
+            attr["Last Updated"] = stamp
+        if not available:
             if not self.coordinator.last_update_success:
                 attr["Measurement status"] = "telemetry_unavailable"
             elif not (self.coordinator.data or {}).get(self.data_key):
                 attr["Measurement status"] = "field_missing"
             else:
                 attr["Measurement status"] = "unit_mismatch"
-            if self._last_updated is not None:
+            if stamp is not None:
                 attr["last_observed_value"] = self._last_observed_value
-                attr["last_observed_at"] = self._last_updated.isoformat()
+                attr["last_observed_at"] = stamp.isoformat()
         if self.coordinator.last_update_success and self.coordinator.data:
             endpoint = self.coordinator.data.get(self.data_key)
             if endpoint and endpoint.unit != self._unit:
