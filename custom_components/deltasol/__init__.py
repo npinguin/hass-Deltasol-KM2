@@ -162,11 +162,22 @@ async def async_setup_entry(
     # This is defined in below
     coordinator = DeltasolCoordinator(hass, config_entry)
 
-    # Perform an initial data load from api.
-    # async_config_entry_first_refresh() is special in that it does not log errors if it fails
-    await coordinator.async_config_entry_first_refresh()
+    store = Store(hass, 1, f"deltasol.{config_entry.entry_id}.discovery", private=True)
+    try:
+        await coordinator.async_config_entry_first_refresh()
+    except ConfigEntryNotReady:
+        # Only a previously verified identity at this exact endpoint permits
+        # offline setup. A first installation still uses HA's normal retry.
+        try:
+            stored = await store.async_load()
+        except (OSError, ValueError, HomeAssistantError):
+            stored = None
+        if not isinstance(stored, dict) or not coordinator.api.restore_gateway(
+            stored.get("gateway")
+        ):
+            raise
+        coordinator.last_update_success = False
 
-    # Test to see if api initialised correctly, else raise ConfigNotReady to make HA retry setup
     if not coordinator.api.product_details:
         raise ConfigEntryNotReady
 
@@ -195,9 +206,7 @@ async def async_setup_entry(
     # accessible throughout your integration
     config_entry.runtime_data = RuntimeData(
         coordinator,
-        capture_store=Store(
-            hass, 1, f"deltasol.{config_entry.entry_id}.discovery", private=True
-        ),
+        capture_store=store,
     )
 
     config_entry.async_on_unload(config_entry.add_update_listener(_async_reload_entry))
@@ -423,9 +432,11 @@ async def _async_save_observations(runtime):
     try:
         telemetry = runtime.coordinator
         product = telemetry.api.product_details
-        if not product:
+        gateway = telemetry.api.gateway_checkpoint()
+        if not gateway:
             return
         changes = {
+            "gateway": gateway,
             "telemetry_observations": telemetry_checkpoint(
                 telemetry.telemetry_observations, product["serial"]
             )
@@ -506,7 +517,12 @@ async def _async_restore_observations(hass, runtime, *, telemetry_only=False):
             telemetry.telemetry_observations = historical
             return
         relay = runtime.relay_coordinator
-        profile, controller = find_profile(telemetry.observed_inventory)
+        inventory = (
+            telemetry.observed_inventory
+            if telemetry.last_update_success
+            else device_inventory(telemetry.historical_data)
+        )
+        profile, controller = find_profile(inventory)
         if not relay or not controller:
             return
         native = stored.get("native_observations")
@@ -649,10 +665,13 @@ async def _async_restore_capture(hass, runtime, *, catalog=None, historical=Fals
                 runtime.checkpoint_error = None
             return False
         if historical:
-            if not runtime.coordinator.last_update_success:
-                return False
+            telemetry = runtime.coordinator
             try:
-                controller = capture_identity(runtime.coordinator.data)
+                controller = capture_identity(
+                    telemetry.data
+                    if telemetry.last_update_success
+                    else telemetry.historical_data
+                )
             except VBusError:
                 return False
             source = source_for(controller.address, stored["capture"]["changeset"])
@@ -971,6 +990,14 @@ class DeltasolCoordinator(DataUpdateCoordinator):
                 )
             ),
         )
+
+    @property
+    def historical_data(self):
+        """Project retained endpoints, never the live HTTP map."""
+        return {
+            key: endpoint
+            for key, (endpoint, _) in self.telemetry_observations.items()
+        }
 
     @property
     def observed_inventory(self):

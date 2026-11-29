@@ -25,8 +25,13 @@ class DiscoveryButton(ButtonEntity):
         self.hass = hass
         self.entry = entry
         self._attr_unique_id = f"{entry.entry_id}_configuration_discovery"
+        telemetry = entry.runtime_data.coordinator
         _, controller = find_profile(
-            device_inventory(entry.runtime_data.coordinator.data)
+            device_inventory(
+                telemetry.data
+                if telemetry.last_update_success
+                else telemetry.historical_data
+            )
         )
         if controller:
             self._attr_device_info = DeviceInfo(

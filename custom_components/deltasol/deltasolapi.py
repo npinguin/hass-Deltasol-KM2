@@ -73,6 +73,48 @@ class DeltasolApi:
 
         return data
 
+    def gateway_checkpoint(self):
+        """Persist only a previously verified gateway, not credentials."""
+        if self.product is None or self.product_details is None:
+            return None
+        return {
+            "host": self.host,
+            "port": self.port,
+            "product": self.product,
+            "details": self.product_details,
+        }
+
+    def restore_gateway(self, stored):
+        """Restore display identity only; the next HTTP read must detect it."""
+        if (
+            not isinstance(stored, dict)
+            or stored.get("host") != self.host
+            or stored.get("port") != self.port
+            or stored.get("product") not in ("km2", "dl2plus", "dl2", "dl3")
+        ):
+            return False
+        details = stored.get("details")
+        fields = ("vendor", "serial", "version", "build", "name", "features")
+        if (
+            not isinstance(details, dict)
+            or any(not isinstance(details.get(key), str) for key in fields)
+            or not details["serial"]
+            or not details["name"]
+        ):
+            return False
+        product = stored["product"]
+        if self.product_details is not None and (
+            self.product_details["serial"] != details["serial"]
+            or self.product != product
+        ):
+            return False
+        self.product_details = {
+            **{key: details[key] for key in fields},
+            "product": product,
+        }
+        self.product = None
+        return True
+
     def detect_product(self):
         if self.product is not None:
             return self.product
@@ -85,8 +127,8 @@ class DeltasolApi:
                 _LOGGER.debug(f"response: {response.text}")
                 matches = re.search(r'product\s=\s["](.*?)["]', response.text)
                 if matches:
-                    self.product = matches.group(1).lower()
-                    _LOGGER.info(f"Detected Resol product: {self.product}")
+                    product = matches.group(1).lower()
+                    _LOGGER.info(f"Detected Resol product: {product}")
                     product_details = {
                         "vendor": re.search(
                             r'vendor\s=\s["](.*?)["]', response.text
@@ -107,6 +149,12 @@ class DeltasolApi:
                             r'features\s=\s["](.*?)["]', response.text
                         ).group(1),
                     }
+                    if self.product_details is not None and (
+                        self.product_details["serial"] != product_details["serial"]
+                        or self.product_details.get("product") != product
+                    ):
+                        raise IntegrationError("RESOL gateway identity changed")
+                    self.product = product
                     self.product_details = product_details
                     _LOGGER.debug(f"Product Details: {product_details}")
                 else:
@@ -143,7 +191,8 @@ class DeltasolApi:
     @property
     def supports_parameter_access(self):
         """Parameter access is separate from the existing HTTP credentials."""
-        return self._parameters is not None and self.product in ("km2", "dl2plus")
+        product = self.product or (self.product_details or {}).get("product")
+        return self._parameters is not None and product in ("km2", "dl2plus")
 
     def parameter_transport_health(self):
         """Cached, sanitized transport metrics, independent of HTTP state."""

@@ -534,6 +534,7 @@ class Peer:
     em_present = True
     presence_lookup = True
     deny = False
+    deny_http = False
     writes = 0
     saves = 0
     settings: ClassVar[dict[int, int]] = {
@@ -1277,6 +1278,9 @@ class VBusServer(socketserver.ThreadingTCPServer):
 class HttpHandler(BaseHTTPRequestHandler):
     def do_GET(self):
         assert self.path == "/cgi-bin/get_resol_device_information"
+        if Peer.deny_http:
+            self.send_error(503)
+            return
         serial = (
             "isolated-secondary"
             if self.server.server_port == 18081
@@ -1290,6 +1294,9 @@ class HttpHandler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         assert self.path == "/cgi-bin/resol-webservice"
+        if Peer.deny_http:
+            self.send_error(503)
+            return
         raw = self.rfile.read(int(self.headers["Content-Length"])).decode()
         request = ast.literal_eval(raw)[0]
         if request["method"] == "login":
@@ -2556,6 +2563,38 @@ async def qualify(directory, phase):
         assert float(hass.states.get(sensor).state) == 42
         assert Peer.writes == 7
         assert Peer.saves == 2
+
+        if hasattr(entry.runtime_data.coordinator.api, "restore_gateway"):
+            # Restart while both channels are unavailable. Restore known
+            # entities, never live authority; recovery needs no reload.
+            Peer.deny_http = Peer.deny = True
+            sessions = Peer.sessions
+            try:
+                with patch(
+                    "custom_components.deltasol.load_catalog", return_value=fixture
+                ):
+                    assert await hass.config_entries.async_reload(entry.entry_id)
+                    await await_parameter_start(entry)
+                assert entry.state == ConfigEntryState.LOADED
+                assert (
+                    registry.async_get_entity_id("select", "deltasol", SELECT_UID)
+                    == select
+                )
+                assert hass.states.get(sensor).state == "unavailable"
+                assert hass.states.get(select).state == "unavailable"
+                assert Peer.sessions == sessions
+                assert Peer.writes == 7
+            finally:
+                Peer.deny_http = Peer.deny = False
+            runtime = entry.runtime_data
+            with patch("custom_components.deltasol.load_catalog", return_value=fixture):
+                await runtime.coordinator.async_refresh()
+                await runtime.relay_coordinator.async_refresh()
+                await hass.async_block_till_done()
+            assert entry.runtime_data is runtime
+            assert hass.states.get(select).state == "Auto"
+            assert float(hass.states.get(sensor).state) == 42
+            assert Peer.writes == 7 and Peer.saves == 2
 
         # Exercise real 16-item batches across 200+ independent TCP sessions.
         # Accelerate only pacing here; earlier and later lifecycle tests use

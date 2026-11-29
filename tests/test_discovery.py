@@ -3234,7 +3234,9 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
             }
         }
         runtime = SimpleNamespace(
-            coordinator=SimpleNamespace(observed_inventory={}),
+            coordinator=SimpleNamespace(
+                observed_inventory={}, last_update_success=True
+            ),
             relay_coordinator=SimpleNamespace(
                 data=None,
                 last_update_success=True,

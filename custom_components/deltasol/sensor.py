@@ -37,7 +37,7 @@ from . import (
 from .const import DOMAIN
 from .deltasolapi import DeltasolEndpoint
 from .diagnostics import ERROR_CODES
-from .parameters import find_profile
+from .parameters import device_inventory, find_profile
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -110,11 +110,12 @@ async def async_setup_entry(
 
     @callback
     def discover_entities():
-        if not coordinator.last_update_success or not coordinator.data:
-            return
-        # Preserve existing hardware device IDs. Only exact known modules
-        # and meters are children of the positively observed controller.
-        inventory = coordinator.observed_inventory
+        current = (
+            coordinator.data or {} if coordinator.last_update_success else {}
+        )
+        # Preserve existing hardware device IDs. Only live observations
+        # can change the device hierarchy.
+        inventory = coordinator.observed_inventory if current else {}
         profile, controller = find_profile(inventory)
         related = (
             {group.address for group in profile.groups}
@@ -163,16 +164,10 @@ async def async_setup_entry(
                 endpoint,
                 data_key=key,
             )
-            for key, endpoint in {
-                **coordinator.data,
-                **{
-                    key: endpoint
-                    for key, (endpoint, _) in coordinator.telemetry_observations.items()
-                },
-            }.items()
+            for key, endpoint in {**current, **coordinator.historical_data}.items()
             if key not in registered
             and (
-                key in coordinator.data
+                key in current
                 or registry.async_get_entity_id(
                     "sensor",
                     DOMAIN,
@@ -181,6 +176,8 @@ async def async_setup_entry(
             )
         ]
         registered.update(entity.data_key for entity in new)
+        if not current:
+            _, controller = find_profile(device_inventory(coordinator.historical_data))
         if (
             coordinator.api.supports_parameter_access
             and controller
