@@ -976,7 +976,10 @@ def reconcile_telemetry(previous, current, serial, observed_at):
         if endpoint.product_details["serial"] != serial:
             continue
         prior = observations.get(key)
-        if prior and prior[0].bus_src != endpoint.bus_src:
+        if prior and (
+            prior[0].bus_src != endpoint.bus_src
+            or prior[0].bus_dest != endpoint.bus_dest
+        ):
             continue
         unit = prior[0].unit if prior else endpoint.unit
         value = measurement_value(endpoint, unit)

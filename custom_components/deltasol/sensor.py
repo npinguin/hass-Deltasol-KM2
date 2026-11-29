@@ -403,6 +403,7 @@ class DeltasolSensor(CoordinatorEntity, SensorEntity):
             and endpoint.product_details["serial"]
             == self._endpoint.product_details["serial"]
             and endpoint.bus_src == self._endpoint.bus_src
+            and endpoint.bus_dest == self._endpoint.bus_dest
             and measurement_value(endpoint, self._unit) is not None
         )
 
