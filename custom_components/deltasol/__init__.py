@@ -481,8 +481,7 @@ async def _async_restore_observations(hass, runtime, *, telemetry_only=False):
                 stored.get("telemetry_observations"), telemetry.api.product_details
             )
             telemetry.telemetry_observations = {
-                **historical,
-                **telemetry.telemetry_observations
+                **historical, **telemetry.telemetry_observations
             }
             return
         relay = runtime.relay_coordinator
