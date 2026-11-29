@@ -164,7 +164,14 @@ async def async_setup_entry(
     # Initialise the coordinator that manages data updates from your api.
     # This is defined in below
     coordinator = DeltasolCoordinator(hass, config_entry)
+    try:
+        return await _async_setup_coordinator(hass, config_entry, coordinator)
+    except BaseException:
+        await run_parameter_job(hass, coordinator.api.close_http_connection)
+        raise
 
+
+async def _async_setup_coordinator(hass, config_entry, coordinator):
     store = Store(hass, 1, f"deltasol.{config_entry.entry_id}.discovery", private=True)
     try:
         await coordinator.async_config_entry_first_refresh()
@@ -341,10 +348,12 @@ async def async_unload_entry(
         runtime.closing = False
         if runtime.relay_coordinator:
             runtime.relay_coordinator.closing = False
-    elif runtime.dashboard_registered:
-        from .dashboard import async_remove_dashboard
+    else:
+        await run_parameter_job(hass, runtime.coordinator.api.close_http_connection)
+        if runtime.dashboard_registered:
+            from .dashboard import async_remove_dashboard
 
-        await async_remove_dashboard(hass, config_entry.entry_id)
+            await async_remove_dashboard(hass, config_entry.entry_id)
     return unloaded
 
 

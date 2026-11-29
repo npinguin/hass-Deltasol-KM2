@@ -8,6 +8,7 @@ import datetime
 import logging
 import re
 from collections import namedtuple
+from threading import RLock
 
 import requests
 from homeassistant.exceptions import IntegrationError
@@ -47,6 +48,9 @@ class DeltasolApi:
         self.api_key = api_key
         self.product = None
         self.product_details = None
+        self._http_lock = RLock()
+        self._http_session = None
+        self._http_closed = False
         self._parameters = (
             RelayParameters(host, vbus_password, keep_connected=keep_connected)
             if vbus_password
@@ -128,14 +132,44 @@ class DeltasolApi:
         self.product = None
         return True
 
+    def _http_request(self, method, url, **kwargs):
+        """Reuse the existing HTTP transport for this gateway only."""
+        with self._http_lock:
+            if self._http_closed:
+                raise IntegrationError("RESOL HTTP client is closed")
+            if self._http_session is None:
+                self._http_session = requests.Session()
+            return self._http_session.request(method, url, **kwargs)
+
+    def _reset_http_connection(self):
+        if self._http_session is not None:
+            self._http_session.close()
+            self._http_session = None
+
+    def close_http_connection(self):
+        """Drain the active HTTP operation and prevent late reconnect on unload."""
+        with self._http_lock:
+            self._http_closed = True
+            self._reset_http_connection()
+
     def detect_product(self):
+        with self._http_lock:
+            try:
+                return self._detect_product()
+            except IntegrationError:
+                self._reset_http_connection()
+                raise
+
+    def _detect_product(self):
+        if self._http_closed:
+            raise IntegrationError("RESOL HTTP client is closed")
         if self.product is not None:
             return self.product
 
         try:
             url = f"http://{self.host}:{self.port}/cgi-bin/get_resol_device_information"
             _LOGGER.info(f"Auto detecting Resol product from {url}")
-            response = requests.request("GET", url, timeout=HTTP_TIMEOUT)
+            response = self._http_request("GET", url, timeout=HTTP_TIMEOUT)
             if response.status_code == 200:
                 _LOGGER.debug(f"response: {response.text}")
                 matches = re.search(r'product\s=\s["](.*?)["]', response.text)
@@ -185,8 +219,15 @@ class DeltasolApi:
         return self.product
 
     def fetch_data(self) -> dict[str, DeltasolEndpoint] | None:
-        """Use api to get data"""
+        """Serialize the original bulk read including per-poll login."""
+        with self._http_lock:
+            try:
+                return self._fetch_data()
+            except IntegrationError:
+                self._reset_http_connection()
+                raise
 
+    def _fetch_data(self):
         try:
             product = self.detect_product()
             if product in ("km2", "dl2plus"):
@@ -293,7 +334,7 @@ class DeltasolApi:
                 + self.password
                 + "'}}]"
             )
-            response = requests.request(
+            response = self._http_request(
                 "POST", url, headers=headers, data=payload, timeout=HTTP_TIMEOUT
             ).json()
             authId = response[0]["result"]["authId"]
@@ -303,7 +344,7 @@ class DeltasolApi:
                 + authId
                 + "'}}]"
             )
-            response = requests.request(
+            response = self._http_request(
                 "POST", url, headers=headers, data=payload, timeout=HTTP_TIMEOUT
             ).json()
             _LOGGER.debug(f"KM2 response: {response}")
@@ -334,7 +375,7 @@ class DeltasolApi:
 
         _LOGGER.debug(debugMessage)
 
-        response = requests.request("GET", url, timeout=HTTP_TIMEOUT)
+        response = self._http_request("GET", url, timeout=HTTP_TIMEOUT)
 
         if response.status_code == 200:
             response = response.json()

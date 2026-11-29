@@ -6,6 +6,9 @@ import logging
 import unittest
 from collections import namedtuple
 from pathlib import Path
+from threading import RLock
+from types import SimpleNamespace
+from unittest.mock import Mock
 
 API_SOURCE = (
     Path(__file__).resolve().parents[1]
@@ -127,10 +130,57 @@ if __name__ == "__main__":
     unittest.main()
 
 
+class HttpConnectionReuseTests(unittest.TestCase):
+    def test_pool_reused_and_close_prevents_reconnect(self):
+        tree = ast.parse(API_SOURCE.read_text(encoding="utf-8"))
+        api = next(
+            node
+            for node in tree.body
+            if isinstance(node, ast.ClassDef) and node.name == "DeltasolApi"
+        )
+        api.body = [
+            node
+            for node in api.body
+            if isinstance(node, ast.FunctionDef)
+            and node.name in (
+                "__init__",
+                "_http_request",
+                "_reset_http_connection",
+                "close_http_connection",
+                "fetch_data",
+            )
+        ]
+        session_factory = Mock()
+        namespace = {
+            "RLock": RLock,
+            "requests": SimpleNamespace(Session=session_factory),
+            "IntegrationError": RuntimeError,
+            "DeltasolEndpoint": DeltasolEndpoint,
+        }
+        exec(  # noqa: S102
+            compile(ast.Module(body=[api], type_ignores=[]), str(API_SOURCE), "exec"),
+            namespace,
+        )
+        client = namespace["DeltasolApi"]("test", 80)
+        client._http_request("GET", "http://test")
+        client._http_request("POST", "http://test")
+        session_factory.assert_called_once_with()
+        session_factory.return_value.request.assert_called()
+        self.assertEqual(session_factory.return_value.request.call_count, 2)
+        client._fetch_data = Mock(side_effect=RuntimeError("offline"))
+        with self.assertRaisesRegex(RuntimeError, "offline"):
+            client.fetch_data()
+        session_factory.return_value.close.assert_called_once_with()
+        client._http_request("GET", "http://test")
+        self.assertEqual(session_factory.call_count, 2)
+        client.close_http_connection()
+        with self.assertRaisesRegex(RuntimeError, "closed"):
+            client._http_request("GET", "http://test")
+        self.assertEqual(session_factory.call_count, 2)
+
+
 class SensorIdentityTests(unittest.TestCase):
     def test_existing_identity_and_new_gateway_are_separate(self):
-        from types import SimpleNamespace
-
         path = API_SOURCE.with_name("sensor.py")
         tree = ast.parse(path.read_text(encoding="utf-8"))
         function = next(

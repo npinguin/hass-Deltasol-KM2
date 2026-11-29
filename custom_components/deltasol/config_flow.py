@@ -78,6 +78,8 @@ async def validate_input(hass: HomeAssistant, data: dict[str, Any]) -> dict[str,
         await hass.async_add_executor_job(api.detect_product)
     except IntegrationError as err:
         raise CannotConnect from err
+    finally:
+        await hass.async_add_executor_job(api.close_http_connection)
 
     return {
         "title": f"{api.product_details['name']}@{data.get(CONF_HOST)}:{data.get(CONF_PORT)}",
@@ -99,6 +101,8 @@ async def validate_auth(hass: HomeAssistant, data: dict[str, Any]) -> bool:
         await hass.async_add_executor_job(api.fetch_data)
     except IntegrationError as err:
         raise InvalidAuth from err
+    finally:
+        await hass.async_add_executor_job(api.close_http_connection)
 
     return True
 
