@@ -70,5 +70,127 @@
         }
       }
     }
+  },
+  "entity": {
+    "sensor": {
+      "outdoor_temperature": {
+        "name": "Outdoor temperature"
+      },
+      "flow_temperature": {
+        "name": "Flow temperature"
+      },
+      "return_temperature": {
+        "name": "Return temperature"
+      },
+      "storage_temperature": {
+        "name": "Storage temperature"
+      },
+      "collector_temperature": {
+        "name": "Collector temperature"
+      },
+      "temperature": {
+        "name": "Temperature"
+      },
+      "temperature_channel": {
+        "name": "Temperature {number}"
+      },
+      "relay_output": {
+        "name": "Relay {number} output"
+      },
+      "heat_energy": {
+        "name": "Heat energy"
+      },
+      "power": {
+        "name": "Power"
+      },
+      "volume_flow": {
+        "name": "Volume flow"
+      },
+      "pressure": {
+        "name": "Pressure"
+      },
+      "discovery_status": {
+        "name": "Configuration discovery status"
+      },
+      "discovery_progress": {
+        "name": "Configuration discovery progress"
+      }
+    },
+    "select": {
+      "relay_mode": {
+        "name": "Relay R{number} mode"
+      },
+      "named_relay_mode": {
+        "name": "{output_name} (R{number}) mode"
+      },
+      "display_temperature_unit": {
+        "name": "Display temperature unit"
+      },
+      "display_flow_unit": {
+        "name": "Display flow unit"
+      },
+      "display_pressure_unit": {
+        "name": "Display pressure unit"
+      },
+      "display_energy_unit": {
+        "name": "Display energy unit"
+      },
+      "logging_method": {
+        "name": "SD card logging method"
+      }
+    },
+    "switch": {
+      "invert_display": {
+        "name": "Invert controller display"
+      },
+      "daylight_saving": {
+        "name": "Automatic daylight saving time"
+      }
+    },
+    "number": {
+      "logging_interval": {
+        "name": "SD card logging interval"
+      }
+    },
+    "button": {
+      "discover_configuration": {
+        "name": "Discover configuration (start/pause/resume)"
+      }
+    }
+  },
+  "device": {
+    "function_anlage_wf": {
+      "name": "RESOL Arrangement function {number}"
+    },
+    "function_solar_wf": {
+      "name": "RESOL Solar optional function {number}"
+    },
+    "function_solar_sp": {
+      "name": "RESOL Solar store {number}"
+    },
+    "function_solar_kol": {
+      "name": "RESOL Solar collector {number}"
+    },
+    "function_solar_bypass": {
+      "name": "RESOL Solar bypass {number}"
+    },
+    "function_solar_csbypass": {
+      "name": "RESOL Solar CS bypass {number}"
+    },
+    "function_solar_zieltemperatur": {
+      "name": "RESOL Solar target temperature {number}"
+    },
+    "function_solar_roehrenkollektor": {
+      "name": "RESOL Solar tube collector {number}"
+    },
+    "function_solar_extwt": {
+      "name": "RESOL Solar external heat exchanger {number}"
+    },
+    "function_heizung_wf": {
+      "name": "RESOL Heating optional function {number}"
+    },
+    "function_heizung_heizkreis": {
+      "name": "RESOL Heating circuit {number}"
+    }
   }
 }

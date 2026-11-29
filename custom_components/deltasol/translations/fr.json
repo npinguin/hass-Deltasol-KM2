@@ -70,5 +70,127 @@
         }
       }
     }
+  },
+  "entity": {
+    "sensor": {
+      "outdoor_temperature": {
+        "name": "Température extérieure"
+      },
+      "flow_temperature": {
+        "name": "Température de départ"
+      },
+      "return_temperature": {
+        "name": "Température de retour"
+      },
+      "storage_temperature": {
+        "name": "Température du ballon"
+      },
+      "collector_temperature": {
+        "name": "Température du capteur"
+      },
+      "temperature": {
+        "name": "Température"
+      },
+      "temperature_channel": {
+        "name": "Température {number}"
+      },
+      "relay_output": {
+        "name": "Sortie du relais {number}"
+      },
+      "heat_energy": {
+        "name": "Énergie thermique"
+      },
+      "power": {
+        "name": "Puissance"
+      },
+      "volume_flow": {
+        "name": "Débit volumique"
+      },
+      "pressure": {
+        "name": "Pression"
+      },
+      "discovery_status": {
+        "name": "État de la découverte de configuration"
+      },
+      "discovery_progress": {
+        "name": "Progression de la découverte de configuration"
+      }
+    },
+    "select": {
+      "relay_mode": {
+        "name": "Mode du relais R{number}"
+      },
+      "named_relay_mode": {
+        "name": "Mode {output_name} (R{number})"
+      },
+      "display_temperature_unit": {
+        "name": "Unité de température de l’affichage"
+      },
+      "display_flow_unit": {
+        "name": "Unité de débit de l’affichage"
+      },
+      "display_pressure_unit": {
+        "name": "Unité de pression de l’affichage"
+      },
+      "display_energy_unit": {
+        "name": "Unité d’énergie de l’affichage"
+      },
+      "logging_method": {
+        "name": "Méthode d’enregistrement sur carte SD"
+      }
+    },
+    "switch": {
+      "invert_display": {
+        "name": "Inverser l’affichage du régulateur"
+      },
+      "daylight_saving": {
+        "name": "Changement d’heure automatique"
+      }
+    },
+    "number": {
+      "logging_interval": {
+        "name": "Intervalle d’enregistrement sur carte SD"
+      }
+    },
+    "button": {
+      "discover_configuration": {
+        "name": "Découvrir la configuration (démarrer/pause/reprendre)"
+      }
+    }
+  },
+  "device": {
+    "function_anlage_wf": {
+      "name": "RESOL Fonction du régulateur {number}"
+    },
+    "function_solar_wf": {
+      "name": "RESOL Fonction solaire optionnelle {number}"
+    },
+    "function_solar_sp": {
+      "name": "RESOL Ballon solaire {number}"
+    },
+    "function_solar_kol": {
+      "name": "RESOL Capteur solaire {number}"
+    },
+    "function_solar_bypass": {
+      "name": "RESOL Bypass solaire {number}"
+    },
+    "function_solar_csbypass": {
+      "name": "RESOL Bypass CS solaire {number}"
+    },
+    "function_solar_zieltemperatur": {
+      "name": "RESOL Température cible solaire {number}"
+    },
+    "function_solar_roehrenkollektor": {
+      "name": "RESOL Capteur solaire tubulaire {number}"
+    },
+    "function_solar_extwt": {
+      "name": "RESOL Échangeur solaire externe {number}"
+    },
+    "function_heizung_wf": {
+      "name": "RESOL Fonction de chauffage optionnelle {number}"
+    },
+    "function_heizung_heizkreis": {
+      "name": "RESOL Circuit de chauffage {number}"
+    }
   }
 }
