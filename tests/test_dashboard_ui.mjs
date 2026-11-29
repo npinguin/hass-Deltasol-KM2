@@ -96,6 +96,25 @@ test("native labels retain custom names and localize known capability semantics"
   assert.equal(p.capabilityLabel({name:"Heating circuit 1 heating curve"}),"Circuit de chauffage 1 · Courbe de chauffe");
 });
 
+test("native translations and safe action outcomes reuse existing presentation",async()=>{
+  const p=model(true,true);
+  const row=p.row("select.heating");
+  Object.assign(row,{name:"Ingestelde verwarmingsmodus",translation_key:"heating_mode",native_label:"Heating circuit 1 configured mode"});
+  assert.equal(p.capabilityLabel(row),"Ingestelde verwarmingsmodus");
+  p._hass.localize=(key)=>key.endsWith(".heating_mode.name")?"Mode de chauffage configuré":key;
+  assert.equal(p.capabilityLabel(row),"Mode de chauffage configuré");
+  row.renamed=true;row.name="My heating";
+  assert.equal(p.capabilityLabel(row),"My heating");
+  p.render=()=>{};
+  p._hass.callWS=async()=>{throw {code:"action_rejected"};};
+  await p.action(row,"Day");
+  assert.equal(p.notice,p.t("action_rejected"));
+  p._hass.callWS=async()=>{throw {code:"action_uncertain"};};
+  await p.action(row,"Day");
+  assert.equal(p.notice,p.t("action_uncertain"));
+  assert.notEqual(p.t("action_rejected"),p.t("action_uncertain"));
+});
+
 test("weekly programs use native object and program identity, not duplicate schedules",()=>{
   const p=model(true,true);
   const asset=p.current().objects[0];

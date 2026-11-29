@@ -40,6 +40,7 @@ class DashboardTests(unittest.TestCase):
             "pack_engineering_report",
             "object_kind",
             "observed_result",
+            "action_error_code",
             "scoped_control",
             "service_request",
             "telemetry_sources",
@@ -106,6 +107,23 @@ class DashboardTests(unittest.TestCase):
         state.state = "unavailable"
         check.return_value = True
         self.assertEqual(access(row, setting, state, user, False), ("controls", False))
+
+    def test_action_failure_is_not_optimistic_success(self):
+        classify = self.ns["action_error_code"]
+        self.assertEqual(
+            classify(ValueError("invalid preview"), False), "action_rejected"
+        )
+        self.assertEqual(
+            classify(ValueError("Configuration conditional constraint rejected"), True),
+            "action_rejected",
+        )
+        for error in (
+            "VBus write outcome uncertain: requested",
+            "VBus write acknowledgement differs",
+            "VBus release not confirmed",
+            "unexpected service failure",
+        ):
+            self.assertEqual(classify(ValueError(error), True), "action_uncertain")
 
     def test_discovery_button_unknown_is_not_unavailable(self):
         row = SimpleNamespace(

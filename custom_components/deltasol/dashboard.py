@@ -35,6 +35,7 @@ from .configuration import (
     is_operating_control,
     parse_weekly_day,
 )
+from .configuration_entity import configuration_name
 from .const import CONF_DASHBOARD, CONF_ENGINEERING, DOMAIN
 from .diagnostics import async_get_config_entry_diagnostics, menu_parameter_reason
 from .sensor import sensor_identity
@@ -444,6 +445,9 @@ def dashboard_objects(hass, user):
             ):
                 asset["object_kind"], asset["object_number"] = kind
                 asset["object_confirmed"] = confirmed
+            translation_key, placeholders = (
+                configuration_name(setting) if setting else (None, {})
+            )
             asset["capabilities"].append(
                 {
                     "entity_id": row.entity_id,
@@ -466,6 +470,8 @@ def dashboard_objects(hass, user):
                     "last_observed_at": stamp.isoformat() if stamp else None,
                     "last_observed_unit": unit,
                     "native_label": setting.label if setting else None,
+                    "translation_key": translation_key,
+                    "translation_placeholders": placeholders,
                     **(
                         {
                             "parameter": setting.name,
@@ -864,6 +870,25 @@ def observed_result(kind, state, value):
     return "observed" if state.state == value else "not_confirmed"
 
 
+def action_error_code(error, dispatched):
+    """Only report rejection when no command was dispatched or it was refused."""
+    if not dispatched or str(error) in (
+        "Configuration capability is unavailable",
+        "Relay capability is unavailable",
+        "Controller telemetry is unavailable",
+        "Control is unavailable or not permitted",
+        "Weekly program changed; review again",
+        "Weekly program configuration is not permitted",
+        "Weekly program is no longer available",
+        "Configuration conditional constraint rejected",
+        "Configuration parameter is no longer supported",
+        "Invalid configuration value",
+        "Unsupported relay mode",
+    ):
+        return "action_rejected"
+    return "action_uncertain"
+
+
 @websocket_api.websocket_command(
     {
         vol.Required("type"): "deltasol/dashboard/action",
@@ -879,6 +904,7 @@ def observed_result(kind, state, value):
 @websocket_api.async_response
 async def ws_action(hass, connection, msg):
     """Use native HA services with caller identity; never write the bus here."""
+    dispatched = False
     try:
         row = scoped_control(hass, connection.user, msg["entry_id"], msg["entity_id"])
         kind, service, data = service_request(row, msg["value"])
@@ -910,6 +936,7 @@ async def ws_action(hass, connection, msg):
                 expected=msg["expected"],
                 reference_token=msg["reference_token"],
             )
+        dispatched = True
         await hass.services.async_call(
             kind,
             service,
@@ -924,11 +951,14 @@ async def ws_action(hass, connection, msg):
         connection.send_result(
             msg["id"], {"outcome": result, "value": state.state if state else None}
         )
-    except (HomeAssistantError, CatalogError, ValueError, TypeError):
+    except (HomeAssistantError, CatalogError, ValueError, TypeError) as error:
+        code = action_error_code(error, dispatched)
         connection.send_error(
             msg["id"],
-            "action_failed",
-            "Action rejected or outcome uncertain; check live state",
+            code,
+            "Action rejected"
+            if code == "action_rejected"
+            else "Action outcome uncertain; check live state",
         )
 
 

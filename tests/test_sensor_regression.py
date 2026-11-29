@@ -306,15 +306,11 @@ class ConfigurationPresentationTests(unittest.TestCase):
             if (
                 isinstance(node, ast.Assign)
                 and any(
-                    isinstance(target, ast.Name)
-                    and target.id == "_CONFIGURATION_NAMES"
+                    isinstance(target, ast.Name) and target.id == "_CONFIGURATION_NAMES"
                     for target in node.targets
                 )
             )
-            or (
-                isinstance(node, ast.FunctionDef)
-                and node.name == "configuration_name"
-            )
+            or (isinstance(node, ast.FunctionDef) and node.name == "configuration_name")
         ]
         ns = {"re": re}
         exec(  # noqa: S102

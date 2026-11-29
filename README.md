@@ -19,7 +19,40 @@
 Custom component for retrieving sensor information from Resol KM1/KM2 or DL2/DL2Plus/DL3 or VBus/LAN or VBus/USB. This component automatically determines if you are using KM2 or DL2/DL2Plus/DL3 device and can also be set up to work with KM1, VBus/LAN or VBus/USB.
 Component uses webservice to get all the sensor data and makes it available in [Home Assistant](https://home-assistant.io/).
 
+## Daily use
+
+Open **Settings → Devices & services → RESOL → Devices** in Home Assistant. The
+gateway, observed controller, modules, heating circuits, solar stores and shared
+weekly programs contain the measurements and supported settings belonging to
+those native objects. The optional RESOL sidebar uses the same entities and
+permissions; it is not required for automations or ordinary control.
+
+- **Heating:** select the configured operating mode or adjust a confirmed setpoint.
+  A coupled circuit follows its configured master. A configured mode is not
+  proof that a pump or burner is running.
+- **Solar and energy:** use measured temperatures, flow, power and heat energy.
+  Only values actually reported by the controller are shown; no inferred totals.
+- **Weekly programs:** edit existing native day entities, or use the optional
+  schedule editor to review shared references before saving each day.
+- **Connection loss:** unavailable means there is no current verified value or
+  control authority. Historical values are evidence, not live measurements.
+  Previously observed entities and settings remain registered. Allow the normal
+  refresh to recover; never repeat an uncertain command without checking its
+  live outcome. Offline restart requires a previously saved gateway identity
+  at the same configured endpoint.
+- **Engineering:** enable it only for diagnosis. It is administrator-only.
+  Manual relay modes are not normal heating controls and must not be tested on
+  a hot solid-fuel installation.
+
+Enable parameter access only on supported, verified controller profiles using
+the existing VBus password option. Unsupported or unconfirmed settings remain
+unavailable. Existing user names and entity IDs are retained; native generated
+names use Home Assistant's language where available.
+
 ## Features
+
+<details>
+<summary>Development scope and acceptance contracts (1.2.19 TEST)</summary>
 
 ### Robustness & Performance Hotfix 1.2.19 TEST (issue #19; DS-REL-01–07, DS-PAR-01–05, DS-UX-05)
 
@@ -43,6 +76,8 @@ The qualified 1.2.17 native integration remains the only data, identity and comm
 - **DS-UX-05 — Lifecycle and parity:** one panel across multiple entries, role and per-entity permission scope, native entities/automations and discovery unchanged when disabled, no extra VBus requests from viewing, stable identity/history, actual HA/browser tests on desktop/tablet/mobile, enable/disable/reload/unload, exact 1.2.17 upgrade and rollback. No fabricated values or topology; unverified controller profiles remain observable without unsupported writes. The optional panel subscribes to the same permission-scoped projection on native coordinator, registry and config-entry updates; it never initiates polling or VBus I/O on navigation. Stale reviewed schedules and lost control permissions invalidate the editor.
 
 The existing [issue #19](https://github.com/npinguin/hass-Deltasol-KM2/issues/19) records the domain model and acceptance details. Implementation and qualification are in progress; this section is not a release claim.
+
+</details>
 
 ### Currently Available Features
 
@@ -76,7 +111,7 @@ The existing [issue #19](https://github.com/npinguin/hass-Deltasol-KM2/issues/19
 
 ### HACS (preferred method)
 
-- [![add_resol](https://img.shields.io/badge/Add%20Integration-Home%20Assistant-blue?style=flat)](https://my.home-assistant.io/redirect/hacs_repository/?owner=npinguin&repository=hass-Deltasol-KM2&category=integration) or go to your HACS store and search for `dm82m/hass-Deltasol-KM2`.
+- [![add_resol](https://img.shields.io/badge/Add%20Integration-Home%20Assistant-blue?style=flat)](https://my.home-assistant.io/redirect/hacs_repository/?owner=npinguin&repository=hass-Deltasol-KM2&category=integration) or add the `npinguin/hass-Deltasol-KM2` fork as a custom HACS integration repository. Do not install the upstream and fork together.
 - Click `Download` in the lower right side and install it.
 - Restart Home Assistant Core.
 - [![configure_resol](https://img.shields.io/badge/Configure%20Integration-Home%20Assistant-blue?style=flat)](https://my.home-assistant.io/redirect/config_flow_start/?domain=deltasol) or configure the integration by adding it via UI `Settings` -> `Devices & Services` -> `Add Integration` -> `Resol KM1/KM2, DL2/DL2Plus/DL3, VBus/LAN, VBus/USB`. Then follow the configuration steps below.
