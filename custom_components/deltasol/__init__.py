@@ -73,6 +73,7 @@ from .discovery import (
     capture_identity,
 )
 from .parameters import (
+    RefreshScope,
     RelayDiscovery,
     device_inventory,
     find_profile,
@@ -1058,7 +1059,7 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
         self._lock = asyncio.Lock()
         self.closing = False
         self.initial_refresh = True
-        self._pending_objects = set()
+        self._pending_names = set()
         self._pending_weekly_owners = set()
         self._last_full_attempt = None
         super().__init__(
@@ -1142,9 +1143,9 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                 # intact; normal telemetry and relay refresh remain independent.
                 pass
         previous = self.data
-        objects = self._pending_objects.copy()
+        names = self._pending_names.copy()
         owners = self._pending_weekly_owners.copy()
-        self._pending_objects.clear()
+        self._pending_names.clear()
         self._pending_weekly_owners.clear()
         was_current = self.last_update_success
         # Recovery is a normal coordinator refresh, not a second scheduler.
@@ -1155,14 +1156,15 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
             or monotonic() - self._last_full_attempt
             >= max(self.telemetry.update_interval.total_seconds(), 60)
         )
-        if previous and was_current and not full_due:
-            objects.update(previous.failed_objects)
-        scope = (
-            (objects, owners)
-            if (objects or owners) and previous and was_current and not full_due
-            else None
-        )
         identity = find_profile(self.telemetry.observed_inventory)[1]
+        scope = None
+        if previous and was_current and previous.controller == identity:
+            # An explicit action demand is not replaced by an overdue scan.
+            # Keep failed-object recovery separate from the action's properties.
+            if names or owners:
+                scope = RefreshScope(owners=frozenset(owners), names=frozenset(names))
+            elif previous.failed_objects and not full_due:
+                scope = RefreshScope(objects=frozenset(previous.failed_objects))
 
         def guard():
             self._check_open()
@@ -1196,7 +1198,7 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
             # Keep the requested dependency scope until a successful refresh.
             # Never carry pending object identities into a different controller.
             if find_profile(self.telemetry.observed_inventory)[1] == identity:
-                self._pending_objects.update(objects)
+                self._pending_names.update(names)
                 self._pending_weekly_owners.update(owners)
             self.update_interval = timedelta(seconds=30)
             if (
@@ -1333,7 +1335,7 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
             # condition, even if the next refresh fails.
             changed = verified.raw != capability.raw
             timer = verified.setting.timer_reference if changed else None
-            dependents, objects, owners = (
+            dependents, _, owners = (
                 self.data.affected_configuration(
                     verified.setting.name,
                     timer_owner=timer.name if timer else None,
@@ -1343,8 +1345,8 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
             )
             self.async_set_updated_data(self.data.after_action(verified, dependents))
             if dependents or owners:
-                objects.add(verified.setting.object_key(verified.controller.address))
-                self._pending_objects.update(objects)
+                self._pending_names.update(dependents)
+                self._pending_names.add(verified.setting.name)
                 self._pending_weekly_owners.update(owners)
                 return True
             return False
@@ -1390,7 +1392,7 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
             # Manual mode is a prerequisite of pump settings. Invalidate
             # dependent controls immediately rather than leave writable stale
             # projections until the next scheduled parameter refresh.
-            dependents, objects, owners = self.data.affected_configuration(
+            dependents, _, owners = self.data.affected_configuration(
                 capability.name
             )
             removed = any(
@@ -1398,8 +1400,8 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                 for cap in self.data.configuration.values()
             )
             self.async_set_updated_data(self.data.after_action(capability, dependents))
-            if removed or (option == "Auto" and (objects or owners)):
-                self._pending_objects.update(objects)
+            if removed or (option == "Auto" and (dependents or owners)):
+                self._pending_names.update(dependents)
                 self._pending_weekly_owners.update(owners)
                 return True
             return False

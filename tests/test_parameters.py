@@ -1634,7 +1634,11 @@ class ParameterTests(unittest.TestCase):
         prior = self.api.discover(telemetry(), hints, catalogue)
         self.values["Wsu1_Belegt"] = (18414, 0)
         unavailable = self.api.discover(
-            telemetry(), hints, catalogue, prior, scope=({("weekly", 1)}, set())
+            telemetry(),
+            hints,
+            catalogue,
+            prior,
+            scope=parameters.RefreshScope(objects=frozenset({("weekly", 1)})),
         ).reconcile(prior)
         self.assertEqual(unavailable.property_quality(cap.unique_id), "inactive")
         self.assertNotIn(cap.unique_id, unavailable.configuration)
@@ -4255,6 +4259,45 @@ class ParameterTests(unittest.TestCase):
             batches = list(parameters.setting_batches((first, second, variant), 0x7112))
         self.assertEqual(batches, [(first, variant), (second,)])
 
+    def test_named_refresh_preserves_sibling_in_same_object(self):
+        setting = parameters_configuration.Setting
+        first = setting("Test_A", 100, "A", "switch", True)
+        sibling = replace(first, name="Test_B", index=200)
+        profile = replace(parameters.PROFILES[0], settings=(first, sibling))
+        self.session.read.return_value = profile.configuration_changeset
+        self.values.update({first.name: (100, 0), sibling.name: (200, 0)})
+        with patch.object(parameters, "PROFILES", (profile,)):
+            initial = self.api.discover(telemetry())
+            sibling_uid = next(
+                uid
+                for uid, cap in initial.configuration.items()
+                if cap.setting == sibling
+            )
+            self.values.update({first.name: (100, 1), sibling.name: (200, 1)})
+            self.session.read_parameter_observations.reset_mock()
+            result = self.api.discover(
+                telemetry(),
+                previous=initial,
+                scope=parameters.RefreshScope(names=frozenset({first.name})),
+            ).reconcile(initial)
+            self.assertEqual(
+                result.last_observation(sibling_uid),
+                initial.last_observation(sibling_uid),
+            )
+            self.assertTrue(
+                any(
+                    cap.setting == first and cap.raw == 1
+                    for cap in result.configuration.values()
+                )
+            )
+            names = {
+                name
+                for call in self.session.read_parameter_observations.call_args_list
+                for name in call.args[1]
+            }
+            self.assertNotIn(sibling.name, names)
+            self.assertIn(first.name, names)
+
     def test_scoped_refresh_preserves_other_object_and_timestamp(self):
         setting = parameters_configuration.Setting
         dependency = parameters_configuration.Dependency
@@ -4322,12 +4365,13 @@ class ParameterTests(unittest.TestCase):
                 telemetry(),
                 hints,
                 previous=initial,
-                scope=(
-                    {
-                        first.object_key(profile.address),
-                        absent.object_key(profile.address),
-                    },
-                    set(),
+                scope=parameters.RefreshScope(
+                    objects=frozenset(
+                        {
+                            first.object_key(profile.address),
+                            absent.object_key(profile.address),
+                        }
+                    )
                 ),
             ).reconcile(initial)
             self.assertEqual(result.configuration[previous_other.unique_id].raw, 0)
@@ -4382,7 +4426,9 @@ class ParameterTests(unittest.TestCase):
                 telemetry(),
                 hints,
                 previous=partial_result,
-                scope=(partial_result.failed_objects, set()),
+                scope=parameters.RefreshScope(
+                    objects=frozenset(partial_result.failed_objects)
+                ),
             ).reconcile(partial_result)
             self.assertFalse(recovered.incomplete)
             self.assertFalse(recovered.failed_objects)
@@ -4407,7 +4453,9 @@ class ParameterTests(unittest.TestCase):
                 telemetry(),
                 hints,
                 previous=recovered,
-                scope=({other.object_key(profile.address)}, set()),
+                scope=parameters.RefreshScope(
+                    objects=frozenset({other.object_key(profile.address)})
+                ),
             ).reconcile(recovered)
             self.assertEqual(
                 inactive.property_quality(previous_other.unique_id), "inactive"

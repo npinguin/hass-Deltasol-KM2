@@ -276,6 +276,15 @@ class RelayCapability:
 
 
 @dataclass(frozen=True)
+class RefreshScope:
+    """Read exact dependent properties or recover an entire failed object."""
+
+    objects: frozenset[tuple[str, str | int]] = frozenset()
+    owners: frozenset[str] = frozenset()
+    names: frozenset[str] = frozenset()
+
+
+@dataclass(frozen=True)
 class RelayDiscovery:
     """One coordinator snapshot: capabilities and group discovery results."""
 
@@ -1538,8 +1547,8 @@ class RelayParameters:
                 session, profile, changeset, {"Schema": profile.schema_index}
             ):
                 raise VBusError("Controller changeset changed during discovery")
-            objects, owner_names = scope
-            objects = set(objects)
+            objects = set(scope.objects)
+            owner_names = scope.owners
             contracts = profile.settings_for(changeset, catalog)
             hints = {**(configuration_hints or {}), **previous.selector_hints}
             owners = {
@@ -1596,7 +1605,10 @@ class RelayParameters:
             selected_names = {
                 setting.name
                 for setting in contracts
-                if setting.object_key(profile.address) in objects
+                if (
+                    setting.object_key(profile.address) in objects
+                    or setting.name in scope.names
+                )
                 and setting.name in candidates
             }
             # Keep competing contracts together even if ownership differs.
@@ -1855,7 +1867,9 @@ class RelayParameters:
         )
         selected = {setting.object_key(profile.address) for setting in settings}
         failed = dict.fromkeys(
-            key for key in prior_failures if scoped and key not in selected
+            key
+            for key in prior_failures
+            if scoped and (key not in scope.objects or key not in selected)
         )
         for index, (batch, weekly_read) in enumerate(grants):
             try:
