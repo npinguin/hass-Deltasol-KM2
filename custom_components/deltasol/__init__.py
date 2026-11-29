@@ -1229,15 +1229,20 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
             # Keep failed-object recovery separate from the action's properties.
             if names or owners:
                 scope = RefreshScope(owners=frozenset(owners), names=frozenset(names))
-            elif previous.failed_objects and not full_due:
-                scope = RefreshScope(objects=frozenset(previous.failed_objects))
             elif not full_due:
-                scope = previous.due_scope(
+                due = previous.due_scope(
                     datetime.now(UTC),
                     timedelta(seconds=MIN_SCAN_INTERVAL),
                     self._full_refresh_interval(),
                 )
-                if not scope.names and not scope.relays:
+                # Recover failed objects alongside ordinary due observations.
+                # A persistent object failure must not starve healthy relays.
+                scope = RefreshScope(
+                    objects=frozenset(previous.failed_objects),
+                    names=due.names,
+                    relays=due.relays,
+                )
+                if not scope.names and not scope.relays and not scope.objects:
                     self.update_interval = self._next_refresh_interval(previous)
                     return previous
 
