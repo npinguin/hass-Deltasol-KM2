@@ -2028,7 +2028,8 @@ async def qualify(directory, phase):
             assert result["step_id"] == "init", result
             with patch("custom_components.deltasol.load_catalog", return_value=fixture):
                 result = await options.async_configure(
-                    result["flow_id"], {"vbus_password": "local-test", "keep_connected": False}
+                    result["flow_id"],
+                    {"vbus_password": "local-test", "keep_connected": False},
                 )
                 assert result["type"] == "create_entry", result
                 await hass.async_block_till_done()

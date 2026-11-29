@@ -263,7 +263,7 @@ class ParameterTests(unittest.TestCase):
         )
         first = snapshot.due_scope(now, interval, static_interval)
         self.assertFalse(first.relays)
-        self.assertEqual(first.names, frozenset(names[:4] + ["Display"]))
+        self.assertEqual(first.names, frozenset(names[:6] + ["Display"]))
         snapshot.observation_times.update(dict.fromkeys(first.names, now))
         second = snapshot.due_scope(now + interval, interval, static_interval)
         self.assertTrue(second.relays)

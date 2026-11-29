@@ -547,7 +547,7 @@ class RelayDiscovery:
                 target.append(
                     (stamp.timestamp() if stamp else float("-inf"), setting.name)
                 )
-        names = {name for _, name in sorted(operational)[:4] + sorted(static)[:1]}
+        names = {name for _, name in sorted(operational) + sorted(static)[:1]}
         relays = any(
             (stamp := self.observation_times.get(uid, self.observed_at)) is None
             or now - stamp >= interval
