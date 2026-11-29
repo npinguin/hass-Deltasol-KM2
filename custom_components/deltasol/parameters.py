@@ -1416,26 +1416,17 @@ class RelayParameters:
             for cap in previous.known_settings.values():
                 if cap.setting.weekly_slot and owner_names.intersection(cap.owners):
                     objects.add(("weekly", cap.setting.weekly_slot))
-            selected = tuple(
-                setting
-                for setting in contracts
-                if setting.object_key(profile.address) in objects
-            )
-            selectors = {
-                setting.installed_by.name: setting.installed_by.index
-                for setting in selected
-                if setting.installed_by and setting.weekly_slot is None
-            }
-            expected = {**selectors, **owners}
+            # Each selected property revalidates its own installed selector
+            # in the grant. Only shared weekly links need a planning read.
             observed = (
                 session.read_parameter_observations(
                     profile.address,
-                    expected,
+                    owners,
                     changeset,
-                    expected=expected,
+                    expected=owners,
                     schema=profile.schema_index,
                 )
-                if expected
+                if owners
                 else {}
             )
             hints.update(observed)
@@ -1449,23 +1440,28 @@ class RelayParameters:
                     and 1 <= row.value <= 50
                 ):
                     objects.add(("weekly", row.value))
-            settings = tuple(
-                setting
+            selected_names = {
+                setting.name
                 for setting in contracts
                 if setting.object_key(profile.address) in objects
+            }
+            # Keep competing contracts together even if ownership differs.
+            settings = tuple(
+                setting for setting in contracts if setting.name in selected_names
             )
             # Do not restamp or invalidate unrelated live observations.
             configuration = {
                 uid: cap
                 for uid, cap in previous.configuration.items()
                 if cap.setting.object_key(profile.address) not in objects
+                and cap.setting.name not in selected_names
             }
             times = {
                 uid: previous.last_observation(uid)[1]
                 for uid in previous.capabilities.keys() | configuration.keys()
             }
             selector_hints = dict(previous.selector_hints)
-            if catalog is not None:
+            if catalog is not None and previous.selector_total:
                 selector_hints.update(observed)
             snapshot = replace(
                 previous,
