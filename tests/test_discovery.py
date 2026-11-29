@@ -3149,7 +3149,8 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
             node
             for node in tree.body
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
-            and node.name in ("_remember_catalogue", "_async_restore_capture")
+            and node.name
+            in ("_remember_catalogue", "_async_restore_capture", "_async_save_capture")
         ]
         relay = next(
             node
@@ -3177,12 +3178,15 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
                 async_save=AsyncMock(),
             ),
             capture=None,
+            capture_needs_confirmation=False,
             catalogue_identity=None,
             rejected_capture=None,
             checkpoint_error=None,
         )
         ns = {
             "_catalog_identity": lambda _: (controller, source),
+            "capture_identity": lambda _: controller,
+            "source_for": catalog.source_for,
             "_async_catalog": AsyncMock(return_value=vendor),
             "ConfigurationCapture": discovery.ConfigurationCapture,
             "CheckpointError": discovery.CheckpointError,
@@ -3218,6 +3222,34 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertIs(ns["_configuration_catalog"](coordinator), vendor)
         coordinator.data.changeset += 1
         self.assertIsNone(ns["_configuration_catalog"](coordinator))
+
+        # The same valid checkpoint remains readable during VBus outage,
+        # but does not update the live catalogue or overwrite the checkpoint.
+        historical = discovery.ConfigurationCapture(
+            vendor, controller, source.changeset
+        )
+        historical.status = "complete"
+        historical.finished_at = historical.started_at
+        runtime.capture_store.async_load.return_value = {
+            "capture": historical.storage_checkpoint(),
+            "resume": False,
+        }
+        runtime.catalogue_identity = None
+        runtime.coordinator.last_update_success = True
+        runtime.coordinator.data = {}
+        self.assertTrue(
+            await ns["_async_restore_capture"](None, runtime, historical=True)
+        )
+        self.assertTrue(runtime.capture_needs_confirmation)
+        self.assertEqual(runtime.checkpoint_error, "checkpoint_waiting_for_controller")
+        self.assertIsNone(runtime.catalogue_identity)
+        self.assertEqual(runtime.capture.started_at, historical.started_at)
+        await ns["_async_save_capture"](runtime)
+        runtime.capture_store.async_save.assert_not_called()
+        self.assertTrue(await ns["_async_restore_capture"](None, runtime))
+        self.assertFalse(runtime.capture_needs_confirmation)
+        self.assertIsNone(runtime.checkpoint_error)
+        self.assertEqual(runtime.capture.started_at, historical.started_at)
 
     def runtime(self, operation):
         definitions = tuple(

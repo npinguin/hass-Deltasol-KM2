@@ -166,6 +166,8 @@ class DiscoveryStatusSensor(DiscoverySensor):
         capture = self.runtime.capture
         if not capture:
             return "not_started"
+        if self.runtime.capture_needs_confirmation:
+            return "awaiting_controller"
         if self.runtime.stop_capture and capture.status in ("running", "recovering"):
             return "pausing"
         return capture.status
@@ -198,6 +200,8 @@ class DiscoveryProgressSensor(DiscoverySensor):
     @property
     def native_value(self):
         capture = self.runtime.capture
+        if self.runtime.capture_needs_confirmation:
+            return None
         return capture.progress_percent if capture else 0
 
 

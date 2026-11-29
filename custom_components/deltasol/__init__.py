@@ -108,6 +108,7 @@ class RuntimeData:
     # One verified catalogue, independent of historical capture compatibility.
     catalogue_identity: tuple[object, int, Catalog] | None = None
     capture: ConfigurationCapture | None = None
+    capture_needs_confirmation: bool = False
     previous_capture: ConfigurationCapture | None = None
     rejected_previous: dict | None = None
     rejected_capture: dict | None = None
@@ -224,6 +225,15 @@ async def _async_start_parameters(hass, entry, runtime):
         await _async_restore_and_resume(hass, entry, runtime)
         return
 
+    # A compatible persisted capture can be displayed as historical evidence
+    # even when live parameter communication is down.
+    async with runtime.capture_lock:
+        if not runtime.closing and runtime.capture is None:
+            if await _async_restore_capture(hass, runtime, historical=True):
+                runtime.notify_capture()
+    if runtime.closing:
+        return
+
     @callback
     def restore_when_ready():
         if (
@@ -241,6 +251,8 @@ async def _async_start_parameters(hass, entry, runtime):
 
     unsubscribe = relay.async_add_listener(restore_when_ready)
     entry.async_on_unload(unsubscribe)
+    # The controller may have recovered during the archive load.
+    restore_when_ready()
 
 
 async def _async_reload_entry(hass, entry):
@@ -291,7 +303,7 @@ async def async_remove_entry(hass, entry):
 
 
 async def _async_save_capture(runtime):
-    if runtime.capture is None:
+    if runtime.capture is None or runtime.capture_needs_confirmation:
         return
     try:
         await runtime.capture_store.async_save(
@@ -364,8 +376,8 @@ def _remember_catalogue(runtime, controller, source, catalog):
         runtime.catalogue_identity = (controller, source.changeset, catalog)
 
 
-async def _async_restore_capture(hass, runtime, *, catalog=None):
-    """Restore only against the current verified controller and exact local archive."""
+async def _async_restore_capture(hass, runtime, *, catalog=None, historical=False):
+    """Validate persisted evidence; only live confirmation permits resuming."""
     if not runtime.coordinator.api.supports_parameter_access:
         return False
     stored = None
@@ -373,9 +385,19 @@ async def _async_restore_capture(hass, runtime, *, catalog=None):
     try:
         stored = await runtime.capture_store.async_load()
         if stored is None:
-            runtime.checkpoint_error = None
+            if not historical:
+                runtime.checkpoint_error = None
             return False
-        controller, source = _catalog_identity(runtime)
+        if historical:
+            if not runtime.coordinator.last_update_success:
+                return False
+            try:
+                controller = capture_identity(runtime.coordinator.data)
+            except VBusError:
+                return False
+            source = source_for(controller.address, stored["capture"]["changeset"])
+        else:
+            controller, source = _catalog_identity(runtime)
         if isinstance(stored, dict):
             runtime.rejected_capture = stored.get("rejected_capture")
         if catalog is None:
@@ -386,7 +408,8 @@ async def _async_restore_capture(hass, runtime, *, catalog=None):
             except (CatalogError, OSError, ValueError):
                 runtime.checkpoint_error = "checkpoint_catalogue_unavailable"
                 return False
-        _remember_catalogue(runtime, controller, source, catalog)
+        if not historical:
+            _remember_catalogue(runtime, controller, source, catalog)
         capture = ConfigurationCapture.restore(
             stored["capture"], catalog, controller, source.changeset
         )
@@ -403,10 +426,13 @@ async def _async_restore_capture(hass, runtime, *, catalog=None):
                 # explicit new capture is requested.
                 runtime.rejected_previous = previous
         runtime.capture = capture
+        runtime.capture_needs_confirmation = historical
         runtime.resume_on_load = (
             stored.get("resume") is True or capture.extension_pending
         )
-        runtime.checkpoint_error = None
+        runtime.checkpoint_error = (
+            "checkpoint_waiting_for_controller" if historical else None
+        )
         return True
     except CatalogMissing:
         runtime.checkpoint_error = "checkpoint_catalogue_missing"
@@ -440,7 +466,14 @@ async def _async_restore_capture(hass, runtime, *, catalog=None):
 async def _async_restore_and_resume(hass, entry, runtime):
     """Restore once or schedule initial Discovery after confirmed access."""
     async with runtime.capture_lock:
-        if runtime.closing or runtime.capture is not None:
+        if runtime.closing:
+            return
+        if runtime.capture_needs_confirmation:
+            # Revalidate the original stored evidence against the live layout;
+            # never promote an unconfirmed snapshot by changing its status.
+            runtime.capture = runtime.previous_capture = None
+            runtime.capture_needs_confirmation = False
+        elif runtime.capture is not None:
             return
         if await _async_restore_capture(hass, runtime):
             if (
@@ -545,6 +578,9 @@ async def _async_toggle_capture_locked(hass, entry, runtime):
     except (CatalogError, VBusError) as err:
         raise HomeAssistantError(str(err)) from err
     _remember_catalogue(runtime, controller, source, catalog)
+    if runtime.capture_needs_confirmation:
+        runtime.capture = runtime.previous_capture = None
+        runtime.capture_needs_confirmation = False
     if runtime.capture is None:
         await _async_restore_capture(hass, runtime, catalog=catalog)
     capture = runtime.capture
@@ -740,6 +776,8 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
         hints = {}
         # The previous completed capture avoids temporarily losing controls
         # during a new scan. The newer observations replace previous hints.
+        if self.runtime.capture_needs_confirmation:
+            return hints
         for capture in (self.runtime.previous_capture, self.runtime.capture):
             if (
                 capture

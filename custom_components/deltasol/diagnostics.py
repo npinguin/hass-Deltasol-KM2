@@ -177,6 +177,7 @@ async def async_get_config_entry_diagnostics(hass, entry):
     capture_current = bool(
         telemetry.last_update_success
         and capture
+        and not runtime.capture_needs_confirmation
         and capture.controller == controller
         and relay
         and relay.last_update_success
