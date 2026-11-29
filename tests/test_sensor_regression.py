@@ -267,8 +267,8 @@ class TelemetryContinuityTests(unittest.TestCase):
 
     def test_partial_empty_and_recovered_snapshots_preserve_evidence(self):
         _, reconcile = load_sensor_properties()
-        endpoint = namedtuple("Endpoint", "product_details value unit bus_src")
-        first = endpoint({"serial": "first"}, 0, "°C", "controller")
+        endpoint = namedtuple("Endpoint", "product_details value unit bus_src bus_dest")
+        first = endpoint({"serial": "first"}, 0, "°C", "controller", "gateway")
         second = first._replace(value=42)
         initial = reconcile({}, {"a": first, "b": second}, "first", INITIAL_TIME)
         current = {"b": second}
@@ -281,6 +281,10 @@ class TelemetryContinuityTests(unittest.TestCase):
         recovered = reconcile(partial, {"a": first}, "first", UPDATE_TIME)
         self.assertEqual(recovered["a"], (first, UPDATE_TIME))
         self.assertEqual(reconcile(recovered, {}, "replacement", UPDATE_TIME), {})
+        wrong_destination = second._replace(bus_dest="other")
+        self.assertEqual(
+            reconcile(initial, {"b": wrong_destination}, "first", UPDATE_TIME), initial
+        )
         bad = second._replace(unit="bar")
         self.assertEqual(reconcile(initial, {"b": bad}, "first", UPDATE_TIME), initial)
         self.assertEqual(
@@ -443,9 +447,13 @@ class DeltasolSensorRegressionTests(unittest.TestCase):
             last_update_success=success,
             data=data,
         )
-        endpoint_type = namedtuple("Endpoint", "value unit product_details bus_src")
+        endpoint_type = namedtuple(
+            "Endpoint", "value unit product_details bus_src bus_dest"
+        )
         product = {"serial": "gateway"}
-        sensor._endpoint = endpoint_type(initial_value, unit, product, "controller")
+        sensor._endpoint = endpoint_type(
+            initial_value, unit, product, "controller", "gateway"
+        )
         sensor._unit = unit
         sensor.coordinator.telemetry_observations = {
             sensor.data_key: (sensor._endpoint, INITIAL_TIME)
@@ -469,7 +477,11 @@ class DeltasolSensorRegressionTests(unittest.TestCase):
                 return values
             return {
                 key: endpoint_type(
-                    item.value, getattr(item, "unit", unit), product, "controller"
+                    item.value,
+                    getattr(item, "unit", unit),
+                    product,
+                    "controller",
+                    getattr(item, "bus_dest", "gateway"),
                 )
                 for key, item in values.items()
             }
@@ -482,6 +494,13 @@ class DeltasolSensorRegressionTests(unittest.TestCase):
 
         sensor._handle_coordinator_update = notify
         return sensor
+
+    def test_wrong_packet_destination_is_unavailable(self):
+        sensor = self.make_sensor(
+            {"vbus-field-1": SimpleNamespace(value=42, bus_dest="other")}
+        )
+        self.assertFalse(sensor.available)
+        self.assertIsNone(sensor.native_value)
 
     def test_missing_field_is_unavailable_without_exception(self):
         sensor = self.make_sensor({})
