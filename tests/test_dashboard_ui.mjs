@@ -96,6 +96,35 @@ test("native labels retain custom names and localize known capability semantics"
   assert.equal(p.capabilityLabel({name:"Heating circuit 1 heating curve"}),"Circuit de chauffage 1 · Courbe de chauffe");
 });
 
+test("native translations and safe action outcomes reuse existing presentation",async()=>{
+  const p=model(true,true);
+  const row=p.row("select.heating");
+  Object.assign(row,{name:"Ingestelde verwarmingsmodus",translation_key:"heating_mode",native_label:"Heating circuit 1 configured mode"});
+  assert.equal(p.capabilityLabel(row),"Ingestelde verwarmingsmodus");
+  let loads=0;
+  p._hass.loadBackendTranslation=async(category,integrations)=>{
+    loads++;
+    assert.equal(category,"entity");
+    assert.equal(integrations[0],"deltasol");
+    return (key,values)=>key.endsWith(".room_setpoint.name")?"Thermostat "+values.number:key.endsWith(".heating_mode.name")?"Mode de chauffage configuré":key;
+  };
+  await p.loadNativeLabels();
+  await p.loadNativeLabels();
+  assert.equal(loads,1);
+  assert.equal(p.capabilityLabel(row),"Mode de chauffage configuré");
+  assert.equal(p.capabilityLabel({kind:"number",translation_key:"room_setpoint",translation_placeholders:{number:"3"}}),"Thermostat 3");
+  row.renamed=true;row.name="My heating";
+  assert.equal(p.capabilityLabel(row),"My heating");
+  p.render=()=>{};
+  p._hass.callWS=async()=>{throw {code:"action_rejected"};};
+  await p.action(row,"Day");
+  assert.equal(p.notice,p.t("action_rejected"));
+  p._hass.callWS=async()=>{throw {code:"action_uncertain"};};
+  await p.action(row,"Day");
+  assert.equal(p.notice,p.t("action_uncertain"));
+  assert.notEqual(p.t("action_rejected"),p.t("action_uncertain"));
+});
+
 test("weekly programs use native object and program identity, not duplicate schedules",()=>{
   const p=model(true,true);
   const asset=p.current().objects[0];
@@ -135,6 +164,22 @@ test("cached values are not presented as current when native availability is los
   assert.equal(p.valid(row),false);
   assert.equal(p.value(row),"Niet beschikbaar");
   row.availability="available";assert.equal(p.value(row),"42 °C");
+});
+test("historical property value and time are explicit and never enable controls",()=>{
+  const p=model(true,true),row=p.row("select.heating");
+  row.availability="parameter_unavailable";
+  row.last_observed_value="Auto";
+  row.last_observed_at="2026-11-29T08:00:00Z";
+  assert.equal(p.allowed(row),false);
+  const html=p.detail(row,true);
+  assert.ok(html.includes("Laatst gekend"));
+  assert.ok(html.includes(p.optionLabel("Auto")));
+  assert.ok(html.includes(new Date(row.last_observed_at).toLocaleString("nl")));
+  assert.ok(html.includes("disabled"));
+  row.availability="inactive";
+  assert.equal(p.value(row),"Functie niet actief");
+  assert.equal(p.allowed(row),false);
+  assert.ok(!p.attentionItems().some(item=>item.reason==="inactive"));
 });
 test("recorded numeric trends preserve gaps and do not invent readings",()=>{
   const p=model(true,true),items=[{lu:1,s:"42"},{lu:2,s:"unavailable"},{lu:3,s:"44"},{lu:4,s:"45"}];

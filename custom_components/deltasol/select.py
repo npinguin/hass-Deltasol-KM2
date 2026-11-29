@@ -42,13 +42,13 @@ async def async_setup_entry(hass, entry, async_add_entities):
 
     @callback
     def discover_entities():
-        if not coordinator.last_update_success or not coordinator.data:
+        if not coordinator.data:
             return
         new = [
             DeltasolRelaySelect(
                 coordinator, capability, relay_name(hass, telemetry.data, capability)
             )
-            for key, capability in coordinator.data.capabilities.items()
+            for key, capability in coordinator.data.known_relays.items()
             if key not in registered
         ]
         registered.update(entity.unique_id for entity in new)
@@ -67,7 +67,15 @@ class DeltasolRelaySelect(CoordinatorEntity, SelectEntity):
     def __init__(self, coordinator, capability, name):
         super().__init__(coordinator)
         self._attr_unique_id = capability.unique_id
-        self._attr_name = name
+        self._attr_translation_placeholders = {"number": str(capability.number)}
+        suffix = f" (R{capability.number}) mode"
+        if name.endswith(suffix):
+            self._attr_translation_key = "named_relay_mode"
+            self._attr_translation_placeholders["output_name"] = name.removesuffix(
+                suffix
+            )
+        else:
+            self._attr_translation_key = "relay_mode"
         self._attr_device_info = DeviceInfo(
             identifiers={
                 (DOMAIN, f"{capability.device.serial}_{capability.device.source}")
@@ -103,9 +111,18 @@ class DeltasolRelaySelect(CoordinatorEntity, SelectEntity):
     @property
     def extra_state_attributes(self):
         cap = self.capability
+        snapshot = self.coordinator.data
+        known, stamp = (
+            snapshot.last_observation(self.unique_id) if snapshot else (None, None)
+        )
+        evidence = {
+            "last_observed_mode": OBSERVED_MODES.get(known.value) if known else None,
+            "last_observed_at": stamp.isoformat() if stamp else None,
+        }
         if cap is None:
-            return {}
+            return evidence
         return {
+            **evidence,
             "observed_mode": OBSERVED_MODES[cap.value],
             "observed_mode_value": cap.value,
             "speed_control": cap.speed_control,
@@ -123,7 +140,7 @@ class ConfigurationSelect(ConfigurationEntity, SelectEntity):
 
     @property
     def options(self):
-        return [label for label, _ in self.setting.options]
+        return [label for label, _ in self._native_setting.options]
 
     @property
     def current_option(self):

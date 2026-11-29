@@ -1,12 +1,48 @@
 """Native entity projection of the existing parameter coordinator."""
 
+import re
+
 from homeassistant.core import callback
+from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity import EntityCategory
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
+from .configuration import is_operating_control
 from .const import DOMAIN
 from .parameters import find_device
+
+# Exact existing profile parameter identities; presentation only.
+_CONFIGURATION_NAMES = {
+    "Display_Invertiert": "invert_display",
+    "AutoSommerWinterzeit": "daylight_saving",
+    "TemperatureHysteresisSelector": "display_temperature_unit",
+    "FlowSelector": "display_flow_unit",
+    "PressureSelector": "display_pressure_unit",
+    "EnergySelector": "display_energy_unit",
+    "SDKarte_Logging_Intervall": "logging_interval",
+    "SDKarte_Logging_Methode": "logging_method",
+    "Heizung_Heizkreis1_Betriebsart": "coupled_heating_mode",
+    "Urlaubsfunktion_Tage": "holiday_remaining_days",
+}
+
+
+def configuration_name(setting):
+    """Localize exact everyday properties within their existing native device."""
+    if key := _CONFIGURATION_NAMES.get(setting.name):
+        return key, {}
+    if re.fullmatch(r"Heizung_Heizkreis[2-7]_Betriebsart", setting.name):
+        return "heating_mode", {}
+    if re.fullmatch(r"Heizung_Heizkreis[1-7]_TVorlaufVorgabe", setting.name):
+        return "flow_setpoint", {}
+    if re.fullmatch(r"Solar_Sp[1-5]_Tsoll", setting.name):
+        return "store_setpoint", {}
+    room = re.fullmatch(
+        r"Heizung_Heizkreis[1-7]_Raumthermostat([1-5])_TRaum", setting.name
+    )
+    if room:
+        return "room_setpoint", {"number": room[1]}
+    return None, {}
 
 
 def register_configuration_entities(entry, async_add_entities, kind, entity_type):
@@ -17,11 +53,11 @@ def register_configuration_entities(entry, async_add_entities, kind, entity_type
 
     @callback
     def add_discovered():
-        if not coordinator.last_update_success or not coordinator.data:
+        if not coordinator.data:
             return
         new = [
             entity_type(coordinator, capability)
-            for uid, capability in coordinator.data.configuration.items()
+            for uid, capability in coordinator.data.known_settings.items()
             if uid not in registered and capability.setting.kind == kind
         ]
         registered.update(entity.unique_id for entity in new)
@@ -39,11 +75,22 @@ def configuration_device_info(capability):
     meter. Configuration transactions still target its owning controller.
     """
     physical = (DOMAIN, f"{capability.device.serial}_{capability.device.source}")
-    slot = capability.setting.native_slot
-    if slot is None or slot[1] == "Wmz":
-        return DeviceInfo(identifiers={physical})
-    slot_id, family, number = slot
+    setting = capability.setting
     controller = capability.controller
+    kind, native_id = setting.object_key(controller.address)
+    if kind == "device":
+        return DeviceInfo(identifiers={physical})
+    prefix = f"{controller.serial}_{controller.channel:02X}_{controller.address:04X}"
+    if kind == "weekly":
+        return DeviceInfo(
+            identifiers={(DOMAIN, f"{prefix}_weekly_{native_id}")},
+            name=f"RESOL Weekly program {native_id}",
+            translation_key="weekly_program",
+            translation_placeholders={"number": str(native_id)},
+            manufacturer="RESOL",
+            model="Native weekly program",
+        )
+    slot_id, family, number = setting.native_slot
     label = {
         "Anlage_Wf": "Arrangement function",
         "Solar_Wf": "Solar optional function",
@@ -58,19 +105,12 @@ def configuration_device_info(capability):
         "Heizung_Heizkreis": "Heating circuit",
     }[family]
     return DeviceInfo(
-        identifiers={
-            (
-                DOMAIN,
-                (
-                    f"{controller.serial}_{controller.channel:02X}_"
-                    f"{controller.address:04X}_function_{slot_id}"
-                ),
-            )
-        },
+        identifiers={(DOMAIN, f"{prefix}_function_{slot_id}")},
         name=f"RESOL {label} {number}",
+        translation_key=f"function_{family.lower()}",
+        translation_placeholders={"number": str(number)},
         manufacturer="RESOL",
         model="Native controller function",
-        via_device=(DOMAIN, f"{controller.serial}_{controller.source}"),
     )
 
 
@@ -83,9 +123,59 @@ class ConfigurationEntity(CoordinatorEntity):
     def __init__(self, coordinator, capability):
         super().__init__(coordinator)
         self.setting = capability.setting
+        if is_operating_control(self.setting):
+            self._attr_entity_category = None
         self._attr_unique_id = capability.unique_id
-        self._attr_name = self.setting.label
+        key, placeholders = configuration_name(self.setting)
+        if key:
+            self._attr_translation_key = key
+            self._attr_translation_placeholders = placeholders
+        elif self.setting.weekly_slot is not None:
+            day = self.setting.name.removesuffix("_Daten").rsplit("_Tag", 1)[-1]
+            key = {
+                "Mo": "monday",
+                "Di": "tuesday",
+                "Mi": "wednesday",
+                "Do": "thursday",
+                "Fr": "friday",
+                "Sa": "saturday",
+                "So": "sunday",
+            }.get(day)
+            if key:
+                self._attr_translation_key = key
+            else:
+                self._attr_name = self.setting.label
+        else:
+            self._attr_name = self.setting.label
         self._attr_device_info = configuration_device_info(capability)
+        controller = capability.controller
+        self._parent_identifier = (
+            (DOMAIN, f"{controller.serial}_{controller.source}")
+            if self.setting.object_key(controller.address)[0] != "device"
+            else None
+        )
+
+    async def async_added_to_hass(self):
+        await super().async_added_to_hass()
+        row = self.registry_entry
+        if not self._parent_identifier or not row or not row.device_id:
+            return
+        registry = dr.async_get(self.hass)
+        parents = [
+            device
+            for device in dr.async_entries_for_config_entry(
+                registry, row.config_entry_id
+            )
+            if self._parent_identifier in device.identifiers
+        ]
+        device = registry.async_get(row.device_id)
+        if (
+            len(parents) == 1
+            and device
+            and device.id != parents[0].id
+            and device.via_device_id != parents[0].id
+        ):
+            registry.async_update_device(device.id, via_device_id=parents[0].id)
 
     @property
     def capability(self):
@@ -108,13 +198,35 @@ class ConfigurationEntity(CoordinatorEntity):
         return capability
 
     @property
+    def _native_setting(self):
+        """Current verified metadata; fallback is presentation only."""
+        capability = self.capability
+        return capability.setting if capability else self.setting
+
+    @property
     def available(self):
         return self.capability is not None
 
     @property
     def extra_state_attributes(self):
         capability = self.capability
+        snapshot = self.coordinator.data
+        known, stamp = (
+            snapshot.last_observation(self.unique_id) if snapshot else (None, None)
+        )
         attributes = {
+            "last_observed_value": known.value if known else None,
+            "last_observed_at": stamp.isoformat() if stamp else None,
+            "observation_quality": (
+                "available"
+                if capability
+                else "parameter_unavailable"
+                if not self.coordinator.last_update_success
+                or not self.coordinator.telemetry.last_update_success
+                else "requirements_not_confirmed"
+                if not snapshot or self.unique_id in snapshot.configuration
+                else snapshot.property_quality(self.unique_id)
+            ),
             "parameter": self.setting.name,
             "native_function_slot": (
                 self.setting.native_slot[0] if self.setting.native_slot else None

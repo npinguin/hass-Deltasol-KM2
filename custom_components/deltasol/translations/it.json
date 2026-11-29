@@ -61,12 +61,14 @@
         "data": {
           "vbus_password": "Password VBus per accesso remoto",
           "enable_dashboard": "Attiva il dashboard RESOL",
-          "show_engineering": "Mostra la scheda Engineering"
+          "show_engineering": "Mostra la scheda Engineering",
+          "keep_connected": "Mantieni aperta la connessione VBus"
         },
         "data_description": {
           "vbus_password": "Separata dalla password HTTP/web. Impostarla nella configurazione di accesso remoto del gateway RESOL.",
           "enable_dashboard": "Una sola applicazione laterale per tutti gli impianti RESOL attivi.",
-          "show_engineering": "Strumenti tecnici riservati agli amministratori nello stesso dashboard."
+          "show_engineering": "Strumenti tecnici riservati agli amministratori nello stesso dashboard.",
+          "keep_connected": "Riutilizza la connessione TCP per le letture; rilascia il bus dopo ogni accesso e chiudi dopo 10 secondi di inattività. Le scritture mantengono la verifica indipendente della connessione."
         }
       }
     }

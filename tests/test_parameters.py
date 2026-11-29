@@ -4,9 +4,12 @@ import ast
 import asyncio
 import importlib
 import importlib.util
+import json
 import sys
 import types
 import unittest
+from dataclasses import replace
+from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, Mock, patch
@@ -1628,6 +1631,18 @@ class ParameterTests(unittest.TestCase):
         cap = capability()
         self.assertEqual(cap.value, "08:00-10:00, 18:00-20:00")
         self.assertEqual(cap.owners, (owner.name,))
+        prior = self.api.discover(telemetry(), hints, catalogue)
+        self.values["Wsu1_Belegt"] = (18414, 0)
+        unavailable = self.api.discover(
+            telemetry(),
+            hints,
+            catalogue,
+            prior,
+            scope=parameters.RefreshScope(objects=frozenset({("weekly", 1)})),
+        ).reconcile(prior)
+        self.assertEqual(unavailable.property_quality(cap.unique_id), "inactive")
+        self.assertNotIn(cap.unique_id, unavailable.configuration)
+        self.values["Wsu1_Belegt"] = (18414, 1)
         for invalid in (
             "24:00-24:00",
             "08:01-09:00",
@@ -2513,6 +2528,8 @@ class ParameterTests(unittest.TestCase):
         for i in range(5):
             self.values[f"Type{i}"] = (300 + i, 0)
             self.values[f"Value{i}"] = (200 + i, 5)
+        # A refused/unresolved selector is attempted but never a valid read.
+        del self.values["Type0"]
         with (
             patch.object(parameters, "PROFILES", (profile,)),
             patch.object(parameters, "INITIAL_SELECTORS_PER_REFRESH", 4),
@@ -2520,21 +2537,46 @@ class ParameterTests(unittest.TestCase):
             first = self.api.discover(telemetry(), {}, vendor)
             self.assertEqual(len(first.selector_hints), 4)
             self.assertEqual(first.selector_total, 5)
+            self.assertEqual(
+                first.selector_coverage,
+                {
+                    "total": 5,
+                    "attempted": 4,
+                    "observed": 3,
+                    "refused": 0,
+                    "unresolved": 1,
+                    "layout_mismatch": 0,
+                    "pending": 1,
+                },
+            )
             self.assertFalse(first.configuration)
             self.values["Type4"] = (304, 1)
             second = self.api.discover(telemetry(), {}, vendor, first)
             self.assertEqual(len(second.selector_hints), 5)
             self.assertEqual(second.selector_total, 5)
+            self.assertEqual(second.selector_coverage["observed"], 4)
+            self.assertEqual(second.selector_coverage["pending"], 0)
             capability = next(iter(second.configuration.values()))
             self.assertEqual(capability.setting.name, "Value4")
             self.assertEqual(capability.value, 5)
+            self.values["Type0"] = (300, 1)
             self.values["Type4"] = (304, 0)
             third = self.api.discover(telemetry(), {}, vendor, second)
+            # Retry earlier unresolved selectors after the initial pass.
+            self.assertEqual(third.selector_coverage["observed"], 5)
             # Any previously selected setting is independently checked live,
             # even when its selector is not in the next rotating batch.
-            self.assertFalse(third.configuration)
+            self.assertEqual(
+                [cap.setting.name for cap in third.configuration.values()],
+                ["Value0"],
+            )
             with self.assertRaises(parameters.VBusError):
                 self.api.set_configuration(telemetry(), capability, 6, vendor)
+            # Value4 is now absent from the positive hint selection. Only
+            # the fresh exact selector read can classify it as inactive.
+            fourth = self.api.discover(telemetry(), {}, vendor, third).reconcile(second)
+            self.assertEqual(fourth.property_quality(capability.unique_id), "inactive")
+            self.assertNotIn(capability.unique_id, fourth.configuration)
         self.session.write_verified.assert_not_called()
 
     def test_dependency_index_preserves_all_profile_relationships(self):
@@ -4150,6 +4192,466 @@ class ParameterTests(unittest.TestCase):
         self.assertEqual(result[UID].index, 2019)
         self.session.write_verified.assert_not_called()
 
+    def test_partial_discovery_retains_only_historical_observations(self):
+        self.activate_modules()
+        data = {**telemetry(), **module(1)}
+        first = self.api.discover(data)
+        setting = SimpleNamespace(value=20)
+        first = replace(first, configuration={"setting": setting})
+        del self.values[M1_SPEED]
+        partial = self.api.discover(data).reconcile(first)
+        self.assertEqual(set(partial.capabilities), {UID})
+        self.assertEqual(
+            partial.retained_relays[M1_UID],
+            (first.capabilities[M1_UID], first.observed_at),
+        )
+        self.assertEqual(
+            partial.retained_settings["setting"], (setting, first.observed_at)
+        )
+        self.assertNotIn("setting", partial.configuration)
+        self.assertFalse(first.retained_relays)
+        self.values[M1_SPEED] = (2169, 1)
+        recovered = self.api.discover(data).reconcile(partial)
+        self.assertIn(M1_UID, recovered.capabilities)
+        self.assertNotIn(M1_UID, recovered.retained_relays)
+        self.assertIn("setting", recovered.retained_settings)
+        self.assertFalse(
+            replace(
+                recovered, changeset=12346, retained_relays={}, retained_settings={}
+            )
+            .reconcile(recovered)
+            .retained_settings
+        )
+        self.session.write_verified.assert_not_called()
+
+    def test_object_grants_follow_existing_native_ownership(self):
+        setting = parameters_configuration.Setting
+        dependency = parameters_configuration.Dependency
+        first = setting(
+            "Heizung_Heizkreis1_A",
+            1,
+            "A",
+            "switch",
+            True,
+            installed_by=dependency("Heizung_Heizkreis1_Type", 2, (1,)),
+        )
+        second = replace(first, name="Heizung_Heizkreis1_B", index=3)
+        other = replace(
+            first,
+            name="Heizung_Heizkreis2_A",
+            index=4,
+            installed_by=dependency("Heizung_Heizkreis2_Type", 5, (1,)),
+        )
+        variant = replace(first, installed_by=replace(first.installed_by, allowed=(2,)))
+        self.assertEqual(first.object_key(0x7112), ("function", "Heizung_Heizkreis1"))
+        self.assertEqual(
+            replace(first, owner_relay=1, owner_address=0x6651).object_key(0x7112),
+            ("device", 0x6651),
+        )
+        self.assertEqual(
+            replace(first, weekly_slot=1).object_key(0x7112), ("weekly", 1)
+        )
+        batches = list(
+            parameters.setting_batches((first, other, second, variant), 0x7112)
+        )
+        self.assertEqual(batches, [(first, variant, second, other)])
+        isolated = list(
+            parameters.setting_batches(
+                (first, other, second, variant),
+                0x7112,
+                (other.object_key(0x7112),),
+            )
+        )
+        self.assertEqual(isolated, [(first, variant, second), (other,)])
+        conflicting = replace(other, installed_by=replace(first.installed_by, index=99))
+        self.assertEqual(
+            list(parameters.setting_batches((first, conflicting), 0x7112)),
+            [(first,), (conflicting,)],
+        )
+        with patch.object(parameters, "SETTINGS_PER_GRANT", 2):
+            batches = list(parameters.setting_batches((first, second, variant), 0x7112))
+        self.assertEqual(batches, [(first, variant), (second,)])
+
+    def test_named_refresh_preserves_sibling_in_same_object(self):
+        setting = parameters_configuration.Setting
+        first = setting("Test_A", 100, "A", "switch", True)
+        sibling = replace(first, name="Test_B", index=200)
+        profile = replace(parameters.PROFILES[0], settings=(first, sibling))
+        self.session.read.return_value = profile.configuration_changeset
+        self.values.update({first.name: (100, 0), sibling.name: (200, 0)})
+        with patch.object(parameters, "PROFILES", (profile,)):
+            initial = self.api.discover(telemetry())
+            sibling_uid = next(
+                uid
+                for uid, cap in initial.configuration.items()
+                if cap.setting == sibling
+            )
+            self.values.update({first.name: (100, 1), sibling.name: (200, 1)})
+            self.session.read_parameter_observations.reset_mock()
+            result = self.api.discover(
+                telemetry(),
+                previous=initial,
+                scope=parameters.RefreshScope(names=frozenset({first.name})),
+            ).reconcile(initial)
+            self.assertEqual(
+                result.last_observation(sibling_uid),
+                initial.last_observation(sibling_uid),
+            )
+            self.assertTrue(
+                any(
+                    cap.setting == first and cap.raw == 1
+                    for cap in result.configuration.values()
+                )
+            )
+            names = {
+                name
+                for call in self.session.read_parameter_observations.call_args_list
+                for name in call.args[1]
+            }
+            self.assertNotIn(sibling.name, names)
+            self.assertIn(first.name, names)
+
+    def test_scoped_refresh_preserves_other_object_and_timestamp(self):
+        setting = parameters_configuration.Setting
+        dependency = parameters_configuration.Dependency
+        first = setting(
+            "Heizung_Heizkreis1_A",
+            100,
+            "A",
+            "switch",
+            True,
+            installed_by=dependency("Heizung_Heizkreis1_Type", 101, (1,)),
+        )
+        other = replace(
+            first,
+            name="Heizung_Heizkreis2_A",
+            index=200,
+            installed_by=dependency("Heizung_Heizkreis2_Type", 201, (1,)),
+        )
+        absent = replace(
+            first,
+            name="Heizung_Heizkreis3_A",
+            index=300,
+            installed_by=dependency("Heizung_Heizkreis3_Type", 301, (1,)),
+        )
+        profile = replace(parameters.PROFILES[0], settings=(first, other, absent))
+        self.session.read.return_value = profile.configuration_changeset
+        self.values.update(
+            {
+                first.name: (100, 0),
+                first.installed_by.name: (101, 1),
+                other.name: (200, 0),
+                other.installed_by.name: (201, 1),
+            }
+        )
+        hints = {
+            s.installed_by.name: parameters.ParameterObservation(
+                s.installed_by.index, 1, "read"
+            )
+            for s in (first, other)
+        }
+        with (
+            patch.object(parameters, "PROFILES", (profile,)),
+            patch.object(parameters, "SETTINGS_PER_GRANT", 2),
+        ):
+            initial = self.api.discover(telemetry(), hints)
+            self.assertEqual(len(initial.configuration), 2)
+            dependents, objects, owners = initial.affected_configuration(
+                first.installed_by.name
+            )
+            self.assertEqual(dependents, {first.name})
+            self.assertEqual(objects, {first.object_key(profile.address)})
+            self.assertEqual(
+                owners,
+                {
+                    "Heizung_Heizkreis1_SchaltuhrNr",
+                    *(
+                        f"Heizung_Heizkreis1_Raumthermostat{number}_SchaltuhrNr"
+                        for number in range(1, 6)
+                    ),
+                },
+            )
+            previous_other = next(
+                cap for cap in initial.configuration.values() if cap.setting == other
+            )
+            self.values[first.name] = (100, 1)
+            self.values[other.name] = (200, 1)
+            self.session.read_parameter_observations.reset_mock()
+            result = self.api.discover(
+                telemetry(),
+                hints,
+                previous=initial,
+                scope=parameters.RefreshScope(
+                    objects=frozenset(
+                        {
+                            first.object_key(profile.address),
+                            absent.object_key(profile.address),
+                        }
+                    )
+                ),
+            ).reconcile(initial)
+            self.assertEqual(result.configuration[previous_other.unique_id].raw, 0)
+            self.assertEqual(
+                result.last_observation(previous_other.unique_id),
+                initial.last_observation(previous_other.unique_id),
+            )
+            self.assertTrue(any(cap.raw == 1 for cap in result.configuration.values()))
+            read_names = {
+                name
+                for call in self.session.read_parameter_observations.call_args_list
+                for name in call.args[1]
+            }
+            self.assertNotIn(other.name, read_names)
+            self.assertNotIn(other.installed_by.name, read_names)
+            self.assertNotIn(absent.name, read_names)
+            self.assertNotIn(absent.installed_by.name, read_names)
+            self.assertNotIn(NAME, read_names)
+            # A late read failure must not erase the other successful object.
+
+            def observe(address, names, changeset, **kwargs):
+                if other.name in names:
+                    raise parameters.VBusTransientError("failed", "response")
+                return self.observe_parameters(address, names, changeset, **kwargs)
+
+            self.session.read_parameter_observations.side_effect = observe
+            # A packed grant is atomic; both objects become historical.
+            # Its next recovery separates them even with the normal budget.
+            with patch.object(parameters, "SETTINGS_PER_GRANT", 32):
+                packed = self.api.discover(telemetry(), hints).reconcile(initial)
+                self.assertEqual(
+                    set(packed.failed_objects),
+                    {
+                        first.object_key(profile.address),
+                        other.object_key(profile.address),
+                    },
+                )
+                self.assertFalse(packed.configuration)
+                isolated = self.api.discover(
+                    telemetry(),
+                    hints,
+                    previous=packed,
+                    scope=parameters.RefreshScope(
+                        objects=frozenset(packed.failed_objects)
+                    ),
+                ).reconcile(packed)
+                self.assertEqual(
+                    isolated.failed_objects, (other.object_key(profile.address),)
+                )
+                self.assertTrue(
+                    any(cap.setting == first for cap in isolated.configuration.values())
+                )
+            partial_result = self.api.discover(telemetry(), hints).reconcile(initial)
+            self.assertTrue(partial_result.incomplete)
+            self.assertEqual(
+                partial_result.failed_objects, (other.object_key(profile.address),)
+            )
+            self.assertNotIn(previous_other.unique_id, partial_result.configuration)
+            self.assertEqual(
+                partial_result.property_quality(previous_other.unique_id),
+                "parameter_unavailable",
+            )
+            self.assertEqual(
+                partial_result.last_observation(previous_other.unique_id),
+                initial.last_observation(previous_other.unique_id),
+            )
+            self.assertTrue(
+                any(
+                    cap.setting == first and cap.raw == 1
+                    for cap in partial_result.configuration.values()
+                )
+            )
+            self.session.read_parameter_observations.side_effect = (
+                self.observe_parameters
+            )
+            self.session.read_parameter_observations.reset_mock()
+            recovered = self.api.discover(
+                telemetry(),
+                hints,
+                previous=partial_result,
+                scope=parameters.RefreshScope(
+                    objects=frozenset(partial_result.failed_objects)
+                ),
+            ).reconcile(partial_result)
+            self.assertFalse(recovered.incomplete)
+            self.assertFalse(recovered.failed_objects)
+            self.assertEqual(recovered.configuration[previous_other.unique_id].raw, 1)
+            first_uid = next(
+                uid
+                for uid, cap in partial_result.configuration.items()
+                if cap.setting == first
+            )
+            self.assertEqual(
+                recovered.last_observation(first_uid),
+                partial_result.last_observation(first_uid),
+            )
+            read_names = {
+                name
+                for call in self.session.read_parameter_observations.call_args_list
+                for name in call.args[1]
+            }
+            self.assertNotIn(first.name, read_names)
+            self.values[other.installed_by.name] = (201, 0)
+            inactive = self.api.discover(
+                telemetry(),
+                hints,
+                previous=recovered,
+                scope=parameters.RefreshScope(
+                    objects=frozenset({other.object_key(profile.address)})
+                ),
+            ).reconcile(recovered)
+            self.assertEqual(
+                inactive.property_quality(previous_other.unique_id), "inactive"
+            )
+            self.assertNotIn(previous_other.unique_id, inactive.configuration)
+            self.assertEqual(
+                inactive.last_observation(previous_other.unique_id),
+                recovered.last_observation(previous_other.unique_id),
+            )
+            self.values[other.installed_by.name] = (201, 1)
+
+            # An interruption of the first object must not prevent the
+            # later object from getting a turn on the next cycle.
+            def interrupt(address, names, changeset, **kwargs):
+                if first.name in names:
+                    raise parameters.VBusTransientError("failed", "connect")
+                return self.observe_parameters(address, names, changeset, **kwargs)
+
+            self.session.read_parameter_observations.side_effect = interrupt
+            interrupted = self.api.discover(telemetry(), hints).reconcile(initial)
+            self.assertEqual(
+                interrupted.failed_objects,
+                (other.object_key(profile.address), first.object_key(profile.address)),
+            )
+            next_cycle = self.api.discover(
+                telemetry(), hints, previous=interrupted
+            ).reconcile(interrupted)
+            self.assertEqual(next_cycle.configuration[previous_other.unique_id].raw, 1)
+            self.assertEqual(
+                next_cycle.failed_objects, (first.object_key(profile.address),)
+            )
+        self.session.write_verified.assert_not_called()
+
+    def test_native_inventory_checkpoint_restores_only_historical_controls(self):
+        self.session.read.return_value = 0x2734DABC
+        self.values["AutoSommerWinterzeit"] = (56, 1)
+        first = self.api.discover(telemetry())
+        self.assertTrue(first.capabilities)
+        self.assertTrue(first.configuration)
+        # JSON storage converts tuples to lists; exercise the actual format.
+        stored = json.loads(json.dumps(first.inventory_checkpoint()))
+        restored = parameters.RelayDiscovery.restore_inventory(
+            stored, first.profile, first.controller, first.changeset, None
+        )
+        self.assertFalse(restored.capabilities)
+        self.assertFalse(restored.configuration)
+        self.assertEqual(restored.known_relays, first.capabilities)
+        self.assertEqual(set(restored.known_settings), set(first.configuration))
+        for uid in first.capabilities.keys() | first.configuration.keys():
+            cap, stamp = restored.last_observation(uid)
+            self.assertIsNotNone(cap)
+            self.assertEqual(stamp, first.last_observation(uid)[1])
+        stored["relays"][0]["index"] += 1
+        stored["settings"][0]["index"] += 1
+        rejected = parameters.RelayDiscovery.restore_inventory(
+            stored, first.profile, first.controller, first.changeset, None
+        )
+        self.assertFalse(rejected.known_relays)
+        self.assertLess(len(rejected.known_settings), len(first.configuration))
+        self.session.write_verified.assert_not_called()
+
+    def test_inventory_checkpoint_rebinds_exact_contract_variant(self):
+        first = self.api.discover(telemetry())
+        setting = parameters_configuration.Setting(
+            "Heizung_Heizkreis1_A",
+            100,
+            "A",
+            "switch",
+            True,
+            installed_by=parameters_configuration.Dependency(
+                "Heizung_Heizkreis1_Type", 101, (1,)
+            ),
+        )
+        variant = replace(
+            setting, installed_by=replace(setting.installed_by, allowed=(2,))
+        )
+        profile = replace(first.profile, settings=(setting, variant))
+        changeset = profile.configuration_changeset
+        cap = parameters_configuration.ConfigurationCapability(
+            variant, first.controller, first.controller, changeset, 1
+        )
+        snapshot = replace(
+            first,
+            profile=profile,
+            changeset=changeset,
+            configuration={cap.unique_id: cap},
+        )
+        stored = json.loads(json.dumps(snapshot.inventory_checkpoint()))
+
+        def restore(candidate_profile):
+            return parameters.RelayDiscovery.restore_inventory(
+                stored, candidate_profile, first.controller, changeset, None
+            )
+
+        restored = restore(profile)
+        self.assertFalse(restored.configuration)
+        self.assertEqual(restored.known_settings[cap.unique_id].setting, variant)
+        renamed = replace(variant, label="Translated")
+        self.assertEqual(
+            restore(replace(profile, settings=(setting, renamed)))
+            .known_settings[cap.unique_id]
+            .setting,
+            renamed,
+        )
+        self.assertFalse(restore(replace(profile, settings=(setting,))).known_settings)
+        del stored["settings"][0]["contract"]
+        self.assertFalse(restore(profile).known_settings)
+        self.assertIn(
+            cap.unique_id, restore(replace(profile, settings=(variant,))).known_settings
+        )
+        self.session.write_verified.assert_not_called()
+
+    def test_verified_actions_share_snapshot_invalidation(self):
+        first = self.api.discover(telemetry())
+        setting = parameters.Setting("Dependent", 10, "Dependent", "switch", True)
+        dependent = parameters.ConfigurationCapability(
+            setting, first.controller, first.controller, first.changeset, 0
+        )
+        other = replace(dependent, setting=replace(setting, name="Other"))
+        first = replace(
+            first,
+            configuration={dependent.unique_id: dependent, other.unique_id: other},
+            property_reasons={"Dependent": "inactive", "Unknown": "read_refused"},
+        )
+        relay = replace(first.capabilities[UID], value=4)
+        updated = first.after_action(relay, {"Dependent"})
+        self.assertEqual(updated.capabilities[UID], relay)
+        self.assertNotIn(dependent.unique_id, updated.configuration)
+        self.assertEqual(
+            updated.last_observation(dependent.unique_id),
+            first.last_observation(dependent.unique_id),
+        )
+        self.assertEqual(
+            updated.last_observation(other.unique_id),
+            first.last_observation(other.unique_id),
+        )
+        self.assertEqual(updated.property_reasons, {"Unknown": "read_refused"})
+        verified = replace(other, raw=1)
+        changed = first.after_action(verified, {"Dependent"})
+        self.assertEqual(changed.configuration, {other.unique_id: verified})
+        self.assertEqual(changed.capabilities, first.capabilities)
+        self.assertEqual(changed.last_observation(UID), first.last_observation(UID))
+        self.assertEqual(changed.retained_settings, updated.retained_settings)
+        self.session.write_verified.assert_not_called()
+
+    def test_write_invalidation_retains_evidence_without_refreshing_other_times(self):
+        first = self.api.discover(telemetry())
+        first = replace(first, configuration={"dependent": SimpleNamespace(value=20)})
+        updated = replace(first, configuration={}).reconcile(first, verified_uid=UID)
+        self.assertEqual(updated.retained_settings["dependent"][1], first.observed_at)
+        self.assertGreaterEqual(updated.observation_times[UID], first.observed_at)
+        self.assertLessEqual(updated.observation_times[UID], datetime.now(UTC))
+        self.assertNotIn("dependent", updated.configuration)
+
     def test_unknown_and_ambiguous_controller(self):
         self.assertEqual(self.discover(telemetry(address="1234")), {})
         self.assertEqual(self.discover(telemetry(channel="01")), {})
@@ -4358,6 +4860,70 @@ class ParameterTests(unittest.TestCase):
                 )
                 self.assertEqual(api.transport_health()["read_resync_successes"], 0)
 
+    def test_keep_connected_reuses_only_confirmed_read_grants(self):
+        self.api.keep_connected = True
+        self.session.release_failed = False
+        self.session.release_confirmation = "controller_live_packet"
+        with patch.object(parameters, "Timer") as timer:
+            try:
+                for _ in range(3):
+                    self.api._read_only_session(0x7112, lambda session: 42)
+                self.connect.assert_called_once()
+                self.assertEqual(self.session.discard_idle_data.call_count, 2)
+                self.assertEqual(timer.call_count, 1)
+                health = self.api.transport_health()
+                self.assertEqual(health["sessions"], 3)
+                self.assertEqual(health["tcp_connections"], 1)
+                self.assertEqual(health["reused_connections"], 2)
+                with self.api._session(0x7112):
+                    pass
+                self.assertEqual(self.connect.call_count, 2)
+                self.assertEqual(self.ctx.__exit__.call_count, 2)
+            finally:
+                self.api.close()
+
+    def test_keep_connected_idle_expiry_and_stale_socket(self):
+        self.api.keep_connected = True
+        self.session.release_failed = False
+        self.session.release_confirmation = "controller_live_packet"
+        with patch.object(parameters, "Timer"):
+            try:
+                self.api._read_only_session(0x7112, lambda session: 42)
+                self.session.discard_idle_data.side_effect = (
+                    parameters.VBusTransientError("VBus connection closed", "receive")
+                )
+                self.api._read_only_session(0x7112, lambda session: 42)
+                self.assertEqual(self.connect.call_count, 2)
+                self.assertEqual(self.ctx.__exit__.call_count, 1)
+                with patch.object(parameters, "monotonic", return_value=111.0):
+                    self.api._expire_connection(self.ctx)
+                self.assertEqual(self.ctx.__exit__.call_count, 2)
+                self.assertIsNone(self.api._connection_session)
+            finally:
+                self.api.close()
+
+    def test_keep_connected_closes_on_unconfirmed_release(self):
+        self.api.keep_connected = True
+        self.session.release_failed = False
+        self.session.release_confirmation = "controller_live_packet"
+        with patch.object(parameters, "Timer"):
+            try:
+                self.api._read_only_session(0x7112, lambda session: 42)
+                self.session.bus.return_value.__exit__.side_effect = (
+                    parameters.VBusTransientError(
+                        "VBus release not confirmed", "release"
+                    )
+                )
+                with self.assertRaises(parameters.VBusTransientError):
+                    self.api._read_only_session(0x7112, lambda session: 43)
+                self.assertIsNone(self.api._connection_session)
+                self.ctx.__exit__.assert_called_once()
+                self.session.bus.return_value.__exit__.side_effect = None
+                self.api._read_only_session(0x7112, lambda session: 44)
+                self.assertEqual(self.connect.call_count, 2)
+            finally:
+                self.api.close()
+
     def test_session_gap_applies_to_reads_and_writes(self):
         cap = self.discover()[UID]
         self.sleep.assert_not_called()
@@ -4516,11 +5082,14 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
         async def execute(function, *args):
             return function(*args)
 
+        def batches(*args):
+            return (yield lambda: operation(*args))
+
         return SimpleNamespace(
             last_update_success=True,
             data=telemetry(),
             hass=SimpleNamespace(async_add_executor_job=execute),
-            api=SimpleNamespace(fetch_relay_modes=operation),
+            api=SimpleNamespace(relay_discovery_batches=batches),
         )
 
     async def test_cancelled_executor_drains_before_releasing_ownership(self):
@@ -4541,6 +5110,61 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
         finish.set()
         with self.assertRaises(asyncio.CancelledError):
             await task
+
+    async def test_foreground_action_runs_between_discovery_grants(self):
+        lock = asyncio.Lock()
+        first_started = asyncio.Event()
+        finish_first = asyncio.Event()
+        order = []
+
+        async def execute(function, *args):
+            if not order:
+                first_started.set()
+                await finish_first.wait()
+            return function(*args)
+
+        def batches(*args):
+            yield lambda: order.append("first")
+            yield lambda: order.append("second")
+            return "verified"
+
+        source = self.coordinator(Mock())
+        source.hass.async_add_executor_job = execute
+        source.api.relay_discovery_batches = batches
+
+        async def action():
+            async with lock:
+                order.append("action")
+
+        refresh = asyncio.create_task(parameters.refresh_relay_modes(source, lock))
+        await first_started.wait()
+        foreground = asyncio.create_task(action())
+        await asyncio.sleep(0)
+        finish_first.set()
+        self.assertEqual(await refresh, "verified")
+        await foreground
+        self.assertEqual(order, ["first", "action", "second"])
+
+    async def test_stopped_refresh_does_not_retry_failed_grant(self):
+        closing = False
+
+        def operation(*args):
+            nonlocal closing
+            closing = True
+            raise parameters.VBusTransientError("Connection failed", "connect")
+
+        def guard():
+            if closing:
+                raise parameters.VBusError("Parameter owner is unloading")
+
+        read = Mock(side_effect=operation)
+        with (
+            patch.object(parameters.asyncio, "sleep", new_callable=AsyncMock) as sleep,
+            self.assertRaisesRegex(parameters.VBusError, "owner is unloading"),
+        ):
+            await parameters.refresh_relay_modes(self.coordinator(read), guard=guard)
+        read.assert_called_once()
+        sleep.assert_not_awaited()
 
     async def test_initial_refresh_attempts_only_once(self):
         operation = Mock(

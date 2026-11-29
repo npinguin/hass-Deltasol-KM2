@@ -3140,6 +3140,135 @@ class DiscoveryTests(unittest.TestCase):
 
 
 class RecoveryTests(unittest.IsolatedAsyncioTestCase):
+    async def test_checkpoint_merge_keeps_capture_and_observations(self):
+        path = Path(package.__path__[0]) / "__init__.py"
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        function = next(
+            node
+            for node in tree.body
+            if isinstance(node, ast.AsyncFunctionDef)
+            and node.name == "_async_merge_checkpoint"
+        )
+        ns = {}
+        exec(  # noqa: S102
+            compile(ast.Module(body=[function], type_ignores=[]), str(path), "exec"),
+            ns,
+        )
+        stored = {"capture": {"identity": "legacy"}, "native_inventory": {"old": 1}}
+
+        async def save(value):
+            stored.clear()
+            stored.update(value)
+
+        runtime = SimpleNamespace(
+            storage_lock=asyncio.Lock(),
+            capture_store=SimpleNamespace(
+                async_load=AsyncMock(side_effect=lambda: dict(stored)),
+                async_save=AsyncMock(side_effect=save),
+            ),
+        )
+        await asyncio.gather(
+            ns["_async_merge_checkpoint"](runtime, {"native_observations": {"new": 2}}),
+            ns["_async_merge_checkpoint"](runtime, {"resume": True}),
+        )
+        self.assertEqual(stored["capture"], {"identity": "legacy"})
+        self.assertEqual(stored["native_inventory"], {"old": 1})
+        self.assertEqual(stored["native_observations"], {"new": 2})
+        self.assertTrue(stored["resume"])
+        self.assertEqual(runtime.capture_store.async_save.await_count, 2)
+        # An unchanged observation or capture must not rewrite the Store.
+        await ns["_async_merge_checkpoint"](
+            runtime, {"native_observations": {"new": 2}, "resume": True}
+        )
+        self.assertEqual(runtime.capture_store.async_save.await_count, 2)
+        # An absent key differs from a stored null and must still be persisted.
+        await ns["_async_merge_checkpoint"](runtime, {"rejected_capture": None})
+        self.assertEqual(runtime.capture_store.async_save.await_count, 3)
+        self.assertIn("rejected_capture", stored)
+        runtime.capture_store.async_load.side_effect = None
+        runtime.capture_store.async_load.return_value = ["invalid"]
+        with self.assertRaises(ValueError):
+            await ns["_async_merge_checkpoint"](runtime, {"resume": False})
+        self.assertTrue(stored["resume"])
+
+    async def test_native_observations_restore_without_capture(self):
+        path = Path(package.__path__[0]) / "__init__.py"
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        function = next(
+            node
+            for node in tree.body
+            if isinstance(node, ast.AsyncFunctionDef)
+            and node.name == "_async_restore_observations"
+        )
+        parameters = importlib.import_module(f"{PACKAGE}.parameters")
+        profile = parameters.PROFILES[0]
+        controller = parameters.DeviceIdentity(0, profile.address, "BX Plus", "gateway")
+        cap = parameters.RelayCapability(
+            profile.groups[0],
+            4,
+            profile.groups[0].indices[3],
+            profile.configuration_changeset,
+            controller,
+            controller,
+            False,
+            2,
+            "controller",
+        )
+        live = parameters.RelayDiscovery(
+            profile,
+            {cap.unique_id: cap},
+            {},
+            controller=controller,
+            changeset=profile.configuration_changeset,
+        )
+        stored = {
+            "native_observations": {
+                "controller": [
+                    0,
+                    controller.address,
+                    controller.source,
+                    controller.serial,
+                ],
+                "changeset": profile.configuration_changeset,
+                "inventory": live.inventory_checkpoint(),
+            }
+        }
+        runtime = SimpleNamespace(
+            coordinator=SimpleNamespace(
+                observed_inventory={}, last_update_success=True
+            ),
+            relay_coordinator=SimpleNamespace(
+                data=None,
+                last_update_success=True,
+                async_update_listeners=MagicMock(),
+            ),
+            capture_store=SimpleNamespace(async_load=AsyncMock(return_value=stored)),
+            closing=False,
+        )
+        ns = {
+            "find_profile": lambda _: (profile, controller),
+            "RelayDiscovery": parameters.RelayDiscovery,
+            "_async_catalog": AsyncMock(side_effect=catalog.CatalogError("missing")),
+            "source_for": catalog.source_for,
+            "CatalogError": catalog.CatalogError,
+            "HomeAssistantError": RuntimeError,
+            "_LOGGER": logging.getLogger(__name__),
+        }
+        exec(  # noqa: S102
+            compile(ast.Module(body=[function], type_ignores=[]), str(path), "exec"),
+            ns,
+        )
+        await ns["_async_restore_observations"](None, runtime)
+        relay = runtime.relay_coordinator
+        self.assertFalse(relay.last_update_success)
+        self.assertFalse(relay.data.capabilities)
+        self.assertEqual(relay.data.known_relays, {cap.unique_id: cap})
+        relay.async_update_listeners.assert_called_once()
+        relay.data = None
+        stored["native_observations"]["controller"][-1] = "different"
+        await ns["_async_restore_observations"](None, runtime)
+        self.assertIsNone(relay.data)
+
     async def test_rejected_checkpoint_keeps_verified_runtime_catalogue(self):
         # Execute the actual integration restore and catalogue accessor, using
         # real catalog/capture classes and a private Store test double.
@@ -3149,7 +3278,8 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
             node
             for node in tree.body
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
-            and node.name in ("_remember_catalogue", "_async_restore_capture")
+            and node.name
+            in ("_remember_catalogue", "_async_restore_capture", "_async_save_capture")
         ]
         relay = next(
             node
@@ -3177,14 +3307,18 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
                 async_save=AsyncMock(),
             ),
             capture=None,
+            capture_needs_confirmation=False,
             catalogue_identity=None,
             rejected_capture=None,
             checkpoint_error=None,
         )
         ns = {
             "_catalog_identity": lambda _: (controller, source),
+            "capture_identity": lambda _: controller,
+            "source_for": catalog.source_for,
             "_async_catalog": AsyncMock(return_value=vendor),
             "ConfigurationCapture": discovery.ConfigurationCapture,
+            "CheckpointError": discovery.CheckpointError,
             "CatalogMissing": catalog.CatalogMissing,
             "CatalogError": catalog.CatalogError,
             "VBusError": vbus.VBusError,
@@ -3198,8 +3332,16 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertFalse(await ns["_async_restore_capture"](None, runtime))
         self.assertEqual(runtime.checkpoint_error, "checkpoint_incompatible")
+        self.assertEqual(runtime.checkpoint_rejection_reason, "missing_field")
         self.assertIsNone(runtime.capture)
         self.assertEqual(runtime.rejected_capture, {"identity": "old"})
+        runtime.capture_store.async_save.assert_not_called()
+        runtime.capture_store.async_load.return_value = {
+            "capture": {"changeset": source.changeset + 1}
+        }
+        self.assertFalse(await ns["_async_restore_capture"](None, runtime))
+        self.assertEqual(runtime.checkpoint_rejection_reason, "changeset")
+        self.assertEqual(runtime.rejected_capture, {"changeset": source.changeset + 1})
         runtime.capture_store.async_save.assert_not_called()
         coordinator = SimpleNamespace(
             runtime=runtime,
@@ -3209,6 +3351,34 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertIs(ns["_configuration_catalog"](coordinator), vendor)
         coordinator.data.changeset += 1
         self.assertIsNone(ns["_configuration_catalog"](coordinator))
+
+        # The same valid checkpoint remains readable during VBus outage,
+        # but does not update the live catalogue or overwrite the checkpoint.
+        historical = discovery.ConfigurationCapture(
+            vendor, controller, source.changeset
+        )
+        historical.status = "complete"
+        historical.finished_at = historical.started_at
+        runtime.capture_store.async_load.return_value = {
+            "capture": historical.storage_checkpoint(),
+            "resume": False,
+        }
+        runtime.catalogue_identity = None
+        runtime.coordinator.last_update_success = True
+        runtime.coordinator.data = {}
+        self.assertTrue(
+            await ns["_async_restore_capture"](None, runtime, historical=True)
+        )
+        self.assertTrue(runtime.capture_needs_confirmation)
+        self.assertEqual(runtime.checkpoint_error, "checkpoint_waiting_for_controller")
+        self.assertIsNone(runtime.catalogue_identity)
+        self.assertEqual(runtime.capture.started_at, historical.started_at)
+        await ns["_async_save_capture"](runtime)
+        runtime.capture_store.async_save.assert_not_called()
+        self.assertTrue(await ns["_async_restore_capture"](None, runtime))
+        self.assertFalse(runtime.capture_needs_confirmation)
+        self.assertIsNone(runtime.checkpoint_error)
+        self.assertEqual(runtime.capture.started_at, historical.started_at)
 
     def runtime(self, operation):
         definitions = tuple(
@@ -3308,6 +3478,23 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(runtime.capture.status, "paused")
         self.assertEqual(runtime.capture.offset, 0)
         self.assertIsNone(runtime.capture.retry_in_seconds)
+
+    async def test_pause_before_next_grant_preserves_checkpoint(self):
+        runtime = self.runtime(
+            lambda data, controller, names, changeset: self.observations_for(names)
+        )
+        original = runtime.relay_coordinator.async_read_configuration_batch
+
+        async def read(capture, names):
+            if capture.offset:
+                runtime.stop_capture = True
+                return None
+            return await original(capture, names)
+
+        runtime.relay_coordinator.async_read_configuration_batch = read
+        await discovery.capture_batches(runtime)
+        self.assertEqual(runtime.capture.status, "paused")
+        self.assertEqual(runtime.capture.offset, 16)
 
     async def test_hard_failures_are_not_retried(self):
         for message in (

@@ -156,6 +156,10 @@ class VBusSession:
     def __init__(self, connection):
         self.connection = connection
         self.buffer = bytearray()
+        self.reset_operation_metrics()
+
+    def reset_operation_metrics(self):
+        """Reset per-grant evidence, never carry release proof forward."""
         self.phase_seconds = {}
         self.release_attempts = 0
         self.read_resync_attempts = 0
@@ -166,6 +170,25 @@ class VBusSession:
         self.release_failed = False
         self.acquisition_stats = None
         self._acquiring = False
+
+    def discard_idle_data(self):
+        """Discard queued passive traffic before waiting for a fresh offer."""
+        self.buffer.clear()
+        try:
+            self.connection.setblocking(False)
+            for _ in range(64):
+                try:
+                    data = self.connection.recv(4096)
+                except BlockingIOError:
+                    return
+                if not data:
+                    break
+        except OSError as error:
+            raise VBusTransientError("VBus connection closed", "receive") from error
+        finally:
+            self.connection.settimeout(2)
+        # An EOF or unbounded backlog is not usable acquisition evidence.
+        raise VBusTransientError("VBus connection closed", "receive")
 
     def _receive(self, deadline):
         remaining = deadline - monotonic()

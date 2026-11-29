@@ -7,6 +7,7 @@ from .const import CONF_VBUS_PASSWORD
 from .discovery import compare_captures
 from .parameters import (
     OBSERVED_MODES,
+    RelayDiscovery,
     device_inventory,
     find_device,
     find_profile,
@@ -52,6 +53,8 @@ async def async_get_config_entry_diagnostics(hass, entry):
         and relay.last_update_success
         and telemetry.last_update_success
         and controller
+        and discovery
+        and discovery.controller == controller
     )
     if not configured:
         status = "not_configured"
@@ -64,7 +67,7 @@ async def async_get_config_entry_diagnostics(hass, entry):
     elif not current or discovery is None:
         status = "unavailable"
     elif not discovery.capabilities:
-        status = "no_supported_relays"
+        status = "unavailable" if discovery.retained_relays else "no_supported_relays"
     else:
         status = "supported"
 
@@ -93,20 +96,37 @@ async def async_get_config_entry_diagnostics(hass, entry):
             }
         )
 
-    cached = (
-        {cap.key: cap for cap in discovery.capabilities.values()} if discovery else {}
-    )
+    cached = {}
+    if discovery:
+        cached.update(
+            (cap.key, (cap, stamp, False))
+            for cap, stamp in discovery.retained_relays.values()
+        )
+        cached.update(
+            (
+                cap.key,
+                (
+                    cap,
+                    discovery.observation_times.get(uid, discovery.observed_at),
+                    True,
+                ),
+            )
+            for uid, cap in discovery.capabilities.items()
+        )
     relays = {}
-    if profile:
-        for group in profile.groups:
+    # When telemetry loses the controller, keep the known relay inventory
+    # visible as history; the live authorization gate remains closed.
+    relay_profile = profile or (discovery.profile if discovery else None)
+    if relay_profile:
+        for group in relay_profile.groups:
             for number in range(1, len(group.indices) + 1):
                 key = (
                     f"R{number}"
                     if group.key == "controller"
                     else f"{group.key}_R{number}"
                 )
-                cap = cached.get(key)
-                valid = bool(current and cap and cap.matches(inventory))
+                cap, stamp, live = cached.get(key, (None, None, False))
+                valid = bool(current and live and cap and cap.matches(inventory))
                 relays[key] = {
                     "parameter": group.parameter(number, "Handbetrieb"),
                     "device_address": f"0x{group.address:04X}",
@@ -116,7 +136,10 @@ async def async_get_config_entry_diagnostics(hass, entry):
                         discovery.group_status.get(group.key, "not_discovered")
                         if current
                         and discovery
-                        and discovery.group_status.get(group.key) != "supported"
+                        and discovery.group_status.get(group.key)
+                        not in (None, "supported")
+                        else "stale"
+                        if cap and not valid
                         else "not_discovered"
                         if current
                         else "not_confirmed"
@@ -126,6 +149,7 @@ async def async_get_config_entry_diagnostics(hass, entry):
                     "last_observed_mode": OBSERVED_MODES.get(cap.value)
                     if cap
                     else None,
+                    "last_observed_at": stamp.isoformat() if stamp else None,
                     "mode_value": cap.value if valid else None,
                     "speed_control": cap.speed_control if valid else None,
                     "registration_source": cap.registration_source if valid else None,
@@ -153,6 +177,7 @@ async def async_get_config_entry_diagnostics(hass, entry):
     capture_current = bool(
         telemetry.last_update_success
         and capture
+        and not runtime.capture_needs_confirmation
         and capture.controller == controller
         and relay
         and relay.last_update_success
@@ -164,6 +189,7 @@ async def async_get_config_entry_diagnostics(hass, entry):
         capture.export(capture_current) if capture else {"status": "not_started"}
     )
     configuration["checkpoint_error"] = runtime.checkpoint_error
+    configuration["checkpoint_rejection_reason"] = runtime.checkpoint_rejection_reason
     if capture and configuration.get("error"):
         configuration["error"] = ERROR_CODES.get(
             configuration["error"], "parameter_error"
@@ -174,21 +200,46 @@ async def async_get_config_entry_diagnostics(hass, entry):
         )
     settings = {}
     if discovery:
-        for capability in discovery.configuration.values():
+        observations = {
+            **{
+                uid: (cap, stamp, False)
+                for uid, (cap, stamp) in discovery.retained_settings.items()
+            },
+            **{
+                uid: (
+                    cap,
+                    discovery.observation_times.get(uid, discovery.observed_at),
+                    True,
+                )
+                for uid, cap in discovery.configuration.items()
+            },
+        }
+        for capability, stamp, live in observations.values():
             valid = (
                 current
+                and live
                 and capability.controller == controller
                 and find_device(inventory, capability.device.address)
                 == capability.device
             )
             settings[capability.setting.name] = {
                 "status": "supported" if valid else "stale",
+                "observation_quality": (
+                    "available"
+                    if valid
+                    else "parameter_unavailable"
+                    if not current
+                    else "requirements_not_confirmed"
+                    if live
+                    else discovery.property_quality(capability.unique_id)
+                ),
                 "device_address": f"0x{capability.device.address:04X}",
                 "kind": capability.setting.kind,
                 "write_access": "profile_verified" if valid else "not_confirmed",
                 "storage_action": "save" if capability.setting.save else "volatile",
                 "value": capability.value if valid else None,
                 "last_observed_value": capability.value,
+                "last_observed_at": stamp.isoformat() if stamp else None,
             }
             if capability.setting.weekly_slot is not None:
                 settings[capability.setting.name].update(
@@ -285,6 +336,15 @@ async def async_get_config_entry_diagnostics(hass, entry):
         "telemetry": {
             "available": telemetry.last_update_success,
             "cached_sensor_count": len(telemetry.data or {}),
+            "known_sensor_count": len(telemetry.telemetry_observations),
+            "current_sensor_count": len(telemetry.data or {})
+            if telemetry.last_update_success
+            else 0,
+            "missing_sensor_count": len(
+                telemetry.telemetry_observations.keys() - (telemetry.data or {}).keys()
+            )
+            if telemetry.last_update_success
+            else len(telemetry.telemetry_observations),
             "last_error": None if telemetry.last_update_success else "telemetry_error",
         },
         "parameter_access": {
@@ -301,10 +361,17 @@ async def async_get_config_entry_diagnostics(hass, entry):
                 if relay and relay._configuration_catalog() is not None
                 else "not_confirmed"
             ),
-            "live_selector_coverage": {
-                "observed": len(discovery.selector_hints) if discovery else 0,
-                "total": discovery.selector_total if discovery else 0,
-            },
+            "refresh_incomplete": bool(discovery and discovery.incomplete),
+            "failed_objects": [
+                {"kind": kind, "native_id": native_id}
+                for kind, native_id in sorted(
+                    discovery.failed_objects if discovery else (),
+                    key=lambda item: (item[0], str(item[1])),
+                )
+            ],
+            "live_selector_coverage": (
+                discovery or RelayDiscovery(None, {}, {})
+            ).selector_coverage,
             "comparison_checkpoint_rejected": runtime.rejected_previous is not None,
             "transport": api.parameter_transport_health(),
             "relays": relays,

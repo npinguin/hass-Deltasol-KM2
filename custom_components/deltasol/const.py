@@ -11,6 +11,7 @@ DEFAULT_PORT = 80
 DEFAULT_USERNAME = "admin"
 
 CONF_VBUS_PASSWORD = "vbus_password"
+CONF_KEEP_CONNECTED = "keep_connected"
 
 CONF_DASHBOARD = "enable_dashboard"
 CONF_ENGINEERING = "show_engineering"

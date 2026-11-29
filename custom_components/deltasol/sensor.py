@@ -1,10 +1,10 @@
 """Sensor entities."""
 
 import logging
+import re
 from collections import defaultdict
 from collections.abc import Mapping
 from datetime import date
-from math import isfinite
 from typing import Any, ClassVar
 
 from homeassistant.components.sensor import (
@@ -13,28 +13,26 @@ from homeassistant.components.sensor import (
     SensorStateClass,
 )
 from homeassistant.config_entries import SOURCE_IMPORT
-from homeassistant.const import (
-    PERCENTAGE,
-    UnitOfEnergy,
-    UnitOfPower,
-    UnitOfTemperature,
-    UnitOfVolumeFlowRate,
-)
+from homeassistant.const import PERCENTAGE, UnitOfTemperature
 from homeassistant.core import HomeAssistant, callback
+from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity import EntityCategory
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
-from homeassistant.util import dt as dt_util
 from homeassistant.util.unit_conversion import (
     EnergyConverter,
     PowerConverter,
-    TemperatureConverter,
     VolumeFlowRateConverter,
 )
 
-from . import DeltasolConfigEntry, DeltasolCoordinator
+from . import (
+    DeltasolConfigEntry,
+    DeltasolCoordinator,
+    measurement_value,
+    normalized_unit,
+)
 from .const import DOMAIN
 from .deltasolapi import DeltasolEndpoint
 from .diagnostics import ERROR_CODES
@@ -93,12 +91,72 @@ async def async_setup_entry(
     """Set up the Sensors."""
     coordinator = config.runtime_data.coordinator
     registry = er.async_get(hass)
+    devices = dr.async_get(hass)
+    product = coordinator.api.product_details
+    gateway_identifier = (DOMAIN, f"gateway:{product['serial']}")
+    gateway = devices.async_get_or_create(
+        config_entry_id=config.entry_id,
+        identifiers={gateway_identifier},
+        name=product["name"],
+        manufacturer=product["vendor"],
+        model=product["name"],
+        serial_number=product["serial"],
+        sw_version=product["version"],
+        hw_version=product["build"],
+    )
     registered = set()
+    discovery_registered = set()
 
     @callback
     def discover_entities():
-        if not coordinator.last_update_success or not coordinator.data:
-            return
+        current = coordinator.data or {} if coordinator.last_update_success else {}
+        # Preserve existing hardware device IDs. Only live observations
+        # can change the device hierarchy.
+        inventory = coordinator.observed_inventory if current else {}
+        profile, controller = find_profile(inventory)
+        related = (
+            {group.address for group in profile.groups}
+            | {setting.owner_address for setting in profile.settings}
+            if profile
+            else set()
+        )
+        controller_device = None
+        entry_devices = dr.async_entries_for_config_entry(devices, config.entry_id)
+        ordered = sorted(inventory, key=lambda device: device != controller)
+        for device in ordered:
+            identifiers = {(DOMAIN, f"{device.serial}_{device.source}")}
+            if sum(other.source == device.source for other in inventory) != 1:
+                continue
+            matches = [
+                registered
+                for registered in entry_devices
+                if identifiers <= registered.identifiers
+            ]
+            if len(matches) > 1:
+                # Do not attach an ambiguous device to an inferred parent.
+                continue
+            existing = matches[0] if matches else None
+            parent = (
+                controller_device
+                if controller_device
+                and device.serial == controller.serial
+                and device.address in related
+                else gateway
+            )
+            if existing and not controller and existing.via_device_id:
+                continue
+            if existing is None:
+                existing = devices.async_get_or_create(
+                    config_entry_id=config.entry_id,
+                    identifiers=identifiers,
+                    name=device.source,
+                )
+            if existing.via_device_id != parent.id:
+                existing = devices.async_update_device(
+                    existing.id, via_device_id=parent.id
+                )
+            if device == controller:
+                controller_device = existing
         new = [
             DeltasolSensor(
                 coordinator,
@@ -111,24 +169,37 @@ async def async_setup_entry(
                 endpoint,
                 data_key=key,
             )
-            for key, endpoint in coordinator.data.items()
+            for key, endpoint in {**current, **coordinator.historical_data}.items()
             if key not in registered
+            and (
+                key in current
+                or registry.async_get_entity_id(
+                    "sensor",
+                    DOMAIN,
+                    sensor_identity(registry, config.entry_id, product["serial"], key),
+                )
+            )
         ]
         registered.update(entity.data_key for entity in new)
-        if new:
-            async_add_entities(new)
-
-    config.async_on_unload(coordinator.async_add_listener(discover_entities))
-    discover_entities()
-    if coordinator.api.supports_parameter_access:
-        _, controller = find_profile(device_inventory(coordinator.data))
-        if controller:
-            async_add_entities(
+        if not current:
+            _, controller = find_profile(device_inventory(coordinator.historical_data))
+        if (
+            coordinator.api.supports_parameter_access
+            and controller
+            and controller not in discovery_registered
+        ):
+            discovery_registered.add(controller)
+            new.extend(
                 [
                     DiscoveryStatusSensor(config, controller),
                     DiscoveryProgressSensor(config, controller),
                 ]
             )
+        if new:
+            async_add_entities(new)
+
+    config.async_on_unload(coordinator.async_add_listener(discover_entities))
+    discover_entities()
 
 
 class DiscoverySensor(SensorEntity):
@@ -154,7 +225,8 @@ class DiscoverySensor(SensorEntity):
 class DiscoveryStatusSensor(DiscoverySensor):
     """Capture lifecycle status with existing diagnostic attributes."""
 
-    _attr_name = "Configuration discovery status"
+    _attr_has_entity_name = True
+    _attr_translation_key = "discovery_status"
 
     def __init__(self, entry, controller):
         super().__init__(entry, controller, "status")
@@ -164,6 +236,8 @@ class DiscoveryStatusSensor(DiscoverySensor):
         capture = self.runtime.capture
         if not capture:
             return "not_started"
+        if self.runtime.capture_needs_confirmation:
+            return "awaiting_controller"
         if self.runtime.stop_capture and capture.status in ("running", "recovering"):
             return "pausing"
         return capture.status
@@ -185,7 +259,8 @@ class DiscoveryStatusSensor(DiscoverySensor):
 class DiscoveryProgressSensor(DiscoverySensor):
     """Numeric progress for native dashboards and completion automations."""
 
-    _attr_name = "Configuration discovery progress"
+    _attr_has_entity_name = True
+    _attr_translation_key = "discovery_progress"
     _attr_native_unit_of_measurement = PERCENTAGE
     _attr_icon = "mdi:progress-check"
 
@@ -195,7 +270,89 @@ class DiscoveryProgressSensor(DiscoverySensor):
     @property
     def native_value(self):
         capture = self.runtime.capture
+        if self.runtime.capture_needs_confirmation:
+            return None
         return capture.progress_percent if capture else 0
+
+
+def telemetry_name_translation(name, unit):
+    """Translate exact vendor labels; never infer an installed hydraulic role."""
+    name = "_".join(name.casefold().split())
+    unit = unit.strip().casefold()
+    if unit in ("°c", "°f"):
+        for key, aliases in (
+            (
+                "outdoor_temperature",
+                (
+                    "aussentemperatur",
+                    "outdoor_temperature",
+                    "outside_temperature",
+                    "température_extérieure",
+                ),
+            ),
+            (
+                "flow_temperature",
+                ("vorlauftemperatur", "flow_temperature", "température_de_départ"),
+            ),
+            (
+                "return_temperature",
+                (
+                    "rücklauftemperatur",
+                    "ruecklauftemperatur",
+                    "return_temperature",
+                    "température_de_retour",
+                ),
+            ),
+            (
+                "storage_temperature",
+                ("speichertemperatur", "storage_temperature", "température_du_ballon"),
+            ),
+            (
+                "collector_temperature",
+                (
+                    "kollektortemperatur",
+                    "collector_temperature",
+                    "température_du_capteur",
+                ),
+            ),
+            ("temperature", ("temperatur", "temperature", "température")),
+        ):
+            if name in aliases:
+                return key, {}
+        match = re.fullmatch(
+            r"(?:temperatur|temperature|température|sensor|fühler|fuehler|sonde)_?([1-9][0-9]*)",
+            name,
+        )
+        if match:
+            return "temperature_channel", {"number": match[1]}
+    if unit == "%":
+        match = re.fullmatch(r"(?:relais|relay)_?([1-9][0-9]*)", name)
+        if match:
+            return "relay_output", {"number": match[1]}
+    if unit in ("wh", "kwh", "mwh") and name in (
+        "wärmemenge",
+        "waermemenge",
+        "heat_quantity",
+        "heat_energy",
+        "quantité_de_chaleur",
+    ):
+        return "heat_energy", {}
+    if unit in ("w", "kw") and name in ("leistung", "power", "puissance"):
+        return "power", {}
+    if unit in ("l/h", "l/min", "m³/h") and name in (
+        "volumenstrom",
+        "volume_flow",
+        "flow_rate",
+        "débit",
+    ):
+        return "volume_flow", {}
+    if unit in ("bar", "pa", "kpa", "psi") and name in (
+        "druck",
+        "pressure",
+        "pression",
+    ):
+        return "pressure", {}
+    return None, {}
 
 
 class DeltasolSensor(CoordinatorEntity, SensorEntity):
@@ -233,102 +390,79 @@ class DeltasolSensor(CoordinatorEntity, SensorEntity):
         self.data_key = data_key if data_key is not None else unique_id
         self._endpoint = endpoint
 
-        self._last_updated = dt_util.now()
-        self._attr_unique_id = unique_id
-        self._attr_name = endpoint.name
+        key, placeholders = telemetry_name_translation(endpoint.name, endpoint.unit)
+        if key:
+            self._attr_has_entity_name = True
+            self._attr_translation_key = key
+            self._attr_translation_placeholders = placeholders
+        else:
+            self._attr_name = endpoint.name
         self._attr_icon = DeltasolSensor.icon_mapper[endpoint.unit]
 
         self._unit = endpoint.unit
-        self._state = None
-
         # Set entity category to diagnostic and disabled for sensors with no unit
         if not endpoint.unit:
             self._attr_entity_category = EntityCategory.DIAGNOSTIC
             self._attr_entity_registry_enabled_default = False
 
-    @staticmethod
-    def _normalized_unit(unit):
-        if unit == UnitOfVolumeFlowRate.LITERS_PER_HOUR.lower():
-            return UnitOfVolumeFlowRate.LITERS_PER_HOUR
-        return unit
-
-    def _unit_converter(self, source_unit):
-        """Use HA converters only for positively compatible measurement units."""
-        target = self._normalized_unit(self._unit)
-        source = self._normalized_unit(source_unit)
-        if not source or not target:
-            return None
-        temperatures = (UnitOfTemperature.CELSIUS, UnitOfTemperature.FAHRENHEIT)
-        if source in temperatures and target in temperatures:
-            return TemperatureConverter
-        for converter in (EnergyConverter, PowerConverter, VolumeFlowRateConverter):
-            if source in converter.VALID_UNITS and target in converter.VALID_UNITS:
-                return converter
-        return None
-
-    def _compatible_measurement(self, endpoint):
-        if self._normalized_unit(endpoint.unit) == self._normalized_unit(self._unit):
-            return True
-        return (
-            self._unit_converter(endpoint.unit) is not None
-            and type(endpoint.value) in (int, float)
-            and isfinite(endpoint.value)
-        )
-
     @property
     def available(self):
-        """Reject missing or dimensionally incompatible observations."""
+        """Only a valid current field is a live measurement."""
         return (
             self.coordinator.last_update_success
             and self.coordinator.data is not None
             and (endpoint := self.coordinator.data.get(self.data_key)) is not None
-            and self._compatible_measurement(endpoint)
+            and endpoint.product_details["serial"]
+            == self._endpoint.product_details["serial"]
+            and endpoint.bus_src == self._endpoint.bus_src
+            and measurement_value(endpoint, self._unit) is not None
         )
 
-    @callback
-    def _handle_coordinator_update(self) -> None:
-        """Handle updated data from the coordinator."""
-        if self.available:
-            self._last_updated = dt_util.now()
-        _LOGGER.debug("Updating %s", self.name)
-        self.async_write_ha_state()
+    @property
+    def _last_updated(self):
+        observation = self.coordinator.telemetry_observations.get(self.data_key)
+        return observation[1] if observation else None
+
+    @property
+    def _last_observed_value(self):
+        observation = self.coordinator.telemetry_observations.get(self.data_key)
+        return self._value_from_endpoint(observation[0]) if observation else None
 
     @property
     def native_value(self):
-        """Return the latest value, or None when the source field is missing."""
+        """Return the current measurement, never substitute a saved value."""
         if not self.available:
             return None
+        return self._value_from_endpoint(self.coordinator.data[self.data_key])
 
-        endpoint = self.coordinator.data[self.data_key]
-        value = endpoint.value
-        source = self._normalized_unit(endpoint.unit)
-        target = self._normalized_unit(self._unit)
-        if source != target:
-            value = self._unit_converter(source).convert(value, source, target)
-        # ggf. hier noch die anderen sprachen?
-        if self._attr_name in ("system_time", "heure"):
+    def _value_from_endpoint(self, endpoint):
+        value = measurement_value(endpoint, self._unit)
+        if value is not None and getattr(self, "_attr_name", None) in (
+            "system_time",
+            "heure",
+        ):
             hours, minutes = divmod(value, 60)
             value = f"{hours:02d}:{minutes:02d}"
-        return None if value == "" else value
+        return value
 
     @property
     def native_unit_of_measurement(self) -> str | None:
         """Return the unit of measurement of this entity, if any."""
-        return self._normalized_unit(self._unit) or None
+        return normalized_unit(self._unit) or None
 
     @property
     def device_class(self) -> SensorDeviceClass | None:
         """Return the device class of this entity, if any."""
         if self._unit in (UnitOfTemperature.CELSIUS, UnitOfTemperature.FAHRENHEIT):
             return SensorDeviceClass.TEMPERATURE
-        if self._unit == PERCENTAGE:
-            return SensorDeviceClass.POWER_FACTOR
-        if self._unit == UnitOfEnergy.WATT_HOUR:
+        unit = normalized_unit(self._unit)
+        if unit in EnergyConverter.VALID_UNITS:
             return SensorDeviceClass.ENERGY
-        if self._unit == UnitOfPower.WATT:
+        if unit in PowerConverter.VALID_UNITS:
             return SensorDeviceClass.POWER
-        if self._unit == UnitOfVolumeFlowRate.LITERS_PER_HOUR.lower():
+        if unit in VolumeFlowRateConverter.VALID_UNITS:
             return SensorDeviceClass.VOLUME_FLOW_RATE
+        # Relay speed and other percentages are not electrical power factor.
         # Use the current value when the field is present. Fall back to the creation-time value when it disappears.
         current = (
             self.coordinator.data.get(self.data_key) if self.coordinator.data else None
@@ -341,14 +475,14 @@ class DeltasolSensor(CoordinatorEntity, SensorEntity):
     @property
     def state_class(self) -> SensorStateClass | str | None:
         """Return the state class of this entity, if any."""
-        if self._unit in (
-            UnitOfTemperature.CELSIUS,
-            UnitOfTemperature.FAHRENHEIT,
-            UnitOfPower.WATT,
-            UnitOfVolumeFlowRate.LITERS_PER_HOUR.lower(),
+        device_class = self.device_class
+        if device_class in (
+            SensorDeviceClass.TEMPERATURE,
+            SensorDeviceClass.POWER,
+            SensorDeviceClass.VOLUME_FLOW_RATE,
         ):
             return SensorStateClass.MEASUREMENT
-        if self._unit == UnitOfEnergy.WATT_HOUR:
+        if device_class == SensorDeviceClass.ENERGY:
             return SensorStateClass.TOTAL_INCREASING
         return None
 
@@ -376,10 +510,18 @@ class DeltasolSensor(CoordinatorEntity, SensorEntity):
         attr = {}
         if self._last_updated is not None:
             attr["Last Updated"] = self._last_updated
+        if not self.available:
+            if not self.coordinator.last_update_success:
+                attr["Measurement status"] = "telemetry_unavailable"
+            elif not (self.coordinator.data or {}).get(self.data_key):
+                attr["Measurement status"] = "field_missing"
+            else:
+                attr["Measurement status"] = "unit_mismatch"
+            if self._last_updated is not None:
+                attr["last_observed_value"] = self._last_observed_value
+                attr["last_observed_at"] = self._last_updated.isoformat()
         if self.coordinator.last_update_success and self.coordinator.data:
             endpoint = self.coordinator.data.get(self.data_key)
             if endpoint and endpoint.unit != self._unit:
                 attr["Source unit"] = endpoint.unit
-                if not self._compatible_measurement(endpoint):
-                    attr["Measurement status"] = "unit_mismatch"
         return attr

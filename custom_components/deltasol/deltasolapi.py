@@ -29,7 +29,14 @@ class DeltasolApi:
     """Wrapper class for Resol KM1/KM2, DL2/DL2Plus/DL3, VBus/LAN, VBus/USB."""
 
     def __init__(
-        self, host, port, username=None, password=None, api_key=None, vbus_password=None
+        self,
+        host,
+        port,
+        username=None,
+        password=None,
+        api_key=None,
+        vbus_password=None,
+        keep_connected=False,
     ) -> None:
         """Initialise api."""
         self.data = None
@@ -41,7 +48,9 @@ class DeltasolApi:
         self.product = None
         self.product_details = None
         self._parameters = (
-            RelayParameters(host, vbus_password) if vbus_password else None
+            RelayParameters(host, vbus_password, keep_connected=keep_connected)
+            if vbus_password
+            else None
         )
 
     def __parse_data(self, response) -> dict[str, DeltasolEndpoint]:
@@ -73,6 +82,52 @@ class DeltasolApi:
 
         return data
 
+    def gateway_checkpoint(self):
+        """Persist only a previously verified gateway, not credentials."""
+        if self.product is None or self.product_details is None:
+            return None
+        return {
+            "host": self.host,
+            "port": self.port,
+            "product": self.product,
+            "details": {
+                key: value
+                for key, value in self.product_details.items()
+                if key != "product"
+            },
+        }
+
+    def restore_gateway(self, stored):
+        """Restore display identity only; the next HTTP read must detect it."""
+        if (
+            not isinstance(stored, dict)
+            or stored.get("host") != self.host
+            or stored.get("port") != self.port
+            or stored.get("product") not in ("km2", "dl2plus", "dl2", "dl3")
+        ):
+            return False
+        details = stored.get("details")
+        fields = ("vendor", "serial", "version", "build", "name", "features")
+        if (
+            not isinstance(details, dict)
+            or any(not isinstance(details.get(key), str) for key in fields)
+            or not details["serial"]
+            or not details["name"]
+        ):
+            return False
+        product = stored["product"]
+        if self.product_details is not None and (
+            self.product_details["serial"] != details["serial"]
+            or self.product_details.get("product") != product
+        ):
+            return False
+        self.product_details = {
+            **{key: details[key] for key in fields},
+            "product": product,
+        }
+        self.product = None
+        return True
+
     def detect_product(self):
         if self.product is not None:
             return self.product
@@ -85,8 +140,8 @@ class DeltasolApi:
                 _LOGGER.debug(f"response: {response.text}")
                 matches = re.search(r'product\s=\s["](.*?)["]', response.text)
                 if matches:
-                    self.product = matches.group(1).lower()
-                    _LOGGER.info(f"Detected Resol product: {self.product}")
+                    product = matches.group(1).lower()
+                    _LOGGER.info(f"Detected Resol product: {product}")
                     product_details = {
                         "vendor": re.search(
                             r'vendor\s=\s["](.*?)["]', response.text
@@ -107,7 +162,13 @@ class DeltasolApi:
                             r'features\s=\s["](.*?)["]', response.text
                         ).group(1),
                     }
-                    self.product_details = product_details
+                    if self.product_details is not None and (
+                        self.product_details["serial"] != product_details["serial"]
+                        or self.product_details.get("product") != product
+                    ):
+                        raise IntegrationError("RESOL gateway identity changed")
+                    self.product = product
+                    self.product_details = {**product_details, "product": product}
                     _LOGGER.debug(f"Product Details: {product_details}")
                 else:
                     error = "Your device was reachable but we could not correctly detect it, please file an issue at: https://github.com/dm82m/hass-Deltasol-KM2/issues/new/choose"
@@ -126,24 +187,36 @@ class DeltasolApi:
     def fetch_data(self) -> dict[str, DeltasolEndpoint] | None:
         """Use api to get data"""
 
-        product = self.detect_product()
-
         try:
+            product = self.detect_product()
             if product in ("km2", "dl2plus"):
                 response = self.fetch_data_km2()
             elif product in ("dl2", "dl3"):
                 response = self.fetch_data_dlx()
             else:
                 raise IntegrationError("Unsupported RESOL gateway product")
-        except RequestException:
+            return self.__parse_data(response)
+        except IntegrationError:
+            self.product = None
+            raise
+        except (
+            RequestException,
+            KeyError,
+            IndexError,
+            TypeError,
+            ValueError,
+            AttributeError,
+        ):
+            # Preserve the verified identity, but re-detect after communication
+            # or malformed-response failure before accepting another snapshot.
+            self.product = None
             raise IntegrationError("RESOL HTTP telemetry request failed") from None
-
-        return self.__parse_data(response)
 
     @property
     def supports_parameter_access(self):
         """Parameter access is separate from the existing HTTP credentials."""
-        return self._parameters is not None and self.product in ("km2", "dl2plus")
+        product = self.product or (self.product_details or {}).get("product")
+        return self._parameters is not None and product in ("km2", "dl2plus")
 
     def parameter_transport_health(self):
         """Cached, sanitized transport metrics, independent of HTTP state."""
@@ -151,6 +224,10 @@ class DeltasolApi:
 
     def parameter_cooldown_remaining(self):
         return self._parameters.cooldown_remaining() if self._parameters else 0
+
+    def close_parameter_connection(self):
+        if self._parameters:
+            self._parameters.close()
 
     def fetch_relay_modes(
         self, telemetry, configuration_hints=None, catalog=None, previous=None
@@ -161,6 +238,17 @@ class DeltasolApi:
         return self._parameters.discover(
             telemetry, configuration_hints, catalog, previous
         )
+
+    def relay_discovery_batches(
+        self, telemetry, configuration_hints, catalog, previous, scope=None
+    ):
+        """Expose the existing owner's read-only grant sequence to HA."""
+        if not self.supports_parameter_access:
+            return RelayDiscovery(None, {}, {})
+        result = yield from self._parameters.discovery_batches(
+            telemetry, configuration_hints, catalog, previous, scope
+        )
+        return result
 
     def read_configuration_batch(
         self, telemetry, controller, names, changeset, packed=None

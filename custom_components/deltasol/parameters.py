@@ -9,12 +9,13 @@ The BX Plus manual specifies five local relays and two EM slots.
 
 import asyncio
 import struct
+from collections import Counter
 from collections.abc import Callable
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
-from functools import cached_property
-from threading import RLock
+from functools import cached_property, partial
+from threading import RLock, Timer
 from time import monotonic, sleep
 
 from .bx_plus import (
@@ -44,6 +45,7 @@ from .vbus import (
 
 # Initial conservative reconnect guard; tune against physical KM2 evidence.
 SESSION_GAP_SECONDS = 1.5
+SESSION_IDLE_SECONDS = 10
 RELAY_RETRY_DELAYS = (2, 5)
 SESSION_FAILURE_GAPS = (2, 5, 10, 20, 30)
 
@@ -274,6 +276,19 @@ class RelayCapability:
         )
 
 
+class ConfigurationConstraintRejected(VBusError):
+    """The observed current contract rejects the requested value."""
+
+
+@dataclass(frozen=True)
+class RefreshScope:
+    """Read exact dependent properties or recover an entire failed object."""
+
+    objects: frozenset[tuple[str, str | int]] = frozenset()
+    owners: frozenset[str] = frozenset()
+    names: frozenset[str] = frozenset()
+
+
 @dataclass(frozen=True)
 class RelayDiscovery:
     """One coordinator snapshot: capabilities and group discovery results."""
@@ -293,10 +308,393 @@ class RelayDiscovery:
     selector_hints: dict[str, ParameterObservation] = field(default_factory=dict)
     selector_cursor: int = 0
     selector_total: int = 0
+    # Historical-only entries are disjoint from the live capability maps.
+    # Neither a missing observation nor a changed condition deletes evidence.
+    retained_relays: dict[str, tuple[RelayCapability, datetime | None]] = field(
+        default_factory=dict
+    )
+    retained_settings: dict[str, tuple[ConfigurationCapability, datetime | None]] = (
+        field(default_factory=dict)
+    )
+    observation_times: dict[str, datetime | None] = field(default_factory=dict)
+    incomplete: bool = False
+    failed_objects: tuple[tuple[str, str | int], ...] = ()
+    property_reasons: dict[str, str] = field(default_factory=dict)
+
+    @property
+    def selector_coverage(self):
+        """Separate attempted selectors from positively read observations."""
+        counts = Counter(item.status for item in self.selector_hints.values())
+        attempted = len(self.selector_hints)
+        return {
+            "total": self.selector_total,
+            "attempted": attempted,
+            "observed": counts["read"],
+            "refused": counts["read_refused"],
+            "unresolved": counts["not_resolved"],
+            "layout_mismatch": counts["layout_mismatch"],
+            "pending": self.selector_total - attempted,
+        }
+
+    @property
+    def known_relays(self):
+        """Previously positive inventory, including unavailable entities."""
+        return {
+            **{uid: cap for uid, (cap, _) in self.retained_relays.items()},
+            **self.capabilities,
+        }
+
+    @property
+    def known_settings(self):
+        return {
+            **{uid: cap for uid, (cap, _) in self.retained_settings.items()},
+            **self.configuration,
+        }
+
+    def affected_configuration(self, name, *, timer_owner=None):
+        """Reuse exact profile contracts and positively observed native links."""
+        contracts = (
+            self.profile.dependent_settings(self.changeset, name)
+            if self.profile
+            else ()
+        )
+        owners = (
+            self.profile.affected_weekly_owners(self.changeset, name)
+            if self.profile
+            else set()
+        )
+        if timer_owner:
+            owners.add(timer_owner)
+        dependents = {setting.name for setting in contracts if setting.name != name}
+        objects = {setting.object_key(self.controller.address) for setting in contracts}
+        for cap in self.known_settings.values():
+            if cap.setting.name == name:
+                continue
+            if (
+                cap.setting.name in dependents
+                or name in cap.setting.expected
+                or name in dict(cap.reference_context)
+                or owners.intersection(cap.owners)
+            ):
+                dependents.add(cap.setting.name)
+                objects.add(cap.setting.object_key(self.controller.address))
+        return dependents, objects, owners
+
+    def property_quality(self, uid):
+        """Describe retained evidence without granting live authority."""
+        if uid in self.configuration or uid in self.capabilities:
+            return "available"
+        known, _ = self.last_observation(uid)
+        setting = getattr(known, "setting", None)
+        if setting is None:
+            return "requirements_not_confirmed"
+        if setting.object_key(self.controller.address) in self.failed_objects:
+            return "parameter_unavailable"
+        return self.property_reasons.get(setting.name, "requirements_not_confirmed")
+
+    def inventory_checkpoint(self):
+        """Persist observations, not authorization or serialized contracts."""
+
+        def observation(cap):
+            _, stamp = self.last_observation(cap.unique_id)
+            return {
+                "device": [cap.device.address, cap.device.source],
+                "observed_at": stamp.isoformat() if stamp else None,
+            }
+
+        return {
+            "relays": [
+                {
+                    **observation(cap),
+                    "group": cap.group.key,
+                    "number": cap.number,
+                    "index": cap.index,
+                    "speed_control": cap.speed_control,
+                    "value": cap.value,
+                    "registration_source": cap.registration_source,
+                }
+                for cap in self.known_relays.values()
+            ],
+            "settings": [
+                {
+                    **observation(cap),
+                    "name": cap.setting.name,
+                    "index": cap.setting.index,
+                    "kind": cap.setting.kind,
+                    "contract": cap.setting.observation_contract,
+                    "raw": cap.raw,
+                }
+                for cap in self.known_settings.values()
+            ],
+        }
+
+    @classmethod
+    def restore_inventory(cls, stored, profile, controller, changeset, catalog):
+        """Rebind historical observations to exact existing profile contracts."""
+        snapshot = cls(profile, {}, {}, controller=controller, changeset=changeset)
+        if not isinstance(stored, dict):
+            return snapshot
+
+        def observation(row, address):
+            device_address, source = row["device"]
+            if (
+                type(device_address) is not int
+                or device_address != address
+                or not isinstance(source, str)
+                or not source
+                or (address == controller.address and source != controller.source)
+            ):
+                raise ValueError("Invalid historical device")
+            stamp = row["observed_at"]
+            if stamp is not None:
+                stamp = datetime.fromisoformat(stamp)
+                if stamp.tzinfo is None:
+                    raise ValueError("Invalid historical timestamp")
+            return DeviceIdentity(0, address, source, controller.serial), stamp
+
+        groups = {group.key: group for group in profile.groups}
+        relays = stored.get("relays", [])
+        for row in relays if isinstance(relays, list) else ():
+            try:
+                group = groups[row["group"]]
+                device, stamp = observation(row, group.address)
+                number = row["number"]
+                if (
+                    type(number) is not int
+                    or not 1 <= number <= len(group.indices)
+                    or row["index"] != group.indices[number - 1]
+                    or type(row["speed_control"]) is not bool
+                    or type(row["value"]) is not int
+                    or row["registration_source"]
+                    not in (
+                        "controller",
+                        "controller_flags",
+                        "activation_and_observed_module",
+                    )
+                ):
+                    continue
+                cap = RelayCapability(
+                    group,
+                    number,
+                    row["index"],
+                    changeset,
+                    controller,
+                    device,
+                    row["speed_control"],
+                    row["value"],
+                    row["registration_source"],
+                )
+                if cap.current_option is not None:
+                    snapshot.retained_relays[cap.unique_id] = (cap, stamp)
+            except (KeyError, TypeError, ValueError):
+                continue
+
+        contracts = {}
+        for setting in profile.settings_for(changeset, catalog):
+            key = (setting.name, setting.index, setting.kind)
+            contracts.setdefault(key, []).append(setting)
+        settings = stored.get("settings", [])
+        for row in settings if isinstance(settings, list) else ():
+            try:
+                candidates = contracts.get((row["name"], row["index"], row["kind"]), ())
+                if "contract" in row:
+                    candidates = tuple(
+                        setting
+                        for setting in candidates
+                        if setting.observation_contract == row["contract"]
+                    )
+                # Legacy rows are only usable if the binding is unambiguous.
+                if len(candidates) != 1:
+                    continue
+                setting = candidates[0]
+                device, stamp = observation(
+                    row, setting.owner_address or profile.address
+                )
+                raw = row["raw"]
+                if isinstance(raw, list):
+                    if len(raw) != 3 or any(
+                        type(word) is not int or not -(2**31) <= word < 2**31
+                        for word in raw
+                    ):
+                        continue
+                    raw = tuple(raw)
+                elif type(raw) is not int or not -(2**31) <= raw < 2**31:
+                    continue
+                if setting.decode(raw) is None:
+                    continue
+                cap = ConfigurationCapability(
+                    setting, controller, device, changeset, raw
+                )
+                snapshot.retained_settings[cap.unique_id] = (cap, stamp)
+            except (KeyError, TypeError, ValueError):
+                continue
+        return snapshot
+
+    def invalidate_configuration(self, names):
+        """Keep unrelated live evidence and retain only invalidated history."""
+        return replace(
+            self,
+            configuration={
+                uid: cap
+                for uid, cap in self.configuration.items()
+                if cap.setting.name not in names
+            },
+        ).reconcile(self)
+
+    def after_action(self, capability, dependents):
+        """Publish verified readback and retain invalidated observations."""
+        uid = capability.unique_id
+        configuration = {
+            key: cap
+            for key, cap in self.configuration.items()
+            if cap.setting.name not in dependents
+        }
+        capabilities = self.capabilities
+        if isinstance(capability, ConfigurationCapability):
+            configuration[uid] = capability
+        else:
+            capabilities = {**capabilities, uid: capability}
+        return replace(
+            self,
+            capabilities=capabilities,
+            configuration=configuration,
+            property_reasons={
+                name: reason
+                for name, reason in self.property_reasons.items()
+                if name not in dependents
+            },
+        ).reconcile(self, verified_uid=uid)
+
+    def last_observation(self, uid):
+        """Return historical evidence; this is never a live capability gate."""
+        for live, retained in (
+            (self.capabilities, self.retained_relays),
+            (self.configuration, self.retained_settings),
+        ):
+            if uid in live:
+                return live[uid], self.observation_times.get(uid, self.observed_at)
+            if uid in retained:
+                return retained[uid]
+        return None, None
+
+    def reconcile(self, previous, *, verified_uid=None):
+        """Retain missing observations separately from live write capabilities."""
+        if (
+            previous is None
+            or self.controller != previous.controller
+            or self.changeset != previous.changeset
+        ):
+            return self
+
+        def retain(old, historical, current):
+            return {
+                **{uid: item for uid, item in historical.items() if uid not in current},
+                **{
+                    uid: (
+                        cap,
+                        previous.observation_times.get(uid, previous.observed_at),
+                    )
+                    for uid, cap in old.items()
+                    if uid not in current
+                },
+            }
+
+        live = self.capabilities.keys() | self.configuration.keys()
+        if verified_uid is None:
+            times = {
+                uid: self.observation_times.get(uid, self.observed_at) for uid in live
+            }
+        else:
+            times = {
+                uid: previous.observation_times.get(uid, previous.observed_at)
+                for uid in live
+            }
+            if verified_uid in times:
+                times[verified_uid] = datetime.now(UTC)
+        return replace(
+            self,
+            retained_relays=retain(
+                previous.capabilities, previous.retained_relays, self.capabilities
+            ),
+            retained_settings=retain(
+                previous.configuration, previous.retained_settings, self.configuration
+            ),
+            observation_times=times,
+        )
 
 
 SELECTORS_PER_REFRESH = 4
 INITIAL_SELECTORS_PER_REFRESH = 16
+SETTINGS_PER_GRANT = 32
+
+
+def scheduled_setting_names(contracts, hints):
+    """Select installed candidates; a hint never grants live write authority."""
+    return {
+        setting.name
+        for setting in contracts
+        if setting.weekly_slot is not None
+        or setting.installed_by is None
+        or (
+            (row := hints.get(setting.installed_by.name)) is not None
+            and row.status == "read"
+            and row.index == setting.installed_by.index
+            and setting.installed_by.matches({setting.installed_by.name: row.value})
+        )
+    }
+
+
+def setting_batches(settings, controller_address, isolated_objects=()):
+    """Pack complete property contracts into bounded transport grants."""
+    variants = {}
+    for setting in settings:
+        variants.setdefault(setting.name, []).append(setting)
+    objects = {}
+    for group in variants.values():
+        keys = {setting.object_key(controller_address) for setting in group}
+        # Competing variants must be evaluated together, even if they disagree
+        # about ownership. Do not infer a new object from an ambiguous binding.
+        key = next(iter(keys)) if len(keys) == 1 else ("device", controller_address)
+        objects.setdefault(key, []).append(group)
+    # Native ownership and the wire boundary are independent. Pack small
+    # objects together, but isolate failed objects on recovery so a repeated
+    # fault cannot prevent unrelated objects from being observed.
+    batch = []
+    expected = {}
+    for key, groups in objects.items():
+        isolated = key in isolated_objects or any(
+            setting.object_key(controller_address) in isolated_objects
+            for group in groups
+            for setting in group
+        )
+        if isolated and batch:
+            yield tuple(batch)
+            batch = []
+            expected = {}
+        for group in groups:
+            indices = {
+                name: index
+                for setting in group
+                for name, index in setting.expected.items()
+            }
+            if batch and (
+                len(expected.keys() | indices.keys()) > SETTINGS_PER_GRANT
+                or any(
+                    expected[name] != indices[name]
+                    for name in expected.keys() & indices.keys()
+                )
+            ):
+                yield tuple(batch)
+                batch = []
+                expected = {}
+            batch.extend(group)
+            expected.update(indices)
+        if isolated and batch:
+            yield tuple(batch)
+            batch = []
+            expected = {}
+    if batch:
+        yield tuple(batch)
 
 
 def _checked_parameters(session, profile, changeset, expected):
@@ -323,7 +721,6 @@ def _read_actor_dependencies(
     values,
     controller,
     inventory,
-    relay_capabilities,
 ):
     """Resolve only referenced registry records and physical output evidence."""
     dependencies = {
@@ -388,19 +785,16 @@ def _read_actor_dependencies(
         device = find_device(inventory, group.address)
         if device is None or device.serial != controller.serial:
             continue
-        if relay_capabilities is None:
-            numbers = tuple(
-                number
-                for number in range(1, len(group.indices) + 1)
-                if group.parameter(number, "AktorFunktion") in outputs
-            )
-            if not numbers:
-                continue
-            _, relays = _read_group(
-                session, profile, changeset, group, controller, device, numbers
-            )
-        else:
-            relays = relay_capabilities
+        numbers = tuple(
+            number
+            for number in range(1, len(group.indices) + 1)
+            if group.parameter(number, "AktorFunktion") in outputs
+        )
+        if not numbers:
+            continue
+        _, relays = _read_group(
+            session, profile, changeset, group, controller, device, numbers
+        )
         if any(
             cap.group == group
             and cap.device == device
@@ -426,6 +820,23 @@ def _read_actor_dependencies(
             values.pop(name, None)
 
 
+def inactive_contracts(settings, values):
+    """Only classify inactive when every variant has a disproved live selector."""
+    variants = {}
+    for setting in settings:
+        variants.setdefault(setting.name, []).append(setting)
+    return {
+        name
+        for name, candidates in variants.items()
+        if all(
+            (selector := setting.installed_by) is not None
+            and type(values.get(selector.name)) is int
+            and not selector.matches(values)
+            for setting in candidates
+        )
+    }
+
+
 def _read_settings(
     session,
     profile,
@@ -434,14 +845,15 @@ def _read_settings(
     controller,
     inventory,
     requested=None,
-    relay_capabilities=None,
+    reasons=None,
 ):
     """Re-read exact hashes and conditional dependencies, never probe writes."""
-    # Reuse relay registration evidence during ordinary polling. Before a
-    # direct configuration action, independently re-read the specific relay
-    # (including the existing EM registration exception) in the same session.
+    # Reuse only same-grant relay registration evidence. Both polling and
+    # actions independently verify the relay and the exact EM exception.
+    contracts = tuple(settings)
     eligible = []
-    for setting in settings:
+    relay_reads = {}
+    for setting in contracts:
         if setting.owner_relay is not None:
             group = next(
                 (g for g in profile.groups if g.address == setting.owner_address),
@@ -450,8 +862,9 @@ def _read_settings(
             device = find_device(inventory, setting.owner_address)
             if group is None or device is None or device.serial != controller.serial:
                 continue
-            if relay_capabilities is None:
-                _, relays = _read_group(
+            key = (group.address, setting.owner_relay)
+            if key not in relay_reads:
+                _, relay_reads[key] = _read_group(
                     session,
                     profile,
                     changeset,
@@ -460,8 +873,7 @@ def _read_settings(
                     device,
                     (setting.owner_relay,),
                 )
-            else:
-                relays = relay_capabilities
+            relays = relay_reads[key]
             if not any(
                 cap.group == group
                 and cap.number == setting.owner_relay
@@ -501,7 +913,6 @@ def _read_settings(
         values,
         controller,
         inventory,
-        relay_capabilities,
     )
     # Resolve the native pool only after observing the owner's exact reference.
     # A read-only refresh needs allocation/initialization; actual enable or
@@ -617,12 +1028,43 @@ def _read_settings(
         if requested is not None and not setting.accepts(values, requested):
             rejected.add(uid)
     if rejected.difference(ambiguous):
-        raise VBusError("Configuration conditional constraint rejected")
+        raise ConfigurationConstraintRejected(
+            "Configuration conditional constraint rejected"
+        )
+    if reasons is not None:
+        variants = {}
+        for setting in contracts:
+            variants.setdefault(setting.name, []).append(setting)
+        inactive = inactive_contracts(contracts, values)
+        for name, candidates in variants.items():
+            if name in inactive:
+                reasons[name] = "inactive"
+            elif (row := observed.get(name)) is not None and (
+                row.status == "layout_mismatch"
+                or (
+                    row.status == "read_refused"
+                    and all(row.index == setting.index for setting in candidates)
+                )
+            ):
+                reasons[name] = row.status
+        for uid, cap in result.items():
+            if uid in ambiguous:
+                reasons[cap.setting.name] = "requirements_not_confirmed"
+            else:
+                reasons.pop(cap.setting.name, None)
     return {uid: cap for uid, cap in result.items() if uid not in ambiguous}
 
 
 def _read_weekly_settings(
-    session, profile, changeset, settings, controller, hints=None, *, complete=False
+    session,
+    profile,
+    changeset,
+    settings,
+    controller,
+    hints=None,
+    *,
+    complete=False,
+    reasons=None,
 ):
     """Read live program context through the same owner; full proof on mutation."""
     slots = {setting.weekly_slot for setting in settings}
@@ -725,6 +1167,14 @@ def _read_weekly_settings(
         for name, row in observations.items()
         if row.status == "read" and row.index == expected[name]
     }
+    if reasons is not None:
+        reasons.update(dict.fromkeys(inactive_contracts(eligible, values), "inactive"))
+        for setting in eligible:
+            row = observations.get(setting.name)
+            if row and row.status == "read_refused" and row.index == setting.index:
+                reasons.setdefault(setting.name, "read_refused")
+            elif row and row.status == "layout_mismatch":
+                reasons.setdefault(setting.name, "layout_mismatch")
     result = {}
     for setting in eligible:
         row = observations.get(setting.name)
@@ -759,6 +1209,8 @@ def _read_weekly_settings(
             active[slot],
         )
         result[cap.unique_id] = cap
+        if reasons is not None:
+            reasons.pop(setting.name, None)
     return result
 
 
@@ -859,50 +1311,76 @@ async def refresh_relay_modes(
     configuration_hints=None,
     catalog=None,
     previous=None,
+    scope=None,
 ):
     """Retry reads, releasing async ownership between attempts."""
 
-    async def read():
-        if guard is not None:
-            guard()
-        arguments = (telemetry.data,)
-        if configuration_hints is not None or catalog is not None:
-            arguments += (configuration_hints,)
-        if catalog is not None:
-            arguments += (catalog, previous)
-        return await run_parameter_job(
-            telemetry.hass, telemetry.api.fetch_relay_modes, *arguments
-        )
+    async def read(operation):
+        for delay in (None,) if initial else (*RELAY_RETRY_DELAYS, None):
+            try:
+                if not telemetry.last_update_success:
+                    raise VBusTransientError(
+                        "Controller telemetry is unavailable", "telemetry"
+                    )
+                if lock is None:
+                    if guard is not None:
+                        guard()
+                    return await run_parameter_job(telemetry.hass, operation)
+                async with lock:
+                    if guard is not None:
+                        guard()
+                    return await run_parameter_job(telemetry.hass, operation)
+            except VBusTransientError:
+                if delay is None:
+                    raise
+                if guard is not None:
+                    guard()
+                await asyncio.sleep(delay)
 
-    for delay in (None,) if initial else (*RELAY_RETRY_DELAYS, None):
-        try:
-            if not telemetry.last_update_success:
-                raise VBusTransientError(
-                    "Controller telemetry is unavailable", "telemetry"
+    arguments = (telemetry.data, configuration_hints, catalog, previous)
+    if scope is not None:
+        arguments += (scope,)
+    batches = telemetry.api.relay_discovery_batches(*arguments)
+    result = None
+    try:
+        while True:
+            try:
+                operation = (
+                    batches.throw(result)
+                    if isinstance(result, VBusTransientError)
+                    else batches.send(result)
                 )
-            if lock is None:
-                return await read()
-            async with lock:
-                return await read()
-        except VBusTransientError:
-            if delay is None:
-                raise
-            # The shared session is already closed. A fresh attempt uses the
-            # latest telemetry and revalidates identity, layout and registration.
-            await asyncio.sleep(delay)
+            except StopIteration as finished:
+                return finished.value
+            try:
+                result = await read(operation)
+            except VBusTransientError as error:
+                result = error
+            # No exclusive async or transport owner is held here. A queued
+            # action or capture batch can take its normal scheduling turn.
+            await asyncio.sleep(0)
+    finally:
+        batches.close()
 
 
 class RelayParameters:
     """One serialized owner for all relay groups on the controller."""
 
-    def __init__(self, host, password):
+    def __init__(self, host, password, *, keep_connected=False):
         self.host = host
         self.password = password
+        self.keep_connected = keep_connected
         self._lock = RLock()
+        self._connection_context = None
+        self._connection_session = None
+        self._idle_deadline = 0.0
+        self._idle_timer = None
         self._next_session = 0.0
         self._failure_streak = 0
         self._health = {
             "sessions": 0,
+            "tcp_connections": 0,
+            "reused_connections": 0,
             "successful_sessions": 0,
             "failed_sessions": 0,
             "release_attempts": 0,
@@ -933,7 +1411,46 @@ class RelayParameters:
             min(self._failure_streak, len(SESSION_FAILURE_GAPS)) - 1
         ]
 
-    def _record_session(self, session, error, elapsed, connect_seconds, cooldown_wait):
+    def _close_connection(self):
+        """Close only under the existing owner lock."""
+        if self._idle_timer is not None:
+            self._idle_timer.cancel()
+            self._idle_timer = None
+        context = self._connection_context
+        self._connection_context = None
+        self._connection_session = None
+        if context is not None:
+            context.__exit__(None, None, None)
+
+    def close(self):
+        """Drain and close the connection when the config entry unloads."""
+        with self._lock:
+            self._close_connection()
+
+    def _expire_connection(self, context):
+        with self._lock:
+            if self._connection_context is not context:
+                return
+            self._idle_timer = None
+            remaining = self._idle_deadline - monotonic()
+            if remaining <= 0:
+                self._close_connection()
+            else:
+                self._schedule_idle_close(context, remaining)
+
+    def _schedule_idle_close(self, context, delay):
+        self._idle_timer = Timer(delay, self._expire_connection, args=(context,))
+        self._idle_timer.daemon = True
+        self._idle_timer.start()
+
+    def _retain_connection(self):
+        self._idle_deadline = monotonic() + SESSION_IDLE_SECONDS
+        if self._idle_timer is None:
+            self._schedule_idle_close(self._connection_context, SESSION_IDLE_SECONDS)
+
+    def _record_session(
+        self, session, error, elapsed, connect_seconds, cooldown_wait, *, reused=False
+    ):
         previous = self._health
         phases = {
             "session": elapsed,
@@ -976,6 +1493,9 @@ class RelayParameters:
                 else previous["last_failed_acquisition"]
             ),
             "sessions": previous["sessions"] + 1,
+            "tcp_connections": previous["tcp_connections"]
+            + int(session is not None and not reused),
+            "reused_connections": previous["reused_connections"] + int(reused),
             "successful_sessions": previous["successful_sessions"] + (error is None),
             "failed_sessions": previous["failed_sessions"] + (error is not None),
             "release_attempts": previous["release_attempts"]
@@ -1003,8 +1523,8 @@ class RelayParameters:
         }
 
     @contextmanager
-    def _session(self, address, *, acquire=True):
-        """Serialize polling and writes, including gateway recovery time."""
+    def _session(self, address, *, acquire=True, reuse=False):
+        """Serialize grants; reuse only a positively released read connection."""
         with self._lock:
             waiting = monotonic()
             delay = self._next_session - waiting
@@ -1014,14 +1534,32 @@ class RelayParameters:
             connect_seconds = None
             session = None
             failure = None
+            reused = False
+            retain = reuse and self.keep_connected
             try:
-                with open_vbus(self.host, self.password) as session:
-                    connect_seconds = monotonic() - started
-                    if acquire:
-                        with session.bus(address):
-                            yield session
+                if not retain or monotonic() >= self._idle_deadline:
+                    self._close_connection()
+                if self._connection_session is not None:
+                    try:
+                        self._connection_session.discard_idle_data()
+                    except VBusTransientError:
+                        # No grant or command has started; open a fresh socket.
+                        self._close_connection()
                     else:
+                        reused = True
+                if self._connection_session is None:
+                    context = open_vbus(self.host, self.password)
+                    self._connection_session = context.__enter__()
+                    self._connection_context = context
+                session = self._connection_session
+                connect_seconds = 0.0 if reused else monotonic() - started
+                if reused:
+                    session.reset_operation_metrics()
+                if acquire:
+                    with session.bus(address):
                         yield session
+                else:
+                    yield session
             except BaseException as error:
                 failure = error
                 if (
@@ -1034,6 +1572,17 @@ class RelayParameters:
             else:
                 self._failure_streak = 0
             finally:
+                if (
+                    retain
+                    and failure is None
+                    and session is not None
+                    and session.release_failed is False
+                    and session.release_confirmation
+                    in ("controller_offer", "controller_live_packet")
+                ):
+                    self._retain_connection()
+                else:
+                    self._close_connection()
                 elapsed = monotonic() - started
                 self._next_session = monotonic() + self._cooldown()
                 self._record_session(
@@ -1042,11 +1591,12 @@ class RelayParameters:
                     elapsed,
                     elapsed if connect_seconds is None else connect_seconds,
                     started - waiting if delay > 0 else 0.0,
+                    reused=reused,
                 )
 
     def _read_only_session(self, address, operation):
         """One bounded same-connection resync after a confirmed release."""
-        with self._session(address, acquire=False) as session:
+        with self._session(address, acquire=False, reuse=True) as session:
             session.read_resync_attempts = 0
             session.read_resync_successes = 0
             try:
@@ -1069,12 +1619,151 @@ class RelayParameters:
             return result
 
     def discover(
-        self, telemetry, configuration_hints=None, catalog=None, previous=None
+        self,
+        telemetry,
+        configuration_hints=None,
+        catalog=None,
+        previous=None,
+        scope=None,
     ):
+        """Run the same grant sequence synchronously for direct API callers."""
+        batches = self.discovery_batches(
+            telemetry, configuration_hints, catalog, previous, scope
+        )
+        result = None
+        try:
+            while True:
+                try:
+                    operation = (
+                        batches.throw(result)
+                        if isinstance(result, VBusTransientError)
+                        else batches.send(result)
+                    )
+                except StopIteration as finished:
+                    return finished.value
+                try:
+                    result = operation()
+                except VBusTransientError as error:
+                    result = error
+        finally:
+            batches.close()
+
+    def discovery_batches(
+        self,
+        telemetry,
+        configuration_hints=None,
+        catalog=None,
+        previous=None,
+        scope=None,
+    ):
+        """Plan successive dependency-complete grants for the existing owner."""
         inventory = device_inventory(telemetry)
         profile, controller = find_profile(inventory)
         if profile is None:
             return RelayDiscovery(None, {}, {})
+
+        def read_scoped(session):
+            # The object scope is derived by the coordinator after verified
+            # readback. Recheck the controller layout before using it.
+            changeset = session.read(profile.address, 0)
+            if changeset != previous.changeset or "Schema" not in _checked_parameters(
+                session, profile, changeset, {"Schema": profile.schema_index}
+            ):
+                raise VBusError("Controller changeset changed during discovery")
+            objects = set(scope.objects)
+            owner_names = scope.owners
+            contracts = profile.settings_for(changeset, catalog)
+            hints = {**(configuration_hints or {}), **previous.selector_hints}
+            owners = {
+                owner.name: owner.index
+                for owner in profile.weekly_owners
+                if owner.name in owner_names
+            }
+            # Include previously linked programs before replacing references.
+            for name, index in owners.items():
+                row = hints.get(name)
+                if (
+                    row
+                    and row.status == "read"
+                    and row.index == index
+                    and type(row.value) is int
+                    and 1 <= row.value <= 50
+                ):
+                    objects.add(("weekly", row.value))
+            for cap in previous.known_settings.values():
+                if cap.setting.weekly_slot and owner_names.intersection(cap.owners):
+                    objects.add(("weekly", cap.setting.weekly_slot))
+            # Each selected property revalidates its own installed selector
+            # in the grant. Only shared weekly links need a planning read.
+            observed = (
+                session.read_parameter_observations(
+                    profile.address,
+                    owners,
+                    changeset,
+                    expected=owners,
+                    schema=profile.schema_index,
+                )
+                if owners
+                else {}
+            )
+            hints.update(observed)
+            for name, index in owners.items():
+                row = observed.get(name)
+                if (
+                    row
+                    and row.status == "read"
+                    and row.index == index
+                    and type(row.value) is int
+                    and 1 <= row.value <= 50
+                ):
+                    objects.add(("weekly", row.value))
+            # An affected object is not necessarily installed. A global unit
+            # change can touch every theoretical function slot in the profile.
+            # Reuse the normal discovery selection, plus previously observed
+            # properties invalidated by the action, so each is revalidated live.
+            candidates = scheduled_setting_names(contracts, hints)
+            candidates.update(
+                cap.setting.name for cap in previous.known_settings.values()
+            )
+            selected_names = {
+                setting.name
+                for setting in contracts
+                if (
+                    setting.object_key(profile.address) in objects
+                    or setting.name in scope.names
+                )
+                and setting.name in candidates
+            }
+            # Keep competing contracts together even if ownership differs.
+            settings = tuple(
+                setting for setting in contracts if setting.name in selected_names
+            )
+            # Do not restamp or invalidate unrelated live observations.
+            configuration = {
+                uid: cap
+                for uid, cap in previous.configuration.items()
+                if cap.setting.object_key(profile.address) not in objects
+                and cap.setting.name not in selected_names
+            }
+            times = {
+                uid: previous.last_observation(uid)[1]
+                for uid in previous.capabilities.keys() | configuration.keys()
+            }
+            selector_hints = dict(previous.selector_hints)
+            if catalog is not None and previous.selector_total:
+                selector_hints.update(observed)
+            snapshot = replace(
+                previous,
+                configuration=configuration,
+                observation_times=times,
+                selector_hints=selector_hints,
+                property_reasons={
+                    name: reason
+                    for name, reason in previous.property_reasons.items()
+                    if name not in selected_names
+                },
+            )
+            return snapshot, settings, hints
 
         def read(session):
             capabilities = {}
@@ -1105,6 +1794,8 @@ class RelayParameters:
                 capabilities.update(relays)
             contracts = profile.settings_for(changeset, catalog)
             selector_hints = {}
+            fresh_selectors = {}
+            batch = {}
             cursor = 0
             selectors = []
             # A completed capture is historical. Rotate a small number of
@@ -1148,7 +1839,6 @@ class RelayParameters:
                     ]
                     if missing:
                         batch = dict(missing[:INITIAL_SELECTORS_PER_REFRESH])
-                        count = len(batch)
                     else:
                         cursor %= len(selectors)
                         count = min(SELECTORS_PER_REFRESH, len(selectors))
@@ -1156,61 +1846,45 @@ class RelayParameters:
                             selectors[(cursor + i) % len(selectors)]
                             for i in range(count)
                         )
-                    selector_hints.update(
-                        session.read_parameter_observations(
-                            profile.address,
-                            batch,
-                            changeset,
-                            expected=batch,
-                            schema=profile.schema_index,
-                        )
+                        cursor = (cursor + count) % len(selectors)
+                    fresh_selectors = session.read_parameter_observations(
+                        profile.address,
+                        batch,
+                        changeset,
+                        expected=batch,
+                        schema=profile.schema_index,
                     )
-                    cursor = (cursor + count) % len(selectors)
+                    selector_hints.update(fresh_selectors)
             effective_hints = {
                 **(configuration_hints or {}),
                 **selector_hints,
             }
             # Historical/live hints never authorize writes. _read_settings
             # independently checks live conditions and identity.
+            selected_names = scheduled_setting_names(contracts, effective_hints)
             settings = tuple(
-                setting
-                for setting in contracts
-                if setting.weekly_slot is not None
-                or setting.installed_by is None
-                or (
-                    (observation := effective_hints.get(setting.installed_by.name))
-                    is not None
-                    and observation.status == "read"
-                    and observation.index == setting.installed_by.index
-                    and setting.installed_by.matches(
-                        {setting.installed_by.name: observation.value}
-                    )
-                )
+                setting for setting in contracts if setting.name in selected_names
             )
-            configuration = _read_settings(
-                session,
-                profile,
-                changeset,
-                tuple(setting for setting in settings if setting.weekly_slot is None),
-                controller,
-                inventory,
-                relay_capabilities=capabilities,
-            )
-            configuration.update(
-                _read_weekly_settings(
-                    session,
-                    profile,
-                    changeset,
-                    tuple(
+            # Only freshly observed, exact selectors can explain omitted
+            # contracts. Older hints guide scheduling, not quality claims.
+            values = {
+                name: row.value
+                for name, row in fresh_selectors.items()
+                if row.status == "read" and row.index == batch[name]
+            }
+            reasons = dict.fromkeys(
+                inactive_contracts(
+                    (
                         setting
-                        for setting in settings
-                        if setting.weekly_slot is not None
+                        for setting in contracts
+                        if setting.weekly_slot is None
+                        and setting.name not in selected_names
                     ),
-                    controller,
-                    effective_hints,
-                )
+                    values,
+                ),
+                "inactive",
             )
-            return RelayDiscovery(
+            snapshot = RelayDiscovery(
                 profile,
                 capabilities,
                 status,
@@ -1218,13 +1892,143 @@ class RelayParameters:
                 controller,
                 changeset,
                 datetime.now(UTC),
-                configuration,
+                {},
                 selector_hints,
                 cursor,
                 len(selectors),
+                property_reasons=reasons,
+            )
+            return snapshot, settings, effective_hints
+
+        scoped = scope is not None and previous is not None
+        if scoped and previous.controller != controller:
+            raise VBusError("Controller identity changed during discovery")
+        snapshot, settings, hints = yield partial(
+            self._read_only_session, profile.address, read_scoped if scoped else read
+        )
+        changeset = snapshot.changeset
+        configuration = dict(snapshot.configuration)
+        reasons = dict(snapshot.property_reasons)
+        times = (
+            dict(snapshot.observation_times)
+            if scoped
+            else dict.fromkeys(snapshot.capabilities, snapshot.observed_at)
+        )
+
+        def checked_read(session, batch, weekly=False):
+            if session.read(profile.address, 0) != changeset:
+                raise VBusError("Controller changeset changed during discovery")
+            if "Schema" not in _checked_parameters(
+                session, profile, changeset, {"Schema": profile.schema_index}
+            ):
+                raise VBusError("Unrecognized controller parameter layout")
+            # Evidence belongs to this completed grant, not the scheduling hints.
+            quality = {}
+            if weekly:
+                return (
+                    _read_weekly_settings(
+                        session,
+                        profile,
+                        changeset,
+                        batch,
+                        controller,
+                        hints,
+                        reasons=quality,
+                    ),
+                    quality,
+                )
+            observed = _read_settings(
+                session,
+                profile,
+                changeset,
+                batch,
+                controller,
+                inventory,
+                reasons=quality,
+            )
+            return observed, quality
+
+        ordinary = (setting for setting in settings if setting.weekly_slot is None)
+        weekly = {}
+        for setting in settings:
+            if setting.weekly_slot is not None:
+                weekly.setdefault(setting.weekly_slot, []).append(setting)
+        prior_failures = (
+            previous.failed_objects
+            if previous
+            and previous.controller == controller
+            and previous.changeset == changeset
+            else ()
+        )
+        grants = [
+            (batch, False)
+            for batch in setting_batches(ordinary, profile.address, prior_failures)
+        ]
+        grants.extend(
+            (tuple(batch), True)
+            for slot, batch in weekly.items()
+            if any(
+                (row := hints.get(owner.name)) is not None
+                and row.status == "read"
+                and row.index == owner.index
+                and row.value == slot
+                for owner in profile.weekly_owners
+            )
+        )
+
+        def grant_objects(batch):
+            return tuple(
+                dict.fromkeys(setting.object_key(profile.address) for setting in batch)
             )
 
-        return self._read_only_session(profile.address, read)
+        # Failed objects take priority on the next ordinary cycle; a full
+        # scan still visits the other objects to discover external changes.
+        priority = {key: index for index, key in enumerate(prior_failures)}
+        grants.sort(
+            key=lambda grant: min(
+                priority.get(key, len(priority)) for key in grant_objects(grant[0])
+            )
+        )
+        selected = {setting.object_key(profile.address) for setting in settings}
+        failed = dict.fromkeys(
+            key
+            for key in prior_failures
+            if scoped and (key not in scope.objects or key not in selected)
+        )
+        for index, (batch, weekly_read) in enumerate(grants):
+            try:
+                observed, quality = yield partial(
+                    self._read_only_session,
+                    profile.address,
+                    partial(checked_read, batch=batch, weekly=weekly_read),
+                )
+            except VBusTransientError as error:
+                # The failed grant has exhausted its own retries. Keep
+                # completed observations; unread controls remain historical.
+                if error.phase != "response":
+                    # Give unattempted objects a turn before retrying the
+                    # same interruption. Preserve their native order.
+                    unread = {
+                        key: None
+                        for pending, _ in grants[index + 1 :]
+                        for key in grant_objects(pending)
+                    }
+                    failed = {**unread, **failed}
+                    failed.update(dict.fromkeys(grant_objects(batch)))
+                    break
+                failed.update(dict.fromkeys(grant_objects(batch)))
+                continue
+            configuration.update(observed)
+            reasons.update(quality)
+            times.update(dict.fromkeys(observed, datetime.now(UTC)))
+        return replace(
+            snapshot,
+            configuration=configuration,
+            observation_times=times,
+            incomplete=bool(failed),
+            failed_objects=tuple(failed),
+            property_reasons=reasons,
+        )
 
     def read_configuration_batch(
         self, telemetry, controller, names, changeset, packed=None
@@ -1239,7 +2043,7 @@ class RelayParameters:
                 if name in expected and expected[name] != index:
                     raise VBusError("Conflicting configuration parameter layout")
                 expected[name] = index
-        with self._session(profile.address) as session:
+        with self._session(profile.address, reuse=True) as session:
             observations = session.read_parameter_observations(
                 profile.address,
                 expected,
@@ -1348,34 +2152,43 @@ class RelayParameters:
         with self._lock:
             attempted = False
             try:
+                rejection = None
                 with self._session(profile.address) as session:
-                    current = current_contract(session, wanted)
-                    if not same_context(current) or (
-                        setting.weekly_slot is not None
-                        and current.raw != capability.raw
-                    ):
-                        raise VBusError(
-                            "Configuration parameter is no longer supported"
-                        )
-                    if current.raw == wanted:
-                        return current
-                    if setting.weekly_slot is not None:
-                        attempted = True
-                        session.write_packed_verified(
-                            profile.address,
-                            setting.index,
-                            current.raw,
-                            wanted,
-                            capability.changeset,
-                        )
+                    try:
+                        current = current_contract(session, wanted)
+                    except ConfigurationConstraintRejected as error:
+                        # A rejected request has not written anything. Let the
+                        # context manager prove release before reporting it.
+                        rejection = error
                     else:
-                        session.write_verified(
-                            profile.address,
-                            setting.index,
-                            wanted,
-                            capability.changeset,
-                            save=setting.save,
-                        )
+                        if not same_context(current) or (
+                            setting.weekly_slot is not None
+                            and current.raw != capability.raw
+                        ):
+                            raise VBusError(
+                                "Configuration parameter is no longer supported"
+                            )
+                        if current.raw == wanted:
+                            return current
+                        if setting.weekly_slot is not None:
+                            attempted = True
+                            session.write_packed_verified(
+                                profile.address,
+                                setting.index,
+                                current.raw,
+                                wanted,
+                                capability.changeset,
+                            )
+                        else:
+                            session.write_verified(
+                                profile.address,
+                                setting.index,
+                                wanted,
+                                capability.changeset,
+                                save=setting.save,
+                            )
+                if rejection is not None:
+                    raise rejection
                 with self._session(profile.address) as session:
                     verified = current_contract(session)
                     if not same_context(verified) or verified.raw != wanted:

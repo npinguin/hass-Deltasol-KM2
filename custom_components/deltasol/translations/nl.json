@@ -61,14 +61,182 @@
         "data": {
           "vbus_password": "VBus-wachtwoord voor toegang op afstand",
           "enable_dashboard": "RESOL-dashboard inschakelen",
-          "show_engineering": "Engineering-tabblad tonen"
+          "show_engineering": "Engineering-tabblad tonen",
+          "keep_connected": "VBus-verbinding openhouden"
         },
         "data_description": {
           "vbus_password": "Niet hetzelfde als het HTTP/webwachtwoord. Stel het in bij Toegang op afstand op de RESOL-gateway.",
           "enable_dashboard": "Eén optionele zijbalkapplicatie voor alle ingeschakelde RESOL-installaties.",
-          "show_engineering": "Engineering voor beheerders binnen hetzelfde dashboard."
+          "show_engineering": "Engineering voor beheerders binnen hetzelfde dashboard.",
+          "keep_connected": "Hergebruik de TCP-verbinding voor leesoperaties; geef de bus na elke grant vrij en sluit na 10 seconden inactiviteit. Schrijfacties behouden onafhankelijke verbindingsverificatie."
         }
       }
+    }
+  },
+  "entity": {
+    "sensor": {
+      "outdoor_temperature": {
+        "name": "Buitentemperatuur"
+      },
+      "flow_temperature": {
+        "name": "Aanvoertemperatuur"
+      },
+      "return_temperature": {
+        "name": "Retourtemperatuur"
+      },
+      "storage_temperature": {
+        "name": "Opslagtemperatuur"
+      },
+      "collector_temperature": {
+        "name": "Collectortemperatuur"
+      },
+      "temperature": {
+        "name": "Temperatuur"
+      },
+      "temperature_channel": {
+        "name": "Temperatuur {number}"
+      },
+      "relay_output": {
+        "name": "Relais {number} uitgang"
+      },
+      "heat_energy": {
+        "name": "Warmte-energie"
+      },
+      "power": {
+        "name": "Vermogen"
+      },
+      "volume_flow": {
+        "name": "Debiet"
+      },
+      "pressure": {
+        "name": "Druk"
+      },
+      "discovery_status": {
+        "name": "Status configuratiedetectie"
+      },
+      "discovery_progress": {
+        "name": "Voortgang configuratiedetectie"
+      }
+    },
+    "select": {
+      "relay_mode": {
+        "name": "Relais R{number} modus"
+      },
+      "named_relay_mode": {
+        "name": "{output_name} (R{number}) modus"
+      },
+      "display_temperature_unit": {
+        "name": "Temperatuureenheid display"
+      },
+      "display_flow_unit": {
+        "name": "Debieteenheid display"
+      },
+      "display_pressure_unit": {
+        "name": "Drukeenheid display"
+      },
+      "display_energy_unit": {
+        "name": "Energie-eenheid display"
+      },
+      "logging_method": {
+        "name": "Logmethode SD-kaart"
+      },
+      "heating_mode": {
+        "name": "Ingestelde verwarmingsmodus"
+      },
+      "coupled_heating_mode": {
+        "name": "Ingestelde verwarmingsmodus (inclusief gekoppelde circuits)"
+      }
+    },
+    "switch": {
+      "invert_display": {
+        "name": "Regelaardisplay omkeren"
+      },
+      "daylight_saving": {
+        "name": "Automatische zomer- en wintertijd"
+      }
+    },
+    "number": {
+      "logging_interval": {
+        "name": "Loginterval SD-kaart"
+      },
+      "flow_setpoint": {
+        "name": "Vaste aanvoertemperatuur"
+      },
+      "store_setpoint": {
+        "name": "Gewenste boilertemperatuur"
+      },
+      "room_setpoint": {
+        "name": "Gewenste temperatuur kamerthermostaat {number}"
+      },
+      "holiday_remaining_days": {
+        "name": "Resterende vakantiedagen (hele regelaar)"
+      }
+    },
+    "button": {
+      "discover_configuration": {
+        "name": "Configuratie detecteren (start/pauze/hervatten)"
+      }
+    },
+    "text": {
+      "monday": {
+        "name": "Maandag"
+      },
+      "tuesday": {
+        "name": "Dinsdag"
+      },
+      "wednesday": {
+        "name": "Woensdag"
+      },
+      "thursday": {
+        "name": "Donderdag"
+      },
+      "friday": {
+        "name": "Vrijdag"
+      },
+      "saturday": {
+        "name": "Zaterdag"
+      },
+      "sunday": {
+        "name": "Zondag"
+      }
+    }
+  },
+  "device": {
+    "weekly_program": {
+      "name": "RESOL Weekprogramma {number}"
+    },
+    "function_anlage_wf": {
+      "name": "RESOL Controllerfunctie {number}"
+    },
+    "function_solar_wf": {
+      "name": "RESOL Optionele zonnefunctie {number}"
+    },
+    "function_solar_sp": {
+      "name": "RESOL Zonneboiler {number}"
+    },
+    "function_solar_kol": {
+      "name": "RESOL Zonnecollector {number}"
+    },
+    "function_solar_bypass": {
+      "name": "RESOL Zonnebypass {number}"
+    },
+    "function_solar_csbypass": {
+      "name": "RESOL Zonne-CS-bypass {number}"
+    },
+    "function_solar_zieltemperatur": {
+      "name": "RESOL Zonnedoeltemperatuur {number}"
+    },
+    "function_solar_roehrenkollektor": {
+      "name": "RESOL Zonnebuizencollector {number}"
+    },
+    "function_solar_extwt": {
+      "name": "RESOL Externe zonnewarmtewisselaar {number}"
+    },
+    "function_heizung_wf": {
+      "name": "RESOL Optionele verwarmingsfunctie {number}"
+    },
+    "function_heizung_heizkreis": {
+      "name": "RESOL Verwarmingscircuit {number}"
     }
   }
 }

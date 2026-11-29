@@ -1,7 +1,10 @@
 """Source-level dashboard authorization and native action contract regression."""
 
 import ast
+import base64
+import gzip
 import importlib
+import json
 import re
 import sys
 import types
@@ -34,8 +37,10 @@ class DashboardTests(unittest.TestCase):
             "inherit_object_section",
             "project_assignments",
             "engineering_catalogue",
+            "pack_engineering_report",
             "object_kind",
             "observed_result",
+            "action_error_code",
             "scoped_control",
             "service_request",
             "telemetry_sources",
@@ -51,12 +56,22 @@ class DashboardTests(unittest.TestCase):
             "HomeAssistantError": ValueError,
             "isclose": isclose,
             "re": re,
+            "base64": base64,
+            "gzip": gzip,
+            "json": json,
         }
         tree.body = [
             node
             for node in tree.body
             if isinstance(node, ast.FunctionDef) and node.name in functions
         ]
+        contract_path = PATH.with_name("configuration.py")
+        contract_tree = ast.parse(contract_path.read_text(encoding="utf-8"))
+        tree.body.extend(
+            node
+            for node in contract_tree.body
+            if isinstance(node, ast.FunctionDef) and node.name == "is_operating_control"
+        )
         exec(compile(tree, str(PATH), "exec"), cls.ns)  # noqa: S102
 
     def test_opt_in_and_admin_are_independent(self):
@@ -92,6 +107,23 @@ class DashboardTests(unittest.TestCase):
         state.state = "unavailable"
         check.return_value = True
         self.assertEqual(access(row, setting, state, user, False), ("controls", False))
+
+    def test_action_failure_is_not_optimistic_success(self):
+        classify = self.ns["action_error_code"]
+        self.assertEqual(
+            classify(ValueError("invalid preview"), False), "action_rejected"
+        )
+        self.assertEqual(
+            classify(ValueError("Configuration conditional constraint rejected"), True),
+            "action_rejected",
+        )
+        for error in (
+            "VBus write outcome uncertain: requested",
+            "VBus write acknowledgement differs",
+            "VBus release not confirmed",
+            "unexpected service failure",
+        ):
+            self.assertEqual(classify(ValueError(error), True), "action_uncertain")
 
     def test_discovery_button_unknown_is_not_unavailable(self):
         row = SimpleNamespace(
@@ -250,6 +282,32 @@ class DashboardTests(unittest.TestCase):
             inventory["Schema"]["write_access_reason"],
             "hardware_or_topology_assignment",
         )
+
+    def test_engineering_pack_projects_catalogue_and_preserves_redaction(self):
+        public = SimpleNamespace(
+            name="Schema", index=1, type_id="enum", storage="persistent", metadata={}
+        )
+        secret = SimpleNamespace(
+            name="Password", index=2, type_id="text", storage="persistent", metadata={}
+        )
+        self.ns.update(
+            is_sensitive=lambda item: item.name == "Password",
+            configuration_evidence=lambda *_: {"write_access": "not_verified"},
+            menu_parameter_reason=lambda *_: "hardware_or_topology_assignment",
+        )
+        profile = SimpleNamespace(settings=(), binding_review=lambda *_: ((), {}))
+        catalog = SimpleNamespace(definitions=(public, secret), digest="verified")
+        snapshot = SimpleNamespace(profile=profile, changeset=1)
+        pack = self.ns["pack_engineering_report"]
+        result = pack({"payload": "x" * 150000}, catalog, snapshot)
+        self.assertEqual(result["encoding"], "gzip+base64")
+        report = json.loads(gzip.decompress(base64.b64decode(result["data"])))
+        self.assertEqual(set(report["reference_inventory"]), {"Schema"})
+        self.assertEqual(
+            report["operational_contracts_source"],
+            {"changeset": "00000001", "digest": "verified"},
+        )
+        self.assertEqual(pack({"status": "not_started"}), {"status": "not_started"})
 
     def test_native_subscription_coalesces_updates_and_detaches_on_unload(self):
         tree = ast.parse(PATH.read_text(encoding="utf-8"))

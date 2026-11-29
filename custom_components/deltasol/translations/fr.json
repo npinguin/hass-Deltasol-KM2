@@ -61,14 +61,182 @@
         "data": {
           "vbus_password": "Mot de passe VBus pour accès distant",
           "enable_dashboard": "Activer le tableau de bord RESOL",
-          "show_engineering": "Afficher l’onglet Engineering"
+          "show_engineering": "Afficher l’onglet Engineering",
+          "keep_connected": "Maintenir la connexion VBus ouverte"
         },
         "data_description": {
           "vbus_password": "Distinct du mot de passe HTTP/web. Configurez-le dans les paramètres d'accès distant de la passerelle RESOL.",
           "enable_dashboard": "Une seule application latérale pour toutes les installations RESOL activées.",
-          "show_engineering": "Outils techniques réservés aux administrateurs dans le même tableau de bord."
+          "show_engineering": "Outils techniques réservés aux administrateurs dans le même tableau de bord.",
+          "keep_connected": "Réutiliser la connexion TCP pour les lectures ; libérer le bus après chaque accès et fermer après 10 secondes d'inactivité. Les écritures conservent une vérification indépendante de la connexion."
         }
       }
+    }
+  },
+  "entity": {
+    "sensor": {
+      "outdoor_temperature": {
+        "name": "Température extérieure"
+      },
+      "flow_temperature": {
+        "name": "Température de départ"
+      },
+      "return_temperature": {
+        "name": "Température de retour"
+      },
+      "storage_temperature": {
+        "name": "Température du ballon"
+      },
+      "collector_temperature": {
+        "name": "Température du capteur"
+      },
+      "temperature": {
+        "name": "Température"
+      },
+      "temperature_channel": {
+        "name": "Température {number}"
+      },
+      "relay_output": {
+        "name": "Sortie du relais {number}"
+      },
+      "heat_energy": {
+        "name": "Énergie thermique"
+      },
+      "power": {
+        "name": "Puissance"
+      },
+      "volume_flow": {
+        "name": "Débit volumique"
+      },
+      "pressure": {
+        "name": "Pression"
+      },
+      "discovery_status": {
+        "name": "État de la découverte de configuration"
+      },
+      "discovery_progress": {
+        "name": "Progression de la découverte de configuration"
+      }
+    },
+    "select": {
+      "relay_mode": {
+        "name": "Mode du relais R{number}"
+      },
+      "named_relay_mode": {
+        "name": "Mode {output_name} (R{number})"
+      },
+      "display_temperature_unit": {
+        "name": "Unité de température de l’affichage"
+      },
+      "display_flow_unit": {
+        "name": "Unité de débit de l’affichage"
+      },
+      "display_pressure_unit": {
+        "name": "Unité de pression de l’affichage"
+      },
+      "display_energy_unit": {
+        "name": "Unité d’énergie de l’affichage"
+      },
+      "logging_method": {
+        "name": "Méthode d’enregistrement sur carte SD"
+      },
+      "heating_mode": {
+        "name": "Mode de chauffage configuré"
+      },
+      "coupled_heating_mode": {
+        "name": "Mode de chauffage configuré (circuits couplés inclus)"
+      }
+    },
+    "switch": {
+      "invert_display": {
+        "name": "Inverser l’affichage du régulateur"
+      },
+      "daylight_saving": {
+        "name": "Changement d’heure automatique"
+      }
+    },
+    "number": {
+      "logging_interval": {
+        "name": "Intervalle d’enregistrement sur carte SD"
+      },
+      "flow_setpoint": {
+        "name": "Consigne constante de départ"
+      },
+      "store_setpoint": {
+        "name": "Température de consigne du ballon"
+      },
+      "room_setpoint": {
+        "name": "Consigne du thermostat d’ambiance {number}"
+      },
+      "holiday_remaining_days": {
+        "name": "Jours de vacances restants (régulateur entier)"
+      }
+    },
+    "button": {
+      "discover_configuration": {
+        "name": "Découvrir la configuration (démarrer/pause/reprendre)"
+      }
+    },
+    "text": {
+      "monday": {
+        "name": "Lundi"
+      },
+      "tuesday": {
+        "name": "Mardi"
+      },
+      "wednesday": {
+        "name": "Mercredi"
+      },
+      "thursday": {
+        "name": "Jeudi"
+      },
+      "friday": {
+        "name": "Vendredi"
+      },
+      "saturday": {
+        "name": "Samedi"
+      },
+      "sunday": {
+        "name": "Dimanche"
+      }
+    }
+  },
+  "device": {
+    "weekly_program": {
+      "name": "RESOL Programme hebdomadaire {number}"
+    },
+    "function_anlage_wf": {
+      "name": "RESOL Fonction du régulateur {number}"
+    },
+    "function_solar_wf": {
+      "name": "RESOL Fonction solaire optionnelle {number}"
+    },
+    "function_solar_sp": {
+      "name": "RESOL Ballon solaire {number}"
+    },
+    "function_solar_kol": {
+      "name": "RESOL Capteur solaire {number}"
+    },
+    "function_solar_bypass": {
+      "name": "RESOL Bypass solaire {number}"
+    },
+    "function_solar_csbypass": {
+      "name": "RESOL Bypass CS solaire {number}"
+    },
+    "function_solar_zieltemperatur": {
+      "name": "RESOL Température cible solaire {number}"
+    },
+    "function_solar_roehrenkollektor": {
+      "name": "RESOL Capteur solaire tubulaire {number}"
+    },
+    "function_solar_extwt": {
+      "name": "RESOL Échangeur solaire externe {number}"
+    },
+    "function_heizung_wf": {
+      "name": "RESOL Fonction de chauffage optionnelle {number}"
+    },
+    "function_heizung_heizkreis": {
+      "name": "RESOL Circuit de chauffage {number}"
     }
   }
 }

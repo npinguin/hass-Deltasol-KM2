@@ -61,14 +61,182 @@
         "data": {
           "vbus_password": "VBus-Passwort für Fernzugriff",
           "enable_dashboard": "RESOL-Dashboard aktivieren",
-          "show_engineering": "Engineering-Register anzeigen"
+          "show_engineering": "Engineering-Register anzeigen",
+          "keep_connected": "VBus-Verbindung offen halten"
         },
         "data_description": {
           "vbus_password": "Separat vom HTTP/Web-Passwort. In der Fernzugriff-Konfiguration des RESOL-Gateways einstellen.",
           "enable_dashboard": "Eine optionale Seitenleisten-Anwendung für alle aktivierten RESOL-Anlagen.",
-          "show_engineering": "Engineering nur für Administratoren im selben Dashboard."
+          "show_engineering": "Engineering nur für Administratoren im selben Dashboard.",
+          "keep_connected": "TCP-Verbindung für Lesevorgänge wiederverwenden; Bus nach jedem Zugriff freigeben und nach 10 Sekunden Inaktivität trennen. Schreibvorgänge behalten die unabhängige Verbindungsprüfung."
         }
       }
+    }
+  },
+  "entity": {
+    "sensor": {
+      "outdoor_temperature": {
+        "name": "Außentemperatur"
+      },
+      "flow_temperature": {
+        "name": "Vorlauftemperatur"
+      },
+      "return_temperature": {
+        "name": "Rücklauftemperatur"
+      },
+      "storage_temperature": {
+        "name": "Speichertemperatur"
+      },
+      "collector_temperature": {
+        "name": "Kollektortemperatur"
+      },
+      "temperature": {
+        "name": "Temperatur"
+      },
+      "temperature_channel": {
+        "name": "Temperatur {number}"
+      },
+      "relay_output": {
+        "name": "Relais {number} Ausgang"
+      },
+      "heat_energy": {
+        "name": "Wärmemenge"
+      },
+      "power": {
+        "name": "Leistung"
+      },
+      "volume_flow": {
+        "name": "Volumenstrom"
+      },
+      "pressure": {
+        "name": "Druck"
+      },
+      "discovery_status": {
+        "name": "Status der Konfigurationserkennung"
+      },
+      "discovery_progress": {
+        "name": "Fortschritt der Konfigurationserkennung"
+      }
+    },
+    "select": {
+      "relay_mode": {
+        "name": "Relais R{number} Betriebsart"
+      },
+      "named_relay_mode": {
+        "name": "{output_name} (R{number}) Betriebsart"
+      },
+      "display_temperature_unit": {
+        "name": "Anzeige-Temperatureinheit"
+      },
+      "display_flow_unit": {
+        "name": "Anzeige-Volumenstromeinheit"
+      },
+      "display_pressure_unit": {
+        "name": "Anzeige-Druckeinheit"
+      },
+      "display_energy_unit": {
+        "name": "Anzeige-Energieeinheit"
+      },
+      "logging_method": {
+        "name": "SD-Karten-Aufzeichnungsmethode"
+      },
+      "heating_mode": {
+        "name": "Eingestellte Heizbetriebsart"
+      },
+      "coupled_heating_mode": {
+        "name": "Eingestellte Heizbetriebsart (inklusive gekoppelter Heizkreise)"
+      }
+    },
+    "switch": {
+      "invert_display": {
+        "name": "Regleranzeige invertieren"
+      },
+      "daylight_saving": {
+        "name": "Automatische Sommer-/Winterzeit"
+      }
+    },
+    "number": {
+      "logging_interval": {
+        "name": "SD-Karten-Aufzeichnungsintervall"
+      },
+      "flow_setpoint": {
+        "name": "Konstanter Vorlaufsollwert"
+      },
+      "store_setpoint": {
+        "name": "Speichersolltemperatur"
+      },
+      "room_setpoint": {
+        "name": "Solltemperatur Raumthermostat {number}"
+      },
+      "holiday_remaining_days": {
+        "name": "Verbleibende Urlaubstage (gesamter Regler)"
+      }
+    },
+    "button": {
+      "discover_configuration": {
+        "name": "Konfiguration erkennen (Start/Pause/Fortsetzen)"
+      }
+    },
+    "text": {
+      "monday": {
+        "name": "Montag"
+      },
+      "tuesday": {
+        "name": "Dienstag"
+      },
+      "wednesday": {
+        "name": "Mittwoch"
+      },
+      "thursday": {
+        "name": "Donnerstag"
+      },
+      "friday": {
+        "name": "Freitag"
+      },
+      "saturday": {
+        "name": "Samstag"
+      },
+      "sunday": {
+        "name": "Sonntag"
+      }
+    }
+  },
+  "device": {
+    "weekly_program": {
+      "name": "RESOL Wochenprogramm {number}"
+    },
+    "function_anlage_wf": {
+      "name": "RESOL Anlagenfunktion {number}"
+    },
+    "function_solar_wf": {
+      "name": "RESOL Solare Wahlfunktion {number}"
+    },
+    "function_solar_sp": {
+      "name": "RESOL Solarspeicher {number}"
+    },
+    "function_solar_kol": {
+      "name": "RESOL Solarkollektor {number}"
+    },
+    "function_solar_bypass": {
+      "name": "RESOL Solarbypass {number}"
+    },
+    "function_solar_csbypass": {
+      "name": "RESOL Solar-CS-Bypass {number}"
+    },
+    "function_solar_zieltemperatur": {
+      "name": "RESOL Solar-Zieltemperatur {number}"
+    },
+    "function_solar_roehrenkollektor": {
+      "name": "RESOL Solarröhrenkollektor {number}"
+    },
+    "function_solar_extwt": {
+      "name": "RESOL Externer Solarwärmetauscher {number}"
+    },
+    "function_heizung_wf": {
+      "name": "RESOL Heizungswahlfunktion {number}"
+    },
+    "function_heizung_heizkreis": {
+      "name": "RESOL Heizkreis {number}"
     }
   }
 }

@@ -14,17 +14,6 @@ async def async_setup_entry(hass, entry, async_add_entities):
 class ConfigurationNumber(ConfigurationEntity, NumberEntity):
     _attr_mode = NumberMode.BOX
 
-    def __init__(self, coordinator, capability):
-        super().__init__(coordinator, capability)
-        # Compound controls keep one entity ID when the native display unit
-        # changes. Use the currently verified capability's bounds and unit.
-        # While unavailable, retain the last registered metadata only.
-
-    @property
-    def _native_setting(self):
-        capability = self.capability
-        return capability.setting if capability else self.setting
-
     @property
     def native_min_value(self):
         return float(self._native_setting.limits[0])

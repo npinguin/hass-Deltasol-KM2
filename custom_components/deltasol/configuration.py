@@ -26,6 +26,27 @@ from .catalog import (
 from .vbus import VBusError
 
 
+def is_operating_control(setting):
+    """Identify everyday controls from the existing verified property contract."""
+    return bool(
+        setting
+        and setting.save
+        and (
+            setting.name.endswith("_Betriebsart")
+            or (
+                setting.kind == "number"
+                and (
+                    setting.name.endswith(("_TSoll", "_Tsoll", "_TVorlaufVorgabe"))
+                    or re.fullmatch(
+                        r"Heizung_Heizkreis\d+_Raumthermostat\d+_TRaum",
+                        setting.name,
+                    )
+                )
+            )
+        )
+    )
+
+
 def decode_native_day(payload):
     """Decode the day layout corroborated by BX Plus 2.08 native SET exports.
 
@@ -700,6 +721,12 @@ class Setting:
     native_options: tuple[int, ...] = ()
 
     @property
+    def observation_contract(self):
+        """Identify the static historical binding, independent of display metadata."""
+        static = replace(self, label="", value_definition=None)
+        return sha256(repr(static).encode()).hexdigest()
+
+    @property
     def timer_reference(self):
         return next(
             (dep for dep in self.dependencies if isinstance(dep, WeeklyProgram)),
@@ -777,6 +804,15 @@ class Setting:
         if not self.name.startswith(slot + "_"):
             return None
         return slot, match[1], int(match[2])
+
+    def object_key(self, controller_address):
+        """Native owner of this property, scoped to the existing controller."""
+        if self.weekly_slot is not None:
+            return ("weekly", self.weekly_slot)
+        slot = self.native_slot
+        if slot is not None and slot[1] != "Wmz":
+            return ("function", slot[0])
+        return ("device", self.owner_address or controller_address)
 
     def numeric_definition(self):
         if self.kind != "number" or self.limits is None:

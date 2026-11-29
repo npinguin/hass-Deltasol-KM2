@@ -32,8 +32,10 @@ from .configuration import (
     ActorReferences,
     WeeklyReview,
     format_weekly_day,
+    is_operating_control,
     parse_weekly_day,
 )
+from .configuration_entity import configuration_name
 from .const import CONF_DASHBOARD, CONF_ENGINEERING, DOMAIN
 from .diagnostics import async_get_config_entry_diagnostics, menu_parameter_reason
 from .sensor import sensor_identity
@@ -99,7 +101,11 @@ def capability_section(setting, state, *, confirmed=False):
 
 def object_kind(setting):
     """Presentation type of the existing device, not a new object identity."""
-    if setting is None or setting.native_slot is None:
+    if setting is None:
+        return None
+    if setting.weekly_slot is not None:
+        return "weekly_program", setting.weekly_slot
+    if setting.native_slot is None:
         return None
     _, family, number = setting.native_slot
     return {
@@ -251,19 +257,7 @@ def capability_access(registered, setting, state, user, engineering, *, relay=Fa
         depth = "engineering"
     elif domain in ("select", "number", "switch", "text"):
         depth = "settings"
-        if setting and (
-            setting.name.endswith("_Betriebsart")
-            or (
-                setting.kind == "number"
-                and (
-                    setting.name.endswith(("_TSoll", "_Tsoll", "_TVorlaufVorgabe"))
-                    or re.fullmatch(
-                        r"Heizung_Heizkreis\d+_Raumthermostat\d+_TRaum",
-                        setting.name,
-                    )
-                )
-            )
-        ):
+        if is_operating_control(setting):
             depth = "controls"
     else:
         depth = "status"
@@ -345,11 +339,17 @@ def dashboard_objects(hass, user):
         objects = {}
         assignments = {}
         visible_devices = {}
+        telemetry = entry.runtime_data.coordinator
         sources = (
-            telemetry_sources(registry, entry.entry_id, entry.runtime_data.coordinator)
+            telemetry_sources(registry, entry.entry_id, telemetry)
             if engineering
             else {}
         )
+        observations = {}
+        for key, (endpoint, timestamp) in telemetry.telemetry_observations.items():
+            serial = endpoint.product_details["serial"]
+            uid = sensor_identity(registry, entry.entry_id, serial, key)
+            observations.setdefault(uid, []).append((endpoint, timestamp))
         for row in er.async_entries_for_config_entry(registry, entry.entry_id):
             if (
                 row.platform != DOMAIN
@@ -369,7 +369,25 @@ def dashboard_objects(hass, user):
                 continue
             state = hass.states.get(row.entity_id)
             cap = controls.get(row.unique_id)
-            setting = cap.setting if cap else None
+            known, stamp = (
+                snapshot.last_observation(row.unique_id) if snapshot else (None, None)
+            )
+            setting = getattr(known, "setting", None)
+            value = getattr(known, "value", None)
+            unit = setting.unit if setting else None
+            if row.entity_id.startswith("sensor."):
+                matches = [
+                    (endpoint, timestamp)
+                    for endpoint, timestamp in observations.get(row.unique_id, ())
+                    if (
+                        DOMAIN,
+                        f"{endpoint.product_details['serial']}_{endpoint.bus_src}",
+                    )
+                    in device.identifiers
+                ]
+                if len(matches) == 1:
+                    endpoint, stamp = matches[0]
+                    value, unit = endpoint.value, endpoint.unit
             # Retain category when a previously discovered control is unavailable.
             if not setting and state:
                 setting = static_settings.get(state.attributes.get("parameter"))
@@ -387,6 +405,10 @@ def dashboard_objects(hass, user):
             availability = capability_availability(
                 state, setting, cap, telemetry_current, parameter_current
             )
+            if availability == "requirements_not_confirmed" and snapshot and known:
+                reason = snapshot.property_quality(row.unique_id)
+                if reason != "available":
+                    availability = reason
             if availability != "available" and not (
                 row.entity_id.startswith("button.") and availability == "unknown"
             ):
@@ -423,6 +445,9 @@ def dashboard_objects(hass, user):
             ):
                 asset["object_kind"], asset["object_number"] = kind
                 asset["object_confirmed"] = confirmed
+            translation_key, placeholders = (
+                configuration_name(setting) if setting else (None, {})
+            )
             asset["capabilities"].append(
                 {
                     "entity_id": row.entity_id,
@@ -439,7 +464,14 @@ def dashboard_objects(hass, user):
                         else None
                     ),
                     "availability": availability,
+                    "last_observed_value": (
+                        known.current_option if relay_control and known else value
+                    ),
+                    "last_observed_at": stamp.isoformat() if stamp else None,
+                    "last_observed_unit": unit,
                     "native_label": setting.label if setting else None,
+                    "translation_key": translation_key,
+                    "translation_placeholders": placeholders,
                     **(
                         {
                             "parameter": setting.name,
@@ -520,9 +552,10 @@ def dashboard_objects(hass, user):
                         "catalogue": bool(
                             relay and relay._configuration_catalog() is not None
                         ),
-                        "selectors_observed": len(snapshot.selector_hints)
-                        if snapshot
-                        else 0,
+                        "selectors_observed": (
+                            snapshot.selector_coverage["observed"] if snapshot else 0
+                        ),
+                        "refresh_incomplete": bool(snapshot and snapshot.incomplete),
                         "selectors_total": snapshot.selector_total if snapshot else 0,
                         "checkpoint": entry.runtime_data.checkpoint_error,
                     },
@@ -632,32 +665,38 @@ async def ws_engineering(hass, connection, msg):
     if not engineering_enabled(entry, connection.user):
         connection.send_error(msg["id"], "not_allowed", "Engineering is not enabled")
         return
+    runtime = entry.runtime_data
     report = await async_get_config_entry_diagnostics(hass, entry)
-    # Include the operational contracts even when no engineering capture can
-    # be restored. This is an admin-only projection of the existing catalogue.
-    relay = entry.runtime_data.relay_coordinator
+    relay = runtime.relay_coordinator
     discovery = relay.data if relay else None
     catalog = relay._configuration_catalog() if relay else None
+    # The static projection and packing are CPU work. Pass only the captured
+    # catalogue/snapshot and the private report, never HA registry access.
+    payload = await hass.async_add_executor_job(
+        pack_engineering_report, report, catalog, discovery
+    )
+    # Recheck permission and lifecycle after the asynchronous work.
+    if (
+        not engineering_enabled(entry, connection.user)
+        or entry.runtime_data is not runtime
+    ):
+        connection.send_error(msg["id"], "not_allowed", "Engineering is not enabled")
+        return
+    connection.send_result(msg["id"], payload)
+
+
+def pack_engineering_report(report, catalog=None, discovery=None):
+    """Project static metadata, intern and compress the read-only report."""
     if catalog and discovery and discovery.profile:
-        profile = discovery.profile
-        contracts, inventory = engineering_catalogue(profile, catalog, discovery)
+        contracts, inventory = engineering_catalogue(
+            discovery.profile, catalog, discovery
+        )
         report["operational_contracts"] = contracts
         report["reference_inventory"] = inventory
         report["operational_contracts_source"] = {
             "changeset": f"{discovery.changeset:08X}",
             "digest": catalog.digest,
         }
-    # Compress and intern only the new report, never the native snapshot.
-    payload = await hass.async_add_executor_job(pack_engineering_report, report)
-    # Recheck permission and lifecycle after the asynchronous work.
-    if not engineering_enabled(entry, connection.user):
-        connection.send_error(msg["id"], "not_allowed", "Engineering is not enabled")
-        return
-    connection.send_result(msg["id"], payload)
-
-
-def pack_engineering_report(report):
-    """Intern repeated catalogue metadata and compress large read-only reports."""
     metadata_pool = []
     value_pool = []
     metadata_ids = {}
@@ -831,6 +870,25 @@ def observed_result(kind, state, value):
     return "observed" if state.state == value else "not_confirmed"
 
 
+def action_error_code(error, dispatched):
+    """Only report rejection when no command was dispatched or it was refused."""
+    if not dispatched or str(error) in (
+        "Configuration capability is unavailable",
+        "Relay capability is unavailable",
+        "Controller telemetry is unavailable",
+        "Control is unavailable or not permitted",
+        "Weekly program changed; review again",
+        "Weekly program configuration is not permitted",
+        "Weekly program is no longer available",
+        "Configuration conditional constraint rejected",
+        "Configuration parameter is no longer supported",
+        "Invalid configuration value",
+        "Unsupported relay mode",
+    ):
+        return "action_rejected"
+    return "action_uncertain"
+
+
 @websocket_api.websocket_command(
     {
         vol.Required("type"): "deltasol/dashboard/action",
@@ -846,6 +904,7 @@ def observed_result(kind, state, value):
 @websocket_api.async_response
 async def ws_action(hass, connection, msg):
     """Use native HA services with caller identity; never write the bus here."""
+    dispatched = False
     try:
         row = scoped_control(hass, connection.user, msg["entry_id"], msg["entity_id"])
         kind, service, data = service_request(row, msg["value"])
@@ -877,6 +936,7 @@ async def ws_action(hass, connection, msg):
                 expected=msg["expected"],
                 reference_token=msg["reference_token"],
             )
+        dispatched = True
         await hass.services.async_call(
             kind,
             service,
@@ -891,11 +951,14 @@ async def ws_action(hass, connection, msg):
         connection.send_result(
             msg["id"], {"outcome": result, "value": state.state if state else None}
         )
-    except (HomeAssistantError, CatalogError, ValueError, TypeError):
+    except (HomeAssistantError, CatalogError, ValueError, TypeError) as error:
+        code = action_error_code(error, dispatched)
         connection.send_error(
             msg["id"],
-            "action_failed",
-            "Action rejected or outcome uncertain; check live state",
+            code,
+            "Action rejected"
+            if code == "action_rejected"
+            else "Action outcome uncertain; check live state",
         )
 
 
