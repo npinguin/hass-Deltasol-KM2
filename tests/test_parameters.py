@@ -4272,6 +4272,86 @@ class ParameterTests(unittest.TestCase):
             batches = list(parameters.setting_batches((first, second, variant), 0x7112))
         self.assertEqual(batches, [(first, variant), (second,)])
 
+    def test_relay_scope_uses_one_grant_and_preserves_configuration(self):
+        setting = parameters_configuration.Setting("Test_A", 100, "A", "switch", True)
+        profile = replace(parameters.PROFILES[0], settings=(setting,))
+        self.session.read.return_value = profile.configuration_changeset
+        self.values[setting.name] = (100, 0)
+        with patch.object(parameters, "PROFILES", (profile,)):
+            initial = self.api.discover(telemetry())
+            (setting_uid,) = initial.configuration
+            self.assertIn(UID, initial.capabilities)
+            self.values[setting.name] = (100, 1)
+            self.session.read_parameter_observations.reset_mock()
+            before = self.api.transport_health()["sessions"]
+            refreshed = self.api.discover(
+                telemetry(),
+                previous=initial,
+                scope=parameters.RefreshScope(relays=True),
+            ).reconcile(initial)
+            self.assertEqual(self.api.transport_health()["sessions"], before + 1)
+            self.assertEqual(
+                refreshed.last_observation(setting_uid),
+                initial.last_observation(setting_uid),
+            )
+            self.assertGreaterEqual(
+                refreshed.last_observation(UID)[1], initial.last_observation(UID)[1]
+            )
+            read_names = {
+                name
+                for call in self.session.read_parameter_observations.call_args_list
+                for name in call.args[1]
+            }
+            self.assertIn(NAME, read_names)
+            self.assertNotIn(setting.name, read_names)
+            del self.values[NAME]
+            missing = self.api.discover(
+                telemetry(),
+                previous=refreshed,
+                scope=parameters.RefreshScope(relays=True),
+            ).reconcile(refreshed)
+            self.assertNotIn(UID, missing.capabilities)
+            self.assertEqual(
+                missing.last_observation(UID), refreshed.last_observation(UID)
+            )
+            self.assertEqual(
+                missing.last_observation(setting_uid),
+                refreshed.last_observation(setting_uid),
+            )
+
+    def test_relay_scope_revalidates_external_mode_dependencies(self):
+        dependency = parameters_configuration.Dependency(NAME, 2019, (2,))
+        setting = parameters_configuration.Setting(
+            "Test_A", 100, "A", "switch", True, dependencies=(dependency,)
+        )
+        profile = replace(parameters.PROFILES[0], settings=(setting,))
+        self.session.read.return_value = profile.configuration_changeset
+        self.values[setting.name] = (100, 0)
+        with patch.object(parameters, "PROFILES", (profile,)):
+            initial = self.api.discover(telemetry())
+            (setting_uid,) = initial.configuration
+            self.values[NAME] = (2019, 0)
+            changed = self.api.discover(
+                telemetry(),
+                previous=initial,
+                scope=parameters.RefreshScope(relays=True),
+            ).reconcile(initial)
+            self.assertEqual(changed.capabilities[UID].current_option, "Off")
+            self.assertNotIn(setting_uid, changed.configuration)
+            self.assertEqual(
+                changed.last_observation(setting_uid),
+                initial.last_observation(setting_uid),
+            )
+            self.values[NAME] = (2019, 2)
+            self.values[setting.name] = (100, 1)
+            recovered = self.api.discover(
+                telemetry(),
+                previous=changed,
+                scope=parameters.RefreshScope(relays=True),
+            ).reconcile(changed)
+            self.assertEqual(recovered.capabilities[UID].current_option, "Auto")
+            self.assertEqual(recovered.configuration[setting_uid].raw, 1)
+
     def test_named_refresh_preserves_sibling_in_same_object(self):
         setting = parameters_configuration.Setting
         first = setting("Test_A", 100, "A", "switch", True)

@@ -287,6 +287,7 @@ class RefreshScope:
     objects: frozenset[tuple[str, str | int]] = frozenset()
     owners: frozenset[str] = frozenset()
     names: frozenset[str] = frozenset()
+    relays: bool = False
 
 
 @dataclass(frozen=True)
@@ -1662,6 +1663,28 @@ class RelayParameters:
         if profile is None:
             return RelayDiscovery(None, {}, {})
 
+        def read_relays(session, changeset):
+            capabilities = {}
+            status = {}
+            module_flags = {}
+            for group in profile.groups:
+                device = find_device(inventory, group.address)
+                if device is None or device.serial != controller.serial:
+                    status[group.key] = "not_observed_or_ambiguous"
+                    continue
+                status[group.key], relays = _read_group(
+                    session,
+                    profile,
+                    changeset,
+                    group,
+                    controller,
+                    device,
+                    range(1, len(group.indices) + 1),
+                    module_flags,
+                )
+                capabilities.update(relays)
+            return capabilities, status, module_flags
+
         def read_scoped(session):
             # The object scope is derived by the coordinator after verified
             # readback. Recheck the controller layout before using it.
@@ -1671,7 +1694,29 @@ class RelayParameters:
             ):
                 raise VBusError("Controller changeset changed during discovery")
             objects = set(scope.objects)
-            owner_names = scope.owners
+            names = set(scope.names)
+            owner_names = set(scope.owners)
+            capabilities = previous.capabilities
+            status = previous.group_status
+            module_flags = previous.module_flags
+            relay_stamp = None
+            if scope.relays:
+                capabilities, status, module_flags = read_relays(session, changeset)
+                relay_stamp = datetime.now(UTC)
+                # A local controller action can invalidate pump properties just
+                # like an HA action. Revalidate only its known dependencies.
+                old_relays = previous.capabilities
+                for uid in old_relays.keys() | capabilities.keys():
+                    old = old_relays.get(uid)
+                    current = capabilities.get(uid)
+                    if old == current:
+                        continue
+                    capability = current or old
+                    dependents, _, affected_owners = previous.affected_configuration(
+                        capability.name
+                    )
+                    names.update(dependents)
+                    owner_names.update(affected_owners)
             contracts = profile.settings_for(changeset, catalog)
             hints = {**(configuration_hints or {}), **previous.selector_hints}
             owners = {
@@ -1730,7 +1775,7 @@ class RelayParameters:
                 for setting in contracts
                 if (
                     setting.object_key(profile.address) in objects
-                    or setting.name in scope.names
+                    or setting.name in names
                 )
                 and setting.name in candidates
             }
@@ -1747,13 +1792,18 @@ class RelayParameters:
             }
             times = {
                 uid: previous.last_observation(uid)[1]
-                for uid in previous.capabilities.keys() | configuration.keys()
+                for uid in capabilities.keys() | configuration.keys()
             }
+            if relay_stamp is not None:
+                times.update(dict.fromkeys(capabilities, relay_stamp))
             selector_hints = dict(previous.selector_hints)
             if catalog is not None and previous.selector_total:
                 selector_hints.update(observed)
             snapshot = replace(
                 previous,
+                capabilities=capabilities,
+                group_status=status,
+                module_flags=module_flags,
                 configuration=configuration,
                 observation_times=times,
                 selector_hints=selector_hints,
@@ -1766,9 +1816,6 @@ class RelayParameters:
             return snapshot, settings, hints
 
         def read(session):
-            capabilities = {}
-            status = {}
-            module_flags = {}
             changeset = session.read(profile.address, 0)
             if not changeset:
                 raise VBusError("Controller changeset is unknown")
@@ -1776,22 +1823,7 @@ class RelayParameters:
                 session, profile, changeset, {"Schema": profile.schema_index}
             ):
                 raise VBusError("Unrecognized controller parameter layout")
-            for group in profile.groups:
-                device = find_device(inventory, group.address)
-                if device is None or device.serial != controller.serial:
-                    status[group.key] = "not_observed_or_ambiguous"
-                    continue
-                status[group.key], relays = _read_group(
-                    session,
-                    profile,
-                    changeset,
-                    group,
-                    controller,
-                    device,
-                    range(1, len(group.indices) + 1),
-                    module_flags,
-                )
-                capabilities.update(relays)
+            capabilities, status, module_flags = read_relays(session, changeset)
             contracts = profile.settings_for(changeset, catalog)
             selector_hints = {}
             fresh_selectors = {}

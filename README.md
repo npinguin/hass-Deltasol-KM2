@@ -54,6 +54,10 @@ names use Home Assistant's language where available.
 <details>
 <summary>Development scope and acceptance contracts (1.2.19 TEST)</summary>
 
+### Prioritized operational refresh 1.2.20 TEST (development, issue #19)
+
+Owner-approved follow-up to the immutable 1.2.19 stability release. Reuse the current native coordinator, scoped refresh, dependency-complete VBus grants, and observation timestamps. Target a measured five-second operational observation cadence under healthy representative local conditions; retain bounded due polling for static settings, selectors and weekly references, immediate verified action/readback, dirty dependency recovery and fair progress. Preserve existing transport pacing, exact live authorization, independent write verification, historical identity and rollback. A configured timer or accelerated peer alone is not proof of the target. No new polling owner or refresh engine. Qualification and physical acceptance remain open.
+
 ### Robustness & Performance Hotfix 1.2.19 TEST (issue #19; DS-REL-01–07, DS-PAR-01–05, DS-UX-05)
 
 Owner-authorized complete corrective backend batch; UX redesign remains open on #19. Preserve all existing native functions and safety. Based on the actual Audi fork's registry continuity and observation reconciliation pattern, not its code or framework. The controller owns installed topology, local settings and physical safety; the RPT profile owns verified semantic contracts; native telemetry and parameter coordinators own observations; the existing serialized VBus owner is the sole writer; HA registries own identities and user settings; the existing private checkpoint stores necessary typed historical evidence, not write authority. UI and automations consume the same native entities.
