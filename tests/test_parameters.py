@@ -4225,7 +4225,7 @@ class ParameterTests(unittest.TestCase):
         for uid in first.capabilities.keys() | first.configuration.keys():
             cap, stamp = restored.last_observation(uid)
             self.assertIsNotNone(cap)
-            self.assertEqual(stamp, first.observed_at)
+            self.assertEqual(stamp, first.last_observation(uid)[1])
         stored["relays"][0]["index"] += 1
         stored["settings"][0]["index"] += 1
         rejected = parameters.RelayDiscovery.restore_inventory(
