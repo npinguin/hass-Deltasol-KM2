@@ -4239,9 +4239,7 @@ class ParameterTests(unittest.TestCase):
         )
         self.assertEqual(batches, [(first, variant, second), (other,)])
         with patch.object(parameters, "SETTINGS_PER_GRANT", 2):
-            batches = list(
-                parameters.setting_batches((first, second, variant), 0x7112)
-            )
+            batches = list(parameters.setting_batches((first, second, variant), 0x7112))
         self.assertEqual(batches, [(first, variant), (second,)])
 
     def test_native_inventory_checkpoint_restores_only_historical_controls(self):

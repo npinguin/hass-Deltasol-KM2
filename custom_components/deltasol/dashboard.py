@@ -447,8 +447,11 @@ def dashboard_objects(hass, user):
                     ),
                     "availability": availability,
                     "last_observed_value": (
-                        known.current_option if relay_control and known else
-                        known.value if known else None
+                        known.current_option
+                        if relay_control and known
+                        else known.value
+                        if known
+                        else None
                     ),
                     "last_observed_at": stamp.isoformat() if stamp else None,
                     "native_label": setting.label if setting else None,
