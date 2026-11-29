@@ -2570,9 +2570,7 @@ class ParameterTests(unittest.TestCase):
                 self.api.set_configuration(telemetry(), capability, 6, vendor)
             # Value4 is now absent from the positive hint selection. Only
             # the fresh exact selector read can classify it as inactive.
-            fourth = self.api.discover(telemetry(), {}, vendor, third).reconcile(
-                second
-            )
+            fourth = self.api.discover(telemetry(), {}, vendor, third).reconcile(second)
             self.assertEqual(fourth.property_quality(capability.unique_id), "inactive")
             self.assertNotIn(capability.unique_id, fourth.configuration)
         self.session.write_verified.assert_not_called()
