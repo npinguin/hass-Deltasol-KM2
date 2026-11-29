@@ -4910,7 +4910,9 @@ class ParameterTests(unittest.TestCase):
             try:
                 self.api._read_only_session(0x7112, lambda session: 42)
                 self.session.bus.return_value.__exit__.side_effect = (
-                    parameters.VBusTransientError("VBus release not confirmed", "release")
+                    parameters.VBusTransientError(
+                        "VBus release not confirmed", "release"
+                    )
                 )
                 with self.assertRaises(parameters.VBusTransientError):
                     self.api._read_only_session(0x7112, lambda session: 43)

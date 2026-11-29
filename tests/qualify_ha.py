@@ -4889,7 +4889,9 @@ async def keep_connected_lifecycle(hass, entry, registry):
             # Actual native persistent write and restoration, one save each.
             # Independent write/readback TCP connections remain mandatory.
             daylight = registry.async_get_entity_id(
-                "switch", "deltasol", "isolated-gateway_7112_AutoSommerWinterzeit_configuration"
+                "switch",
+                "deltasol",
+                "isolated-gateway_7112_AutoSommerWinterzeit_configuration",
             )
             assert daylight
             original = Peer.settings[56]
