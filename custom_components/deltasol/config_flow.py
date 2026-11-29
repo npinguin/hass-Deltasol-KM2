@@ -379,7 +379,7 @@ class ResolOptionsFlow(OptionsFlow):
                     CONF_VBUS_PASSWORD: user_input.get(CONF_VBUS_PASSWORD, ""),
                     CONF_KEEP_CONNECTED: user_input.get(
                         CONF_KEEP_CONNECTED,
-                        self.config_entry.options.get(CONF_KEEP_CONNECTED, False),
+                        self.config_entry.options.get(CONF_KEEP_CONNECTED, True),
                     ),
                     CONF_DASHBOARD: user_input.get(CONF_DASHBOARD, False),
                     CONF_ENGINEERING: user_input.get(CONF_ENGINEERING, False),
@@ -395,7 +395,7 @@ class ResolOptionsFlow(OptionsFlow):
                 ),
                 vol.Optional(
                     CONF_KEEP_CONNECTED,
-                    default=self.config_entry.options.get(CONF_KEEP_CONNECTED, False),
+                    default=self.config_entry.options.get(CONF_KEEP_CONNECTED, True),
                 ): bool,
                 vol.Optional(
                     CONF_DASHBOARD,

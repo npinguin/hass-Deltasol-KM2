@@ -1006,7 +1006,7 @@ class DeltasolCoordinator(DataUpdateCoordinator):
             password=config.data.get(CONF_PASSWORD),
             api_key=config.data.get(CONF_API_KEY),
             vbus_password=config.options.get(CONF_VBUS_PASSWORD),
-            keep_connected=config.options.get(CONF_KEEP_CONNECTED, False),
+            keep_connected=config.options.get(CONF_KEEP_CONNECTED, True),
         )
         super().__init__(
             hass,

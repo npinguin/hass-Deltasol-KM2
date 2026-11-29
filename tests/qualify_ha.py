@@ -2028,7 +2028,7 @@ async def qualify(directory, phase):
             assert result["step_id"] == "init", result
             with patch("custom_components.deltasol.load_catalog", return_value=fixture):
                 result = await options.async_configure(
-                    result["flow_id"], {"vbus_password": "local-test"}
+                    result["flow_id"], {"vbus_password": "local-test", "keep_connected": False}
                 )
                 assert result["type"] == "create_entry", result
                 await hass.async_block_till_done()
@@ -3112,6 +3112,7 @@ async def qualify(directory, phase):
             result["flow_id"],
             {
                 "vbus_password": "local-test",
+                "keep_connected": False,
                 "enable_dashboard": True,
                 "show_engineering": True,
             },
@@ -3355,6 +3356,7 @@ async def qualify(directory, phase):
             result["flow_id"],
             {
                 "vbus_password": "local-test",
+                "keep_connected": False,
                 "enable_dashboard": False,
                 "show_engineering": False,
             },
@@ -3372,6 +3374,7 @@ async def qualify(directory, phase):
             result["flow_id"],
             {
                 "vbus_password": "local-test",
+                "keep_connected": False,
                 "enable_dashboard": True,
                 "show_engineering": True,
             },
@@ -4886,7 +4889,7 @@ async def keep_connected_lifecycle(hass, entry, registry):
             assert observed_at == previous.last_observation(uid)[1], uid
         return relay
 
-    # Preserve the conservative default mode and the independent write
+    # Exercise the explicit reconnect opt-out and the independent write
     # reconnect contract. Accelerate only successful idle gaps on loopback.
     Peer.keep_connected = True
     try:
@@ -5284,6 +5287,7 @@ async def developer_smoke(directory, phase):
                             result["flow_id"],
                             {
                                 "vbus_password": "local-test",
+                                "keep_connected": False,
                                 "enable_dashboard": True,
                                 "show_engineering": True,
                             },
