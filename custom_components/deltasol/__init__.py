@@ -58,6 +58,7 @@ from .catalog import (
 from .configuration import encode_action
 from .const import (
     CONF_DASHBOARD,
+    CONF_KEEP_CONNECTED,
     CONF_VBUS_PASSWORD,
     DEFAULT_NAME,
     DEFAULT_SCAN_INTERVAL,
@@ -989,6 +990,7 @@ class DeltasolCoordinator(DataUpdateCoordinator):
             password=config.data.get(CONF_PASSWORD),
             api_key=config.data.get(CONF_API_KEY),
             vbus_password=config.options.get(CONF_VBUS_PASSWORD),
+            keep_connected=config.options.get(CONF_KEEP_CONNECTED, False),
         )
         super().__init__(
             hass,
@@ -1101,6 +1103,7 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
         # Drain any already-running command; do not let a replacement owner
         # reconnect before the physical gateway cooldown has elapsed.
         async with self._lock:
+            await run_parameter_job(self.hass, self.api.close_parameter_connection)
             await asyncio.sleep(self.api.parameter_cooldown_remaining())
 
     def _configuration_catalog(self):

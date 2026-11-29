@@ -29,7 +29,14 @@ class DeltasolApi:
     """Wrapper class for Resol KM1/KM2, DL2/DL2Plus/DL3, VBus/LAN, VBus/USB."""
 
     def __init__(
-        self, host, port, username=None, password=None, api_key=None, vbus_password=None
+        self,
+        host,
+        port,
+        username=None,
+        password=None,
+        api_key=None,
+        vbus_password=None,
+        keep_connected=False,
     ) -> None:
         """Initialise api."""
         self.data = None
@@ -41,7 +48,9 @@ class DeltasolApi:
         self.product = None
         self.product_details = None
         self._parameters = (
-            RelayParameters(host, vbus_password) if vbus_password else None
+            RelayParameters(host, vbus_password, keep_connected=keep_connected)
+            if vbus_password
+            else None
         )
 
     def __parse_data(self, response) -> dict[str, DeltasolEndpoint]:
@@ -215,6 +224,10 @@ class DeltasolApi:
 
     def parameter_cooldown_remaining(self):
         return self._parameters.cooldown_remaining() if self._parameters else 0
+
+    def close_parameter_connection(self):
+        if self._parameters:
+            self._parameters.close()
 
     def fetch_relay_modes(
         self, telemetry, configuration_hints=None, catalog=None, previous=None

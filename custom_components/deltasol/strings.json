@@ -61,12 +61,14 @@
         "data": {
           "vbus_password": "VBus remote-access password",
           "enable_dashboard": "Enable RESOL dashboard",
-          "show_engineering": "Show Engineering tab"
+          "show_engineering": "Show Engineering tab",
+          "keep_connected": "Keep VBus connection open"
         },
         "data_description": {
           "vbus_password": "Separate from the HTTP/web password. Set it in the RESOL gateway's Remote access configuration.",
           "enable_dashboard": "One optional sidebar application for all enabled RESOL installations.",
-          "show_engineering": "Administrator-only engineering tools in the same dashboard."
+          "show_engineering": "Administrator-only engineering tools in the same dashboard.",
+          "keep_connected": "Reuse the TCP connection for read operations; release the bus after each grant and close after 10 seconds idle. Writes retain independent connection verification."
         }
       }
     }

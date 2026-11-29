@@ -4860,6 +4860,48 @@ class ParameterTests(unittest.TestCase):
                 )
                 self.assertEqual(api.transport_health()["read_resync_successes"], 0)
 
+    def test_keep_connected_reuses_only_confirmed_read_grants(self):
+        self.api.keep_connected = True
+        self.session.release_failed = False
+        self.session.release_confirmation = "controller_live_packet"
+        with patch.object(parameters, "Timer") as timer:
+            try:
+                for _ in range(3):
+                    self.api._read_only_session(0x7112, lambda session: 42)
+                self.connect.assert_called_once()
+                self.assertEqual(self.session.discard_idle_data.call_count, 2)
+                self.assertEqual(timer.call_count, 1)
+                health = self.api.transport_health()
+                self.assertEqual(health["sessions"], 3)
+                self.assertEqual(health["tcp_connections"], 1)
+                self.assertEqual(health["reused_connections"], 2)
+                with self.api._session(0x7112):
+                    pass
+                self.assertEqual(self.connect.call_count, 2)
+                self.assertEqual(self.ctx.__exit__.call_count, 2)
+            finally:
+                self.api.close()
+
+    def test_keep_connected_idle_expiry_and_stale_socket(self):
+        self.api.keep_connected = True
+        self.session.release_failed = False
+        self.session.release_confirmation = "controller_live_packet"
+        with patch.object(parameters, "Timer"):
+            try:
+                self.api._read_only_session(0x7112, lambda session: 42)
+                self.session.discard_idle_data.side_effect = parameters.VBusTransientError(
+                    "VBus connection closed", "receive"
+                )
+                self.api._read_only_session(0x7112, lambda session: 42)
+                self.assertEqual(self.connect.call_count, 2)
+                self.assertEqual(self.ctx.__exit__.call_count, 1)
+                with patch.object(parameters, "monotonic", return_value=111.0):
+                    self.api._expire_connection(self.ctx)
+                self.assertEqual(self.ctx.__exit__.call_count, 2)
+                self.assertIsNone(self.api._connection_session)
+            finally:
+                self.api.close()
+
     def test_session_gap_applies_to_reads_and_writes(self):
         cap = self.discover()[UID]
         self.sleep.assert_not_called()

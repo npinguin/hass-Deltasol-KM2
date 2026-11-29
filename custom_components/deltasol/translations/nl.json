@@ -61,12 +61,14 @@
         "data": {
           "vbus_password": "VBus-wachtwoord voor toegang op afstand",
           "enable_dashboard": "RESOL-dashboard inschakelen",
-          "show_engineering": "Engineering-tabblad tonen"
+          "show_engineering": "Engineering-tabblad tonen",
+          "keep_connected": "VBus-verbinding openhouden"
         },
         "data_description": {
           "vbus_password": "Niet hetzelfde als het HTTP/webwachtwoord. Stel het in bij Toegang op afstand op de RESOL-gateway.",
           "enable_dashboard": "Eén optionele zijbalkapplicatie voor alle ingeschakelde RESOL-installaties.",
-          "show_engineering": "Engineering voor beheerders binnen hetzelfde dashboard."
+          "show_engineering": "Engineering voor beheerders binnen hetzelfde dashboard.",
+          "keep_connected": "Hergebruik de TCP-verbinding voor leesoperaties; geef de bus na elke grant vrij en sluit na 10 seconden inactiviteit. Schrijfacties behouden onafhankelijke verbindingsverificatie."
         }
       }
     }

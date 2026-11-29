@@ -61,12 +61,14 @@
         "data": {
           "vbus_password": "Mot de passe VBus pour accès distant",
           "enable_dashboard": "Activer le tableau de bord RESOL",
-          "show_engineering": "Afficher l’onglet Engineering"
+          "show_engineering": "Afficher l’onglet Engineering",
+          "keep_connected": "Maintenir la connexion VBus ouverte"
         },
         "data_description": {
           "vbus_password": "Distinct du mot de passe HTTP/web. Configurez-le dans les paramètres d'accès distant de la passerelle RESOL.",
           "enable_dashboard": "Une seule application latérale pour toutes les installations RESOL activées.",
-          "show_engineering": "Outils techniques réservés aux administrateurs dans le même tableau de bord."
+          "show_engineering": "Outils techniques réservés aux administrateurs dans le même tableau de bord.",
+          "keep_connected": "Réutiliser la connexion TCP pour les lectures ; libérer le bus après chaque accès et fermer après 10 secondes d'inactivité. Les écritures conservent une vérification indépendante de la connexion."
         }
       }
     }

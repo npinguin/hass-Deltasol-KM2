@@ -15,7 +15,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from functools import cached_property, partial
-from threading import RLock
+from threading import RLock, Timer
 from time import monotonic, sleep
 
 from .bx_plus import (
@@ -45,6 +45,7 @@ from .vbus import (
 
 # Initial conservative reconnect guard; tune against physical KM2 evidence.
 SESSION_GAP_SECONDS = 1.5
+SESSION_IDLE_SECONDS = 10
 RELAY_RETRY_DELAYS = (2, 5)
 SESSION_FAILURE_GAPS = (2, 5, 10, 20, 30)
 
@@ -1365,14 +1366,21 @@ async def refresh_relay_modes(
 class RelayParameters:
     """One serialized owner for all relay groups on the controller."""
 
-    def __init__(self, host, password):
+    def __init__(self, host, password, *, keep_connected=False):
         self.host = host
         self.password = password
+        self.keep_connected = keep_connected
         self._lock = RLock()
+        self._connection_context = None
+        self._connection_session = None
+        self._idle_deadline = 0.0
+        self._idle_timer = None
         self._next_session = 0.0
         self._failure_streak = 0
         self._health = {
             "sessions": 0,
+            "tcp_connections": 0,
+            "reused_connections": 0,
             "successful_sessions": 0,
             "failed_sessions": 0,
             "release_attempts": 0,
@@ -1403,7 +1411,46 @@ class RelayParameters:
             min(self._failure_streak, len(SESSION_FAILURE_GAPS)) - 1
         ]
 
-    def _record_session(self, session, error, elapsed, connect_seconds, cooldown_wait):
+    def _close_connection(self):
+        """Close only under the existing owner lock."""
+        if self._idle_timer is not None:
+            self._idle_timer.cancel()
+            self._idle_timer = None
+        context = self._connection_context
+        self._connection_context = None
+        self._connection_session = None
+        if context is not None:
+            context.__exit__(None, None, None)
+
+    def close(self):
+        """Drain and close the connection when the config entry unloads."""
+        with self._lock:
+            self._close_connection()
+
+    def _expire_connection(self, context):
+        with self._lock:
+            if self._connection_context is not context:
+                return
+            self._idle_timer = None
+            remaining = self._idle_deadline - monotonic()
+            if remaining <= 0:
+                self._close_connection()
+            else:
+                self._schedule_idle_close(context, remaining)
+
+    def _schedule_idle_close(self, context, delay):
+        self._idle_timer = Timer(delay, self._expire_connection, args=(context,))
+        self._idle_timer.daemon = True
+        self._idle_timer.start()
+
+    def _retain_connection(self):
+        self._idle_deadline = monotonic() + SESSION_IDLE_SECONDS
+        if self._idle_timer is None:
+            self._schedule_idle_close(self._connection_context, SESSION_IDLE_SECONDS)
+
+    def _record_session(
+        self, session, error, elapsed, connect_seconds, cooldown_wait, *, reused=False
+    ):
         previous = self._health
         phases = {
             "session": elapsed,
@@ -1446,6 +1493,9 @@ class RelayParameters:
                 else previous["last_failed_acquisition"]
             ),
             "sessions": previous["sessions"] + 1,
+            "tcp_connections": previous["tcp_connections"]
+            + int(session is not None and not reused),
+            "reused_connections": previous["reused_connections"] + int(reused),
             "successful_sessions": previous["successful_sessions"] + (error is None),
             "failed_sessions": previous["failed_sessions"] + (error is not None),
             "release_attempts": previous["release_attempts"]
@@ -1473,8 +1523,8 @@ class RelayParameters:
         }
 
     @contextmanager
-    def _session(self, address, *, acquire=True):
-        """Serialize polling and writes, including gateway recovery time."""
+    def _session(self, address, *, acquire=True, reuse=False):
+        """Serialize grants; reuse only a positively released read connection."""
         with self._lock:
             waiting = monotonic()
             delay = self._next_session - waiting
@@ -1484,14 +1534,32 @@ class RelayParameters:
             connect_seconds = None
             session = None
             failure = None
+            reused = False
+            retain = reuse and self.keep_connected
             try:
-                with open_vbus(self.host, self.password) as session:
-                    connect_seconds = monotonic() - started
-                    if acquire:
-                        with session.bus(address):
-                            yield session
+                if not retain or monotonic() >= self._idle_deadline:
+                    self._close_connection()
+                if self._connection_session is not None:
+                    try:
+                        self._connection_session.discard_idle_data()
+                    except VBusTransientError:
+                        # No grant or command has started; open a fresh socket.
+                        self._close_connection()
                     else:
+                        reused = True
+                if self._connection_session is None:
+                    context = open_vbus(self.host, self.password)
+                    self._connection_session = context.__enter__()
+                    self._connection_context = context
+                session = self._connection_session
+                connect_seconds = 0.0 if reused else monotonic() - started
+                if reused:
+                    session.reset_operation_metrics()
+                if acquire:
+                    with session.bus(address):
                         yield session
+                else:
+                    yield session
             except BaseException as error:
                 failure = error
                 if (
@@ -1504,6 +1572,17 @@ class RelayParameters:
             else:
                 self._failure_streak = 0
             finally:
+                if (
+                    retain
+                    and failure is None
+                    and session is not None
+                    and session.release_failed is False
+                    and session.release_confirmation
+                    in ("controller_offer", "controller_live_packet")
+                ):
+                    self._retain_connection()
+                else:
+                    self._close_connection()
                 elapsed = monotonic() - started
                 self._next_session = monotonic() + self._cooldown()
                 self._record_session(
@@ -1512,11 +1591,12 @@ class RelayParameters:
                     elapsed,
                     elapsed if connect_seconds is None else connect_seconds,
                     started - waiting if delay > 0 else 0.0,
+                    reused=reused,
                 )
 
     def _read_only_session(self, address, operation):
         """One bounded same-connection resync after a confirmed release."""
-        with self._session(address, acquire=False) as session:
+        with self._session(address, acquire=False, reuse=True) as session:
             session.read_resync_attempts = 0
             session.read_resync_successes = 0
             try:
@@ -1963,7 +2043,7 @@ class RelayParameters:
                 if name in expected and expected[name] != index:
                     raise VBusError("Conflicting configuration parameter layout")
                 expected[name] = index
-        with self._session(profile.address) as session:
+        with self._session(profile.address, reuse=True) as session:
             observations = session.read_parameter_observations(
                 profile.address,
                 expected,

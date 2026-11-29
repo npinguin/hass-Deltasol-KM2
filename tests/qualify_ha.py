@@ -9,6 +9,7 @@ import asyncio
 import base64
 import gzip
 import json
+import select
 import shutil
 import socketserver
 import struct
@@ -574,6 +575,8 @@ class Peer:
     silent_offers = 0
     failed_release_sessions = 0
     sessions = 0
+    keep_connected = False
+    grants = 0
     reads = 0
     lookups = 0
     owner = threading.Lock()
@@ -777,7 +780,17 @@ class VBusHandler(socketserver.StreamRequestHandler):
         bulk_active = False
         resync_pending = False
         self.wfile.write(datagram(0, ADDRESS, 0x0500))
-        while frame := self.rfile.read(16):
+        granted = False
+        while True:
+            if Peer.keep_connected and not granted:
+                while not select.select([self.connection], [], [], 0.1)[0]:
+                    self.wfile.write(datagram(0, ADDRESS, 0x0500))
+            frame = self.rfile.read(16)
+            if not frame:
+                return
+            if not granted:
+                Peer.grants += 1
+                granted = True
             assert len(frame) == 16 and frame[0] == 170
             assert sum(frame[1:]) & 127 == 127
             destination, source, proto, command = struct.unpack("<HHBH", frame[1:8])
@@ -1265,6 +1278,10 @@ class VBusHandler(socketserver.StreamRequestHandler):
                     self.wfile.write(packet[7:])
                 else:
                     self.wfile.write(packet)
+                if Peer.keep_connected:
+                    granted = False
+                    relay_changed = False
+                    continue
                 return
             else:
                 raise AssertionError(f"Unexpected command {command}")
@@ -5218,6 +5235,54 @@ async def developer_smoke(directory, phase):
                     "DEVELOPER_VBUS offline recovery and paused reload PASS", flush=True
                 )
                 await representative_refresh(hass, entry, registry, directory, button)
+                # Exercise the optional mode through native HA options and
+                # the actual TCP peer. The old reconnect matrix stays intact.
+                Peer.keep_connected = True
+                try:
+                    with (
+                        qualification_capture_filter(),
+                        patch(
+                            "custom_components.deltasol.parameters.SESSION_GAP_SECONDS",
+                            0.05,
+                        ),
+                        patch(
+                            "custom_components.deltasol.parameters.SESSION_IDLE_SECONDS",
+                            0.5,
+                        ),
+                    ):
+                        flow = hass.config_entries.options
+                        result = await flow.async_init(entry.entry_id)
+                        assert "keep_connected" in result["data_schema"].schema
+                        result = await flow.async_configure(
+                            result["flow_id"],
+                            {**entry.options, "keep_connected": True},
+                        )
+                        assert result["type"] == "create_entry"
+                        await hass.async_block_till_done()
+                        await await_parameter_start(entry)
+                        relay = entry.runtime_data.relay_coordinator
+                        api = relay.api
+                        before = api.parameter_transport_health()
+                        async with asyncio.timeout(90):
+                            await relay.async_refresh()
+                            assert relay.last_update_success
+                        after = api.parameter_transport_health()
+                        assert after["reused_connections"] > before["reused_connections"]
+                        assert len(relay.data.configuration) >= 184
+                        assert after["tcp_connections"] < after["sessions"]
+                        await asyncio.sleep(0.7)
+                        assert api._parameters._connection_session is None
+                        Peer.drop_relay_response = True
+                        async with asyncio.timeout(90):
+                            await relay.async_refresh()
+                            assert relay.last_update_success
+                        assert not Peer.drop_relay_response
+                        assert await hass.config_entries.async_reload(entry.entry_id)
+                        assert api._parameters._connection_session is None
+                        await await_parameter_start(entry)
+                        print("DEVELOPER_VBUS keep-connected lifecycle PASS", flush=True)
+                finally:
+                    Peer.keep_connected = False
             assert await hass.config_entries.async_remove(entry.entry_id)
             assert "resol" not in hass.data.get(DATA_PANELS, {})
     finally:
