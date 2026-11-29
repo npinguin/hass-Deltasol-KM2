@@ -126,7 +126,17 @@ async def async_setup_entry(
             identifiers = {(DOMAIN, f"{device.serial}_{device.source}")}
             if sum(other.source == device.source for other in inventory) != 1:
                 continue
-            existing = devices.async_get_device(identifiers=identifiers)
+            matches = [
+                registered
+                for registered in dr.async_entries_for_config_entry(
+                    devices, config.entry_id
+                )
+                if identifiers <= registered.identifiers
+            ]
+            if len(matches) > 1:
+                # Do not attach an ambiguous device to an inferred parent.
+                continue
+            existing = matches[0] if matches else None
             parent = (
                 controller_device
                 if controller_device

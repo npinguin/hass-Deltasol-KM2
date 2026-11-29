@@ -1989,9 +1989,13 @@ async def qualify(directory, phase):
         hardware = hardware_devices.async_get(hass)
         controller_device = hardware.async_get(registry.async_get(sensor).device_id)
         module_device = hardware.async_get(registry.async_get(em_sensor).device_id)
-        gateway = hardware.async_get_device(
-            identifiers={("deltasol", "gateway:isolated-gateway")}
-        )
+        (gateway,) = [
+            device
+            for device in hardware_devices.async_entries_for_config_entry(
+                hardware, entry.entry_id
+            )
+            if ("deltasol", "gateway:isolated-gateway") in device.identifiers
+        ]
         assert gateway and controller_device.via_device_id == gateway.id
         assert module_device.via_device_id == controller_device.id
         assert Peer.writes == 0
