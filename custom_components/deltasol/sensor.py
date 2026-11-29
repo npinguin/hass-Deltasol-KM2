@@ -235,7 +235,11 @@ def telemetry_name_translation(name, unit):
             ),
             (
                 "collector_temperature",
-                ("kollektortemperatur", "collector_temperature", "température_du_capteur"),
+                (
+                    "kollektortemperatur",
+                    "collector_temperature",
+                    "température_du_capteur",
+                ),
             ),
             ("temperature", ("temperatur", "temperature", "température")),
         ):
@@ -268,7 +272,11 @@ def telemetry_name_translation(name, unit):
         "débit",
     ):
         return "volume_flow", {}
-    if unit in ("bar", "pa", "kpa", "psi") and name in ("druck", "pressure", "pression"):
+    if unit in ("bar", "pa", "kpa", "psi") and name in (
+        "druck",
+        "pressure",
+        "pression",
+    ):
         return "pressure", {}
     return None, {}
 
