@@ -4377,9 +4377,7 @@ class ParameterTests(unittest.TestCase):
         known, stamp = initial.last_observation(UID)
         expected = {
             "source": "vbus",
-            "source_mapping": (
-                f"7112/{known.changeset & 0xFFFFFFFF:08X}/{NAME}/2019"
-            ),
+            "source_mapping": (f"7112/{known.changeset & 0xFFFFFFFF:08X}/{NAME}/2019"),
             "observed_at": stamp.isoformat(),
             "captured_at": None,
             "freshness": "unknown",

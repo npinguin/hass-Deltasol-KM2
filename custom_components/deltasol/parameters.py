@@ -2144,9 +2144,7 @@ class RelayParameters:
             # A partial HTTP snapshot is not evidence of controller replacement.
             # Retry only the uncommitted capture batch, without authorizing reads
             # until the exact controller is positively observed again.
-            raise VBusTransientError(
-                "Controller telemetry is unavailable", "telemetry"
-            )
+            raise VBusTransientError("Controller telemetry is unavailable", "telemetry")
         if profile is None or actual != controller:
             raise VBusError("Controller identity changed during discovery")
         expected = dict(names)
