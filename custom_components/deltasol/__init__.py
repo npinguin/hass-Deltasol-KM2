@@ -270,6 +270,16 @@ async def _async_start_parameters(hass, entry, runtime):
         return
 
     @callback
+    def remove_recovery_listener():
+        # HA's coordinator unsubscribe is not idempotent. Recovery and entry
+        # unload share this one callback, so remove the listener exactly once.
+        nonlocal unsubscribe
+        if unsubscribe is not None:
+            remove = unsubscribe
+            unsubscribe = None
+            remove()
+
+    @callback
     def restore_when_ready():
         if (
             not runtime.closing
@@ -277,7 +287,7 @@ async def _async_start_parameters(hass, entry, runtime):
             and relay.data
             and relay.data.controller
         ):
-            unsubscribe()
+            remove_recovery_listener()
             runtime.parameter_start_task = entry.async_create_background_task(
                 hass,
                 _async_restore_and_resume(hass, entry, runtime),
@@ -285,7 +295,7 @@ async def _async_start_parameters(hass, entry, runtime):
             )
 
     unsubscribe = relay.async_add_listener(restore_when_ready)
-    entry.async_on_unload(unsubscribe)
+    entry.async_on_unload(remove_recovery_listener)
     # The controller may have recovered during the archive load.
     restore_when_ready()
     _listen_for_observation_saves(hass, entry, runtime)

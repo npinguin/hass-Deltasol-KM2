@@ -1808,7 +1808,7 @@ async def qualify(directory, phase):
         try:
             return await hass.config_entries.async_reload(entry.entry_id)
         finally:
-            phase_checkpoint(f"reload end ({entry.state})")
+            phase_checkpoint(f"reload end ({entry.state}, reason={entry.reason})")
 
     hass = HomeAssistant(str(directory))
     loader.async_setup(hass)
@@ -5025,6 +5025,59 @@ async def developer_smoke(directory, phase):
                 print(
                     f"DEVELOPER_VBUS foreground contention PASS sessions={sessions}",
                     flush=True,
+                )
+                # Exercise the recovery listener's full lifecycle: start
+                # offline, recover in place, pause a real capture, then unload.
+                with (
+                    patch(
+                        "custom_components.deltasol.load_catalog", return_value=fixture
+                    ),
+                    patch("custom_components.deltasol.discovery.BATCH_SIZE", 1),
+                ):
+                    async with asyncio.timeout(60):
+                        Peer.deny_http = Peer.deny = True
+                        try:
+                            assert await hass.config_entries.async_reload(entry.entry_id)
+                            await await_parameter_start(entry)
+                            runtime = entry.runtime_data
+                            assert not runtime.relay_coordinator.last_update_success
+                        finally:
+                            Peer.deny_http = Peer.deny = False
+                        await runtime.coordinator.async_refresh()
+                        await runtime.relay_coordinator.async_refresh()
+                        await await_parameter_start(entry)
+                        assert runtime.relay_coordinator.last_update_success
+                        assert entry.runtime_data is runtime
+                        Peer.offer_waiting.clear()
+                        Peer.offer_release.clear()
+                        Peer.hold_next_offer = True
+                        try:
+                            await hass.services.async_call(
+                                "button", "press", {"entity_id": button}, blocking=True
+                            )
+                            assert await asyncio.to_thread(Peer.offer_waiting.wait, 10)
+                            capture = runtime.capture
+                            await hass.services.async_call(
+                                "button", "press", {"entity_id": button}, blocking=True
+                            )
+                        finally:
+                            Peer.offer_release.set()
+                        await runtime.capture_task
+                        assert capture.status == "paused" and capture.offset == 1
+                        assert await hass.config_entries.async_reload(entry.entry_id), (
+                            entry.state,
+                            entry.reason,
+                        )
+                        await await_parameter_start(entry)
+                        paused = entry.runtime_data.capture
+                        assert paused.status == "paused"
+                        assert paused.started_at == capture.started_at
+                        assert paused.offset == capture.offset
+                        assert entry.runtime_data.capture_task is None
+                        assert entry.runtime_data.auto_start_task is None
+                        assert Peer.writes == 1 and Peer.saves == 2
+                print(
+                    "DEVELOPER_VBUS offline recovery and paused reload PASS", flush=True
                 )
             assert await hass.config_entries.async_remove(entry.entry_id)
             assert "resol" not in hass.data.get(DATA_PANELS, {})
