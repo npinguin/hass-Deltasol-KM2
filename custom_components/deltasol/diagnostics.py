@@ -325,6 +325,15 @@ async def async_get_config_entry_diagnostics(hass, entry):
         "telemetry": {
             "available": telemetry.last_update_success,
             "cached_sensor_count": len(telemetry.data or {}),
+            "known_sensor_count": len(telemetry.telemetry_observations),
+            "current_sensor_count": len(telemetry.data or {})
+            if telemetry.last_update_success
+            else 0,
+            "missing_sensor_count": len(
+                telemetry.telemetry_observations.keys() - (telemetry.data or {}).keys()
+            )
+            if telemetry.last_update_success
+            else len(telemetry.telemetry_observations),
             "last_error": None if telemetry.last_update_success else "telemetry_error",
         },
         "parameter_access": {

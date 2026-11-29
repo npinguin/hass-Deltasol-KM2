@@ -8,7 +8,7 @@ import asyncio
 import logging
 from dataclasses import dataclass, replace
 from dataclasses import field as dataclass_field
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 
 import voluptuous as vol
 from homeassistant.components.sensor import PLATFORM_SCHEMA_BASE
@@ -564,6 +564,25 @@ async def _start_capture(hass, entry, runtime):
     )
 
 
+def reconcile_telemetry(previous, current, serial, observed_at):
+    """Keep prior observations only within the same verified gateway identity.
+
+    This is historical evidence, not a replacement for the live HTTP snapshot.
+    A missing field is not an observation and never refreshes its timestamp.
+    """
+    observations = {
+        key: observation
+        for key, observation in previous.items()
+        if observation[0].product_details["serial"] == serial
+    }
+    observations.update(
+        (key, (endpoint, observed_at))
+        for key, endpoint in current.items()
+        if endpoint.product_details["serial"] == serial
+    )
+    return observations
+
+
 class DeltasolCoordinator(DataUpdateCoordinator):
     """Coordinator class."""
 
@@ -574,6 +593,7 @@ class DeltasolCoordinator(DataUpdateCoordinator):
         self.hass = hass
         self._inventory_source = None
         self._inventory = {}
+        self.telemetry_observations = {}
         self.api = DeltasolApi(
             host=config.data.get(CONF_HOST),
             port=config.data.get(CONF_PORT),
@@ -620,6 +640,13 @@ class DeltasolCoordinator(DataUpdateCoordinator):
                 )
                 raise
             else:
+                if data is not None and self.api.product_details:
+                    self.telemetry_observations = reconcile_telemetry(
+                        self.telemetry_observations,
+                        data,
+                        self.api.product_details["serial"],
+                        datetime.now(UTC),
+                    )
                 return data
 
 

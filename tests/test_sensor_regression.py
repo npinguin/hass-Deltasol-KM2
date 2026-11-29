@@ -95,6 +95,37 @@ def load_sensor_properties():
     return namespace["DeltasolSensor"]
 
 
+class TelemetryContinuityTests(unittest.TestCase):
+    def test_partial_empty_and_recovered_snapshots_preserve_evidence(self):
+        path = SENSOR_SOURCE.with_name("__init__.py")
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        function = next(
+            node
+            for node in tree.body
+            if isinstance(node, ast.FunctionDef)
+            and node.name == "reconcile_telemetry"
+        )
+        ns = {}
+        exec(  # noqa: S102
+            compile(ast.Module(body=[function], type_ignores=[]), str(path), "exec"),
+            ns,
+        )
+        reconcile = ns["reconcile_telemetry"]
+        first = SimpleNamespace(product_details={"serial": "first"}, value=0)
+        second = SimpleNamespace(product_details={"serial": "first"}, value=42)
+        initial = reconcile({}, {"a": first, "b": second}, "first", INITIAL_TIME)
+        current = {"b": second}
+        partial = reconcile(initial, current, "first", UPDATE_TIME)
+        self.assertEqual(set(current), {"b"})
+        self.assertEqual(partial["a"], (first, INITIAL_TIME))
+        self.assertEqual(partial["b"], (second, UPDATE_TIME))
+        self.assertEqual(reconcile(partial, {}, "first", UPDATE_TIME), partial)
+        self.assertEqual(initial["b"], (second, INITIAL_TIME))
+        recovered = reconcile(partial, {"a": first}, "first", UPDATE_TIME)
+        self.assertEqual(recovered["a"], (first, UPDATE_TIME))
+        self.assertEqual(reconcile(recovered, {}, "replacement", UPDATE_TIME), {})
+
+
 class TelemetryNamingTests(unittest.TestCase):
     def test_exact_labels_and_units_only(self):
         tree = ast.parse(SENSOR_SOURCE.read_text(encoding="utf-8"))

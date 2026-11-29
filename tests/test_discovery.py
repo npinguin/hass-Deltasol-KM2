@@ -3208,9 +3208,7 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
         }
         self.assertFalse(await ns["_async_restore_capture"](None, runtime))
         self.assertEqual(runtime.checkpoint_rejection_reason, "changeset")
-        self.assertEqual(
-            runtime.rejected_capture, {"changeset": source.changeset + 1}
-        )
+        self.assertEqual(runtime.rejected_capture, {"changeset": source.changeset + 1})
         runtime.capture_store.async_save.assert_not_called()
         coordinator = SimpleNamespace(
             runtime=runtime,
