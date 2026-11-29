@@ -4994,9 +4994,7 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
             patch.object(parameters.asyncio, "sleep", new_callable=AsyncMock) as sleep,
             self.assertRaisesRegex(parameters.VBusError, "owner is unloading"),
         ):
-            await parameters.refresh_relay_modes(
-                self.coordinator(read), guard=guard
-            )
+            await parameters.refresh_relay_modes(self.coordinator(read), guard=guard)
         read.assert_called_once()
         sleep.assert_not_awaited()
 

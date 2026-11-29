@@ -3479,6 +3479,23 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(runtime.capture.offset, 0)
         self.assertIsNone(runtime.capture.retry_in_seconds)
 
+    async def test_pause_before_next_grant_preserves_checkpoint(self):
+        runtime = self.runtime(
+            lambda data, controller, names, changeset: self.observations_for(names)
+        )
+        original = runtime.relay_coordinator.async_read_configuration_batch
+
+        async def read(capture, names):
+            if capture.offset:
+                runtime.stop_capture = True
+                return None
+            return await original(capture, names)
+
+        runtime.relay_coordinator.async_read_configuration_batch = read
+        await discovery.capture_batches(runtime)
+        self.assertEqual(runtime.capture.status, "paused")
+        self.assertEqual(runtime.capture.offset, 16)
+
     async def test_hard_failures_are_not_retried(self):
         for message in (
             "VBus gateway rejected connection or credentials",

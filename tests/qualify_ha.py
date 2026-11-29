@@ -1745,7 +1745,7 @@ async def qualify(directory, phase):
     phase_started = time.time()
     last_checkpoint = time.monotonic()
 
-    def checkpoint(label):
+    def phase_checkpoint(label):
         nonlocal last_checkpoint
         now = time.monotonic()
         print(
@@ -1757,11 +1757,11 @@ async def qualify(directory, phase):
         last_checkpoint = now
 
     async def reload_entry():
-        checkpoint("reload start")
+        phase_checkpoint("reload start")
         try:
             return await hass.config_entries.async_reload(entry.entry_id)
         finally:
-            checkpoint(f"reload end ({entry.state})")
+            phase_checkpoint(f"reload end ({entry.state})")
 
     hass = HomeAssistant(str(directory))
     loader.async_setup(hass)
@@ -2593,9 +2593,7 @@ async def qualify(directory, phase):
             Peer.offer_release.clear()
             Peer.hold_next_offer = True
             try:
-                assert await asyncio.wait_for(
-                    reload_entry(), timeout=8
-                )
+                assert await asyncio.wait_for(reload_entry(), timeout=8)
                 assert await asyncio.to_thread(Peer.offer_waiting.wait, 5)
                 assert entry.state == ConfigEntryState.LOADED
                 assert not entry.runtime_data.parameter_start_task.done()
@@ -2686,7 +2684,7 @@ async def qualify(directory, phase):
         assert float(hass.states.get(sensor).state) == 42
         assert Peer.writes == 7 and Peer.saves == 2
 
-        checkpoint("offline restart and identity recovery PASS")
+        phase_checkpoint("offline restart and identity recovery PASS")
         # Exercise real 16-item batches across 200+ independent TCP sessions.
         # Accelerate only pacing here; earlier and later lifecycle tests use
         # production delays and real socket timeout behavior.
@@ -2741,7 +2739,7 @@ async def qualify(directory, phase):
             assert hass.states.get(select).state == "Auto"
             assert float(hass.states.get(sensor).state) == 42
 
-        checkpoint("3200-parameter discovery soak PASS")
+        phase_checkpoint("3200-parameter discovery soak PASS")
         assert Peer.extra_lookups == native_lookups
         assert Peer.extra_values == native_values
         assert Peer.extra_values[11266] == 4  # native circulation function
@@ -2770,7 +2768,7 @@ async def qualify(directory, phase):
         assert Peer.writes == 7 and Peer.saves == 2
         assert float(hass.states.get(sensor).state) == 42
 
-        checkpoint("transport fault recovery PASS")
+        phase_checkpoint("transport fault recovery PASS")
         # A real native action must take its turn before the next Discovery
         # batch. Hold the independent peer's first offer, queue two actions,
         # then allow that batch to finish. No second bus or optimistic state.
@@ -2824,7 +2822,7 @@ async def qualify(directory, phase):
             assert hass.states.get(display).state == "°C"
             assert Peer.mode == 0 and Peer.settings[60] == 0
 
-            checkpoint("foreground contention PASS")
+            phase_checkpoint("foreground contention PASS")
             # An intentional pause must survive a reload without auto-start.
             active = await start_held_capture()
             started_at = active.started_at
@@ -2849,7 +2847,7 @@ async def qualify(directory, phase):
             await entry.runtime_data.capture_task
             assert paused.status == "complete" and paused.offset == 3
 
-            checkpoint("paused capture reload PASS")
+            phase_checkpoint("paused capture reload PASS")
             # Reload while an actual read is in progress. The committed batch
             # must survive and the same capture must resume, not restart.
             active = await start_held_capture()
@@ -2892,7 +2890,7 @@ async def qualify(directory, phase):
         assert Peer.writes == writes_before + 1
         assert Peer.saves == 4
 
-        checkpoint("capture lifecycle PASS")
+        phase_checkpoint("capture lifecycle PASS")
         # The previous lifecycle, contention, retry and release tests use
         # production pacing. For the extensive native semantic matrix below,
         # accelerate only idle gaps on the independent loopback peer. Every
