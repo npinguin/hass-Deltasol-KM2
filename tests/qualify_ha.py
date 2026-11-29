@@ -2527,7 +2527,9 @@ async def qualify(directory, phase):
                 await await_parameter_start(entry)
             await hass.async_block_till_done()
             assert entry.state == ConfigEntryState.LOADED
-            assert registry.async_get_entity_id("select", "deltasol", SELECT_UID) == select
+            assert (
+                registry.async_get_entity_id("select", "deltasol", SELECT_UID) == select
+            )
             assert hass.states.get(select).state == "unavailable"
             assert float(hass.states.get(sensor).state) == 42
             snapshot = entry.runtime_data.relay_coordinator.data
