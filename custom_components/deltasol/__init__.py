@@ -454,7 +454,8 @@ def _listen_for_observation_saves(hass, entry, runtime):
             or (runtime.observation_task and not runtime.observation_task.done())
             or (
                 runtime.last_observation_save
-                and monotonic() - runtime.last_observation_save < OBSERVATION_SAVE_INTERVAL
+                and monotonic() - runtime.last_observation_save
+                < OBSERVATION_SAVE_INTERVAL
             )
         ):
             return
