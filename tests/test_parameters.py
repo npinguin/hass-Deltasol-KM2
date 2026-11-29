@@ -4254,7 +4254,22 @@ class ParameterTests(unittest.TestCase):
         batches = list(
             parameters.setting_batches((first, other, second, variant), 0x7112)
         )
-        self.assertEqual(batches, [(first, variant, second), (other,)])
+        self.assertEqual(batches, [(first, variant, second, other)])
+        isolated = list(
+            parameters.setting_batches(
+                (first, other, second, variant),
+                0x7112,
+                (other.object_key(0x7112),),
+            )
+        )
+        self.assertEqual(isolated, [(first, variant, second), (other,)])
+        conflicting = replace(
+            other, installed_by=replace(first.installed_by, index=99)
+        )
+        self.assertEqual(
+            list(parameters.setting_batches((first, conflicting), 0x7112)),
+            [(first,), (conflicting,)],
+        )
         with patch.object(parameters, "SETTINGS_PER_GRANT", 2):
             batches = list(parameters.setting_batches((first, second, variant), 0x7112))
         self.assertEqual(batches, [(first, variant), (second,)])
@@ -4337,7 +4352,10 @@ class ParameterTests(unittest.TestCase):
             )
             for s in (first, other)
         }
-        with patch.object(parameters, "PROFILES", (profile,)):
+        with (
+            patch.object(parameters, "PROFILES", (profile,)),
+            patch.object(parameters, "SETTINGS_PER_GRANT", 2),
+        ):
             initial = self.api.discover(telemetry(), hints)
             self.assertEqual(len(initial.configuration), 2)
             dependents, objects, owners = initial.affected_configuration(
@@ -4398,6 +4416,32 @@ class ParameterTests(unittest.TestCase):
                 return self.observe_parameters(address, names, changeset, **kwargs)
 
             self.session.read_parameter_observations.side_effect = observe
+            # A packed grant is atomic; both objects become historical.
+            # Its next recovery separates them even with the normal budget.
+            with patch.object(parameters, "SETTINGS_PER_GRANT", 32):
+                packed = self.api.discover(telemetry(), hints).reconcile(initial)
+                self.assertEqual(
+                    set(packed.failed_objects),
+                    {
+                        first.object_key(profile.address),
+                        other.object_key(profile.address),
+                    },
+                )
+                self.assertFalse(packed.configuration)
+                isolated = self.api.discover(
+                    telemetry(),
+                    hints,
+                    previous=packed,
+                    scope=parameters.RefreshScope(
+                        objects=frozenset(packed.failed_objects)
+                    ),
+                ).reconcile(packed)
+                self.assertEqual(
+                    isolated.failed_objects, (other.object_key(profile.address),)
+                )
+                self.assertTrue(
+                    any(cap.setting == first for cap in isolated.configuration.values())
+                )
             partial_result = self.api.discover(telemetry(), hints).reconcile(initial)
             self.assertTrue(partial_result.incomplete)
             self.assertEqual(

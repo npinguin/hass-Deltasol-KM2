@@ -4723,6 +4723,10 @@ async def representative_refresh(hass, entry, registry, directory, button):
             await hass.async_block_till_done()
             full_sessions = Peer.sessions - before
             assert relay.last_update_success
+            # Exact previous developer fixture: 141 sessions / 184 controls.
+            # Require less communication without dropping native coverage.
+            assert full_sessions < 141, full_sessions
+            assert len(relay.data.configuration) >= 184, len(relay.data.configuration)
             assert relay._configuration_catalog().matches(ADDRESS, CHANGESET)
             activity = entity("Anlage_Wf1_Aktiviert_Modus")
             heating = entity("Heizung_Heizkreis1_Betriebsart")

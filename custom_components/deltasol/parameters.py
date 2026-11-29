@@ -643,8 +643,8 @@ def scheduled_setting_names(contracts, hints):
     }
 
 
-def setting_batches(settings, controller_address):
-    """Pack complete property contracts within the same native object."""
+def setting_batches(settings, controller_address, isolated_objects=()):
+    """Pack complete property contracts into bounded transport grants."""
     variants = {}
     for setting in settings:
         variants.setdefault(setting.name, []).append(setting)
@@ -655,19 +655,45 @@ def setting_batches(settings, controller_address):
         # about ownership. Do not infer a new object from an ambiguous binding.
         key = next(iter(keys)) if len(keys) == 1 else ("device", controller_address)
         objects.setdefault(key, []).append(group)
-    for groups in objects.values():
-        batch = []
-        expected = set()
+    # Native ownership and the wire boundary are independent. Pack small
+    # objects together, but isolate failed objects on recovery so a repeated
+    # fault cannot prevent unrelated objects from being observed.
+    batch = []
+    expected = {}
+    for key, groups in objects.items():
+        isolated = key in isolated_objects or any(
+            setting.object_key(controller_address) in isolated_objects
+            for group in groups
+            for setting in group
+        )
+        if isolated and batch:
+            yield tuple(batch)
+            batch = []
+            expected = {}
         for group in groups:
-            names = {name for setting in group for name in setting.expected}
-            if batch and len(expected | names) > SETTINGS_PER_GRANT:
+            indices = {
+                name: index
+                for setting in group
+                for name, index in setting.expected.items()
+            }
+            if batch and (
+                len(expected.keys() | indices.keys()) > SETTINGS_PER_GRANT
+                or any(
+                    expected[name] != indices[name]
+                    for name in expected.keys() & indices.keys()
+                )
+            ):
                 yield tuple(batch)
                 batch = []
-                expected = set()
+                expected = {}
             batch.extend(group)
-            expected.update(names)
-        if batch:
+            expected.update(indices)
+        if isolated and batch:
             yield tuple(batch)
+            batch = []
+            expected = {}
+    if batch:
+        yield tuple(batch)
 
 
 def _checked_parameters(session, profile, changeset, expected):
@@ -1847,8 +1873,16 @@ class RelayParameters:
         for setting in settings:
             if setting.weekly_slot is not None:
                 weekly.setdefault(setting.weekly_slot, []).append(setting)
+        prior_failures = (
+            previous.failed_objects
+            if previous
+            and previous.controller == controller
+            and previous.changeset == changeset
+            else ()
+        )
         grants = [
-            (batch, False) for batch in setting_batches(ordinary, profile.address)
+            (batch, False)
+            for batch in setting_batches(ordinary, profile.address, prior_failures)
         ]
         grants.extend(
             (tuple(batch), True)
@@ -1869,13 +1903,6 @@ class RelayParameters:
 
         # Failed objects take priority on the next ordinary cycle; a full
         # scan still visits the other objects to discover external changes.
-        prior_failures = (
-            previous.failed_objects
-            if previous
-            and previous.controller == controller
-            and previous.changeset == changeset
-            else ()
-        )
         priority = {key: index for index, key in enumerate(prior_failures)}
         grants.sort(
             key=lambda grant: min(
