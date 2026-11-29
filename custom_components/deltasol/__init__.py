@@ -1083,9 +1083,8 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
             interval = min(interval, 30)
         if self._last_full_attempt is not None:
             # A scoped read must not reset the full-scan deadline.
-            remaining = (
-                self._full_refresh_interval().total_seconds()
-                - (monotonic() - self._last_full_attempt)
+            remaining = self._full_refresh_interval().total_seconds() - (
+                monotonic() - self._last_full_attempt
             )
             interval = min(interval, max(1, remaining))
         return timedelta(seconds=interval)
