@@ -2600,6 +2600,7 @@ async def qualify(directory, phase):
             health = entry.runtime_data.coordinator.api.parameter_transport_health()
             before = health["read_resync_successes"]
             sessions = Peer.sessions
+            make_relay_observations_due(entry.runtime_data.relay_coordinator)
             Peer.silence_relay_response = True
             await observed(
                 "same connection response recovery",
@@ -2611,6 +2612,7 @@ async def qualify(directory, phase):
             health = entry.runtime_data.coordinator.api.parameter_transport_health()
             assert health["read_resync_successes"] == before + 1
             assert Peer.writes == 0
+            make_relay_observations_due(entry.runtime_data.relay_coordinator)
             Peer.drop_relay_response = True
             await observed(
                 "reconnect response recovery",
@@ -4933,6 +4935,7 @@ async def keep_connected_lifecycle(hass, entry, registry):
             assert not Peer.owner.locked()
 
             # Fault on a retained connection, not just on a fresh connection.
+            make_relay_observations_due(relay)
             Peer.drop_relay_response = True
             async with asyncio.timeout(90):
                 await relay.async_refresh()
@@ -4994,6 +4997,23 @@ async def keep_connected_lifecycle(hass, entry, registry):
             print("DEVELOPER_VBUS keep-connected lifecycle PASS", flush=True)
     finally:
         Peer.keep_connected = False
+
+
+def make_relay_observations_due(relay):
+    """Age fixture observations so a fault injection exercises a real read."""
+    from dataclasses import replace
+    from datetime import UTC, datetime, timedelta
+
+    snapshot = relay.data
+    assert snapshot.capabilities
+    stamp = datetime.now(UTC) - timedelta(seconds=10)
+    relay.data = replace(
+        snapshot,
+        observation_times={
+            **snapshot.observation_times,
+            **dict.fromkeys(snapshot.capabilities, stamp),
+        },
+    )
 
 
 async def developer_smoke(directory, phase):
@@ -5292,6 +5312,7 @@ async def developer_smoke(directory, phase):
                 relay = runtime.relay_coordinator
                 async with asyncio.timeout(60):
                     before = runtime.coordinator.api.parameter_transport_health()
+                    make_relay_observations_due(relay)
                     Peer.silence_relay_response = True
                     await relay.async_refresh()
                     assert not Peer.silence_relay_response
@@ -5301,6 +5322,7 @@ async def developer_smoke(directory, phase):
                         before["read_resync_successes"] + 1
                     )
                     print("DEVELOPER_VBUS resync PASS; reconnect", flush=True)
+                    make_relay_observations_due(relay)
                     Peer.drop_relay_response = True
                     await relay.async_refresh()
                     assert not Peer.drop_relay_response
