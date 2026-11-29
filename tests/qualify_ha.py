@@ -4920,9 +4920,11 @@ async def keep_connected_lifecycle(hass, entry, registry):
             from custom_components.deltasol.vbus import open_vbus
 
             def independent_read():
-                with open_vbus("127.0.0.1", "local-test") as connection:
-                    with connection.bus(ADDRESS):
-                        return connection.read(ADDRESS, 0)
+                with (
+                    open_vbus("127.0.0.1", "local-test") as connection,
+                    connection.bus(ADDRESS),
+                ):
+                    return connection.read(ADDRESS, 0)
 
             retained = api._parameters._connection_session
             assert retained is not None and not Peer.owner.locked()
