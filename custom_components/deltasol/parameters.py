@@ -304,6 +304,7 @@ class RelayDiscovery:
     )
     observation_times: dict[str, datetime | None] = field(default_factory=dict)
     incomplete: bool = False
+    failed_objects: frozenset[tuple[str, str | int]] = frozenset()
 
     @property
     def selector_coverage(self):
@@ -1646,8 +1647,27 @@ class RelayParameters:
                 for owner in profile.weekly_owners
             )
         )
-        incomplete = snapshot.incomplete if scoped else False
-        for batch, weekly_read in grants:
+        def grant_objects(batch):
+            return {setting.object_key(profile.address) for setting in batch}
+
+        # Failed objects take priority on the next ordinary cycle; a full
+        # scan still visits the other objects to discover external changes.
+        prior_failures = (
+            previous.failed_objects
+            if previous
+            and previous.controller == controller
+            and previous.changeset == changeset
+            else frozenset()
+        )
+        grants.sort(
+            key=lambda grant: not bool(grant_objects(grant[0]) & prior_failures)
+        )
+        failed = set(prior_failures) if scoped else set()
+        if scoped:
+            failed.difference_update(
+                setting.object_key(profile.address) for setting in settings
+            )
+        for index, (batch, weekly_read) in enumerate(grants):
             try:
                 observed = yield partial(
                     self._read_only_session,
@@ -1657,8 +1677,10 @@ class RelayParameters:
             except VBusTransientError as error:
                 # The failed grant has exhausted its own retries. Keep
                 # completed observations; unread controls remain historical.
-                incomplete = True
+                failed.update(grant_objects(batch))
                 if error.phase != "response":
+                    for unread, _ in grants[index + 1 :]:
+                        failed.update(grant_objects(unread))
                     break
                 continue
             configuration.update(observed)
@@ -1667,7 +1689,8 @@ class RelayParameters:
             snapshot,
             configuration=configuration,
             observation_times=times,
-            incomplete=incomplete,
+            incomplete=bool(failed),
+            failed_objects=frozenset(failed),
         )
 
     def read_configuration_batch(

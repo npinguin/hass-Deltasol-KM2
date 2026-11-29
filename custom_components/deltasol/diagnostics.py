@@ -353,6 +353,13 @@ async def async_get_config_entry_diagnostics(hass, entry):
                 else "not_confirmed"
             ),
             "refresh_incomplete": bool(discovery and discovery.incomplete),
+            "failed_objects": [
+                {"kind": kind, "native_id": native_id}
+                for kind, native_id in sorted(
+                    discovery.failed_objects if discovery else (),
+                    key=lambda item: (item[0], str(item[1])),
+                )
+            ],
             "live_selector_coverage": (
                 discovery or RelayDiscovery(None, {}, {})
             ).selector_coverage,

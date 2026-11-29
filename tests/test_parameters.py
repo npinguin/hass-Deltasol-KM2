@@ -4314,6 +4314,9 @@ class ParameterTests(unittest.TestCase):
             self.session.read_parameter_observations.side_effect = observe
             partial_result = self.api.discover(telemetry(), hints).reconcile(initial)
             self.assertTrue(partial_result.incomplete)
+            self.assertEqual(
+                partial_result.failed_objects, {other.object_key(profile.address)}
+            )
             self.assertNotIn(previous_other.unique_id, partial_result.configuration)
             self.assertEqual(
                 partial_result.last_observation(previous_other.unique_id),
@@ -4325,6 +4328,34 @@ class ParameterTests(unittest.TestCase):
                     for cap in partial_result.configuration.values()
                 )
             )
+            self.session.read_parameter_observations.side_effect = (
+                self.observe_parameters
+            )
+            self.session.read_parameter_observations.reset_mock()
+            recovered = self.api.discover(
+                telemetry(),
+                hints,
+                previous=partial_result,
+                scope=(partial_result.failed_objects, set()),
+            ).reconcile(partial_result)
+            self.assertFalse(recovered.incomplete)
+            self.assertFalse(recovered.failed_objects)
+            self.assertEqual(recovered.configuration[previous_other.unique_id].raw, 1)
+            first_uid = next(
+                uid
+                for uid, cap in partial_result.configuration.items()
+                if cap.setting == first
+            )
+            self.assertEqual(
+                recovered.last_observation(first_uid),
+                partial_result.last_observation(first_uid),
+            )
+            read_names = {
+                name
+                for call in self.session.read_parameter_observations.call_args_list
+                for name in call.args[1]
+            }
+            self.assertNotIn(first.name, read_names)
         self.session.write_verified.assert_not_called()
 
     def test_native_inventory_checkpoint_restores_only_historical_controls(self):

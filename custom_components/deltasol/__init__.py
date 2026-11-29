@@ -540,7 +540,7 @@ async def _async_save_capture(runtime):
                     runtime.resume_on_load
                     or runtime.capture.status in ("running", "recovering")
                 ),
-            }
+            },
         )
         runtime.checkpoint_error = None
     except (OSError, ValueError, HomeAssistantError):
@@ -971,6 +971,7 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
         self.initial_refresh = True
         self._pending_objects = set()
         self._pending_weekly_owners = set()
+        self._last_full_refresh = None
         super().__init__(
             hass,
             _LOGGER,
@@ -1054,12 +1055,21 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
         owners = self._pending_weekly_owners.copy()
         self._pending_objects.clear()
         self._pending_weekly_owners.clear()
+        was_current = self.last_update_success
+        # Recovery is a normal coordinator refresh, not a second scheduler.
+        # At least every normal interval, verify the entire installation.
+        full_due = (
+            self._last_full_refresh is None
+            or monotonic() - self._last_full_refresh
+            >= max(self.telemetry.update_interval.total_seconds(), 60)
+        )
+        if previous and was_current and not full_due:
+            objects.update(previous.failed_objects)
         scope = (
             (objects, owners)
-            if (objects or owners) and previous and self.last_update_success
+            if (objects or owners) and previous and was_current and not full_due
             else None
         )
-        was_current = self.last_update_success
         identity = find_profile(self.telemetry.observed_inventory)[1]
 
         def guard():
@@ -1103,6 +1113,8 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
             self.update_interval = timedelta(seconds=30)
             raise UpdateFailed(str(error)) from error
         else:
+            if scope is None:
+                self._last_full_refresh = monotonic()
             self.update_interval = (
                 timedelta(seconds=30)
                 if result.incomplete or result.selector_coverage["pending"]
