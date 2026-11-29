@@ -225,9 +225,13 @@ async def async_get_config_entry_diagnostics(hass, entry):
             settings[capability.setting.name] = {
                 "status": "supported" if valid else "stale",
                 "observation_quality": (
-                    discovery.property_quality(capability.unique_id)
-                    if current
+                    "available"
+                    if valid
                     else "parameter_unavailable"
+                    if not current
+                    else "requirements_not_confirmed"
+                    if live
+                    else discovery.property_quality(capability.unique_id)
                 ),
                 "device_address": f"0x{capability.device.address:04X}",
                 "kind": capability.setting.kind,

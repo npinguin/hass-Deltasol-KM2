@@ -4283,7 +4283,16 @@ class ParameterTests(unittest.TestCase):
             )
             self.assertEqual(dependents, {first.name})
             self.assertEqual(objects, {first.object_key(profile.address)})
-            self.assertFalse(owners)
+            self.assertEqual(
+                owners,
+                {
+                    "Heizung_Heizkreis1_SchaltuhrNr",
+                    *(
+                        f"Heizung_Heizkreis1_Raumthermostat{number}_SchaltuhrNr"
+                        for number in range(1, 6)
+                    ),
+                },
+            )
             previous_other = next(
                 cap for cap in initial.configuration.values() if cap.setting == other
             )

@@ -147,9 +147,14 @@ class ConfigurationEntity(CoordinatorEntity):
             "last_observed_value": known.value if known else None,
             "last_observed_at": stamp.isoformat() if stamp else None,
             "observation_quality": (
-                snapshot.property_quality(self.unique_id)
-                if snapshot and self.coordinator.last_update_success
+                "available"
+                if capability
                 else "parameter_unavailable"
+                if not self.coordinator.last_update_success
+                or not self.coordinator.telemetry.last_update_success
+                else "requirements_not_confirmed"
+                if not snapshot or self.unique_id in snapshot.configuration
+                else snapshot.property_quality(self.unique_id)
             ),
             "parameter": self.setting.name,
             "native_function_slot": (

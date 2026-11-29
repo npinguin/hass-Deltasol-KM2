@@ -933,8 +933,13 @@ def _read_settings(
                 reasons[name] = "inactive"
             elif (
                 (row := observed.get(name)) is not None
-                and row.status in ("read_refused", "layout_mismatch")
-                and all(row.index == setting.index for setting in candidates)
+                and (
+                    row.status == "layout_mismatch"
+                    or (
+                        row.status == "read_refused"
+                        and all(row.index == setting.index for setting in candidates)
+                    )
+                )
             ):
                 reasons[name] = row.status
         for uid, cap in result.items():
@@ -1639,8 +1644,8 @@ class RelayParameters:
             }
             # Historical/live hints never authorize writes. _read_settings
             # independently checks live conditions and identity.
-            settings = tuple(
-                setting
+            selected_names = {
+                setting.name
                 for setting in contracts
                 if setting.weekly_slot is not None
                 or setting.installed_by is None
@@ -1653,6 +1658,9 @@ class RelayParameters:
                         {setting.installed_by.name: observation.value}
                     )
                 )
+            }
+            settings = tuple(
+                setting for setting in contracts if setting.name in selected_names
             )
             snapshot = RelayDiscovery(
                 profile,
