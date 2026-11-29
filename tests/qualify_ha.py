@@ -1903,7 +1903,9 @@ async def qualify(directory, phase):
         (entry,) = hass.config_entries.async_entries("deltasol")
         assert entry.state == ConfigEntryState.LOADED, entry
         registry = er.async_get(hass)
-        sensor = registry.async_get_entity_id("sensor", "deltasol", SENSOR_UID)
+        sensor = registry.async_get_entity_id(
+            "sensor", "deltasol", f"isolated-gateway_{SENSOR_UID}"
+        )
         assert sensor and float(hass.states.get(sensor).state) == 42
         baseline = directory / "qualification-baseline.json"
         identity = {"entry": entry.entry_id, "sensor": sensor, "data": dict(entry.data)}
@@ -1930,10 +1932,14 @@ async def qualify(directory, phase):
         select = registry.async_get_entity_id("select", "deltasol", SELECT_UID)
         assert select
         identity["select"] = select
-        em_sensor = registry.async_get_entity_id("sensor", "deltasol", EM_SENSOR_UID)
+        em_sensor = registry.async_get_entity_id(
+            "sensor", "deltasol", f"isolated-gateway_{EM_SENSOR_UID}"
+        )
         assert em_sensor and float(hass.states.get(em_sensor).state) == 30
         identity["em_sensor"] = em_sensor
-        hqm_sensor = registry.async_get_entity_id("sensor", "deltasol", HQM_SENSOR_UID)
+        hqm_sensor = registry.async_get_entity_id(
+            "sensor", "deltasol", f"isolated-gateway_{HQM_SENSOR_UID}"
+        )
         assert hqm_sensor and float(hass.states.get(hqm_sensor).state) == 1000
         identity["hqm_sensor"] = hqm_sensor
         em = registry.async_get_entity_id("select", "deltasol", EM_UID)
