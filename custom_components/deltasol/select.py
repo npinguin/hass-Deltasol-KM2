@@ -42,13 +42,13 @@ async def async_setup_entry(hass, entry, async_add_entities):
 
     @callback
     def discover_entities():
-        if not coordinator.last_update_success or not coordinator.data:
+        if not coordinator.data:
             return
         new = [
             DeltasolRelaySelect(
                 coordinator, capability, relay_name(hass, telemetry.data, capability)
             )
-            for key, capability in coordinator.data.capabilities.items()
+            for key, capability in coordinator.data.known_relays.items()
             if key not in registered
         ]
         registered.update(entity.unique_id for entity in new)

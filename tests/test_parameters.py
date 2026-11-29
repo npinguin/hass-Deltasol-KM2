@@ -4206,6 +4206,36 @@ class ParameterTests(unittest.TestCase):
         )
         self.session.write_verified.assert_not_called()
 
+    def test_native_inventory_checkpoint_restores_only_historical_controls(self):
+        self.session.read.return_value = 0x2734DABC
+        self.values["AutoSommerWinterzeit"] = (56, 1)
+        first = self.api.discover(telemetry())
+        self.assertTrue(first.capabilities)
+        self.assertTrue(first.configuration)
+        # JSON storage converts tuples to lists; exercise the actual format.
+        import json
+
+        stored = json.loads(json.dumps(first.inventory_checkpoint()))
+        restored = parameters.RelayDiscovery.restore_inventory(
+            stored, first.profile, first.controller, first.changeset, None
+        )
+        self.assertFalse(restored.capabilities)
+        self.assertFalse(restored.configuration)
+        self.assertEqual(restored.known_relays, first.capabilities)
+        self.assertEqual(set(restored.known_settings), set(first.configuration))
+        for uid in first.capabilities.keys() | first.configuration.keys():
+            cap, stamp = restored.last_observation(uid)
+            self.assertIsNotNone(cap)
+            self.assertEqual(stamp, first.observed_at)
+        stored["relays"][0]["index"] += 1
+        stored["settings"][0]["index"] += 1
+        rejected = parameters.RelayDiscovery.restore_inventory(
+            stored, first.profile, first.controller, first.changeset, None
+        )
+        self.assertFalse(rejected.known_relays)
+        self.assertLess(len(rejected.known_settings), len(first.configuration))
+        self.session.write_verified.assert_not_called()
+
     def test_write_invalidation_retains_evidence_without_refreshing_other_times(self):
         first = self.api.discover(telemetry())
         first = replace(first, configuration={"dependent": SimpleNamespace(value=20)})

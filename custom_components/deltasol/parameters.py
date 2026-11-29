@@ -319,6 +319,148 @@ class RelayDiscovery:
             "pending": self.selector_total - attempted,
         }
 
+    @property
+    def known_relays(self):
+        """Previously positive inventory, including unavailable entities."""
+        return {
+            **{uid: cap for uid, (cap, _) in self.retained_relays.items()},
+            **self.capabilities,
+        }
+
+    @property
+    def known_settings(self):
+        return {
+            **{uid: cap for uid, (cap, _) in self.retained_settings.items()},
+            **self.configuration,
+        }
+
+    def inventory_checkpoint(self):
+        """Persist observations, not authorization or serialized contracts."""
+        def observation(cap):
+            _, stamp = self.last_observation(cap.unique_id)
+            return {
+                "device": [cap.device.address, cap.device.source],
+                "observed_at": stamp.isoformat() if stamp else None,
+            }
+
+        return {
+            "relays": [
+                {
+                    **observation(cap),
+                    "group": cap.group.key,
+                    "number": cap.number,
+                    "index": cap.index,
+                    "speed_control": cap.speed_control,
+                    "value": cap.value,
+                    "registration_source": cap.registration_source,
+                }
+                for cap in self.known_relays.values()
+            ],
+            "settings": [
+                {
+                    **observation(cap),
+                    "name": cap.setting.name,
+                    "index": cap.setting.index,
+                    "kind": cap.setting.kind,
+                    "raw": cap.raw,
+                }
+                for cap in self.known_settings.values()
+            ],
+        }
+
+    @classmethod
+    def restore_inventory(cls, stored, profile, controller, changeset, catalog):
+        """Rebind historical observations to exact existing profile contracts."""
+        snapshot = cls(profile, {}, {}, controller=controller, changeset=changeset)
+        if not isinstance(stored, dict):
+            return snapshot
+
+        def observation(row, address):
+            device_address, source = row["device"]
+            if (
+                type(device_address) is not int
+                or device_address != address
+                or not isinstance(source, str)
+                or not source
+                or (address == controller.address and source != controller.source)
+            ):
+                raise ValueError("Invalid historical device")
+            stamp = row["observed_at"]
+            if stamp is not None:
+                stamp = datetime.fromisoformat(stamp)
+                if stamp.tzinfo is None:
+                    raise ValueError("Invalid historical timestamp")
+            return DeviceIdentity(0, address, source, controller.serial), stamp
+
+        groups = {group.key: group for group in profile.groups}
+        relays = stored.get("relays", [])
+        for row in relays if isinstance(relays, list) else ():
+            try:
+                group = groups[row["group"]]
+                device, stamp = observation(row, group.address)
+                number = row["number"]
+                if (
+                    type(number) is not int
+                    or not 1 <= number <= len(group.indices)
+                    or row["index"] != group.indices[number - 1]
+                    or type(row["speed_control"]) is not bool
+                    or type(row["value"]) is not int
+                    or row["registration_source"]
+                    not in ("controller", "presence", "activation_and_observed_module")
+                ):
+                    continue
+                cap = RelayCapability(
+                    group,
+                    number,
+                    row["index"],
+                    changeset,
+                    controller,
+                    device,
+                    row["speed_control"],
+                    row["value"],
+                    row["registration_source"],
+                )
+                if cap.current_option is not None:
+                    snapshot.retained_relays[cap.unique_id] = (cap, stamp)
+            except (KeyError, TypeError, ValueError):
+                continue
+
+        contracts = {}
+        for setting in profile.settings_for(changeset, catalog):
+            key = (setting.name, setting.index, setting.kind)
+            contracts.setdefault(key, []).append(setting)
+        settings = stored.get("settings", [])
+        for row in settings if isinstance(settings, list) else ():
+            try:
+                candidates = contracts.get(
+                    (row["name"], row["index"], row["kind"]), ()
+                )
+                if len(candidates) != 1:
+                    continue
+                setting = candidates[0]
+                device, stamp = observation(
+                    row, setting.owner_address or profile.address
+                )
+                raw = row["raw"]
+                if isinstance(raw, list):
+                    if len(raw) != 3 or any(
+                        type(word) is not int or not -(2**31) <= word < 2**31
+                        for word in raw
+                    ):
+                        continue
+                    raw = tuple(raw)
+                elif type(raw) is not int or not -(2**31) <= raw < 2**31:
+                    continue
+                if setting.decode(raw) is None:
+                    continue
+                cap = ConfigurationCapability(
+                    setting, controller, device, changeset, raw
+                )
+                snapshot.retained_settings[cap.unique_id] = (cap, stamp)
+            except (KeyError, TypeError, ValueError, CatalogError):
+                continue
+        return snapshot
+
     def last_observation(self, uid):
         """Return historical evidence; this is never a live capability gate."""
         for live, retained in (

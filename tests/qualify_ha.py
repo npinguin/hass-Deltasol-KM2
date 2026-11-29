@@ -2521,6 +2521,19 @@ async def qualify(directory, phase):
         assert access["relays"]["R4"]["mode"] is None
         assert access["relays"]["R4"]["last_observed_mode"] == "Auto"
         assert access["relays"]["R4"]["writable_options"] == []
+        if hasattr(entry.runtime_data.relay_coordinator.data, "inventory_checkpoint"):
+            with patch("custom_components.deltasol.load_catalog", return_value=fixture):
+                assert await hass.config_entries.async_reload(entry.entry_id)
+                await await_parameter_start(entry)
+            await hass.async_block_till_done()
+            assert entry.state == ConfigEntryState.LOADED
+            assert registry.async_get_entity_id("select", "deltasol", SELECT_UID) == select
+            assert hass.states.get(select).state == "unavailable"
+            assert float(hass.states.get(sensor).state) == 42
+            snapshot = entry.runtime_data.relay_coordinator.data
+            assert not snapshot.capabilities and not snapshot.configuration
+            assert SELECT_UID in snapshot.known_relays
+            assert Peer.writes == 7
         Peer.deny = False
         with patch("custom_components.deltasol.load_catalog", return_value=fixture):
             assert await hass.config_entries.async_reload(entry.entry_id)

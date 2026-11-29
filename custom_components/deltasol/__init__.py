@@ -63,6 +63,7 @@ from .discovery import (
     capture_identity,
 )
 from .parameters import (
+    RelayDiscovery,
     device_inventory,
     find_profile,
     refresh_relay_modes,
@@ -309,9 +310,20 @@ async def _async_save_capture(runtime):
     if runtime.capture is None or runtime.capture_needs_confirmation:
         return
     try:
+        relay = runtime.relay_coordinator
+        snapshot = relay.data if relay else None
+        capture = runtime.capture
+        inventory = (
+            snapshot.inventory_checkpoint()
+            if snapshot
+            and snapshot.controller == capture.controller
+            and snapshot.changeset == capture.changeset
+            else {}
+        )
         await runtime.capture_store.async_save(
             {
-                "capture": runtime.capture.storage_checkpoint(),
+                "capture": capture.storage_checkpoint(),
+                "native_inventory": inventory,
                 "previous": runtime.previous_capture.storage_checkpoint()
                 if runtime.previous_capture
                 else runtime.rejected_previous,
@@ -428,6 +440,28 @@ async def _async_restore_capture(hass, runtime, *, catalog=None, historical=Fals
                 # current capture. Preserve the stored baseline until an
                 # explicit new capture is requested.
                 runtime.rejected_previous = previous
+        if stored.get("native_inventory"):
+            relay = runtime.relay_coordinator
+            profile, observed_controller = find_profile(
+                runtime.coordinator.observed_inventory
+            )
+            if relay and profile and observed_controller == controller:
+                inventory = RelayDiscovery.restore_inventory(
+                    stored["native_inventory"],
+                    profile,
+                    controller,
+                    source.changeset,
+                    catalog,
+                )
+                if relay.data is None:
+                    # Do not mark historical data as a successful live update.
+                    relay.data = inventory
+                elif (
+                    relay.data.controller == controller
+                    and relay.data.changeset == source.changeset
+                ):
+                    relay.data = relay.data.reconcile(inventory)
+                relay.async_update_listeners()
         runtime.capture = capture
         runtime.capture_needs_confirmation = historical
         runtime.resume_on_load = (

@@ -29,11 +29,11 @@ def register_configuration_entities(entry, async_add_entities, kind, entity_type
 
     @callback
     def add_discovered():
-        if not coordinator.last_update_success or not coordinator.data:
+        if not coordinator.data:
             return
         new = [
             entity_type(coordinator, capability)
-            for uid, capability in coordinator.data.configuration.items()
+            for uid, capability in coordinator.data.known_settings.items()
             if uid not in registered and capability.setting.kind == kind
         ]
         registered.update(entity.unique_id for entity in new)
