@@ -165,8 +165,16 @@ async def async_setup_entry(
                 endpoint,
                 data_key=key,
             )
-            for key, endpoint in coordinator.data.items()
+            for key, (endpoint, _) in coordinator.telemetry_observations.items()
             if key not in registered
+            and (
+                key in coordinator.data
+                or registry.async_get_entity_id(
+                    "sensor",
+                    DOMAIN,
+                    sensor_identity(registry, config.entry_id, product["serial"], key),
+                )
+            )
         ]
         registered.update(entity.data_key for entity in new)
         if new:
@@ -386,7 +394,11 @@ class DeltasolSensor(CoordinatorEntity, SensorEntity):
 
         self._unit = endpoint.unit
         self._last_observed_value = self.native_value
-        if self._last_observed_value is not None:
+        historical = coordinator.telemetry_observations.get(self.data_key)
+        if historical and self._compatible_measurement(historical[0]):
+            self._last_observed_value = self._value_from_endpoint(historical[0])
+            self._last_updated = historical[1]
+        elif self._last_observed_value is not None:
             self._last_updated = dt_util.now()
 
         # Set entity category to diagnostic and disabled for sensors with no unit
@@ -449,7 +461,9 @@ class DeltasolSensor(CoordinatorEntity, SensorEntity):
         if not self.available:
             return None
 
-        endpoint = self.coordinator.data[self.data_key]
+        return self._value_from_endpoint(self.coordinator.data[self.data_key])
+
+    def _value_from_endpoint(self, endpoint):
         value = endpoint.value
         source = self._normalized_unit(endpoint.unit)
         target = self._normalized_unit(self._unit)

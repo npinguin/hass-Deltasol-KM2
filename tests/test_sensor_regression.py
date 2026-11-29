@@ -8,6 +8,7 @@ import ast
 import logging
 import re
 import unittest
+from collections import namedtuple
 from datetime import UTC, date, datetime
 from math import isfinite
 from pathlib import Path
@@ -40,6 +41,7 @@ def load_sensor_properties():
         "available",
         "_handle_coordinator_update",
         "native_value",
+        "_value_from_endpoint",
         "device_class",
         "_normalized_unit",
         "_unit_converter",
@@ -96,6 +98,46 @@ def load_sensor_properties():
 
 
 class TelemetryContinuityTests(unittest.TestCase):
+    def test_checkpoint_roundtrip_preserves_identity_and_timestamp(self):
+        path = SENSOR_SOURCE.with_name("__init__.py")
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        functions = [
+            node
+            for node in tree.body
+            if isinstance(node, ast.FunctionDef)
+            and node.name in ("telemetry_checkpoint", "restore_telemetry")
+        ]
+        endpoint = namedtuple(
+            "Endpoint", "name value unit description bus_dest bus_src product_details"
+        )
+        ns = {"datetime": datetime, "isfinite": isfinite, "DeltasolEndpoint": endpoint}
+        exec(  # noqa: S102
+            compile(ast.Module(body=functions, type_ignores=[]), str(path), "exec"),
+            ns,
+        )
+        product = {"serial": "gateway"}
+        observations = {
+            "packet__field": (
+                endpoint(
+                    "temperature", 0, "°C", "source", "dest", "controller", product
+                ),
+                INITIAL_TIME,
+            ),
+            "packet__date": (
+                endpoint(
+                    "date", UPDATE_TIME, "", "source", "dest", "controller", product
+                ),
+                INITIAL_TIME,
+            ),
+        }
+        stored = ns["telemetry_checkpoint"](observations, "gateway")
+        self.assertEqual(ns["restore_telemetry"](stored, product), observations)
+        self.assertEqual(ns["restore_telemetry"](stored, {"serial": "other"}), {})
+        stored["fields"]["packet__field"]["observed_at"] = "invalid"
+        self.assertEqual(
+            set(ns["restore_telemetry"](stored, product)), {"packet__date"}
+        )
+
     def test_partial_empty_and_recovered_snapshots_preserve_evidence(self):
         path = SENSOR_SOURCE.with_name("__init__.py")
         tree = ast.parse(path.read_text(encoding="utf-8"))

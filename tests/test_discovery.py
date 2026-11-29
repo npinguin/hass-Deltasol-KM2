@@ -3140,6 +3140,47 @@ class DiscoveryTests(unittest.TestCase):
 
 
 class RecoveryTests(unittest.IsolatedAsyncioTestCase):
+    async def test_checkpoint_merge_keeps_capture_and_observations(self):
+        path = Path(package.__path__[0]) / "__init__.py"
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        function = next(
+            node
+            for node in tree.body
+            if isinstance(node, ast.AsyncFunctionDef)
+            and node.name == "_async_merge_checkpoint"
+        )
+        ns = {}
+        exec(  # noqa: S102
+            compile(ast.Module(body=[function], type_ignores=[]), str(path), "exec"),
+            ns,
+        )
+        stored = {"capture": {"identity": "legacy"}, "native_inventory": {"old": 1}}
+
+        async def save(value):
+            stored.clear()
+            stored.update(value)
+
+        runtime = SimpleNamespace(
+            storage_lock=asyncio.Lock(),
+            capture_store=SimpleNamespace(
+                async_load=AsyncMock(side_effect=lambda: dict(stored)),
+                async_save=AsyncMock(side_effect=save),
+            ),
+        )
+        await asyncio.gather(
+            ns["_async_merge_checkpoint"](runtime, {"native_observations": {"new": 2}}),
+            ns["_async_merge_checkpoint"](runtime, {"resume": True}),
+        )
+        self.assertEqual(stored["capture"], {"identity": "legacy"})
+        self.assertEqual(stored["native_inventory"], {"old": 1})
+        self.assertEqual(stored["native_observations"], {"new": 2})
+        self.assertTrue(stored["resume"])
+        runtime.capture_store.async_load.side_effect = None
+        runtime.capture_store.async_load.return_value = ["invalid"]
+        with self.assertRaises(ValueError):
+            await ns["_async_merge_checkpoint"](runtime, {"resume": False})
+        self.assertTrue(stored["resume"])
+
     async def test_rejected_checkpoint_keeps_verified_runtime_catalogue(self):
         # Execute the actual integration restore and catalogue accessor, using
         # real catalog/capture classes and a private Store test double.
