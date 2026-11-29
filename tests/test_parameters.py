@@ -4455,6 +4455,57 @@ class ParameterTests(unittest.TestCase):
         self.assertLess(len(rejected.known_settings), len(first.configuration))
         self.session.write_verified.assert_not_called()
 
+    def test_inventory_checkpoint_rebinds_exact_contract_variant(self):
+        first = self.api.discover(telemetry())
+        setting = parameters_configuration.Setting(
+            "Heizung_Heizkreis1_A",
+            100,
+            "A",
+            "switch",
+            True,
+            installed_by=parameters_configuration.Dependency(
+                "Heizung_Heizkreis1_Type", 101, (1,)
+            ),
+        )
+        variant = replace(
+            setting, installed_by=replace(setting.installed_by, allowed=(2,))
+        )
+        profile = replace(first.profile, settings=(setting, variant))
+        changeset = profile.configuration_changeset
+        cap = parameters_configuration.ConfigurationCapability(
+            variant, first.controller, first.controller, changeset, 1
+        )
+        snapshot = replace(
+            first,
+            profile=profile,
+            changeset=changeset,
+            configuration={cap.unique_id: cap},
+        )
+        stored = json.loads(json.dumps(snapshot.inventory_checkpoint()))
+
+        def restore(candidate_profile):
+            return parameters.RelayDiscovery.restore_inventory(
+                stored, candidate_profile, first.controller, changeset, None
+            )
+
+        restored = restore(profile)
+        self.assertFalse(restored.configuration)
+        self.assertEqual(restored.known_settings[cap.unique_id].setting, variant)
+        renamed = replace(variant, label="Translated")
+        self.assertEqual(
+            restore(replace(profile, settings=(setting, renamed)))
+            .known_settings[cap.unique_id]
+            .setting,
+            renamed,
+        )
+        self.assertFalse(restore(replace(profile, settings=(setting,))).known_settings)
+        del stored["settings"][0]["contract"]
+        self.assertFalse(restore(profile).known_settings)
+        self.assertIn(
+            cap.unique_id, restore(replace(profile, settings=(variant,))).known_settings
+        )
+        self.session.write_verified.assert_not_called()
+
     def test_write_invalidation_retains_evidence_without_refreshing_other_times(self):
         first = self.api.discover(telemetry())
         first = replace(first, configuration={"dependent": SimpleNamespace(value=20)})

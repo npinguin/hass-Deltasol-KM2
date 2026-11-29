@@ -721,6 +721,12 @@ class Setting:
     native_options: tuple[int, ...] = ()
 
     @property
+    def observation_contract(self):
+        """Identify the static historical binding, independent of display metadata."""
+        static = replace(self, label="", value_definition=None)
+        return sha256(repr(static).encode()).hexdigest()
+
+    @property
     def timer_reference(self):
         return next(
             (dep for dep in self.dependencies if isinstance(dep, WeeklyProgram)),

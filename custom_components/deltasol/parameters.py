@@ -407,6 +407,7 @@ class RelayDiscovery:
                     "name": cap.setting.name,
                     "index": cap.setting.index,
                     "kind": cap.setting.kind,
+                    "contract": cap.setting.observation_contract,
                     "raw": cap.raw,
                 }
                 for cap in self.known_settings.values()
@@ -482,6 +483,13 @@ class RelayDiscovery:
         for row in settings if isinstance(settings, list) else ():
             try:
                 candidates = contracts.get((row["name"], row["index"], row["kind"]), ())
+                if "contract" in row:
+                    candidates = tuple(
+                        setting
+                        for setting in candidates
+                        if setting.observation_contract == row["contract"]
+                    )
+                # Legacy rows are only usable if the binding is unambiguous.
                 if len(candidates) != 1:
                     continue
                 setting = candidates[0]
