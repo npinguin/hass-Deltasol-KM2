@@ -2769,6 +2769,7 @@ async def qualify(directory, phase):
         assert float(hass.states.get(sensor).state) == 42
 
         phase_checkpoint("transport fault recovery PASS")
+
         # A real native action must take its turn before the next Discovery
         # batch. Hold the independent peer's first offer, queue two actions,
         # then allow that batch to finish. No second bus or optimistic state.
@@ -2852,9 +2853,7 @@ async def qualify(directory, phase):
             # must survive and the same capture must resume, not restart.
             active = await start_held_capture()
             started_at = active.started_at
-            reload_task = asyncio.create_task(
-                reload_entry()
-            )
+            reload_task = asyncio.create_task(reload_entry())
             try:
                 await asyncio.sleep(0.1)
                 assert not reload_task.done()
