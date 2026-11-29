@@ -1408,6 +1408,41 @@ async def confirm_qualification_http(store, *, initial_boot):
     assert store.yaml_migration_done
 
 
+def qualification_fixture_names():
+    """Independent peer's real archive discovery subset; not a contract filter."""
+    return {
+        "Schema",
+        "Relais_Regler_R4_Handbetrieb",
+        "AutoSommerWinterzeit",
+        "TemperatureHysteresisSelector",
+        "FlowSelector",
+        "PressureSelector",
+        "EnergySelector",
+        *CONFIG_SELECTORS,
+        *CONFIG_SETTINGS,
+        *COMPOUND_ALIASES,
+        *TEMPERATURE_ALIASES,
+        *TIMER_VALUES,
+    }
+
+
+def qualification_capture_filter():
+    from custom_components.deltasol.discovery import ConfigurationCapture
+
+    original_base = ConfigurationCapture.base_candidates
+    names = qualification_fixture_names()
+
+    def qualification_base(capture):
+        base = original_base.__get__(capture, type(capture))
+        if capture.catalog.matches(ADDRESS, CHANGESET):
+            return tuple(d for d in base if d.name in names)
+        return base
+
+    return patch.object(
+        ConfigurationCapture, "base_candidates", property(qualification_base)
+    )
+
+
 def small_capture_catalog():
     """Reuse the same read-only fixture in developer and release lifecycle tests."""
     from custom_components.deltasol.catalog import Catalog, Definition
@@ -1850,20 +1885,7 @@ async def qualify(directory, phase):
     # and binds all runtime contracts against its original definitions.
     # The separate 3,200-item soak and exact-archive source test retain
     # large-inventory coverage. This is not a full physical catalogue scan.
-    qualification_names = {
-        "Schema",
-        "Relais_Regler_R4_Handbetrieb",
-        "AutoSommerWinterzeit",
-        "TemperatureHysteresisSelector",
-        "FlowSelector",
-        "PressureSelector",
-        "EnergySelector",
-        *CONFIG_SELECTORS,
-        *CONFIG_SETTINGS,
-        *COMPOUND_ALIASES,
-        *TEMPERATURE_ALIASES,
-        *TIMER_VALUES,
-    }
+    qualification_names = qualification_fixture_names()
 
     def assert_weekly_evidence(diagnostic):
         weekly = diagnostic["configuration_discovery"]["weekly_programs"]
@@ -1888,21 +1910,11 @@ async def qualify(directory, phase):
             == "Wsu1"
         )
 
-    candidate_filter = nullcontext()
-    if phase in ("upgrade", "restart"):
-        from custom_components.deltasol.discovery import ConfigurationCapture
-
-        original_base = ConfigurationCapture.base_candidates
-
-        def qualification_base(capture):
-            base = original_base.__get__(capture, type(capture))
-            if capture.catalog.matches(ADDRESS, CHANGESET):
-                return tuple(d for d in base if d.name in qualification_names)
-            return base
-
-        candidate_filter = patch.object(
-            ConfigurationCapture, "base_candidates", property(qualification_base)
-        )
+    candidate_filter = (
+        qualification_capture_filter()
+        if phase in ("upgrade", "restart")
+        else nullcontext()
+    )
     candidate_filter.__enter__()
     semantic_pacing = ExitStack()
 
@@ -4658,6 +4670,111 @@ async def qualify(directory, phase):
             candidate_filter.__exit__(None, None, None)
 
 
+async def representative_refresh(hass, entry, registry, directory, button):
+    """Fail early on real archive refresh amplification, before the release gate."""
+    from homeassistant.exceptions import HomeAssistantError
+
+    archive = directory / "deltasol" / "BXPLUS_2.08.zip"
+    archive.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile("/reference/BXPLUS_2.08.zip", archive)
+
+    def entity(name):
+        uid = f"isolated-gateway_7112_{name}_configuration"
+        result = registry.async_get_entity_id("select", "deltasol", uid)
+        assert result, name
+        return result
+
+    async def select_option(target, option):
+        await hass.services.async_call(
+            "select",
+            "select_option",
+            {"entity_id": target, "option": option},
+            blocking=True,
+        )
+
+    # Only idle peer pacing is accelerated. Every native operation, layout
+    # check, physical protocol frame, readback and assertion stays real.
+    with (
+        qualification_capture_filter(),
+        patch("custom_components.deltasol.parameters.SESSION_GAP_SECONDS", 0.05),
+        patch("custom_components.deltasol.DISCOVERY_BATCH_GAP_SECONDS", 0.02),
+    ):
+        async with asyncio.timeout(90):
+            assert await hass.config_entries.async_reload(entry.entry_id), (
+                entry.state,
+                entry.reason,
+            )
+            await await_parameter_start(entry)
+            runtime = entry.runtime_data
+            if runtime.auto_start_task:
+                await runtime.auto_start_task
+            assert runtime.capture is None
+            assert runtime.checkpoint_error == "checkpoint_incompatible"
+            await hass.services.async_call(
+                "button", "press", {"entity_id": button}, blocking=True
+            )
+            await runtime.capture_task
+            assert runtime.capture.status == "complete"
+            assert runtime.capture.offset == len(qualification_fixture_names())
+            assert len(runtime.capture.catalog.definitions) == 15680
+            relay = runtime.relay_coordinator
+            before = Peer.sessions
+            await relay.async_refresh()
+            await hass.async_block_till_done()
+            full_sessions = Peer.sessions - before
+            assert relay.last_update_success
+            assert relay._configuration_catalog().matches(ADDRESS, CHANGESET)
+            activity = entity("Anlage_Wf1_Aktiviert_Modus")
+            heating = entity("Heizung_Heizkreis1_Betriebsart")
+            circulation = entity("Heizung_Wf1_Aktiviert_Modus")
+            assert hass.states.get(activity).state == "Activated"
+            assert hass.states.get(heating).state == "Auto"
+            assert hass.states.get(circulation).state == "Activated"
+            print(
+                f"DEVELOPER_PERFORMANCE archive full refresh sessions={full_sessions} "
+                f"controls={len(relay.data.configuration)}",
+                flush=True,
+            )
+            before = Peer.sessions
+            saves = Peer.saves
+            # An overdue periodic scan must not replace a local action.
+            with patch.object(relay, "_last_full_attempt", 0.0):
+                await select_option(heating, "Day")
+            action_sessions = Peer.sessions - before
+            assert hass.states.get(heating).state == "Day"
+            assert Peer.settings[14014] == 1 and Peer.saves == saves + 1
+            assert action_sessions <= 45, action_sessions
+            print(
+                f"DEVELOPER_PERFORMANCE overdue action PASS sessions={action_sessions}",
+                flush=True,
+            )
+            before = Peer.sessions
+            saves = Peer.saves
+            try:
+                await select_option(heating, "Holiday")
+            except HomeAssistantError:
+                pass
+            else:
+                raise AssertionError("Invalid holiday mode accepted")
+            rejected_sessions = Peer.sessions - before
+            assert Peer.saves == saves and Peer.settings[14014] == 1
+            assert hass.states.get(heating).state == "Day"
+            assert rejected_sessions <= 45, rejected_sessions
+            print(
+                f"DEVELOPER_PERFORMANCE rejected action PASS sessions={rejected_sessions}",
+                flush=True,
+            )
+            before = Peer.sessions
+            await select_option(activity, "Deactivated")
+            assert Peer.settings[6566] == 0
+            assert hass.states.get(activity).state == "Deactivated"
+            assert Peer.sessions - before <= 20
+            await select_option(activity, "Activated")
+            assert Peer.settings[6566] == 1
+            assert hass.states.get(circulation).state == "Activated"
+            print("DEVELOPER_PERFORMANCE representative native actions PASS", flush=True)
+
+
 async def developer_smoke(directory, phase):
     """Short real-HA startup/auth/panel check; not artifact qualification."""
     from datetime import UTC, datetime, timedelta
@@ -5081,6 +5198,7 @@ async def developer_smoke(directory, phase):
                 print(
                     "DEVELOPER_VBUS offline recovery and paused reload PASS", flush=True
                 )
+                await representative_refresh(hass, entry, registry, directory, button)
             assert await hass.config_entries.async_remove(entry.entry_id)
             assert "resol" not in hass.data.get(DATA_PANELS, {})
     finally:

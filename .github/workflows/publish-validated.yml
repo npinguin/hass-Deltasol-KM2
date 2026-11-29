@@ -43,12 +43,12 @@ jobs:
         if: matrix.python-version == '3.14'
         run: node --test tests/test_dashboard_browser.mjs
       - name: Verify exact vendor catalogue (no redistribution)
-        if: matrix.python-version == '3.13'
         shell: bash
         run: |
           set -euo pipefail
           RPT="$RUNNER_TEMP/BXPLUS_2.08.zip"
           curl --fail --location --retry 2 --connect-timeout 10 --max-time 60 https://www.mastersolar.rs/wp-content/uploads/2021/02/BXPLUS_2.08.zip -o "$RPT"
+          echo "1bcc59cac3d4176c68de255fced3b95840bada06db33b0bdae0cddb007a9f079  $RPT" | sha256sum -c -
           RPT_ARCHIVE="$RPT" python -m unittest discover -s tests -p "test_discovery.py" -v
 
       - name: Targeted native HA developer smoke
@@ -66,6 +66,7 @@ jobs:
               -e PYTHONDONTWRITEBYTECODE=1 \
               -v "$Q/config:/qualification" \
               -v "$GITHUB_WORKSPACE/tests/qualify_ha.py:/qualify.py:ro" \
+              -v "$RUNNER_TEMP/BXPLUS_2.08.zip:/reference/BXPLUS_2.08.zip:ro" \
               "$HA_IMAGE" /qualify.py /qualification "$1"
           }
           run_smoke smoke
