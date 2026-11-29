@@ -4739,11 +4739,20 @@ async def representative_refresh(hass, entry, registry, directory, button):
                 f"controls={len(relay.data.configuration)}",
                 flush=True,
             )
+            # A verified no-op must not restart the native polling timer.
+            scheduled = relay._unsub_refresh
+            assert scheduled is not None
+            saves = Peer.saves
+            await select_option(heating, "Auto")
+            assert Peer.saves == saves
+            assert relay._unsub_refresh is scheduled
+            # A local scoped refresh must keep the already due full deadline.
             before = Peer.sessions
             saves = Peer.saves
             # An overdue periodic scan must not replace a local action.
             with patch.object(relay, "_last_full_attempt", 0.0):
                 await select_option(heating, "Day")
+                assert relay.update_interval.total_seconds() == 1
             action_sessions = Peer.sessions - before
             assert hass.states.get(heating).state == "Day"
             assert Peer.settings[14014] == 1 and Peer.saves == saves + 1
@@ -4752,6 +4761,10 @@ async def representative_refresh(hass, entry, registry, directory, button):
                 f"DEVELOPER_PERFORMANCE overdue action PASS sessions={action_sessions}",
                 flush=True,
             )
+            # Run the due normal refresh before measuring the next isolated
+            # action, so that its traffic is not attributed to that action.
+            await relay.async_refresh()
+            assert relay.last_update_success
             before = Peer.sessions
             saves = Peer.saves
             try:

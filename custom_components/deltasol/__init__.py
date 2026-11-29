@@ -1074,6 +1074,29 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
         if self.closing:
             raise VBusError("Parameter owner is unloading")
 
+    def _full_refresh_interval(self):
+        return max(self.telemetry.update_interval, timedelta(seconds=60))
+
+    def _next_refresh_interval(self, result):
+        interval = self._full_refresh_interval().total_seconds()
+        if result.incomplete or result.selector_coverage["pending"]:
+            interval = min(interval, 30)
+        if self._last_full_attempt is not None:
+            # A scoped read must not reset the full-scan deadline.
+            remaining = (
+                self._full_refresh_interval().total_seconds()
+                - (monotonic() - self._last_full_attempt)
+            )
+            interval = min(interval, max(1, remaining))
+        return timedelta(seconds=interval)
+
+    def _publish_action(self, snapshot):
+        # The verified action updates the existing snapshot, not the polling
+        # clock. HA's async_set_updated_data cancels/restarts that clock.
+        # Keep an already scheduled poll and any queued native refresh.
+        self.data = snapshot
+        self.async_update_listeners()
+
     async def async_close(self):
         self.closing = True
         # Drain any already-running command; do not let a replacement owner
@@ -1155,7 +1178,7 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
         full_due = (
             self._last_full_attempt is None
             or monotonic() - self._last_full_attempt
-            >= max(self.telemetry.update_interval.total_seconds(), 60)
+            >= self._full_refresh_interval().total_seconds()
         )
         identity = find_profile(self.telemetry.observed_inventory)[1]
         scope = None
@@ -1213,11 +1236,7 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
         else:
             if scope is None:
                 self._last_full_attempt = monotonic()
-            self.update_interval = (
-                timedelta(seconds=30)
-                if result.incomplete or result.selector_coverage["pending"]
-                else max(self.telemetry.update_interval, timedelta(seconds=60))
-            )
+            self.update_interval = self._next_refresh_interval(result)
             return result
         finally:
             self.initial_refresh = False
@@ -1338,7 +1357,7 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                 names = dependents | set(capability.setting.expected)
                 self._pending_names.update(names)
                 self._pending_weekly_owners.update(owners)
-                self.async_set_updated_data(self.data.invalidate_configuration(names))
+                self._publish_action(self.data.invalidate_configuration(names))
                 raise
             except VBusError as error:
                 self.async_set_update_error(error)
@@ -1356,7 +1375,7 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                 if changed
                 else (set(), set(), set())
             )
-            self.async_set_updated_data(self.data.after_action(verified, dependents))
+            self._publish_action(self.data.after_action(verified, dependents))
             if dependents or owners:
                 self._pending_names.update(dependents)
                 self._pending_names.add(verified.setting.name)
@@ -1410,7 +1429,7 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                 cap.setting.name in dependents
                 for cap in self.data.configuration.values()
             )
-            self.async_set_updated_data(self.data.after_action(capability, dependents))
+            self._publish_action(self.data.after_action(capability, dependents))
             if removed or (option == "Auto" and (dependents or owners)):
                 self._pending_names.update(dependents)
                 self._pending_weekly_owners.update(owners)
