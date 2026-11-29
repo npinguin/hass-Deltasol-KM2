@@ -1246,8 +1246,10 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
             if find_profile(self.telemetry.observed_inventory)[1] == identity:
                 self._pending_names.update(names)
                 self._pending_weekly_owners.update(owners)
-                if scope and scope.recovery_relays and isinstance(
-                    error, (VBusTransientError, RefreshSuperseded)
+                if (
+                    scope
+                    and scope.recovery_relays
+                    and isinstance(error, (VBusTransientError, RefreshSuperseded))
                 ):
                     self._pending_relay_recovery.update(recovery)
             self.update_interval = timedelta(seconds=30)

@@ -142,7 +142,8 @@ class HttpConnectionReuseTests(unittest.TestCase):
             node
             for node in api.body
             if isinstance(node, ast.FunctionDef)
-            and node.name in (
+            and node.name
+            in (
                 "__init__",
                 "_http_request",
                 "_reset_http_connection",
