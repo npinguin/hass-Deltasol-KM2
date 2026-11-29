@@ -119,6 +119,10 @@ class DeltasolRelaySelect(CoordinatorEntity, SelectEntity):
             "last_observed_mode": OBSERVED_MODES.get(known.value) if known else None,
             "last_observed_at": stamp.isoformat() if stamp else None,
         }
+        if snapshot:
+            evidence.update(
+                snapshot.source_attributes(self.unique_id, available=cap is not None)
+            )
         if cap is None:
             return evidence
         return {

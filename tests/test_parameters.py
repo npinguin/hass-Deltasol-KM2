@@ -4352,6 +4352,55 @@ class ParameterTests(unittest.TestCase):
             self.assertNotIn(setting.name, read_names)
             self.session.write_verified.assert_not_called()
 
+    def test_discovery_missing_controller_is_transient_not_replacement(self):
+        initial = self.api.discover(telemetry())
+        self.connect.reset_mock()
+        with self.assertRaises(parameters.VBusTransientError) as raised:
+            self.api.read_configuration_batch(
+                module(1), initial.controller, {NAME: 2019}, initial.changeset
+            )
+        self.assertEqual(raised.exception.phase, "telemetry")
+        self.connect.assert_not_called()
+        different = telemetry(source="Different controller")
+        with self.assertRaisesRegex(parameters.VBusError, "identity changed"):
+            self.api.read_configuration_batch(
+                different, initial.controller, {NAME: 2019}, initial.changeset
+            )
+        self.connect.assert_not_called()
+        result = self.api.read_configuration_batch(
+            telemetry(), initial.controller, {NAME: 2019}, initial.changeset
+        )
+        self.assertEqual(result[NAME].status, "read")
+
+    def test_vbus_source_metadata_uses_retained_absolute_observation(self):
+        initial = self.api.discover(telemetry())
+        known, stamp = initial.last_observation(UID)
+        expected = {
+            "source": "vbus",
+            "source_mapping": (
+                f"7112/{known.changeset & 0xFFFFFFFF:08X}/{NAME}/2019"
+            ),
+            "observed_at": stamp.isoformat(),
+            "captured_at": None,
+            "freshness": "unknown",
+        }
+        self.assertEqual(initial.source_attributes(UID, available=True), expected)
+        historical = replace(initial, capabilities={}).reconcile(initial)
+        self.assertEqual(
+            historical.source_attributes(UID, available=False),
+            {**expected, "freshness": "stale_last_known"},
+        )
+        self.assertEqual(
+            historical.source_attributes("unknown", available=False),
+            {
+                "source": "vbus",
+                "source_mapping": None,
+                "observed_at": None,
+                "captured_at": None,
+                "freshness": "unavailable",
+            },
+        )
+
     def test_relay_scope_revalidates_external_mode_dependencies(self):
         dependency = parameters_configuration.Dependency(NAME, 2019, (2,))
         setting = parameters_configuration.Setting(

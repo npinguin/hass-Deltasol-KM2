@@ -579,6 +579,30 @@ class RelayDiscovery:
                 return retained[uid]
         return None, None
 
+    def source_attributes(self, uid, *, available):
+        """Project existing observations without renewing timestamps or authority."""
+        known, stamp = self.last_observation(uid)
+        mapping = None
+        if known is not None:
+            setting = getattr(known, "setting", known)
+            mapping = (
+                f"{known.controller.address:04X}/{known.changeset & 0xFFFFFFFF:08X}/"
+                f"{setting.name}/{setting.index}"
+            )
+        return {
+            "source": "vbus",
+            "source_mapping": mapping,
+            "observed_at": stamp.isoformat() if stamp else None,
+            "captured_at": None,
+            "freshness": (
+                "unknown"
+                if available
+                else "stale_last_known"
+                if stamp
+                else "unavailable"
+            ),
+        }
+
     def reconcile(self, previous, *, verified_uid=None):
         """Retain missing observations separately from live write capabilities."""
         if (
@@ -2112,7 +2136,17 @@ class RelayParameters:
         self, telemetry, controller, names, changeset, packed=None
     ):
         """One bounded read batch using the existing session and identity gates."""
-        profile, actual = find_profile(device_inventory(telemetry))
+        inventory = device_inventory(telemetry)
+        profile, actual = find_profile(inventory)
+        if profile is None and not any(
+            device.address == controller.address for device in inventory
+        ):
+            # A partial HTTP snapshot is not evidence of controller replacement.
+            # Retry only the uncommitted capture batch, without authorizing reads
+            # until the exact controller is positively observed again.
+            raise VBusTransientError(
+                "Controller telemetry is unavailable", "telemetry"
+            )
         if profile is None or actual != controller:
             raise VBusError("Controller identity changed during discovery")
         expected = dict(names)

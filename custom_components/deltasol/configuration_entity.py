@@ -234,6 +234,12 @@ class ConfigurationEntity(CoordinatorEntity):
             "storage_action": "save" if self.setting.save else "volatile",
             "changeset": f"{capability.changeset:08X}" if capability else None,
         }
+        if snapshot:
+            attributes.update(
+                snapshot.source_attributes(
+                    self.unique_id, available=capability is not None
+                )
+            )
         if self.setting.timer_reference:
             attributes["weekly_program_reference"] = (
                 capability.program_reference if capability else None
