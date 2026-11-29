@@ -267,7 +267,12 @@ class ParameterTests(unittest.TestCase):
         snapshot.observation_times.update(dict.fromkeys(first.names, now))
         second = snapshot.due_scope(now + interval, interval, static_interval)
         self.assertTrue(second.relays)
-        self.assertTrue({names[4], names[5], "Logging"} <= second.names)
+        self.assertEqual(second.names, frozenset(names[:6] + ["Logging"]))
+        recent = snapshot.due_scope(
+            now + timedelta(seconds=1), interval, static_interval
+        )
+        self.assertEqual(recent.names, frozenset({"Logging"}))
+        self.assertFalse(recent.relays)
 
     def test_due_scope_does_not_renew_unread_properties(self):
         now = datetime.now(UTC)

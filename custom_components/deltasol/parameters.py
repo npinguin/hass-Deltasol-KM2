@@ -536,18 +536,23 @@ class RelayDiscovery:
     def due_scope(self, now, interval, static_interval):
         """Schedule observed properties by age, reserving capacity for static reads."""
         operational = []
-        static = []
+        static = {}
         for uid, capability in self.configuration.items():
             setting = capability.setting
             stamp = self.observation_times.get(uid, self.observed_at)
             urgent = is_operating_control(setting)
             deadline = interval if urgent else static_interval
             if stamp is None or now - stamp >= deadline:
-                target = operational if urgent else static
-                target.append(
-                    (stamp.timestamp() if stamp else float("-inf"), setting.name)
-                )
-        names = {name for _, name in sorted(operational) + sorted(static)[:1]}
+                age_key = stamp.timestamp() if stamp else float("-inf")
+                if urgent:
+                    operational.append((age_key, setting.name))
+                else:
+                    static[setting.name] = min(
+                        age_key, static.get(setting.name, float("inf"))
+                    )
+        names = {name for _, name in operational}
+        if static:
+            names.add(min(static, key=lambda name: (static[name], name)))
         relays = any(
             (stamp := self.observation_times.get(uid, self.observed_at)) is None
             or now - stamp >= interval
