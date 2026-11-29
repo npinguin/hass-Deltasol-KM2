@@ -516,6 +516,30 @@ class RelayDiscovery:
                 continue
         return snapshot
 
+    def after_action(self, capability, dependents):
+        """Publish verified readback and retain invalidated observations."""
+        uid = capability.unique_id
+        configuration = {
+            key: cap
+            for key, cap in self.configuration.items()
+            if cap.setting.name not in dependents
+        }
+        capabilities = self.capabilities
+        if isinstance(capability, ConfigurationCapability):
+            configuration[uid] = capability
+        else:
+            capabilities = {**capabilities, uid: capability}
+        return replace(
+            self,
+            capabilities=capabilities,
+            configuration=configuration,
+            property_reasons={
+                name: reason
+                for name, reason in self.property_reasons.items()
+                if name not in dependents
+            },
+        ).reconcile(self, verified_uid=uid)
+
     def last_observation(self, uid):
         """Return historical evidence; this is never a live capability gate."""
         for live, retained in (

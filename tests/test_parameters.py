@@ -4506,6 +4506,39 @@ class ParameterTests(unittest.TestCase):
         )
         self.session.write_verified.assert_not_called()
 
+    def test_verified_actions_share_snapshot_invalidation(self):
+        first = self.api.discover(telemetry())
+        setting = parameters.Setting("Dependent", 10, "Dependent", "switch", True)
+        dependent = parameters.ConfigurationCapability(
+            setting, first.controller, first.controller, first.changeset, 0
+        )
+        other = replace(dependent, setting=replace(setting, name="Other"))
+        first = replace(
+            first,
+            configuration={dependent.unique_id: dependent, other.unique_id: other},
+            property_reasons={"Dependent": "inactive", "Unknown": "read_refused"},
+        )
+        relay = replace(first.capabilities[UID], value=4)
+        updated = first.after_action(relay, {"Dependent"})
+        self.assertEqual(updated.capabilities[UID], relay)
+        self.assertNotIn(dependent.unique_id, updated.configuration)
+        self.assertEqual(
+            updated.last_observation(dependent.unique_id),
+            first.last_observation(dependent.unique_id),
+        )
+        self.assertEqual(
+            updated.last_observation(other.unique_id),
+            first.last_observation(other.unique_id),
+        )
+        self.assertEqual(updated.property_reasons, {"Unknown": "read_refused"})
+        verified = replace(other, raw=1)
+        changed = first.after_action(verified, {"Dependent"})
+        self.assertEqual(changed.configuration, {other.unique_id: verified})
+        self.assertEqual(changed.capabilities, first.capabilities)
+        self.assertEqual(changed.last_observation(UID), first.last_observation(UID))
+        self.assertEqual(changed.retained_settings, updated.retained_settings)
+        self.session.write_verified.assert_not_called()
+
     def test_write_invalidation_retains_evidence_without_refreshing_other_times(self):
         first = self.api.discover(telemetry())
         first = replace(first, configuration={"dependent": SimpleNamespace(value=20)})

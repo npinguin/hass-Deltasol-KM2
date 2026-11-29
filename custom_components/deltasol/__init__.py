@@ -6,7 +6,7 @@ https://github.com/dm82m/hass-Deltasol-KM2"""
 
 import asyncio
 import logging
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from dataclasses import field as dataclass_field
 from datetime import UTC, datetime, timedelta
 from math import isfinite
@@ -1290,22 +1290,7 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                 if changed
                 else (set(), set(), set())
             )
-            remaining = {
-                uid: cap
-                for uid, cap in self.data.configuration.items()
-                if cap.setting.name not in dependents
-            }
-            self.async_set_updated_data(
-                replace(
-                    self.data,
-                    configuration={**remaining, unique_id: verified},
-                    property_reasons={
-                        name: reason
-                        for name, reason in self.data.property_reasons.items()
-                        if name not in dependents
-                    },
-                ).reconcile(self.data, verified_uid=unique_id)
-            )
+            self.async_set_updated_data(self.data.after_action(verified, dependents))
             if dependents or owners:
                 objects.add(verified.setting.object_key(verified.controller.address))
                 self._pending_objects.update(objects)
@@ -1357,27 +1342,11 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
             dependents, objects, owners = self.data.affected_configuration(
                 capability.name
             )
-            removed = {
-                uid
-                for uid, cap in self.data.configuration.items()
-                if cap.setting.name in dependents
-            }
-            self.async_set_updated_data(
-                replace(
-                    self.data,
-                    capabilities={**self.data.capabilities, unique_id: capability},
-                    configuration={
-                        uid: cap
-                        for uid, cap in self.data.configuration.items()
-                        if uid not in removed
-                    },
-                    property_reasons={
-                        name: reason
-                        for name, reason in self.data.property_reasons.items()
-                        if name not in dependents
-                    },
-                ).reconcile(self.data, verified_uid=unique_id)
+            removed = any(
+                cap.setting.name in dependents
+                for cap in self.data.configuration.values()
             )
+            self.async_set_updated_data(self.data.after_action(capability, dependents))
             if removed or (option == "Auto" and (objects or owners)):
                 self._pending_objects.update(objects)
                 self._pending_weekly_owners.update(owners)
