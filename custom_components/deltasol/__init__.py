@@ -922,8 +922,15 @@ async def _start_capture(hass, entry, runtime):
     async def save():
         await _async_save_capture(runtime)
 
+    async def capture_and_replan():
+        await capture_batches(runtime, save)
+        if capture.status == "complete" and runtime.capture is capture:
+            # A completed inventory may reveal properties absent from the
+            # previous live snapshot. Due-only polling cannot discover them.
+            runtime.relay_coordinator._last_full_attempt = None
+
     runtime.capture_task = entry.async_create_background_task(
-        hass, capture_batches(runtime, save), "deltasol_configuration_capture"
+        hass, capture_and_replan(), "deltasol_configuration_capture"
     )
 
 
