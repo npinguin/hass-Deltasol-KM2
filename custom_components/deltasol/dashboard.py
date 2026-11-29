@@ -340,7 +340,9 @@ def dashboard_objects(hass, user):
         visible_devices = {}
         telemetry = entry.runtime_data.coordinator
         sources = (
-            telemetry_sources(registry, entry.entry_id, telemetry) if engineering else {}
+            telemetry_sources(registry, entry.entry_id, telemetry)
+            if engineering
+            else {}
         )
         observations = {}
         for key, (endpoint, timestamp) in telemetry.telemetry_observations.items():
@@ -377,8 +379,10 @@ def dashboard_objects(hass, user):
                     (endpoint, timestamp)
                     for endpoint, timestamp in observations.get(row.unique_id, ())
                     if (
-                        DOMAIN, f"{endpoint.product_details['serial']}_{endpoint.bus_src}"
-                    ) in device.identifiers
+                        DOMAIN,
+                        f"{endpoint.product_details['serial']}_{endpoint.bus_src}",
+                    )
+                    in device.identifiers
                 ]
                 if len(matches) == 1:
                     endpoint, stamp = matches[0]
@@ -453,9 +457,7 @@ def dashboard_objects(hass, user):
                     ),
                     "availability": availability,
                     "last_observed_value": (
-                        known.current_option
-                        if relay_control and known
-                        else value
+                        known.current_option if relay_control and known else value
                     ),
                     "last_observed_at": stamp.isoformat() if stamp else None,
                     "last_observed_unit": unit,

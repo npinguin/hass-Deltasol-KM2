@@ -93,7 +93,9 @@ def load_sensor_properties():
         and node.name in ("normalized_unit", "measurement_value", "reconcile_telemetry")
     ]
     exec(  # noqa: S102
-        compile(ast.Module(body=functions, type_ignores=[]), str(SENSOR_SOURCE), "exec"),
+        compile(
+            ast.Module(body=functions, type_ignores=[]), str(SENSOR_SOURCE), "exec"
+        ),
         namespace,
     )
     # Only our checked-in sensor.py methods are executed in this test harness.
