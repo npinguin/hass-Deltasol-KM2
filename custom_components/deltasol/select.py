@@ -67,7 +67,15 @@ class DeltasolRelaySelect(CoordinatorEntity, SelectEntity):
     def __init__(self, coordinator, capability, name):
         super().__init__(coordinator)
         self._attr_unique_id = capability.unique_id
-        self._attr_name = name
+        self._attr_translation_placeholders = {"number": str(capability.number)}
+        suffix = f" (R{capability.number}) mode"
+        if name.endswith(suffix):
+            self._attr_translation_key = "named_relay_mode"
+            self._attr_translation_placeholders["output_name"] = name.removesuffix(
+                suffix
+            )
+        else:
+            self._attr_translation_key = "relay_mode"
         self._attr_device_info = DeviceInfo(
             identifiers={
                 (DOMAIN, f"{capability.device.serial}_{capability.device.source}")

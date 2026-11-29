@@ -17,7 +17,8 @@ async def async_setup_entry(hass, entry, async_add_entities):
 class DiscoveryButton(ButtonEntity):
     """Start, pause or resume the configuration capture."""
 
-    _attr_name = "Discover configuration (start/pause/resume)"
+    _attr_has_entity_name = True
+    _attr_translation_key = "discover_configuration"
     _attr_entity_category = EntityCategory.DIAGNOSTIC
 
     def __init__(self, hass, entry):

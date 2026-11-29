@@ -1,6 +1,7 @@
 """Sensor entities."""
 
 import logging
+import re
 from collections import defaultdict
 from collections.abc import Mapping
 from datetime import date
@@ -154,7 +155,8 @@ class DiscoverySensor(SensorEntity):
 class DiscoveryStatusSensor(DiscoverySensor):
     """Capture lifecycle status with existing diagnostic attributes."""
 
-    _attr_name = "Configuration discovery status"
+    _attr_has_entity_name = True
+    _attr_translation_key = "discovery_status"
 
     def __init__(self, entry, controller):
         super().__init__(entry, controller, "status")
@@ -185,7 +187,8 @@ class DiscoveryStatusSensor(DiscoverySensor):
 class DiscoveryProgressSensor(DiscoverySensor):
     """Numeric progress for native dashboards and completion automations."""
 
-    _attr_name = "Configuration discovery progress"
+    _attr_has_entity_name = True
+    _attr_translation_key = "discovery_progress"
     _attr_native_unit_of_measurement = PERCENTAGE
     _attr_icon = "mdi:progress-check"
 
@@ -196,6 +199,78 @@ class DiscoveryProgressSensor(DiscoverySensor):
     def native_value(self):
         capture = self.runtime.capture
         return capture.progress_percent if capture else 0
+
+
+def telemetry_name_translation(name, unit):
+    """Translate exact vendor labels; never infer an installed hydraulic role."""
+    name = "_".join(name.casefold().split())
+    unit = unit.strip().casefold()
+    if unit in ("°c", "°f"):
+        for key, aliases in (
+            (
+                "outdoor_temperature",
+                (
+                    "aussentemperatur",
+                    "outdoor_temperature",
+                    "outside_temperature",
+                    "température_extérieure",
+                ),
+            ),
+            (
+                "flow_temperature",
+                ("vorlauftemperatur", "flow_temperature", "température_de_départ"),
+            ),
+            (
+                "return_temperature",
+                (
+                    "rücklauftemperatur",
+                    "ruecklauftemperatur",
+                    "return_temperature",
+                    "température_de_retour",
+                ),
+            ),
+            (
+                "storage_temperature",
+                ("speichertemperatur", "storage_temperature", "température_du_ballon"),
+            ),
+            (
+                "collector_temperature",
+                ("kollektortemperatur", "collector_temperature", "température_du_capteur"),
+            ),
+            ("temperature", ("temperatur", "temperature", "température")),
+        ):
+            if name in aliases:
+                return key, {}
+        match = re.fullmatch(
+            r"(?:temperatur|temperature|température|sensor|fühler|fuehler|sonde)_?([1-9][0-9]*)",
+            name,
+        )
+        if match:
+            return "temperature_channel", {"number": match[1]}
+    if unit == "%":
+        match = re.fullmatch(r"(?:relais|relay)_?([1-9][0-9]*)", name)
+        if match:
+            return "relay_output", {"number": match[1]}
+    if unit in ("wh", "kwh", "mwh") and name in (
+        "wärmemenge",
+        "waermemenge",
+        "heat_quantity",
+        "heat_energy",
+        "quantité_de_chaleur",
+    ):
+        return "heat_energy", {}
+    if unit in ("w", "kw") and name in ("leistung", "power", "puissance"):
+        return "power", {}
+    if unit in ("l/h", "l/min", "m³/h") and name in (
+        "volumenstrom",
+        "volume_flow",
+        "flow_rate",
+        "débit",
+    ):
+        return "volume_flow", {}
+    if unit in ("bar", "pa", "kpa", "psi") and name in ("druck", "pressure", "pression"):
+        return "pressure", {}
+    return None, {}
 
 
 class DeltasolSensor(CoordinatorEntity, SensorEntity):
@@ -235,7 +310,13 @@ class DeltasolSensor(CoordinatorEntity, SensorEntity):
 
         self._last_updated = dt_util.now()
         self._attr_unique_id = unique_id
-        self._attr_name = endpoint.name
+        key, placeholders = telemetry_name_translation(endpoint.name, endpoint.unit)
+        if key:
+            self._attr_has_entity_name = True
+            self._attr_translation_key = key
+            self._attr_translation_placeholders = placeholders
+        else:
+            self._attr_name = endpoint.name
         self._attr_icon = DeltasolSensor.icon_mapper[endpoint.unit]
 
         self._unit = endpoint.unit
@@ -306,7 +387,7 @@ class DeltasolSensor(CoordinatorEntity, SensorEntity):
         if source != target:
             value = self._unit_converter(source).convert(value, source, target)
         # ggf. hier noch die anderen sprachen?
-        if self._attr_name in ("system_time", "heure"):
+        if getattr(self, "_attr_name", None) in ("system_time", "heure"):
             hours, minutes = divmod(value, 60)
             value = f"{hours:02d}:{minutes:02d}"
         return None if value == "" else value

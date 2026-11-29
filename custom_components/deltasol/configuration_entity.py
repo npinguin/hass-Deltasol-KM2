@@ -9,6 +9,19 @@ from .const import DOMAIN
 from .parameters import find_device
 
 
+# Exact existing profile parameter identities; presentation only.
+_CONFIGURATION_NAMES = {
+    "Display_Invertiert": "invert_display",
+    "AutoSommerWinterzeit": "daylight_saving",
+    "TemperatureHysteresisSelector": "display_temperature_unit",
+    "FlowSelector": "display_flow_unit",
+    "PressureSelector": "display_pressure_unit",
+    "EnergySelector": "display_energy_unit",
+    "SDKarte_Logging_Intervall": "logging_interval",
+    "SDKarte_Logging_Methode": "logging_method",
+}
+
+
 def register_configuration_entities(entry, async_add_entities, kind, entity_type):
     coordinator = entry.runtime_data.relay_coordinator
     if coordinator is None:
@@ -68,6 +81,8 @@ def configuration_device_info(capability):
             )
         },
         name=f"RESOL {label} {number}",
+        translation_key=f"function_{family.lower()}",
+        translation_placeholders={"number": str(number)},
         manufacturer="RESOL",
         model="Native controller function",
         via_device=(DOMAIN, f"{controller.serial}_{controller.source}"),
@@ -84,7 +99,10 @@ class ConfigurationEntity(CoordinatorEntity):
         super().__init__(coordinator)
         self.setting = capability.setting
         self._attr_unique_id = capability.unique_id
-        self._attr_name = self.setting.label
+        if key := _CONFIGURATION_NAMES.get(self.setting.name):
+            self._attr_translation_key = key
+        else:
+            self._attr_name = self.setting.label
         self._attr_device_info = configuration_device_info(capability)
 
     @property

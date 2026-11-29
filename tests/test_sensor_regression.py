@@ -6,6 +6,7 @@ do not require a running Home Assistant instance.
 
 import ast
 import logging
+import re
 import unittest
 from datetime import UTC, date, datetime
 from math import isfinite
@@ -92,6 +93,39 @@ def load_sensor_properties():
         namespace,
     )
     return namespace["DeltasolSensor"]
+
+
+class TelemetryNamingTests(unittest.TestCase):
+    def test_exact_labels_and_units_only(self):
+        tree = ast.parse(SENSOR_SOURCE.read_text(encoding="utf-8"))
+        function = next(
+            node
+            for node in tree.body
+            if isinstance(node, ast.FunctionDef)
+            and node.name == "telemetry_name_translation"
+        )
+        ns = {"re": re}
+        exec(  # noqa: S102
+            compile(
+                ast.Module(body=[function], type_ignores=[]),
+                str(SENSOR_SOURCE),
+                "exec",
+            ),
+            ns,
+        )
+        translate = ns["telemetry_name_translation"]
+        self.assertEqual(
+            translate("Außentemperatur", "°C"), ("outdoor_temperature", {})
+        )
+        self.assertEqual(
+            translate("Temperatur_12", "°F"), ("temperature_channel", {"number": "12"})
+        )
+        self.assertEqual(
+            translate("Relais_3", "%"), ("relay_output", {"number": "3"})
+        )
+        self.assertEqual(translate("Relais_3", "°C"), (None, {}))
+        self.assertEqual(translate("CV-haard temperatuur", "°C"), (None, {}))
+        self.assertEqual(translate("Wärmemenge", "kWh"), ("heat_energy", {}))
 
 
 class DeltasolSensorRegressionTests(unittest.TestCase):
