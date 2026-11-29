@@ -147,7 +147,9 @@ class TelemetryContinuityTests(unittest.TestCase):
         ns = {
             "re": re,
             "requests": SimpleNamespace(
-                Session=Mock(return_value=SimpleNamespace(request=request, close=Mock()))
+                Session=Mock(
+                    return_value=SimpleNamespace(request=request, close=Mock())
+                )
             ),
             "RLock": RLock,
             "HTTP_TIMEOUT": (5, 15),
