@@ -1408,6 +1408,26 @@ async def confirm_qualification_http(store, *, initial_boot):
     assert store.yaml_migration_done
 
 
+def small_capture_catalog():
+    """Reuse the same read-only fixture in developer and release lifecycle tests."""
+    from custom_components.deltasol.catalog import Catalog, Definition
+
+    return Catalog(
+        "isolated-test-catalogue",
+        (
+            Definition(
+                "Schema", 86, "unspecified", "Number", {"type_chain": ["Number"]}
+            ),
+            Definition(
+                "Relais_Regler_R4_Handbetrieb", RELAY, "volatile", "Handbetrieb", {}
+            ),
+            Definition("Missing", 123, "unspecified", None, {}),
+            Definition("Password", 124, "persistent", "Number", {}, "sensitive"),
+            Definition("Bedienercode", 55, "unspecified", "Number", {}),
+        ),
+    )
+
+
 async def await_parameter_start(entry):
     """Wait for parameter readiness only in tests that need native controls."""
     task = getattr(entry.runtime_data, "parameter_start_task", None)
@@ -1896,20 +1916,7 @@ async def qualify(directory, phase):
             patch("custom_components.deltasol.DISCOVERY_BATCH_GAP_SECONDS", 0.02)
         )
 
-    fixture = Catalog(
-        "isolated-test-catalogue",
-        (
-            Definition(
-                "Schema", 86, "unspecified", "Number", {"type_chain": ["Number"]}
-            ),
-            Definition(
-                "Relais_Regler_R4_Handbetrieb", RELAY, "volatile", "Handbetrieb", {}
-            ),
-            Definition("Missing", 123, "unspecified", None, {}),
-            Definition("Password", 124, "persistent", "Number", {}, "sensitive"),
-            Definition("Bedienercode", 55, "unspecified", "Number", {}),
-        ),
-    )
+    fixture = small_capture_catalog()
     if phase == "upgrade":
         initial_catalog = patch(
             "custom_components.deltasol.load_catalog", return_value=fixture
@@ -2595,9 +2602,7 @@ async def qualify(directory, phase):
                     blocking=True,
                 ),
             )
-            await observed(
-                "native select HA task drain", hass.async_block_till_done()
-            )
+            await observed("native select HA task drain", hass.async_block_till_done())
 
         # Both actions use the independent peer's 0x0400 persistence path.
         await set_mode(display, "°F")
@@ -4870,6 +4875,66 @@ async def developer_smoke(directory, phase):
             assert float(hass.states.get(sensor).state) == 42
             await options(True)
             assert "resol" in hass.data[DATA_PANELS]
+            if phase == "smoke-restart-stored":
+                # Reproduce the long qualification's first completed capture
+                # reload and the two subsequent real transport recoveries on
+                # the current native HA, before the full artifact gate.
+                fixture = small_capture_catalog()
+                with patch(
+                    "custom_components.deltasol.load_catalog", return_value=fixture
+                ):
+                    async with asyncio.timeout(60):
+                        flow = hass.config_entries.options
+                        result = await flow.async_init(entry.entry_id)
+                        assert result["step_id"] == "init"
+                        result = await flow.async_configure(
+                            result["flow_id"],
+                            {
+                                "vbus_password": "local-test",
+                                "enable_dashboard": True,
+                                "show_engineering": True,
+                            },
+                        )
+                        assert result["type"] == "create_entry"
+                        await hass.async_block_till_done()
+                        await await_parameter_start(entry)
+                        runtime = entry.runtime_data
+                        if runtime.auto_start_task:
+                            await runtime.auto_start_task
+                        if runtime.capture_task:
+                            await runtime.capture_task
+                        assert runtime.capture.status == "complete"
+                        assert runtime.capture.offset == 3
+                    started_at = runtime.capture.started_at
+                    print("DEVELOPER_VBUS capture PASS; reload start", flush=True)
+                    async with asyncio.timeout(60):
+                        assert await hass.config_entries.async_reload(entry.entry_id)
+                        await await_parameter_start(entry)
+                        await hass.async_block_till_done()
+                        runtime = entry.runtime_data
+                        assert runtime.capture.status == "complete"
+                        assert runtime.capture.started_at == started_at
+                        assert runtime.capture_task is None
+                    print("DEVELOPER_VBUS reload PASS; response recovery", flush=True)
+                relay = runtime.relay_coordinator
+                async with asyncio.timeout(60):
+                    before = runtime.coordinator.api.parameter_transport_health()
+                    Peer.silence_relay_response = True
+                    await relay.async_refresh()
+                    assert not Peer.silence_relay_response
+                    assert relay.last_update_success
+                    after = runtime.coordinator.api.parameter_transport_health()
+                    assert after["read_resync_successes"] == (
+                        before["read_resync_successes"] + 1
+                    )
+                    print("DEVELOPER_VBUS resync PASS; reconnect", flush=True)
+                    Peer.drop_relay_response = True
+                    await relay.async_refresh()
+                    assert not Peer.drop_relay_response
+                    assert relay.last_update_success
+                    assert Peer.writes == Peer.saves == 0
+                    assert float(hass.states.get(sensor).state) == 42
+                print("DEVELOPER_VBUS reconnect PASS", flush=True)
             assert await hass.config_entries.async_remove(entry.entry_id)
             assert "resol" not in hass.data.get(DATA_PANELS, {})
     finally:
