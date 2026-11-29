@@ -269,6 +269,34 @@ class ParameterTests(unittest.TestCase):
         self.assertTrue(second.relays)
         self.assertTrue({names[4], names[5], "Logging"} <= second.names)
 
+    def test_due_scope_does_not_renew_unread_properties(self):
+        now = datetime.now(UTC)
+        interval = timedelta(seconds=5)
+        static_interval = timedelta(minutes=1)
+        snapshot = parameters.RelayDiscovery(
+            None,
+            {"relay": None},
+            {},
+            observed_at=now,
+            configuration={
+                name: SimpleNamespace(
+                    setting=SimpleNamespace(name=name, save=True, kind="select")
+                )
+                for name in ("HC1_Betriebsart", "Display")
+            },
+            observation_times={
+                "relay": None,
+                "HC1_Betriebsart": None,
+                "Display": now - static_interval,
+            },
+        )
+        first = snapshot.due_scope(now, interval, static_interval)
+        self.assertTrue(first.relays)
+        self.assertEqual(first.names, frozenset({"HC1_Betriebsart", "Display"}))
+        self.assertEqual(snapshot.due_scope(now, interval, static_interval), first)
+        self.assertIsNone(snapshot.observation_times["relay"])
+        self.assertIsNone(snapshot.observation_times["HC1_Betriebsart"])
+
     def setUp(self):
         self.api = parameters.RelayParameters("gateway", "secret")
         self.session = MagicMock()
