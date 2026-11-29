@@ -121,6 +121,7 @@ class RuntimeData:
     checkpoint_rejection_reason: str | None = None
     resume_on_load: bool = False
     auto_start_task: asyncio.Task | None = None
+    parameter_start_task: asyncio.Task | None = None
     closing: bool = False
     dashboard_registered: bool = False
 
@@ -196,35 +197,50 @@ async def async_setup_entry(
             )
         )
     await hass.config_entries.async_forward_entry_setups(config_entry, PLATFORMS)
-    if runtime.relay_coordinator:
-        relay = runtime.relay_coordinator
-        await relay.async_refresh()
-        if relay.last_update_success:
-            await _async_restore_and_resume(hass, config_entry, runtime)
-        else:
-            runtime.checkpoint_error = "checkpoint_waiting_for_controller"
-            restore_pending = True
-
-            @callback
-            def restore_when_ready():
-                nonlocal restore_pending
-                if restore_pending and relay.last_update_success:
-                    restore_pending = False
-                    config_entry.async_create_background_task(
-                        hass,
-                        _async_restore_and_resume(hass, config_entry, runtime),
-                        "deltasol_restore_capture",
-                    )
-
-            config_entry.async_on_unload(relay.async_add_listener(restore_when_ready))
-
     if config_entry.options.get(CONF_DASHBOARD, False):
         from .dashboard import async_setup_dashboard
 
         await async_setup_dashboard(hass, config_entry.entry_id)
         runtime.dashboard_registered = True
-    # Return true to denote a successful setup.
+    if runtime.relay_coordinator:
+        runtime.checkpoint_error = "checkpoint_waiting_for_controller"
+        runtime.parameter_start_task = config_entry.async_create_background_task(
+            hass,
+            _async_start_parameters(hass, config_entry, runtime),
+            "deltasol_parameter_start",
+        )
     return True
+
+
+async def _async_start_parameters(hass, entry, runtime):
+    """Start the existing parameter coordinator without blocking HA setup."""
+    if runtime.closing:
+        return
+    relay = runtime.relay_coordinator
+    await relay.async_refresh()
+    if runtime.closing:
+        return
+    if relay.last_update_success and relay.data and relay.data.controller:
+        await _async_restore_and_resume(hass, entry, runtime)
+        return
+
+    @callback
+    def restore_when_ready():
+        if (
+            not runtime.closing
+            and relay.last_update_success
+            and relay.data
+            and relay.data.controller
+        ):
+            unsubscribe()
+            runtime.parameter_start_task = entry.async_create_background_task(
+                hass,
+                _async_restore_and_resume(hass, entry, runtime),
+                "deltasol_restore_capture",
+            )
+
+    unsubscribe = relay.async_add_listener(restore_when_ready)
+    entry.async_on_unload(unsubscribe)
 
 
 async def _async_reload_entry(hass, entry):
@@ -241,6 +257,10 @@ async def async_unload_entry(
     # Unload platforms and return result
     runtime = config_entry.runtime_data
     runtime.closing = True
+    # Drain the one-shot startup/restore task before saving or replacing the
+    # owner. A pending bus transaction retains its normal release protocol.
+    if runtime.parameter_start_task and not runtime.parameter_start_task.done():
+        await runtime.parameter_start_task
     async with runtime.capture_lock:
         if runtime.capture_task and not runtime.capture_task.done():
             runtime.resume_on_load = not runtime.stop_capture
@@ -423,11 +443,16 @@ async def _async_restore_and_resume(hass, entry, runtime):
         if runtime.closing or runtime.capture is not None:
             return
         if await _async_restore_capture(hass, runtime):
-            if runtime.resume_on_load and runtime.capture.status == "paused":
+            if (
+                not runtime.closing
+                and runtime.resume_on_load
+                and runtime.capture.status == "paused"
+            ):
                 await _start_capture(hass, entry, runtime)
             runtime.notify_capture()
         elif (
-            runtime.checkpoint_error
+            not runtime.closing
+            and runtime.checkpoint_error
             in (None, "checkpoint_catalogue_missing", "checkpoint_incompatible")
             and runtime.auto_start_task is None
             and not (

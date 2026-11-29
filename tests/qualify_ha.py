@@ -1400,6 +1400,13 @@ async def confirm_qualification_http(store, *, initial_boot):
     assert store.yaml_migration_done
 
 
+async def await_parameter_start(entry):
+    """Wait for parameter readiness only in tests that need native controls."""
+    task = getattr(entry.runtime_data, "parameter_start_task", None)
+    if task is not None:
+        await task
+
+
 async def qualify_http_ready(hass, *, initial_boot):
     """Fail at startup if the real HTTP/frontend/WebSocket endpoints are absent."""
     from aiohttp import ClientError, ClientSession, ClientTimeout
@@ -1858,8 +1865,10 @@ async def qualify(directory, phase):
             await hass.async_start()
             await hass.async_block_till_done()
             await qualify_http_ready(hass, initial_boot=phase == "baseline")
-            if phase == "upgrade":
+            if phase in ("upgrade", "restart"):
                 (initial_entry,) = hass.config_entries.async_entries("deltasol")
+                await await_parameter_start(initial_entry)
+            if phase == "upgrade":
                 initial = initial_entry.runtime_data
                 if initial.auto_start_task:
                     await initial.auto_start_task
@@ -1901,6 +1910,7 @@ async def qualify(directory, phase):
                 )
                 assert result["type"] == "create_entry", result
                 await hass.async_block_till_done()
+                await await_parameter_start(entry)
                 initial = entry.runtime_data
                 if initial.auto_start_task:
                     await initial.auto_start_task
@@ -2082,6 +2092,7 @@ async def qualify(directory, phase):
             if phase == "restart":
                 # Restore through the real local archive loader, not a mock.
                 assert await hass.config_entries.async_reload(entry.entry_id)
+                await await_parameter_start(entry)
                 resumed = entry.runtime_data.capture
                 marker = json.loads(
                     (directory / "qualification-active.json").read_text(
@@ -2348,6 +2359,7 @@ async def qualify(directory, phase):
             # Native storage must preserve the completed inventory and comparison
             # across a real config-entry unload/reload, without another scan.
             assert await hass.config_entries.async_reload(entry.entry_id)
+            await await_parameter_start(entry)
             await hass.async_block_till_done()
             assert entry.runtime_data.capture.status == "complete"
             assert entry.runtime_data.capture_task is None
@@ -2468,7 +2480,26 @@ async def qualify(directory, phase):
         assert all(device.address != 0x6651 for device in telemetry.observed_inventory)
         Peer.em_present = True
         with patch("custom_components.deltasol.load_catalog", return_value=fixture):
-            assert await hass.config_entries.async_reload(entry.entry_id)
+            if hasattr(entry.runtime_data, "parameter_start_task"):
+                # Hold a real TCP offer during native reload. HA and HTTP
+                # telemetry must be ready while parameter startup is pending.
+                Peer.offer_waiting.clear()
+                Peer.offer_release.clear()
+                Peer.hold_next_offer = True
+                try:
+                    assert await asyncio.wait_for(
+                        hass.config_entries.async_reload(entry.entry_id), timeout=8
+                    )
+                    assert await asyncio.to_thread(Peer.offer_waiting.wait, 5)
+                    assert entry.state == ConfigEntryState.LOADED
+                    assert not entry.runtime_data.parameter_start_task.done()
+                    assert float(hass.states.get(sensor).state) == 42
+                    assert Peer.writes == 7
+                finally:
+                    Peer.offer_release.set()
+                await await_parameter_start(entry)
+            else:
+                assert await hass.config_entries.async_reload(entry.entry_id)
         await hass.async_block_till_done()
         assert registry.async_get_entity_id("select", "deltasol", EM_UID) == em
         assert hass.states.get(em).state == "Auto"
@@ -2493,6 +2524,7 @@ async def qualify(directory, phase):
         Peer.deny = False
         with patch("custom_components.deltasol.load_catalog", return_value=fixture):
             assert await hass.config_entries.async_reload(entry.entry_id)
+            await await_parameter_start(entry)
         await hass.async_block_till_done()
         assert registry.async_get_entity_id("select", "deltasol", SELECT_UID) == select
         assert hass.states.get(select).state == "Auto"
@@ -2647,6 +2679,7 @@ async def qualify(directory, phase):
             await entry.runtime_data.capture_task
             assert active.status == "paused" and 0 < active.offset < 3
             assert await hass.config_entries.async_reload(entry.entry_id)
+            await await_parameter_start(entry)
             paused = entry.runtime_data.capture
             assert paused.started_at == started_at and paused.offset == active.offset
             assert paused.status == "paused"
@@ -2671,6 +2704,7 @@ async def qualify(directory, phase):
             finally:
                 Peer.offer_release.set()
             assert await reload_task
+            await await_parameter_start(entry)
             resumed = entry.runtime_data.capture
             assert resumed.started_at == started_at
             assert resumed.offset >= 1
@@ -2741,6 +2775,7 @@ async def qualify(directory, phase):
         # with the actual verified archive. Reload through native HA.
         before = (Peer.writes, Peer.saves)
         assert await hass.config_entries.async_reload(entry.entry_id)
+        await await_parameter_start(entry)
         runtime = entry.runtime_data
         assert runtime.capture is None
         assert runtime.checkpoint_error == "checkpoint_incompatible"
@@ -2799,6 +2834,7 @@ async def qualify(directory, phase):
         )
         assert result["type"] == "create_entry"
         await hass.async_block_till_done()
+        await await_parameter_start(entry)
         assert entry.state == ConfigEntryState.LOADED
         assert "resol" in hass.data[DATA_PANELS]
         (admin_view,) = dashboard_objects(hass, admin)
@@ -3041,6 +3077,7 @@ async def qualify(directory, phase):
         )
         assert result["type"] == "create_entry"
         await hass.async_block_till_done()
+        await await_parameter_start(entry)
         assert entry.state == ConfigEntryState.LOADED
         assert "resol" not in hass.data.get(DATA_PANELS, {})
         assert not dashboard_objects(hass, admin)
@@ -3057,6 +3094,7 @@ async def qualify(directory, phase):
         )
         assert result["type"] == "create_entry"
         await hass.async_block_till_done()
+        await await_parameter_start(entry)
         await hass.services.async_call(
             "button", "press", {"entity_id": button}, blocking=True
         )
