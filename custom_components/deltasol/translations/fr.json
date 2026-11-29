@@ -156,6 +156,29 @@
       "discover_configuration": {
         "name": "Découvrir la configuration (démarrer/pause/reprendre)"
       }
+    },
+    "text": {
+      "monday": {
+        "name": "Lundi"
+      },
+      "tuesday": {
+        "name": "Mardi"
+      },
+      "wednesday": {
+        "name": "Mercredi"
+      },
+      "thursday": {
+        "name": "Jeudi"
+      },
+      "friday": {
+        "name": "Vendredi"
+      },
+      "saturday": {
+        "name": "Samedi"
+      },
+      "sunday": {
+        "name": "Dimanche"
+      }
     }
   },
   "device": {

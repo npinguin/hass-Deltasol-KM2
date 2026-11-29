@@ -224,6 +224,7 @@ class ResolDashboard extends HTMLElement {
   }
   value(row){
     const state=this.state(row);
+    if(row.availability==="inactive")return this.t("inactive");
     if(!state||state.state==="unknown"||state.state==="unavailable"||row.availability&&row.availability!=="available")return this.t(state?.state==="unavailable"||row.availability&&row.availability!=="available"?"unavailable":"unknown");
     const unit=state.attributes.unit_of_measurement;
     const numeric=unit&&String(state.state).trim()!==""&&Number.isFinite(Number(state.state));
@@ -251,12 +252,12 @@ class ResolDashboard extends HTMLElement {
     const historical=!this.valid(row)&&row.last_observed_at&&row.last_observed_value!=null;
     const previous=historical?(typeof row.last_observed_value==="number"?this.formatNumber(row.last_observed_value):row.kind==="switch"?this.optionLabel(row.last_observed_value?"On":"Off"):this.optionLabel(row.last_observed_value))+(row.last_observed_unit?" "+row.last_observed_unit:""):"";
     const updated=observed?new Date(observed).toLocaleString(this._hass?.language):"";
-    const reason=row.availability&&row.availability!=="available"?this.t(row.availability):"";
+    const reason=row.availability&&!(["available","inactive"].includes(row.availability))?this.t(row.availability):"";
     const attrs=state?.attributes||{};
     const limits=control&&row.kind==="number"&&Number.isFinite(attrs.min)&&Number.isFinite(attrs.max)?'<small style="display:block">'+escape(this.t("range_limits")+": "+attrs.min+" – "+attrs.max+(attrs.unit_of_measurement?" "+attrs.unit_of_measurement:"")+(Number.isFinite(attrs.step)?" · "+this.t("increment")+" "+attrs.step:""))+'</small>':"";
     const access=control&&["number","select","switch","text"].includes(row.kind)&&!row.control&&this.valid(row)?'<small>'+escape(this.t("not_writable"))+'</small>':"";
     const evidence=this.tab==="engineering"?'<details><summary>'+escape(this.t("source"))+'</summary><pre>'+escape(JSON.stringify({entity_id:row.entity_id,parameter:row.parameter,index:row.reference_index,source_address:row.source_address,controller_address:row.controller_address,references:row.live_reference_context,telemetry_packet:row.telemetry_packet,telemetry_field:row.telemetry_field,availability:row.availability},null,2))+'</pre></details>':"";
-    return '<div class="line"><div class="grow"><div>'+escape(this.capabilityLabel(row))+'</div><div class="value'+(this.valid(row)?"":" warning")+'">'+escape(this.value(row))+'</div>'+(reason?'<small class="warning">'+escape(reason)+'</small>':"")+(historical?'<div class="muted">'+escape(this.t("last_known")+": "+previous)+'</div>':"")+(updated?'<small style="display:block">'+escape(this.t("last_observed"))+': '+escape(updated)+'</small>':"")+limits+access+evidence+'</div><div class="actions">'+(control?this.control(row):"")+'<button data-history="'+escape(row.entity_id)+'" aria-label="'+escape(this.t("history")+' '+this.capabilityLabel(row))+'">'+escape(this.t("history"))+'</button></div></div>';
+    return '<div class="line"><div class="grow"><div>'+escape(this.capabilityLabel(row))+'</div><div class="value'+(this.valid(row)||row.availability==="inactive"?"":" warning")+'">'+escape(this.value(row))+'</div>'+(reason?'<small class="warning">'+escape(reason)+'</small>':"")+(historical?'<div class="muted">'+escape(this.t("last_known")+": "+previous)+'</div>':"")+(updated?'<small style="display:block">'+escape(this.t("last_observed"))+': '+escape(updated)+'</small>':"")+limits+access+evidence+'</div><div class="actions">'+(control?this.control(row):"")+'<button data-history="'+escape(row.entity_id)+'" aria-label="'+escape(this.t("history")+' '+this.capabilityLabel(row))+'">'+escape(this.t("history"))+'</button></div></div>';
   }
   visibleRows(asset,tab=this.tab){
     const rows=asset.capabilities;

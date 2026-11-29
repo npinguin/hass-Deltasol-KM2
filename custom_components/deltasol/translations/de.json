@@ -156,6 +156,29 @@
       "discover_configuration": {
         "name": "Konfiguration erkennen (Start/Pause/Fortsetzen)"
       }
+    },
+    "text": {
+      "monday": {
+        "name": "Montag"
+      },
+      "tuesday": {
+        "name": "Dienstag"
+      },
+      "wednesday": {
+        "name": "Mittwoch"
+      },
+      "thursday": {
+        "name": "Donnerstag"
+      },
+      "friday": {
+        "name": "Freitag"
+      },
+      "saturday": {
+        "name": "Samstag"
+      },
+      "sunday": {
+        "name": "Sonntag"
+      }
     }
   },
   "device": {

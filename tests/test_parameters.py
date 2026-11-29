@@ -1631,6 +1631,14 @@ class ParameterTests(unittest.TestCase):
         cap = capability()
         self.assertEqual(cap.value, "08:00-10:00, 18:00-20:00")
         self.assertEqual(cap.owners, (owner.name,))
+        prior = self.api.discover(telemetry(), hints, catalogue)
+        self.values["Wsu1_Belegt"] = (18414, 0)
+        unavailable = self.api.discover(
+            telemetry(), hints, catalogue, prior, scope=({("weekly", 1)}, set())
+        ).reconcile(prior)
+        self.assertEqual(unavailable.property_quality(cap.unique_id), "inactive")
+        self.assertNotIn(cap.unique_id, unavailable.configuration)
+        self.values["Wsu1_Belegt"] = (18414, 1)
         for invalid in (
             "24:00-24:00",
             "08:01-09:00",
@@ -2560,6 +2568,13 @@ class ParameterTests(unittest.TestCase):
             )
             with self.assertRaises(parameters.VBusError):
                 self.api.set_configuration(telemetry(), capability, 6, vendor)
+            # Value4 is now absent from the positive hint selection. Only
+            # the fresh exact selector read can classify it as inactive.
+            fourth = self.api.discover(telemetry(), {}, vendor, third).reconcile(
+                second
+            )
+            self.assertEqual(fourth.property_quality(capability.unique_id), "inactive")
+            self.assertNotIn(capability.unique_id, fourth.configuration)
         self.session.write_verified.assert_not_called()
 
     def test_dependency_index_preserves_all_profile_relationships(self):

@@ -156,6 +156,29 @@
       "discover_configuration": {
         "name": "Discover configuration (start/pause/resume)"
       }
+    },
+    "text": {
+      "monday": {
+        "name": "Monday"
+      },
+      "tuesday": {
+        "name": "Tuesday"
+      },
+      "wednesday": {
+        "name": "Wednesday"
+      },
+      "thursday": {
+        "name": "Thursday"
+      },
+      "friday": {
+        "name": "Friday"
+      },
+      "saturday": {
+        "name": "Saturday"
+      },
+      "sunday": {
+        "name": "Sunday"
+      }
     }
   },
   "device": {

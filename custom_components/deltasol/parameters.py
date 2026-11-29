@@ -725,6 +725,23 @@ def _read_actor_dependencies(
             values.pop(name, None)
 
 
+def inactive_contracts(settings, values):
+    """Only classify inactive when every variant has a disproved live selector."""
+    variants = {}
+    for setting in settings:
+        variants.setdefault(setting.name, []).append(setting)
+    return {
+        name
+        for name, candidates in variants.items()
+        if all(
+            (selector := setting.installed_by) is not None
+            and type(values.get(selector.name)) is int
+            and not selector.matches(values)
+            for setting in candidates
+        )
+    }
+
+
 def _read_settings(
     session,
     profile,
@@ -742,6 +759,7 @@ def _read_settings(
     # (including the existing EM registration exception) in the same session.
     contracts = tuple(settings)
     eligible = []
+    relay_reads = {}
     for setting in contracts:
         if setting.owner_relay is not None:
             group = next(
@@ -752,15 +770,18 @@ def _read_settings(
             if group is None or device is None or device.serial != controller.serial:
                 continue
             if relay_capabilities is None:
-                _, relays = _read_group(
-                    session,
-                    profile,
-                    changeset,
-                    group,
-                    controller,
-                    device,
-                    (setting.owner_relay,),
-                )
+                key = (group.address, setting.owner_relay)
+                if key not in relay_reads:
+                    _, relay_reads[key] = _read_group(
+                        session,
+                        profile,
+                        changeset,
+                        group,
+                        controller,
+                        device,
+                        (setting.owner_relay,),
+                    )
+                relays = relay_reads[key]
             else:
                 relays = relay_capabilities
             if not any(
@@ -923,13 +944,9 @@ def _read_settings(
         variants = {}
         for setting in contracts:
             variants.setdefault(setting.name, []).append(setting)
+        inactive = inactive_contracts(contracts, values)
         for name, candidates in variants.items():
-            if all(
-                (selector := setting.installed_by) is not None
-                and type(values.get(selector.name)) is int
-                and not selector.matches(values)
-                for setting in candidates
-            ):
+            if name in inactive:
                 reasons[name] = "inactive"
             elif (row := observed.get(name)) is not None and (
                 row.status == "layout_mismatch"
@@ -948,7 +965,15 @@ def _read_settings(
 
 
 def _read_weekly_settings(
-    session, profile, changeset, settings, controller, hints=None, *, complete=False
+    session,
+    profile,
+    changeset,
+    settings,
+    controller,
+    hints=None,
+    *,
+    complete=False,
+    reasons=None,
 ):
     """Read live program context through the same owner; full proof on mutation."""
     slots = {setting.weekly_slot for setting in settings}
@@ -1051,6 +1076,14 @@ def _read_weekly_settings(
         for name, row in observations.items()
         if row.status == "read" and row.index == expected[name]
     }
+    if reasons is not None:
+        reasons.update(dict.fromkeys(inactive_contracts(eligible, values), "inactive"))
+        for setting in eligible:
+            row = observations.get(setting.name)
+            if row and row.status == "read_refused" and row.index == setting.index:
+                reasons.setdefault(setting.name, "read_refused")
+            elif row and row.status == "layout_mismatch":
+                reasons.setdefault(setting.name, "layout_mismatch")
     result = {}
     for setting in eligible:
         row = observations.get(setting.name)
@@ -1085,6 +1118,8 @@ def _read_weekly_settings(
             active[slot],
         )
         result[cap.unique_id] = cap
+        if reasons is not None:
+            reasons.pop(setting.name, None)
     return result
 
 
@@ -1575,6 +1610,8 @@ class RelayParameters:
                 capabilities.update(relays)
             contracts = profile.settings_for(changeset, catalog)
             selector_hints = {}
+            fresh_selectors = {}
+            batch = {}
             cursor = 0
             selectors = []
             # A completed capture is historical. Rotate a small number of
@@ -1626,15 +1663,14 @@ class RelayParameters:
                             for i in range(count)
                         )
                         cursor = (cursor + count) % len(selectors)
-                    selector_hints.update(
-                        session.read_parameter_observations(
-                            profile.address,
-                            batch,
-                            changeset,
-                            expected=batch,
-                            schema=profile.schema_index,
-                        )
+                    fresh_selectors = session.read_parameter_observations(
+                        profile.address,
+                        batch,
+                        changeset,
+                        expected=batch,
+                        schema=profile.schema_index,
                     )
+                    selector_hints.update(fresh_selectors)
             effective_hints = {
                 **(configuration_hints or {}),
                 **selector_hints,
@@ -1659,6 +1695,25 @@ class RelayParameters:
             settings = tuple(
                 setting for setting in contracts if setting.name in selected_names
             )
+            # Only freshly observed, exact selectors can explain omitted
+            # contracts. Older hints guide scheduling, not quality claims.
+            values = {
+                name: row.value
+                for name, row in fresh_selectors.items()
+                if row.status == "read" and row.index == batch[name]
+            }
+            reasons = dict.fromkeys(
+                inactive_contracts(
+                    (
+                        setting
+                        for setting in contracts
+                        if setting.weekly_slot is None
+                        and setting.name not in selected_names
+                    ),
+                    values,
+                ),
+                "inactive",
+            )
             snapshot = RelayDiscovery(
                 profile,
                 capabilities,
@@ -1671,6 +1726,7 @@ class RelayParameters:
                 selector_hints,
                 cursor,
                 len(selectors),
+                property_reasons=reasons,
             )
             return snapshot, settings, effective_hints
 
@@ -1696,15 +1752,21 @@ class RelayParameters:
                 session, profile, changeset, {"Schema": profile.schema_index}
             ):
                 raise VBusError("Unrecognized controller parameter layout")
+            # Evidence belongs to this completed grant, not the scheduling hints.
+            quality = {}
             if weekly:
                 return (
                     _read_weekly_settings(
-                        session, profile, changeset, batch, controller, hints
+                        session,
+                        profile,
+                        changeset,
+                        batch,
+                        controller,
+                        hints,
+                        reasons=quality,
                     ),
-                    {},
+                    quality,
                 )
-            # Evidence belongs to this completed grant, not the scheduling hints.
-            quality = {}
             observed = _read_settings(
                 session,
                 profile,

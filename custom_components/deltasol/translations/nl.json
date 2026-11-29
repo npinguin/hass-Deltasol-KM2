@@ -156,6 +156,29 @@
       "discover_configuration": {
         "name": "Configuratie detecteren (start/pauze/hervatten)"
       }
+    },
+    "text": {
+      "monday": {
+        "name": "Maandag"
+      },
+      "tuesday": {
+        "name": "Dinsdag"
+      },
+      "wednesday": {
+        "name": "Woensdag"
+      },
+      "thursday": {
+        "name": "Donderdag"
+      },
+      "friday": {
+        "name": "Vrijdag"
+      },
+      "saturday": {
+        "name": "Zaterdag"
+      },
+      "sunday": {
+        "name": "Zondag"
+      }
     }
   },
   "device": {

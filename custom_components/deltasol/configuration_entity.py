@@ -108,6 +108,21 @@ class ConfigurationEntity(CoordinatorEntity):
         self._attr_unique_id = capability.unique_id
         if key := _CONFIGURATION_NAMES.get(self.setting.name):
             self._attr_translation_key = key
+        elif self.setting.weekly_slot is not None:
+            day = self.setting.name.removesuffix("_Daten").rsplit("_Tag", 1)[-1]
+            key = {
+                "Mo": "monday",
+                "Di": "tuesday",
+                "Mi": "wednesday",
+                "Do": "thursday",
+                "Fr": "friday",
+                "Sa": "saturday",
+                "So": "sunday",
+            }.get(day)
+            if key:
+                self._attr_translation_key = key
+            else:
+                self._attr_name = self.setting.label
         else:
             self._attr_name = self.setting.label
         self._attr_device_info = configuration_device_info(capability)
