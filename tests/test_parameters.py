@@ -4242,6 +4242,90 @@ class ParameterTests(unittest.TestCase):
             batches = list(parameters.setting_batches((first, second, variant), 0x7112))
         self.assertEqual(batches, [(first, variant), (second,)])
 
+    def test_scoped_refresh_preserves_other_object_and_timestamp(self):
+        setting = parameters_configuration.Setting
+        dependency = parameters_configuration.Dependency
+        first = setting(
+            "Heizung_Heizkreis1_A",
+            100,
+            "A",
+            "switch",
+            True,
+            installed_by=dependency("Heizung_Heizkreis1_Type", 101, (1,)),
+        )
+        other = replace(
+            first,
+            name="Heizung_Heizkreis2_A",
+            index=200,
+            installed_by=dependency("Heizung_Heizkreis2_Type", 201, (1,)),
+        )
+        profile = replace(parameters.PROFILES[0], settings=(first, other))
+        self.session.read.return_value = profile.configuration_changeset
+        self.values.update(
+            {
+                first.name: (100, 0),
+                first.installed_by.name: (101, 1),
+                other.name: (200, 0),
+                other.installed_by.name: (201, 1),
+            }
+        )
+        hints = {
+            s.installed_by.name: parameters.ParameterObservation(
+                s.installed_by.index, 1, "read"
+            )
+            for s in (first, other)
+        }
+        with patch.object(parameters, "PROFILES", (profile,)):
+            initial = self.api.discover(telemetry(), hints)
+            self.assertEqual(len(initial.configuration), 2)
+            previous_other = next(
+                cap for cap in initial.configuration.values() if cap.setting == other
+            )
+            self.values[first.name] = (100, 1)
+            self.values[other.name] = (200, 1)
+            self.session.read_parameter_observations.reset_mock()
+            result = self.api.discover(
+                telemetry(),
+                hints,
+                previous=initial,
+                scope=({first.object_key(profile.address)}, set()),
+            ).reconcile(initial)
+            self.assertEqual(result.configuration[previous_other.unique_id].raw, 0)
+            self.assertEqual(
+                result.last_observation(previous_other.unique_id),
+                initial.last_observation(previous_other.unique_id),
+            )
+            self.assertTrue(any(cap.raw == 1 for cap in result.configuration.values()))
+            read_names = {
+                name
+                for call in self.session.read_parameter_observations.call_args_list
+                for name in call.args[1]
+            }
+            self.assertNotIn(other.name, read_names)
+            self.assertNotIn(other.installed_by.name, read_names)
+            self.assertNotIn(NAME, read_names)
+            # A late read failure must not erase the other successful object.
+            def observe(address, names, changeset, **kwargs):
+                if other.name in names:
+                    raise parameters.VBusTransientError("failed", "response")
+                return self.observe_parameters(address, names, changeset, **kwargs)
+
+            self.session.read_parameter_observations.side_effect = observe
+            partial_result = self.api.discover(telemetry(), hints).reconcile(initial)
+            self.assertTrue(partial_result.incomplete)
+            self.assertNotIn(previous_other.unique_id, partial_result.configuration)
+            self.assertEqual(
+                partial_result.last_observation(previous_other.unique_id),
+                initial.last_observation(previous_other.unique_id),
+            )
+            self.assertTrue(
+                any(
+                    cap.setting == first and cap.raw == 1
+                    for cap in partial_result.configuration.values()
+                )
+            )
+        self.session.write_verified.assert_not_called()
+
     def test_native_inventory_checkpoint_restores_only_historical_controls(self):
         self.session.read.return_value = 0x2734DABC
         self.values["AutoSommerWinterzeit"] = (56, 1)

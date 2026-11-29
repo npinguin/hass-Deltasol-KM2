@@ -352,6 +352,7 @@ async def async_get_config_entry_diagnostics(hass, entry):
                 if relay and relay._configuration_catalog() is not None
                 else "not_confirmed"
             ),
+            "refresh_incomplete": bool(discovery and discovery.incomplete),
             "live_selector_coverage": (
                 discovery or RelayDiscovery(None, {}, {})
             ).selector_coverage,

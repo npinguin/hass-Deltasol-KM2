@@ -762,6 +762,8 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
         self._lock = asyncio.Lock()
         self.closing = False
         self.initial_refresh = True
+        self._pending_objects = set()
+        self._pending_weekly_owners = set()
         super().__init__(
             hass,
             _LOGGER,
@@ -841,6 +843,15 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                 # intact; normal telemetry and relay refresh remain independent.
                 pass
         previous = self.data
+        objects = self._pending_objects.copy()
+        owners = self._pending_weekly_owners.copy()
+        self._pending_objects.clear()
+        self._pending_weekly_owners.clear()
+        scope = (
+            (objects, owners)
+            if (objects or owners) and previous and self.last_update_success
+            else None
+        )
         was_current = self.last_update_success
         identity = find_profile(self.telemetry.observed_inventory)[1]
 
@@ -862,6 +873,7 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                 configuration_hints=self._configuration_hints(),
                 catalog=self._configuration_catalog(),
                 previous=previous,
+                scope=scope,
             )
             guard()
             if result.controller is None and self.data and self.data.controller:
@@ -876,6 +888,8 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                 and self.last_update_success
             ):
                 # Never overwrite verified action readback with older batch data.
+                self._pending_objects.update(objects)
+                self._pending_weekly_owners.update(owners)
                 return self.data
             # Retry ordinary polling sooner while unavailable, not by issuing
             # additional writes or keeping the bus occupied.
@@ -884,7 +898,7 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
         else:
             self.update_interval = (
                 timedelta(seconds=30)
-                if result.selector_coverage["pending"]
+                if result.incomplete or result.selector_coverage["pending"]
                 else max(self.telemetry.update_interval, timedelta(seconds=60))
             )
             return result
@@ -991,17 +1005,18 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
             # read-only refresh. Never retain a capability derived from an old
             # condition, even if the next refresh fails.
             changed = verified.raw != capability.raw
-            dependents = (
-                {
-                    setting.name
-                    for setting in self.data.profile.dependent_settings(
-                        verified.changeset, verified.setting.name
-                    )
-                    if setting.name != verified.setting.name
-                }
+            contracts = (
+                self.data.profile.dependent_settings(
+                    verified.changeset, verified.setting.name
+                )
                 if changed and self.data.profile
-                else set()
+                else ()
             )
+            dependents = {
+                setting.name
+                for setting in contracts
+                if setting.name != verified.setting.name
+            }
             affected_owners = (
                 self.data.profile.affected_weekly_owners(
                     verified.changeset, verified.setting.name
@@ -1024,7 +1039,15 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                     configuration={**remaining, unique_id: verified},
                 ).reconcile(self.data, verified_uid=unique_id)
             )
-            return bool(dependents or affected_owners)
+            if dependents or affected_owners:
+                address = verified.controller.address
+                self._pending_objects.update(
+                    setting.object_key(address) for setting in contracts
+                )
+                self._pending_objects.add(verified.setting.object_key(address))
+                self._pending_weekly_owners.update(affected_owners)
+                return True
+            return False
 
     async def async_set_mode(self, unique_id, option):
         """Do not accept calls that bypass entity availability."""
@@ -1086,16 +1109,17 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
             )
             # Returning to Auto can restore settings invalidated by a previous
             # manual operation, but do not add extra polls to unrelated relays.
-            if dependents:
-                return True
-            hints = self._configuration_hints()
-            return bool(
-                self.data.profile
-                and option == "Auto"
-                and any(
-                    (setting.installed_by is None or setting.installed_by.name in hints)
-                    for setting in self.data.profile.dependent_settings(
-                        capability.changeset, capability.name
-                    )
+            contracts = (
+                self.data.profile.dependent_settings(
+                    capability.changeset, capability.name
                 )
+                if self.data.profile
+                else ()
             )
+            if dependents or (option == "Auto" and contracts):
+                self._pending_objects.update(
+                    setting.object_key(capability.controller.address)
+                    for setting in contracts
+                )
+                return bool(contracts)
+            return False

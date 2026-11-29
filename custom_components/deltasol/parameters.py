@@ -303,6 +303,7 @@ class RelayDiscovery:
         field(default_factory=dict)
     )
     observation_times: dict[str, datetime | None] = field(default_factory=dict)
+    incomplete: bool = False
 
     @property
     def selector_coverage(self):
@@ -1114,6 +1115,7 @@ async def refresh_relay_modes(
     configuration_hints=None,
     catalog=None,
     previous=None,
+    scope=None,
 ):
     """Retry reads, releasing async ownership between attempts."""
 
@@ -1137,17 +1139,25 @@ async def refresh_relay_modes(
                     raise
                 await asyncio.sleep(delay)
 
-    batches = telemetry.api.relay_discovery_batches(
-        telemetry.data, configuration_hints, catalog, previous
-    )
+    arguments = (telemetry.data, configuration_hints, catalog, previous)
+    if scope is not None:
+        arguments += (scope,)
+    batches = telemetry.api.relay_discovery_batches(*arguments)
     result = None
     try:
         while True:
             try:
-                operation = batches.send(result)
+                operation = (
+                    batches.throw(result)
+                    if isinstance(result, VBusTransientError)
+                    else batches.send(result)
+                )
             except StopIteration as finished:
                 return finished.value
-            result = await read(operation)
+            try:
+                result = await read(operation)
+            except VBusTransientError as error:
+                result = error
             # No exclusive async or transport owner is held here. A queued
             # action or capture batch can take its normal scheduling turn.
             await asyncio.sleep(0)
@@ -1332,31 +1342,128 @@ class RelayParameters:
             return result
 
     def discover(
-        self, telemetry, configuration_hints=None, catalog=None, previous=None
+        self, telemetry, configuration_hints=None, catalog=None, previous=None, scope=None
     ):
         """Run the same grant sequence synchronously for direct API callers."""
         batches = self.discovery_batches(
-            telemetry, configuration_hints, catalog, previous
+            telemetry, configuration_hints, catalog, previous, scope
         )
         result = None
         try:
             while True:
                 try:
-                    operation = batches.send(result)
+                    operation = (
+                        batches.throw(result)
+                        if isinstance(result, VBusTransientError)
+                        else batches.send(result)
+                    )
                 except StopIteration as finished:
                     return finished.value
-                result = operation()
+                try:
+                    result = operation()
+                except VBusTransientError as error:
+                    result = error
         finally:
             batches.close()
 
     def discovery_batches(
-        self, telemetry, configuration_hints=None, catalog=None, previous=None
+        self, telemetry, configuration_hints=None, catalog=None, previous=None, scope=None
     ):
         """Plan successive dependency-complete grants for the existing owner."""
         inventory = device_inventory(telemetry)
         profile, controller = find_profile(inventory)
         if profile is None:
             return RelayDiscovery(None, {}, {})
+
+        def read_scoped(session):
+            # The object scope is derived by the coordinator after verified
+            # readback. Recheck the controller layout before using it.
+            changeset = session.read(profile.address, 0)
+            if changeset != previous.changeset or "Schema" not in _checked_parameters(
+                session, profile, changeset, {"Schema": profile.schema_index}
+            ):
+                raise VBusError("Controller changeset changed during discovery")
+            objects, owner_names = scope
+            objects = set(objects)
+            contracts = profile.settings_for(changeset, catalog)
+            hints = {**(configuration_hints or {}), **previous.selector_hints}
+            owners = {
+                owner.name: owner.index
+                for owner in profile.weekly_owners
+                if owner.name in owner_names
+            }
+            # Include previously linked programs before replacing references.
+            for name, index in owners.items():
+                row = hints.get(name)
+                if (
+                    row
+                    and row.status == "read"
+                    and row.index == index
+                    and type(row.value) is int
+                    and 1 <= row.value <= 50
+                ):
+                    objects.add(("weekly", row.value))
+            for cap in previous.known_settings.values():
+                if cap.setting.weekly_slot and owner_names.intersection(cap.owners):
+                    objects.add(("weekly", cap.setting.weekly_slot))
+            selected = tuple(
+                setting
+                for setting in contracts
+                if setting.object_key(profile.address) in objects
+            )
+            selectors = {
+                setting.installed_by.name: setting.installed_by.index
+                for setting in selected
+                if setting.installed_by and setting.weekly_slot is None
+            }
+            expected = {**selectors, **owners}
+            observed = (
+                session.read_parameter_observations(
+                    profile.address,
+                    expected,
+                    changeset,
+                    expected=expected,
+                    schema=profile.schema_index,
+                )
+                if expected
+                else {}
+            )
+            hints.update(observed)
+            for name, index in owners.items():
+                row = observed.get(name)
+                if (
+                    row
+                    and row.status == "read"
+                    and row.index == index
+                    and type(row.value) is int
+                    and 1 <= row.value <= 50
+                ):
+                    objects.add(("weekly", row.value))
+            settings = tuple(
+                setting
+                for setting in contracts
+                if setting.object_key(profile.address) in objects
+            )
+            # Do not restamp or invalidate unrelated live observations.
+            configuration = {
+                uid: cap
+                for uid, cap in previous.configuration.items()
+                if cap.setting.object_key(profile.address) not in objects
+            }
+            times = {
+                uid: previous.last_observation(uid)[1]
+                for uid in previous.capabilities.keys() | configuration.keys()
+            }
+            selector_hints = dict(previous.selector_hints)
+            if catalog is not None:
+                selector_hints.update(observed)
+            snapshot = replace(
+                previous,
+                configuration=configuration,
+                observation_times=times,
+                selector_hints=selector_hints,
+            )
+            return snapshot, settings, hints
 
         def read(session):
             capabilities = {}
@@ -1483,12 +1590,19 @@ class RelayParameters:
             )
             return snapshot, settings, effective_hints
 
+        scoped = scope is not None and previous is not None
+        if scoped and previous.controller != controller:
+            raise VBusError("Controller identity changed during discovery")
         snapshot, settings, hints = yield partial(
-            self._read_only_session, profile.address, read
+            self._read_only_session, profile.address, read_scoped if scoped else read
         )
         changeset = snapshot.changeset
-        configuration = {}
-        times = dict.fromkeys(snapshot.capabilities, snapshot.observed_at)
+        configuration = dict(snapshot.configuration)
+        times = (
+            dict(snapshot.observation_times)
+            if scoped
+            else dict.fromkeys(snapshot.capabilities, snapshot.observed_at)
+        )
 
         def checked_read(session, batch, weekly=False):
             if session.read(profile.address, 0) != changeset:
@@ -1512,32 +1626,43 @@ class RelayParameters:
         for setting in settings:
             if setting.weekly_slot is not None:
                 weekly.setdefault(setting.weekly_slot, []).append(setting)
-        for batch in setting_batches(ordinary, profile.address):
-            observed = yield partial(
-                self._read_only_session,
-                profile.address,
-                partial(checked_read, batch=batch),
-            )
-            configuration.update(observed)
-            times.update(dict.fromkeys(observed, datetime.now(UTC)))
-        for batch in weekly.values():
-            # Only allocated/referenced slots may need packed-day reads.
-            if not any(
+        grants = [
+            (batch, False) for batch in setting_batches(ordinary, profile.address)
+        ]
+        grants.extend(
+            (tuple(batch), True)
+            for slot, batch in weekly.items()
+            if any(
                 (row := hints.get(owner.name)) is not None
                 and row.status == "read"
                 and row.index == owner.index
-                and row.value == batch[0].weekly_slot
+                and row.value == slot
                 for owner in profile.weekly_owners
-            ):
-                continue
-            observed = yield partial(
-                self._read_only_session,
-                profile.address,
-                partial(checked_read, batch=tuple(batch), weekly=True),
             )
+        )
+        incomplete = snapshot.incomplete if scoped else False
+        for batch, weekly_read in grants:
+            try:
+                observed = yield partial(
+                    self._read_only_session,
+                    profile.address,
+                    partial(checked_read, batch=batch, weekly=weekly_read),
+                )
+            except VBusTransientError as error:
+                # The failed grant has exhausted its own retries. Keep
+                # completed observations; unread controls remain historical.
+                incomplete = True
+                if error.phase != "response":
+                    break
+                continue
             configuration.update(observed)
             times.update(dict.fromkeys(observed, datetime.now(UTC)))
-        return replace(snapshot, configuration=configuration, observation_times=times)
+        return replace(
+            snapshot,
+            configuration=configuration,
+            observation_times=times,
+            incomplete=incomplete,
+        )
 
     def read_configuration_batch(
         self, telemetry, controller, names, changeset, packed=None
