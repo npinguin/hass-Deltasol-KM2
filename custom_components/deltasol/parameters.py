@@ -275,6 +275,10 @@ class RelayCapability:
         )
 
 
+class ConfigurationConstraintRejected(VBusError):
+    """The observed current contract rejects the requested value."""
+
+
 @dataclass(frozen=True)
 class RefreshScope:
     """Read exact dependent properties or recover an entire failed object."""
@@ -524,6 +528,17 @@ class RelayDiscovery:
             except (KeyError, TypeError, ValueError):
                 continue
         return snapshot
+
+    def invalidate_configuration(self, names):
+        """Keep unrelated live evidence and retain only invalidated history."""
+        return replace(
+            self,
+            configuration={
+                uid: cap
+                for uid, cap in self.configuration.items()
+                if cap.setting.name not in names
+            },
+        ).reconcile(self)
 
     def after_action(self, capability, dependents):
         """Publish verified readback and retain invalidated observations."""
@@ -986,7 +1001,9 @@ def _read_settings(
         if requested is not None and not setting.accepts(values, requested):
             rejected.add(uid)
     if rejected.difference(ambiguous):
-        raise VBusError("Configuration conditional constraint rejected")
+        raise ConfigurationConstraintRejected(
+            "Configuration conditional constraint rejected"
+        )
     if reasons is not None:
         variants = {}
         for setting in contracts:
@@ -2028,34 +2045,43 @@ class RelayParameters:
         with self._lock:
             attempted = False
             try:
+                rejection = None
                 with self._session(profile.address) as session:
-                    current = current_contract(session, wanted)
-                    if not same_context(current) or (
-                        setting.weekly_slot is not None
-                        and current.raw != capability.raw
-                    ):
-                        raise VBusError(
-                            "Configuration parameter is no longer supported"
-                        )
-                    if current.raw == wanted:
-                        return current
-                    if setting.weekly_slot is not None:
-                        attempted = True
-                        session.write_packed_verified(
-                            profile.address,
-                            setting.index,
-                            current.raw,
-                            wanted,
-                            capability.changeset,
-                        )
+                    try:
+                        current = current_contract(session, wanted)
+                    except ConfigurationConstraintRejected as error:
+                        # A rejected request has not written anything. Let the
+                        # context manager prove release before reporting it.
+                        rejection = error
                     else:
-                        session.write_verified(
-                            profile.address,
-                            setting.index,
-                            wanted,
-                            capability.changeset,
-                            save=setting.save,
-                        )
+                        if not same_context(current) or (
+                            setting.weekly_slot is not None
+                            and current.raw != capability.raw
+                        ):
+                            raise VBusError(
+                                "Configuration parameter is no longer supported"
+                            )
+                        if current.raw == wanted:
+                            return current
+                        if setting.weekly_slot is not None:
+                            attempted = True
+                            session.write_packed_verified(
+                                profile.address,
+                                setting.index,
+                                current.raw,
+                                wanted,
+                                capability.changeset,
+                            )
+                        else:
+                            session.write_verified(
+                                profile.address,
+                                setting.index,
+                                wanted,
+                                capability.changeset,
+                                save=setting.save,
+                            )
+                if rejection is not None:
+                    raise rejection
                 with self._session(profile.address) as session:
                     verified = current_contract(session)
                     if not same_context(verified) or verified.raw != wanted:

@@ -73,6 +73,7 @@ from .discovery import (
     capture_identity,
 )
 from .parameters import (
+    ConfigurationConstraintRejected,
     RefreshScope,
     RelayDiscovery,
     device_inventory,
@@ -1327,6 +1328,18 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                     value,
                     self._configuration_catalog(),
                 )
+            except ConfigurationConstraintRejected:
+                # No command was sent and the bus was released. Revalidate
+                # the rejected property's inputs and its dependent controls,
+                # rather than declaring the whole controller unavailable.
+                dependents, _, owners = self.data.affected_configuration(
+                    capability.setting.name
+                )
+                names = dependents | set(capability.setting.expected)
+                self._pending_names.update(names)
+                self._pending_weekly_owners.update(owners)
+                self.async_set_updated_data(self.data.invalidate_configuration(names))
+                raise
             except VBusError as error:
                 self.async_set_update_error(error)
                 raise
@@ -1392,9 +1405,7 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
             # Manual mode is a prerequisite of pump settings. Invalidate
             # dependent controls immediately rather than leave writable stale
             # projections until the next scheduled parameter refresh.
-            dependents, _, owners = self.data.affected_configuration(
-                capability.name
-            )
+            dependents, _, owners = self.data.affected_configuration(capability.name)
             removed = any(
                 cap.setting.name in dependents
                 for cap in self.data.configuration.values()
