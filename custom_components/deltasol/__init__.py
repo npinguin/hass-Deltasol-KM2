@@ -56,7 +56,12 @@ from .const import (
     MIN_SCAN_INTERVAL,
 )
 from .deltasolapi import DeltasolApi, DeltasolEndpoint
-from .discovery import ConfigurationCapture, capture_batches, capture_identity
+from .discovery import (
+    CheckpointError,
+    ConfigurationCapture,
+    capture_batches,
+    capture_identity,
+)
 from .parameters import (
     device_inventory,
     find_profile,
@@ -113,6 +118,7 @@ class RuntimeData:
     capture_listeners: set = dataclass_field(default_factory=set)
     capture_store: Store | None = None
     checkpoint_error: str | None = None
+    checkpoint_rejection_reason: str | None = None
     resume_on_load: bool = False
     auto_start_task: asyncio.Task | None = None
     closing: bool = False
@@ -343,6 +349,7 @@ async def _async_restore_capture(hass, runtime, *, catalog=None):
     if not runtime.coordinator.api.supports_parameter_access:
         return False
     stored = None
+    runtime.checkpoint_rejection_reason = None
     try:
         stored = await runtime.capture_store.async_load()
         if stored is None:
@@ -392,7 +399,17 @@ async def _async_restore_capture(hass, runtime, *, catalog=None):
         TypeError,
         KeyError,
         HomeAssistantError,
-    ):
+    ) as error:
+        # Expose a stable reason, never arbitrary parser/exception contents.
+        runtime.checkpoint_rejection_reason = (
+            error.reason
+            if isinstance(error, CheckpointError)
+            else "missing_field"
+            if isinstance(error, KeyError)
+            else "storage_unavailable"
+            if isinstance(error, (OSError, HomeAssistantError))
+            else "invalid_format"
+        )
         if isinstance(stored, dict) and isinstance(stored.get("capture"), dict):
             runtime.rejected_capture = stored["capture"]
         runtime.checkpoint_error = "checkpoint_incompatible"

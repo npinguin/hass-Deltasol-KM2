@@ -33,6 +33,14 @@ SOLAR_DEDICATED = re.compile(
 )
 
 
+class CheckpointError(ValueError):
+    """A fixed, safe checkpoint rejection category."""
+
+    def __init__(self, reason):
+        self.reason = reason
+        super().__init__(reason)
+
+
 @dataclass
 class ConfigurationCapture:
     """One bounded, resumable capture and its comparison baseline."""
@@ -210,12 +218,12 @@ class ConfigurationCapture:
     def restore(cls, data, catalog, controller, changeset):
         """Reject stale, corrupt or incompatible checkpoints, never use for writes."""
         capture = cls(catalog, controller, changeset)
-        if (
-            data["identity"] != capture.identity_digest()
-            or data["catalog_digest"] != catalog.digest
-            or data["changeset"] != changeset
-        ):
-            raise ValueError("Discovery checkpoint identity or layout changed")
+        if data["changeset"] != changeset:
+            raise CheckpointError("changeset")
+        if data["catalog_digest"] != catalog.digest:
+            raise CheckpointError("catalogue_digest")
+        if data["identity"] != capture.identity_digest():
+            raise CheckpointError("controller_identity")
         if "extension" in data:
             extension = data["extension"]
             base_count = len(capture.base_candidates)
@@ -230,7 +238,7 @@ class ConfigurationCapture:
                 )
                 or extension.get("base_finished_at") != data["finished_at"]
             ):
-                raise ValueError("Invalid Discovery checkpoint extension")
+                raise CheckpointError("extension")
             data = {
                 **extension,
                 "observations": data["observations"] + extension["observations"],
@@ -259,7 +267,7 @@ class ConfigurationCapture:
             or type(data["retry_count"]) is not int
             or data["retry_count"] < 0
         ):
-            raise ValueError("Invalid Discovery checkpoint coverage")
+            raise CheckpointError("coverage")
         for definition, row in zip(capture.candidates[:offset], rows, strict=True):
             name, index, value, status = row
             if name != definition.name or status not in (
@@ -268,7 +276,7 @@ class ConfigurationCapture:
                 "read_refused",
                 "layout_mismatch",
             ):
-                raise ValueError("Invalid Discovery checkpoint observation")
+                raise CheckpointError("observation")
             if status == "read":
                 if (
                     index != definition.index
@@ -276,17 +284,17 @@ class ConfigurationCapture:
                     or not -(2**31) <= value < 2**31
                     or index in capture.sensitive_indices
                 ):
-                    raise ValueError("Invalid Discovery checkpoint value")
+                    raise CheckpointError("value")
             elif value is not None:
-                raise ValueError("Unread checkpoint contains value")
+                raise CheckpointError("unread_value")
             if index is not None and (type(index) is not int or not 0 < index <= 65535):
-                raise ValueError("Invalid Discovery checkpoint index")
+                raise CheckpointError("index")
             if status == "not_resolved" and index is not None:
-                raise ValueError("Unresolved checkpoint contains index")
+                raise CheckpointError("unresolved_index")
             capture.results[name] = ParameterObservation(index, value, status)
         packed_words = data.get("packed_words", {})
         if not isinstance(packed_words, dict):
-            raise TypeError("Invalid packed parameter observations")
+            raise CheckpointError("packed_format")
         for name, words in packed_words.items():
             observation = capture.results.get(name)
             if (
@@ -304,19 +312,19 @@ class ConfigurationCapture:
                 )
                 or (len(words) == 2 and words[-1] is not None)
             ):
-                raise ValueError("Invalid packed parameter observation")
+                raise CheckpointError("packed_value")
             capture.results[name] = ParameterObservation(
                 observation.index, observation.value, observation.status, tuple(words)
             )
         for key in ("started_at", "finished_at"):
             value = data[key]
             if value is not None and datetime.fromisoformat(value).tzinfo is None:
-                raise ValueError("Invalid Discovery checkpoint timestamp")
+                raise CheckpointError("timestamp")
             setattr(capture, key, value)
         if not capture.started_at or (
             data["status"] == "complete" and not capture.finished_at
         ):
-            raise ValueError("Missing Discovery checkpoint timestamp")
+            raise CheckpointError("timestamp_missing")
         base_finished_at = data.get("base_finished_at")
         if legacy_complete:
             base_finished_at = capture.finished_at
@@ -324,7 +332,7 @@ class ConfigurationCapture:
             offset < len(capture.base_candidates)
             or datetime.fromisoformat(base_finished_at).tzinfo is None
         ):
-            raise ValueError("Invalid Discovery prefix timestamp")
+            raise CheckpointError("prefix_timestamp")
         capture.base_finished_at = base_finished_at
         capture.offset = offset
         capture.retry_count = data["retry_count"]
@@ -335,7 +343,7 @@ class ConfigurationCapture:
             or not 0 <= consecutive <= capture.retry_count + 1
             or (error is not None and error not in ERROR_CODES)
         ):
-            raise ValueError("Invalid Discovery checkpoint error")
+            raise CheckpointError("error_metadata")
         capture.consecutive_failures = consecutive
         capture.error = error
         failure = data.get("last_failure")
@@ -377,7 +385,7 @@ class ConfigurationCapture:
                 or not 0 <= batch_offset <= offset
                 or datetime.fromisoformat(timestamp).tzinfo is None
             ):
-                raise ValueError("Invalid Discovery checkpoint failure")
+                raise CheckpointError("failure_metadata")
             capture.last_failure = {
                 "phase": phase,
                 "command": command,

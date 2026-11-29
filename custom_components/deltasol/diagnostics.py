@@ -187,6 +187,7 @@ async def async_get_config_entry_diagnostics(hass, entry):
         capture.export(capture_current) if capture else {"status": "not_started"}
     )
     configuration["checkpoint_error"] = runtime.checkpoint_error
+    configuration["checkpoint_rejection_reason"] = runtime.checkpoint_rejection_reason
     if capture and configuration.get("error"):
         configuration["error"] = ERROR_CODES.get(
             configuration["error"], "parameter_error"
