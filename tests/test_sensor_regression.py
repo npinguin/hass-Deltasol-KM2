@@ -5,6 +5,7 @@ do not require a running Home Assistant instance.
 """
 
 import ast
+import json
 import logging
 import re
 import unittest
@@ -293,6 +294,105 @@ class TelemetryNamingTests(unittest.TestCase):
         self.assertEqual(translate("Relais_3", "°C"), (None, {}))
         self.assertEqual(translate("CV-haard temperatuur", "°C"), (None, {}))
         self.assertEqual(translate("Wärmemenge", "kWh"), ("heat_energy", {}))
+
+
+class ConfigurationPresentationTests(unittest.TestCase):
+    def test_daily_names_are_consistent_across_native_languages(self):
+        path = SENSOR_SOURCE.with_name("configuration_entity.py")
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        nodes = [
+            node
+            for node in tree.body
+            if (
+                isinstance(node, ast.Assign)
+                and any(
+                    isinstance(target, ast.Name)
+                    and target.id == "_CONFIGURATION_NAMES"
+                    for target in node.targets
+                )
+            )
+            or (
+                isinstance(node, ast.FunctionDef)
+                and node.name == "configuration_name"
+            )
+        ]
+        ns = {"re": re}
+        exec(  # noqa: S102
+            compile(ast.Module(body=nodes, type_ignores=[]), str(path), "exec"),
+            ns,
+        )
+        cases = (
+            ("Heizung_Heizkreis1_Betriebsart", "select", "coupled_heating_mode", {}),
+            ("Heizung_Heizkreis7_Betriebsart", "select", "heating_mode", {}),
+            ("Heizung_Heizkreis3_TVorlaufVorgabe", "number", "flow_setpoint", {}),
+            ("Solar_Sp1_Tsoll", "number", "store_setpoint", {}),
+            (
+                "Heizung_Heizkreis7_Raumthermostat5_TRaum",
+                "number",
+                "room_setpoint",
+                {"number": "5"},
+            ),
+            ("Urlaubsfunktion_Tage", "number", "holiday_remaining_days", {}),
+        )
+        files = [path.with_name("strings.json")] + [
+            path.parent / "translations" / f"{lang}.json"
+            for lang in ("en", "nl", "fr", "de")
+        ]
+        for name, kind, key, placeholders in cases:
+            with self.subTest(name=name):
+                self.assertEqual(
+                    ns["configuration_name"](SimpleNamespace(name=name)),
+                    (key, placeholders),
+                )
+                for file in files:
+                    translated = json.loads(file.read_text(encoding="utf-8"))
+                    label = translated["entity"][kind][key]["name"]
+                    self.assertTrue(label.format(**placeholders))
+        self.assertEqual(
+            ns["configuration_name"](SimpleNamespace(name="Unknown_Tsoll")),
+            (None, {}),
+        )
+
+    def test_select_metadata_follows_current_verified_contract(self):
+        path = SENSOR_SOURCE.with_name("configuration_entity.py")
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        entity = next(
+            node
+            for node in tree.body
+            if isinstance(node, ast.ClassDef) and node.name == "ConfigurationEntity"
+        )
+        metadata = next(
+            node
+            for node in entity.body
+            if isinstance(node, ast.FunctionDef) and node.name == "_native_setting"
+        )
+        select_path = path.with_name("select.py")
+        select_tree = ast.parse(select_path.read_text(encoding="utf-8"))
+        selection = next(
+            node
+            for node in select_tree.body
+            if isinstance(node, ast.ClassDef) and node.name == "ConfigurationSelect"
+        )
+        options = next(
+            node
+            for node in selection.body
+            if isinstance(node, ast.FunctionDef) and node.name == "options"
+        )
+        entity.bases = []
+        entity.body = [metadata, options]
+        ns = {}
+        exec(  # noqa: S102
+            compile(ast.Module(body=[entity], type_ignores=[]), str(path), "exec"),
+            ns,
+        )
+        control = ns["ConfigurationEntity"]()
+        control.setting = SimpleNamespace(options=(("Old", 0),))
+        control.capability = SimpleNamespace(
+            setting=SimpleNamespace(options=(("Current", 1),))
+        )
+        self.assertEqual(control.options, ["Current"])
+        control.capability = None
+        self.assertEqual(control.options, ["Old"])
 
 
 class DeltasolSensorRegressionTests(unittest.TestCase):
