@@ -2,7 +2,8 @@
 
 **Research baseline:** RPT 2.02 / DeltaSol BX Plus firmware 2.08 · 28 November 2026  
 **Status:** Whole-stack investigation in progress; static findings recorded, implementation and runtime qualification incomplete.  
-**Implementation baseline:** [cc2ed482](https://github.com/npinguin/hass-Deltasol-KM2/commit/cc2ed482bf9e0183343bf94c4383e7593bb81a85) · [configuration scope #10](https://github.com/npinguin/hass-Deltasol-KM2/issues/10) · [development PR #18](https://github.com/npinguin/hass-Deltasol-KM2/pull/18).
+**Historical research baseline:** [cc2ed482](https://github.com/npinguin/hass-Deltasol-KM2/commit/cc2ed482bf9e0183343bf94c4383e7593bb81a85) · [configuration scope #10](https://github.com/npinguin/hass-Deltasol-KM2/issues/10) · [development PR #18](https://github.com/npinguin/hass-Deltasol-KM2/pull/18).  
+**Current architecture direction (29 November 2026):** published [1.2.19 TEST](https://github.com/npinguin/hass-Deltasol-KM2/releases/tag/1.2.19) is the baseline; [1.2.20 development, issue #19 / PR #22](https://github.com/npinguin/hass-Deltasol-KM2/pull/22#issuecomment-7263279154) is the active batch. Section 5 describes the target; the original research evidence and historical implementation plan remain below.
 
 ## 1. Why this research matters
 
@@ -599,46 +600,83 @@ The native solar registry uses Type/Nr at 4409/4410 plus 120 per slot; readiness
 
 ## 5. Architecture: a single native Home Assistant integration
 
-The proposed implementation direction builds on the existing Python components instead of importing RPT into Home Assistant. The native controller remains the authority for actual configuration, telemetry and physical control. RPT and other verified sources provide evidence for how to interpret those capabilities.
+### 5.1 Purpose and target model — 1.2.20
+
+Build on the existing integration, its controller-native device/object model, catalogue, coordinators and HA entities. The objective is one consistent operational and configuration experience with less communication, a measured five-second operational observation cadence and responsive verified controls. The controller remains the authority for actual state, installed topology, configuration and physical safety. The original HTTP integration must remain recognizable and independently useful without VBus credentials.
+
+Normalize at the source-adapter boundary, reconcile once by semantic identity, and project the same logical property to all consumers. Do not postpone canonicalization to the dashboard or create another store alongside the native observations.
 
 ```mermaid
 flowchart TD
-    SOURCES["Verified firmware metadata / protocol evidence"]
-    CAT["Catalogue: normalized definitions and provenance"]
-    CAP["Capability model: semantic contracts + current observations"]
-    HA["Existing HA devices, entities, configuration and diagnostics"]
-    OWNER["Existing coordinator and serialized VBus session"]
-    BX["Physical RESOL controller and modules"]
-    SOURCES --> CAT
-    CAT --> CAP
+    BX["RESOL gateway / controller / modules"]
+    HTTP["Existing HTTP adapter: bulk telemetry"]
+    VBUS["Existing VBus adapter: targeted reads and writes"]
+    CAT["Verified RPT / native protocol definitions"]
+    N["Normalize source identity, mapping, value and timestamps"]
+    CAP["Canonical Device → Object → Attribute<br/>Source bindings / observations / selected value"]
+    PLAN["Existing discovery and priority refresh planning"]
+    HA["Native HA entities / devices / automations / optional dashboard"]
+    BX --> HTTP
+    BX <--> VBUS
+    HTTP --> N
+    VBUS --> N
+    CAT --> N
+    N --> CAP
     CAP --> HA
-    HA -->|"validated user intent"| CAP
-    CAP -->|"authorized operation"| OWNER
-    OWNER -->|"correlated readback"| CAP
-    OWNER <--> BX
+    CAP --> PLAN
+    PLAN -->|"due bulk observation"| HTTP
+    PLAN -->|"needed native reads"| VBUS
+    HA -->|"authorized user intent"| VBUS
 ```
 
-These are responsibility boundaries in the existing implementation, not a proposal for additional services or a new framework.
+These are logical responsibilities inside the existing implementation, not new services, threads, registries, caches or a second control engine. Keep HTTP independent of VBus at the transport boundary. Reuse the current native coordinators and single serialized VBus grant/write owner; the canonical contract is shared across discovery, refresh, control, diagnostics and HA projection.
 
-| Responsibility | Existing code to reuse | Direction |
+### 5.2 Identity, source bindings and observations
+
+| Layer | Canonical meaning and evidence |
+| --- | --- |
+| Device | Verified gateway serial, bus channel and native controller/module address; reuse `DeviceIdentity` and observed inventory. |
+| Object | Native physical input/output, installed function slot, HQM, module or shared weekly program; use verified native references, existing relay group/number and function/weekly identities. Transport grant grouping is not necessarily object identity. |
+| Attribute | One semantic property of that object, with normalized type, unit, meaning and access contract; distinguish measured value, requested setpoint, configured mode and actual output. |
+| Source binding | HTTP native packet/field path or VBus parameter name/index/changeset, with verified conversion and mapping provenance. Multiple routes may represent the same attribute. |
+| Observation | Validated value, source, exact source mapping, absolute `observed_at`, and `captured_at` only when the original measurement time is known; explicit availability/quality and retained last-known evidence. |
+
+Reuse actual HTTP header/field IDs, names, units, addresses and values; reuse VBus response correlation and RPT type, encoding, limits, options, storage and native reference metadata. Add only the semantic identity, provenance and observation metadata required by the shared model. Display labels and transport-specific addresses/indices are not canonical attribute identifiers. Do not infer equivalence from equal values, similar labels, a shared device or a sensor reference number. Resolve exact device, object, property meaning, encoding/unit and applicability first. Unresolved or conflicting mappings remain separate and observable; they do not authorize deduplication, topology assumptions or writes.
+
+The selection policy follows the actual [Audi Connect fork](https://github.com/npinguin/audi_connect_ha/tree/3b5dc742882d742908d03a493ed43785d6b9b8c2/custom_components/audiconnect/v3): canonical attributes with reviewed source bindings, live route discovery and per-source observations; newest valid comparable capture wins, with source preference as a tie-breaker, not a replacement for evidence. Audi does not establish semantic equivalence by coincident values. RESOL should reuse that principle, not copy its cloud registry or transport framework.
+
+A successful HTTP bulk response establishes receipt time, not necessarily controller capture time. Missing capture remains unknown; a later receipt alone must not override a known newer capture. If no comparable capture exists, retain explicit uncertainty and use only defensible observation ordering for the applicable source. Missing, invalid or refused data does not refresh a previous observation. Historical evidence is not live control authority. Publish absolute timestamps only; derive age and deadlines when needed, without stored relative age attributes or periodic age-only updates. Preserve older public compatibility attributes while required by existing consumers; do not introduce duplicate timestamp fields in new contracts.
+
+### 5.3 Implementation responsibilities and sequence
+
+| Step | Required outcome | Existing implementation to reuse |
 | --- | --- | --- |
-| Source validation and catalogue | [catalog.py](../custom_components/deltasol/catalog.py) | Exact identity, digest and inherited metadata; preserve provenance and conflicting definitions |
-| Controller and relay profiles | [parameters.py](../custom_components/deltasol/parameters.py) | Verified semantic contracts, actual module identity and stable capability keys |
-| Discovery and snapshots | [discovery.py](../custom_components/deltasol/discovery.py) | Bounded resumable reads, selector-aware ordering, explicit unknowns, complete safe coverage and packed values |
-| Configuration policy | [configuration.py](../custom_components/deltasol/configuration.py) | Type, range, scaling, installed dependencies and write authorization; one model |
-| Native HA projection | [configuration_entity.py](../custom_components/deltasol/configuration_entity.py) and existing HA platforms | Native controls and accurate availability; preserve existing identifiers and history |
-| Communication and ownership | [deltasolapi.py](../custom_components/deltasol/deltasolapi.py), [vbus.py](../custom_components/deltasol/vbus.py) | One serialized owner, exact request/readback correlation, real partial-write and recovery semantics |
-| Diagnostics and regression | [diagnostics.py](../custom_components/deltasol/diagnostics.py), [tests](../tests/) | Truthful evidence, redaction, lifecycle and backward compatibility |
+| 1. Canonical source normalization | Normalize HTTP and VBus at adapter exit into the same device/object/attribute contract with native source bindings. Reconcile in the existing runtime observation ownership, not a parallel model. | [deltasolapi.py](../custom_components/deltasol/deltasolapi.py), [parameters.py](../custom_components/deltasol/parameters.py), [configuration.py](../custom_components/deltasol/configuration.py), [catalog.py](../custom_components/deltasol/catalog.py), [coordinators](../custom_components/deltasol/__init__.py) |
+| 2. Uniform HA projection | One native property projection for proven equivalents; native device and state classes, units, options, constraints and actions, plus EN/NL/FR/DE names using existing translation keys/placeholders. Preserve user names, device/entity IDs, automation references and Recorder history; unknown vendor names remain intact. No destructive deduplication or language-dependent IDs. | [sensor.py](../custom_components/deltasol/sensor.py), [configuration_entity.py](../custom_components/deltasol/configuration_entity.py), existing native platforms and translations |
+| 3. Intelligent discovery | Reuse already observed HTTP read-only properties before VBus probing. Discover missing attributes, alternate routes and actual writable capabilities. Eliminate only proven redundant reads and projections; retain necessary live permission, dependency, applicability and readback evidence. Revalidate on source/layout/identity change, missing or conflicting evidence. | [discovery.py](../custom_components/deltasol/discovery.py), existing inventory/profile contracts and scoped refresh |
+| 4. Connection reuse by default | Use the existing HTTP client/session and VBus read connection reuse by default. Preserve explicit existing user options. Bound idle/reconnect, serialize lifecycle, close resources on setup failure/unload, release VBus grants after each operation, keep independent write verification. HTTP TCP pooling is separate from authentication reuse: retain per-poll login until authId lifetime and rejection/recovery behavior are established. | [deltasolapi.py](../custom_components/deltasol/deltasolapi.py), [parameters.py](../custom_components/deltasol/parameters.py), [vbus.py](../custom_components/deltasol/vbus.py), native options/setup/unload |
+| 5. Observation reconciliation | Select the most recent valid comparable observation, retain alternate source bindings and evidence, distinguish capture from receipt and mark unknown/stale/unavailable truthfully. Use one native property value and existing history. | Existing telemetry and parameter observation reconciliation; no new persistent store |
+| 6. Priority-based refresh | HTTP bulk first for available observations; schedule VBus only for missing, due, dirty, recovery or independently required attributes. Suppress slower redundant polling while preferred coverage is sufficiently current and reliable; restore alternative reads when evidence expires or fails. Keep bounded fair progress for static settings, selectors, dependencies, discovery and weekly references. | Existing coordinator, scoped refresh, grant/batch planner and object dependencies |
+| 7. Targeted controls | Prioritize authorized object/attribute operations between safe grants; read exact live preconditions, write via the existing VBus owner, verify targeted readback and publish immediately. Invalidate only affected dependent properties and schedule their priority refresh; never substitute cached HTTP data for required live authorization/readback or replay uncertain writes. | Existing native action methods and dependency invalidation |
+| 8. Resilience and continuity | Recover from failed/partial reads, timeouts, connection loss, restart and identity/layout changes. Retain history, settings, user configuration, safety and independently supported HTTP-only operation. Fallback only between verified equivalent routes; no guessed state. | Existing recovery, checkpoint and HA registry lifecycle |
+| 9. Qualification and release | Complete the entire agreed batch, pass targeted developer checks, then qualify the exact feature-complete candidate on real isolated HA and existing protocol peer; release 1.2.20 TEST only after all gates pass. Site performance and physical acceptance remain distinct. | [tests](../tests/), existing validated publication workflow and retained exact 1.2.19 rollback artifact |
 
-A capability is not simply a register. It has a stable semantic identity, source controller/module, applicable type, constraints, current observation, access and storage semantics, and a verified operation where applicable. The same capability is used for discovery, diagnostics and native HA projection. Its identity must not depend on a catalogue digest, provider name, transient parameter index or changing display label.
+The sequence is logical, not a new requirement register or separate development branches. Reuse current scope and cases DS-REL-01–07, DS-PAR-01–05 and DS-UX-05; preserve earlier functional contracts. Broader dashboard redesign remains deferred.
 
-Definitions can come from more than one source in the future. Live observations and write authorization remain separate from descriptive metadata. Unknown, unavailable, refused, stale and conflicting are legitimate states, not zero values or defaults. Do not create a second cache, discovery service, writer or user-facing generic register API.
+### 5.4 Acceptance and proof boundaries
 
-Safety-critical protection settings, hydraulic topology, credentials and unsupported operations remain read-only or excluded as appropriate. Existing autonomous controller safety and configuration are not replaced by HA. This is a real product boundary, not a justification to omit verified in-scope operational controls.
+| Journey / existing cases | Required proof for 1.2.20 |
+| --- | --- |
+| Observe and discover (DS-REL-01/03/04, DS-PAR-01/02/05) | Proven equivalent HTTP/VBus property has one semantic identity and projection; correct source mapping and timestamps, no duplicate steady-state VBus reads. Similar labels, equal values, different modes/setpoints, distinct devices, unit mismatch, unknown mapping and stale/failed HTTP must not cause false merging or suppression. Show actual traffic reduction and bounded recovery. |
+| Transport and refresh (DS-REL-01/03/04/06, DS-PAR-05) | Verify HTTP pooling/reconnect/cleanup on supported gateway families and VBus reuse/default/explicit opt-out, actual grant release and independent write verification. Compare request/grant/connect counts, response latency, freshness, startup and recovery against 1.2.19 under equivalent workloads and production pacing. Measure five-second operational observation cadence for a representative healthy local workload; report actual limits and misses, not a configured timer or accelerated peer as proof. |
+| Operate (DS-REL-02/03/06/07, DS-PAR-03/04/05) | Targeted native read/write/readback, immediate verified publication, dependent dirty refresh, local controller changes, shared weekly references, permission/identity/constraint rejection and uncertain write recovery without replay. Measure control latency under discovery and background polling. |
+| Native user experience and lifecycle (DS-UX-05, DS-REL-04/05, DS-PAR-02/05) | Native HA metadata and EN/NL/FR/DE projection, unknown-label fallback, user naming/IDs/history/settings and automations retained through reload/restart, offline recovery, partial source failure and upgrade from exact 1.2.19; optional dashboard remains a read/control consumer under existing permissions. Verify rollback and separate physical acceptance. |
 
-## 6. Implementation direction for V1
+The published 1.2.19 TEST is the rollback/reference baseline, not evidence of these new outcomes. At the architecture update, the development candidate only contains initial scoped relay refresh and HTTP source/timestamp projection work; automatic source equivalence, communication reduction, uniform VBus provenance, default HTTP pooling and the five-second target are not yet demonstrated. Use exact-head developer/qualification results in PR #22; no release from Draft or before Feature Complete.
 
-The approved functional scope remains DS-PAR-01–05 in issue #10. The table below describes how the research changes the implementation approach, not a new requirement register.
+## 6. Historical implementation direction for V1
+
+The original approved V1 functional scope was DS-PAR-01–05 in issue #10. This historical plan is retained as research traceability; the active 1.2.20 direction is section 5. The table below describes how the research changes the implementation approach, not a new requirement register.
 
 | Step | Required outcome | Acceptance evidence |
 | --- | --- | --- |
@@ -665,7 +703,7 @@ Before enabling a new controller, identify its actual address and changeset, com
 
 The intended contribution is an understandable and maintainable integration improvement backed by whole-stack research. It should be possible for an upstream maintainer to review the model, protocol assumptions, failure behavior and tests without using RPT or needing the original research environment. The existing upstream telemetry and supported gateway behavior must remain intact.
 
-The contribution should explain what was learned, what code is reused, which existing assumptions were corrected and how each new capability is tested. Separate research facts, implementation changes and qualification results. Review license and redistribution rights before any third-party source, metadata or binary is included. This document describes independently established interoperability facts and contains no vendor binary, decompiled routine listing or private SET export. It does not assert a legal right to redistribute vendor material.
+Keep HTTP improvements independently reviewable for upstream: minimal source metadata enrichment, native HA metadata/localization, and connection pooling without introducing a VBus dependency or replacing the bulk parser. Cross-source canonical reconciliation, extended parameter discovery, priority planning and verified controls build on that boundary in the fork. The contribution should explain what was learned, what code is reused, which existing assumptions were corrected and how each new capability is tested. Separate research facts, implementation changes and qualification results. Review license and redistribution rights before any third-party source, metadata or binary is included. This document describes independently established interoperability facts and contains no vendor binary, decompiled routine listing or private SET export. It does not assert a legal right to redistribute vendor material.
 
 No upstream PR is submitted by this research document. Upstream review should follow completion and qualification of the agreed functional scope, with an appropriate reviewable change set and clear compatibility limitations.
 
@@ -681,7 +719,7 @@ No upstream PR is submitted by this research document. Upstream review should fo
 | Relay stability | RPT read recovery and Python session lifecycle compared | Actual recovery root cause and qualified regressions; supervised site acceptance separately |
 | Overall product | Active development, not feature complete | Full DS-PAR-01–05 and applicable DS-REL journeys, exact qualified HACS bytes |
 
-At the audited source baseline, source CI passed; actual HA candidate qualification and publication were skipped because the PR was Draft ([pipeline](https://github.com/npinguin/hass-Deltasol-KM2/actions/runs/46130468050)). The last published TEST reported in the existing batch is 1.2.16. This document neither changes runtime code nor claims that the next release is complete.
+At the historical V1 research baseline, source CI passed; actual HA candidate qualification and publication were skipped because the PR was Draft ([pipeline](https://github.com/npinguin/hass-Deltasol-KM2/actions/runs/46130468050)). The last published TEST reported in the existing batch is 1.2.16. This document neither changes runtime code nor claims that the next release is complete.
 
 ## Appendix A — Reproducibility references
 
