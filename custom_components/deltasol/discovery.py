@@ -1082,6 +1082,10 @@ async def capture_batches(runtime, checkpoint=None):
                     pass
                 capture.retry_in_seconds = None
                 continue
+            if observations is None:
+                # Stop requested before acquiring the next grant. No result
+                # was observed and the checkpoint offset must not advance.
+                break
             capture.apply(batch, observations)
             capture.consecutive_failures = 0
             capture.error = None

@@ -1743,6 +1743,26 @@ async def qualify(directory, phase):
     from homeassistant.helpers import entity_registry as er
 
     phase_started = time.time()
+    last_checkpoint = time.monotonic()
+
+    def checkpoint(label):
+        nonlocal last_checkpoint
+        now = time.monotonic()
+        print(
+            f"ISOLATED_HA {phase} {label}: step={now - last_checkpoint:.1f}s "
+            f"total={time.time() - phase_started:.1f}s "
+            f"sessions={Peer.sessions} reads={Peer.reads} lookups={Peer.lookups}",
+            flush=True,
+        )
+        last_checkpoint = now
+
+    async def reload_entry():
+        checkpoint("reload start")
+        try:
+            return await hass.config_entries.async_reload(entry.entry_id)
+        finally:
+            checkpoint(f"reload end ({entry.state})")
+
     hass = HomeAssistant(str(directory))
     loader.async_setup(hass)
     hass.config.skip_pip = True
@@ -2178,7 +2198,7 @@ async def qualify(directory, phase):
         ):
             if phase == "restart":
                 # Restore through the real local archive loader, not a mock.
-                assert await hass.config_entries.async_reload(entry.entry_id)
+                assert await reload_entry()
                 await await_parameter_start(entry)
                 resumed = entry.runtime_data.capture
                 marker = json.loads(
@@ -2445,7 +2465,7 @@ async def qualify(directory, phase):
             Peer.mode = 4
             # Native storage must preserve the completed inventory and comparison
             # across a real config-entry unload/reload, without another scan.
-            assert await hass.config_entries.async_reload(entry.entry_id)
+            assert await reload_entry()
             await await_parameter_start(entry)
             await hass.async_block_till_done()
             assert entry.runtime_data.capture.status == "complete"
@@ -2574,7 +2594,7 @@ async def qualify(directory, phase):
             Peer.hold_next_offer = True
             try:
                 assert await asyncio.wait_for(
-                    hass.config_entries.async_reload(entry.entry_id), timeout=8
+                    reload_entry(), timeout=8
                 )
                 assert await asyncio.to_thread(Peer.offer_waiting.wait, 5)
                 assert entry.state == ConfigEntryState.LOADED
@@ -2606,7 +2626,7 @@ async def qualify(directory, phase):
         assert access["relays"]["R4"]["last_observed_mode"] == "Auto"
         assert access["relays"]["R4"]["writable_options"] == []
         with patch("custom_components.deltasol.load_catalog", return_value=fixture):
-            assert await hass.config_entries.async_reload(entry.entry_id)
+            assert await reload_entry()
             await await_parameter_start(entry)
         await hass.async_block_till_done()
         assert entry.state == ConfigEntryState.LOADED
@@ -2619,7 +2639,7 @@ async def qualify(directory, phase):
         assert Peer.writes == 7
         Peer.deny = False
         with patch("custom_components.deltasol.load_catalog", return_value=fixture):
-            assert await hass.config_entries.async_reload(entry.entry_id)
+            assert await reload_entry()
             await await_parameter_start(entry)
         await hass.async_block_till_done()
         assert registry.async_get_entity_id("select", "deltasol", SELECT_UID) == select
@@ -2634,7 +2654,7 @@ async def qualify(directory, phase):
         sessions = Peer.sessions
         try:
             with patch("custom_components.deltasol.load_catalog", return_value=fixture):
-                assert await hass.config_entries.async_reload(entry.entry_id)
+                assert await reload_entry()
                 await await_parameter_start(entry)
             await hass.async_block_till_done()
             assert entry.state == ConfigEntryState.LOADED
@@ -2666,6 +2686,7 @@ async def qualify(directory, phase):
         assert float(hass.states.get(sensor).state) == 42
         assert Peer.writes == 7 and Peer.saves == 2
 
+        checkpoint("offline restart and identity recovery PASS")
         # Exercise real 16-item batches across 200+ independent TCP sessions.
         # Accelerate only pacing here; earlier and later lifecycle tests use
         # production delays and real socket timeout behavior.
@@ -2720,6 +2741,7 @@ async def qualify(directory, phase):
             assert hass.states.get(select).state == "Auto"
             assert float(hass.states.get(sensor).state) == 42
 
+        checkpoint("3200-parameter discovery soak PASS")
         assert Peer.extra_lookups == native_lookups
         assert Peer.extra_values == native_values
         assert Peer.extra_values[11266] == 4  # native circulation function
@@ -2748,6 +2770,7 @@ async def qualify(directory, phase):
         assert Peer.writes == 7 and Peer.saves == 2
         assert float(hass.states.get(sensor).state) == 42
 
+        checkpoint("transport fault recovery PASS")
         # A real native action must take its turn before the next Discovery
         # batch. Hold the independent peer's first offer, queue two actions,
         # then allow that batch to finish. No second bus or optimistic state.
@@ -2801,6 +2824,7 @@ async def qualify(directory, phase):
             assert hass.states.get(display).state == "°C"
             assert Peer.mode == 0 and Peer.settings[60] == 0
 
+            checkpoint("foreground contention PASS")
             # An intentional pause must survive a reload without auto-start.
             active = await start_held_capture()
             started_at = active.started_at
@@ -2812,7 +2836,7 @@ async def qualify(directory, phase):
                 Peer.offer_release.set()
             await entry.runtime_data.capture_task
             assert active.status == "paused" and 0 < active.offset < 3
-            assert await hass.config_entries.async_reload(entry.entry_id)
+            assert await reload_entry()
             await await_parameter_start(entry)
             paused = entry.runtime_data.capture
             assert paused.started_at == started_at and paused.offset == active.offset
@@ -2825,12 +2849,13 @@ async def qualify(directory, phase):
             await entry.runtime_data.capture_task
             assert paused.status == "complete" and paused.offset == 3
 
+            checkpoint("paused capture reload PASS")
             # Reload while an actual read is in progress. The committed batch
             # must survive and the same capture must resume, not restart.
             active = await start_held_capture()
             started_at = active.started_at
             reload_task = asyncio.create_task(
-                hass.config_entries.async_reload(entry.entry_id)
+                reload_entry()
             )
             try:
                 await asyncio.sleep(0.1)
@@ -2867,6 +2892,7 @@ async def qualify(directory, phase):
         assert Peer.writes == writes_before + 1
         assert Peer.saves == 4
 
+        checkpoint("capture lifecycle PASS")
         # The previous lifecycle, contention, retry and release tests use
         # production pacing. For the extensive native semantic matrix below,
         # accelerate only idle gaps on the independent loopback peer. Every
@@ -2908,7 +2934,7 @@ async def qualify(directory, phase):
         # from the earlier fixture, whose catalogue identity is incompatible
         # with the actual verified archive. Reload through native HA.
         before = (Peer.writes, Peer.saves)
-        assert await hass.config_entries.async_reload(entry.entry_id)
+        assert await reload_entry()
         await await_parameter_start(entry)
         runtime = entry.runtime_data
         assert runtime.capture is None

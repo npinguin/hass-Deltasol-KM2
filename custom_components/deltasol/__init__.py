@@ -305,15 +305,16 @@ async def async_unload_entry(
     # Unload platforms and return result
     runtime = config_entry.runtime_data
     runtime.closing = True
-    # Drain the one-shot startup/restore task before saving or replacing the
-    # owner. A pending bus transaction retains its normal release protocol.
+    # Signal discovery before waiting for startup/restore. A pending bus grant
+    # may finish and commit, but unloading must not start another grant.
+    if runtime.capture_task and not runtime.capture_task.done():
+        runtime.resume_on_load = not runtime.stop_capture
+        runtime.stop_capture = True
+        runtime.capture_wakeup.set()
     if runtime.parameter_start_task and not runtime.parameter_start_task.done():
         await runtime.parameter_start_task
     async with runtime.capture_lock:
         if runtime.capture_task and not runtime.capture_task.done():
-            runtime.resume_on_load = not runtime.stop_capture
-            runtime.stop_capture = True
-            runtime.capture_wakeup.set()
             await runtime.capture_task
         if runtime.capture:
             await _async_save_capture(runtime)
@@ -1117,6 +1118,8 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
         return hints
 
     async def _async_update_data(self):
+        if self.runtime.closing:
+            raise UpdateFailed("Parameter owner is unloading")
         # A replaced controller or temporarily missing local archive can
         # recover on normal polling. No additional VBus session is opened.
         if self.data and self._configuration_catalog() is None:
@@ -1153,6 +1156,8 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
 
         def guard():
             self._check_open()
+            if self.runtime.closing:
+                raise VBusError("Parameter owner is unloading")
             if find_profile(self.telemetry.observed_inventory)[1] != identity:
                 raise VBusError("Controller identity changed during discovery")
             if self.data is not previous or (
@@ -1206,9 +1211,20 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
 
     async def async_read_configuration_batch(self, capture, names):
         """Give foreground work a scheduling window before each batch."""
-        await asyncio.sleep(DISCOVERY_BATCH_GAP_SECONDS)
+        if self.runtime.stop_capture:
+            return None
+        try:
+            await asyncio.wait_for(
+                self.runtime.capture_wakeup.wait(), timeout=DISCOVERY_BATCH_GAP_SECONDS
+            )
+        except TimeoutError:
+            pass
+        if self.runtime.stop_capture:
+            return None
         if not self.last_update_success:
             await self.async_refresh()
+            if self.runtime.stop_capture:
+                return None
             if not self.last_update_success:
                 cause = getattr(self.last_exception, "__cause__", None)
                 if isinstance(cause, VBusError):
@@ -1217,6 +1233,8 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                     "Controller parameter access is unavailable", "availability"
                 )
         async with self._lock:
+            if self.runtime.stop_capture:
+                return None
             self._check_open()
             if not self.telemetry.last_update_success:
                 raise VBusTransientError(

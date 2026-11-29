@@ -1264,6 +1264,8 @@ async def refresh_relay_modes(
             except VBusTransientError:
                 if delay is None:
                     raise
+                if guard is not None:
+                    guard()
                 await asyncio.sleep(delay)
 
     arguments = (telemetry.data, configuration_hints, catalog, previous)

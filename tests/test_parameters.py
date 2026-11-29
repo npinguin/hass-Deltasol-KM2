@@ -4977,6 +4977,29 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
         await foreground
         self.assertEqual(order, ["first", "action", "second"])
 
+    async def test_stopped_refresh_does_not_retry_failed_grant(self):
+        closing = False
+
+        def operation(*args):
+            nonlocal closing
+            closing = True
+            raise parameters.VBusTransientError("Connection failed", "connect")
+
+        def guard():
+            if closing:
+                raise parameters.VBusError("Parameter owner is unloading")
+
+        read = Mock(side_effect=operation)
+        with (
+            patch.object(parameters.asyncio, "sleep", new_callable=AsyncMock) as sleep,
+            self.assertRaisesRegex(parameters.VBusError, "owner is unloading"),
+        ):
+            await parameters.refresh_relay_modes(
+                self.coordinator(read), guard=guard
+            )
+        read.assert_called_once()
+        sleep.assert_not_awaited()
+
     async def test_initial_refresh_attempts_only_once(self):
         operation = Mock(
             side_effect=parameters.VBusTransientError(
