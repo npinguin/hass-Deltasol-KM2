@@ -1114,6 +1114,7 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
         # clock. HA's async_set_updated_data cancels/restarts that clock.
         # Keep an already scheduled poll and any queued native refresh.
         self.data = snapshot
+        self.update_interval = self._next_refresh_interval(snapshot)
         self.async_update_listeners()
 
     def _queue_dependency_refresh(self):
