@@ -102,8 +102,7 @@ class TelemetryContinuityTests(unittest.TestCase):
         function = next(
             node
             for node in tree.body
-            if isinstance(node, ast.FunctionDef)
-            and node.name == "reconcile_telemetry"
+            if isinstance(node, ast.FunctionDef) and node.name == "reconcile_telemetry"
         )
         ns = {}
         exec(  # noqa: S102
