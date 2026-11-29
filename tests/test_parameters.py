@@ -4263,9 +4263,7 @@ class ParameterTests(unittest.TestCase):
             )
         )
         self.assertEqual(isolated, [(first, variant, second), (other,)])
-        conflicting = replace(
-            other, installed_by=replace(first.installed_by, index=99)
-        )
+        conflicting = replace(other, installed_by=replace(first.installed_by, index=99))
         self.assertEqual(
             list(parameters.setting_batches((first, conflicting), 0x7112)),
             [(first,), (conflicting,)],
