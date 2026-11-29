@@ -13,6 +13,7 @@ from collections import namedtuple
 from datetime import UTC, date, datetime
 from math import isfinite
 from pathlib import Path
+from threading import RLock
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -126,6 +127,11 @@ class TelemetryContinuityTests(unittest.TestCase):
             if isinstance(node, ast.ClassDef) and node.name == "DeltasolApi"
         )
         methods = {
+            "__init__",
+            "_http_request",
+            "_reset_http_connection",
+            "_detect_product",
+            "_fetch_data",
             "gateway_checkpoint",
             "restore_gateway",
             "detect_product",
@@ -140,7 +146,10 @@ class TelemetryContinuityTests(unittest.TestCase):
         request = Mock()
         ns = {
             "re": re,
-            "requests": SimpleNamespace(request=request),
+            "requests": SimpleNamespace(
+                Session=Mock(return_value=SimpleNamespace(request=request, close=Mock()))
+            ),
+            "RLock": RLock,
             "HTTP_TIMEOUT": (5, 15),
             "IntegrationError": ValueError,
             "RequestException": OSError,
@@ -151,10 +160,7 @@ class TelemetryContinuityTests(unittest.TestCase):
             compile(ast.Module(body=[api_class], type_ignores=[]), str(path), "exec"),
             ns,
         )
-        api = ns["DeltasolApi"]()
-        api.host = "gateway"
-        api.port = 80
-        api.product = api.product_details = None
+        api = ns["DeltasolApi"]("gateway", 80)
         api._parameters = object()
         details = {
             "vendor": "RESOL",
