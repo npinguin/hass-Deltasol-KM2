@@ -14,7 +14,7 @@ from collections.abc import Callable
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
-from functools import cached_property
+from functools import cached_property, partial
 from threading import RLock
 from time import monotonic, sleep
 
@@ -500,7 +500,9 @@ class RelayDiscovery:
 
         live = self.capabilities.keys() | self.configuration.keys()
         if verified_uid is None:
-            times = dict.fromkeys(live, self.observed_at)
+            times = {
+                uid: self.observation_times.get(uid, self.observed_at) for uid in live
+            }
         else:
             times = {
                 uid: previous.observation_times.get(uid, previous.observed_at)
@@ -522,6 +524,26 @@ class RelayDiscovery:
 
 SELECTORS_PER_REFRESH = 4
 INITIAL_SELECTORS_PER_REFRESH = 16
+SETTINGS_PER_GRANT = 32
+
+
+def setting_batches(settings):
+    """Pack complete contracts; competing variants stay in the same grant."""
+    variants = {}
+    for setting in settings:
+        variants.setdefault(setting.name, []).append(setting)
+    batch = []
+    expected = set()
+    for group in variants.values():
+        names = {name for setting in group for name in setting.expected}
+        if batch and len(expected | names) > SETTINGS_PER_GRANT:
+            yield tuple(batch)
+            batch = []
+            expected = set()
+        batch.extend(group)
+        expected.update(names)
+    if batch:
+        yield tuple(batch)
 
 
 def _checked_parameters(session, profile, changeset, expected):
@@ -1087,34 +1109,42 @@ async def refresh_relay_modes(
 ):
     """Retry reads, releasing async ownership between attempts."""
 
-    async def read():
-        if guard is not None:
-            guard()
-        arguments = (telemetry.data,)
-        if configuration_hints is not None or catalog is not None:
-            arguments += (configuration_hints,)
-        if catalog is not None:
-            arguments += (catalog, previous)
-        return await run_parameter_job(
-            telemetry.hass, telemetry.api.fetch_relay_modes, *arguments
-        )
+    async def read(operation):
+        for delay in (None,) if initial else (*RELAY_RETRY_DELAYS, None):
+            try:
+                if not telemetry.last_update_success:
+                    raise VBusTransientError(
+                        "Controller telemetry is unavailable", "telemetry"
+                    )
+                if lock is None:
+                    if guard is not None:
+                        guard()
+                    return await run_parameter_job(telemetry.hass, operation)
+                async with lock:
+                    if guard is not None:
+                        guard()
+                    return await run_parameter_job(telemetry.hass, operation)
+            except VBusTransientError:
+                if delay is None:
+                    raise
+                await asyncio.sleep(delay)
 
-    for delay in (None,) if initial else (*RELAY_RETRY_DELAYS, None):
-        try:
-            if not telemetry.last_update_success:
-                raise VBusTransientError(
-                    "Controller telemetry is unavailable", "telemetry"
-                )
-            if lock is None:
-                return await read()
-            async with lock:
-                return await read()
-        except VBusTransientError:
-            if delay is None:
-                raise
-            # The shared session is already closed. A fresh attempt uses the
-            # latest telemetry and revalidates identity, layout and registration.
-            await asyncio.sleep(delay)
+    batches = telemetry.api.relay_discovery_batches(
+        telemetry.data, configuration_hints, catalog, previous
+    )
+    result = None
+    try:
+        while True:
+            try:
+                operation = batches.send(result)
+            except StopIteration as finished:
+                return finished.value
+            result = await read(operation)
+            # No exclusive async or transport owner is held here. A queued
+            # action or capture batch can take its normal scheduling turn.
+            await asyncio.sleep(0)
+    finally:
+        batches.close()
 
 
 class RelayParameters:
@@ -1296,6 +1326,25 @@ class RelayParameters:
     def discover(
         self, telemetry, configuration_hints=None, catalog=None, previous=None
     ):
+        """Run the same grant sequence synchronously for direct API callers."""
+        batches = self.discovery_batches(
+            telemetry, configuration_hints, catalog, previous
+        )
+        result = None
+        try:
+            while True:
+                try:
+                    operation = batches.send(result)
+                except StopIteration as finished:
+                    return finished.value
+                result = operation()
+        finally:
+            batches.close()
+
+    def discovery_batches(
+        self, telemetry, configuration_hints=None, catalog=None, previous=None
+    ):
+        """Plan successive dependency-complete grants for the existing owner."""
         inventory = device_inventory(telemetry)
         profile, controller = find_profile(inventory)
         if profile is None:
@@ -1411,30 +1460,7 @@ class RelayParameters:
                     )
                 )
             )
-            configuration = _read_settings(
-                session,
-                profile,
-                changeset,
-                tuple(setting for setting in settings if setting.weekly_slot is None),
-                controller,
-                inventory,
-                relay_capabilities=capabilities,
-            )
-            configuration.update(
-                _read_weekly_settings(
-                    session,
-                    profile,
-                    changeset,
-                    tuple(
-                        setting
-                        for setting in settings
-                        if setting.weekly_slot is not None
-                    ),
-                    controller,
-                    effective_hints,
-                )
-            )
-            return RelayDiscovery(
+            snapshot = RelayDiscovery(
                 profile,
                 capabilities,
                 status,
@@ -1442,13 +1468,68 @@ class RelayParameters:
                 controller,
                 changeset,
                 datetime.now(UTC),
-                configuration,
+                {},
                 selector_hints,
                 cursor,
                 len(selectors),
             )
+            return snapshot, settings, effective_hints
 
-        return self._read_only_session(profile.address, read)
+        snapshot, settings, hints = yield partial(
+            self._read_only_session, profile.address, read
+        )
+        changeset = snapshot.changeset
+        configuration = {}
+        times = dict.fromkeys(snapshot.capabilities, snapshot.observed_at)
+
+        def checked_read(session, batch, weekly=False):
+            if session.read(profile.address, 0) != changeset:
+                raise VBusError("Controller changeset changed during discovery")
+            if "Schema" not in _checked_parameters(
+                session, profile, changeset, {"Schema": profile.schema_index}
+            ):
+                raise VBusError("Unrecognized controller parameter layout")
+            if weekly:
+                return _read_weekly_settings(
+                    session, profile, changeset, batch, controller, hints
+                )
+            # The relay grant has ended: re-read any required relay/actor
+            # evidence inside this grant, just as the typed writer does.
+            return _read_settings(
+                session, profile, changeset, batch, controller, inventory
+            )
+
+        ordinary = (setting for setting in settings if setting.weekly_slot is None)
+        weekly = {}
+        for setting in settings:
+            if setting.weekly_slot is not None:
+                weekly.setdefault(setting.weekly_slot, []).append(setting)
+        for batch in setting_batches(ordinary):
+            observed = yield partial(
+                self._read_only_session,
+                profile.address,
+                partial(checked_read, batch=batch),
+            )
+            configuration.update(observed)
+            times.update(dict.fromkeys(observed, datetime.now(UTC)))
+        for batch in weekly.values():
+            # Only allocated/referenced slots may need packed-day reads.
+            if not any(
+                (row := hints.get(owner.name)) is not None
+                and row.status == "read"
+                and row.index == owner.index
+                and row.value == batch[0].weekly_slot
+                for owner in profile.weekly_owners
+            ):
+                continue
+            observed = yield partial(
+                self._read_only_session,
+                profile.address,
+                partial(checked_read, batch=tuple(batch), weekly=True),
+            )
+            configuration.update(observed)
+            times.update(dict.fromkeys(observed, datetime.now(UTC)))
+        return replace(snapshot, configuration=configuration, observation_times=times)
 
     def read_configuration_batch(
         self, telemetry, controller, names, changeset, packed=None

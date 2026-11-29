@@ -2392,7 +2392,7 @@ async def qualify(directory, phase):
             await entry.runtime_data.relay_coordinator.async_refresh()
             assert not Peer.silence_relay_response
             assert entry.runtime_data.relay_coordinator.last_update_success
-            assert Peer.sessions == sessions + 1
+            assert Peer.sessions >= sessions + 1
             health = entry.runtime_data.coordinator.api.parameter_transport_health()
             assert health["read_resync_successes"] == before + 1
             assert Peer.writes == 0

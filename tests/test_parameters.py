@@ -4610,11 +4610,14 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
         async def execute(function, *args):
             return function(*args)
 
+        def batches(*args):
+            return (yield lambda: operation(*args))
+
         return SimpleNamespace(
             last_update_success=True,
             data=telemetry(),
             hass=SimpleNamespace(async_add_executor_job=execute),
-            api=SimpleNamespace(fetch_relay_modes=operation),
+            api=SimpleNamespace(relay_discovery_batches=batches),
         )
 
     async def test_cancelled_executor_drains_before_releasing_ownership(self):
@@ -4635,6 +4638,40 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
         finish.set()
         with self.assertRaises(asyncio.CancelledError):
             await task
+
+    async def test_foreground_action_runs_between_discovery_grants(self):
+        lock = asyncio.Lock()
+        first_started = asyncio.Event()
+        finish_first = asyncio.Event()
+        order = []
+
+        async def execute(function, *args):
+            if not order:
+                first_started.set()
+                await finish_first.wait()
+            return function(*args)
+
+        def batches(*args):
+            yield lambda: order.append("first")
+            yield lambda: order.append("second")
+            return "verified"
+
+        source = self.coordinator(Mock())
+        source.hass.async_add_executor_job = execute
+        source.api.relay_discovery_batches = batches
+
+        async def action():
+            async with lock:
+                order.append("action")
+
+        refresh = asyncio.create_task(parameters.refresh_relay_modes(source, lock))
+        await first_started.wait()
+        foreground = asyncio.create_task(action())
+        await asyncio.sleep(0)
+        finish_first.set()
+        self.assertEqual(await refresh, "verified")
+        await foreground
+        self.assertEqual(order, ["first", "action", "second"])
 
     async def test_initial_refresh_attempts_only_once(self):
         operation = Mock(

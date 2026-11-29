@@ -840,22 +840,43 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                 # Keep the last valid catalogue and historical checkpoint
                 # intact; normal telemetry and relay refresh remain independent.
                 pass
+        previous = self.data
+        was_current = self.last_update_success
+        identity = find_profile(self.telemetry.observed_inventory)[1]
+
+        def guard():
+            self._check_open()
+            if find_profile(self.telemetry.observed_inventory)[1] != identity:
+                raise VBusError("Controller identity changed during discovery")
+            if self.data is not previous or (
+                was_current and not self.last_update_success
+            ):
+                raise VBusError("Parameter refresh superseded by action")
+
         try:
             result = await refresh_relay_modes(
                 self.telemetry,
                 self._lock,
-                guard=self._check_open,
+                guard=guard,
                 initial=self.initial_refresh,
                 configuration_hints=self._configuration_hints(),
                 catalog=self._configuration_catalog(),
-                previous=self.data,
+                previous=previous,
             )
+            guard()
             if result.controller is None and self.data and self.data.controller:
                 # Missing/ambiguous telemetry is not a new empty installation.
                 # Keep the last snapshot but fail live authorization.
                 raise VBusError("Controller parameter access is unavailable")
             result = result.reconcile(self.data)
         except VBusError as error:
+            if (
+                str(error) == "Parameter refresh superseded by action"
+                and self.data is not previous
+                and self.last_update_success
+            ):
+                # Never overwrite verified action readback with older batch data.
+                return self.data
             # Retry ordinary polling sooner while unavailable, not by issuing
             # additional writes or keeping the bus occupied.
             self.update_interval = timedelta(seconds=30)
