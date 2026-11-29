@@ -1018,10 +1018,7 @@ class DeltasolCoordinator(DataUpdateCoordinator):
             try:
                 data = await self.hass.async_add_executor_job(self.api.fetch_data)
             except IntegrationError as error:
-                _LOGGER.error(
-                    "Stopping Resol integration due to previous error: %s", error
-                )
-                raise
+                raise UpdateFailed(str(error)) from error
             else:
                 if data is not None and self.api.product_details:
                     self.telemetry_observations = reconcile_telemetry(

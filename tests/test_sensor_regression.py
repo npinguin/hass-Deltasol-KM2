@@ -13,6 +13,7 @@ from datetime import UTC, date, datetime
 from math import isfinite
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 SENSOR_SOURCE = (
     Path(__file__).resolve().parents[1] / "custom_components" / "deltasol" / "sensor.py"
@@ -111,6 +112,86 @@ def load_sensor_properties():
 
 
 class TelemetryContinuityTests(unittest.TestCase):
+    def test_offline_gateway_identity_requires_live_redetection(self):
+        path = SENSOR_SOURCE.with_name("deltasolapi.py")
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        api_class = next(
+            node
+            for node in tree.body
+            if isinstance(node, ast.ClassDef) and node.name == "DeltasolApi"
+        )
+        methods = {
+            "gateway_checkpoint",
+            "restore_gateway",
+            "detect_product",
+            "supports_parameter_access",
+        }
+        api_class.body = [
+            node
+            for node in api_class.body
+            if isinstance(node, ast.FunctionDef) and node.name in methods
+        ]
+        request = Mock()
+        ns = {
+            "re": re,
+            "requests": SimpleNamespace(request=request),
+            "HTTP_TIMEOUT": (5, 15),
+            "IntegrationError": ValueError,
+            "RequestException": OSError,
+            "_LOGGER": logging.getLogger(__name__),
+        }
+        exec(  # noqa: S102
+            compile(ast.Module(body=[api_class], type_ignores=[]), str(path), "exec"),
+            ns,
+        )
+        api = ns["DeltasolApi"]()
+        api.host = "gateway"
+        api.port = 80
+        api.product = api.product_details = None
+        api._parameters = object()
+        details = {
+            "vendor": "RESOL",
+            "serial": "known",
+            "version": "2.0",
+            "build": "test",
+            "name": "KM2",
+            "features": "VBus",
+        }
+        stored = {
+            "host": "gateway",
+            "port": 80,
+            "product": "km2",
+            "details": details,
+        }
+        self.assertFalse(api.restore_gateway({**stored, "port": 81}))
+        self.assertFalse(
+            api.restore_gateway({**stored, "details": {"serial": "known"}})
+        )
+        self.assertTrue(api.restore_gateway(stored))
+        self.assertIsNone(api.product)
+        self.assertIsNone(api.gateway_checkpoint())
+        self.assertTrue(api.supports_parameter_access)
+
+        def response(serial):
+            return SimpleNamespace(
+                status_code=200,
+                text='product = "KM2"\n'
+                + "\n".join(
+                    f'{key} = "{value}"'
+                    for key, value in {**details, "serial": serial}.items()
+                ),
+            )
+
+        request.return_value = response("replacement")
+        with self.assertRaisesRegex(ValueError, "identity changed"):
+            api.detect_product()
+        self.assertIsNone(api.product)
+        self.assertEqual(api.product_details["serial"], "known")
+        request.return_value = response("known")
+        self.assertEqual(api.detect_product(), "km2")
+        self.assertEqual(api.gateway_checkpoint(), stored)
+        self.assertEqual(request.call_count, 2)
+
     def test_checkpoint_roundtrip_preserves_identity_and_timestamp(self):
         path = SENSOR_SOURCE.with_name("__init__.py")
         tree = ast.parse(path.read_text(encoding="utf-8"))

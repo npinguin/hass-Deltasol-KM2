@@ -2575,6 +2575,7 @@ async def qualify(directory, phase):
                 ):
                     assert await hass.config_entries.async_reload(entry.entry_id)
                     await await_parameter_start(entry)
+                await hass.async_block_till_done()
                 assert entry.state == ConfigEntryState.LOADED
                 assert (
                     registry.async_get_entity_id("select", "deltasol", SELECT_UID)
