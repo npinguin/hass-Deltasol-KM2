@@ -336,6 +336,7 @@ class RelayDiscovery:
 
     def inventory_checkpoint(self):
         """Persist observations, not authorization or serialized contracts."""
+
         def observation(cap):
             _, stamp = self.last_observation(cap.unique_id)
             return {
@@ -406,7 +407,11 @@ class RelayDiscovery:
                     or type(row["speed_control"]) is not bool
                     or type(row["value"]) is not int
                     or row["registration_source"]
-                    not in ("controller", "presence", "activation_and_observed_module")
+                    not in (
+                        "controller",
+                        "controller_flags",
+                        "activation_and_observed_module",
+                    )
                 ):
                     continue
                 cap = RelayCapability(
@@ -457,7 +462,7 @@ class RelayDiscovery:
                     setting, controller, device, changeset, raw
                 )
                 snapshot.retained_settings[cap.unique_id] = (cap, stamp)
-            except (KeyError, TypeError, ValueError, CatalogError):
+            except (KeyError, TypeError, ValueError):
                 continue
         return snapshot
 

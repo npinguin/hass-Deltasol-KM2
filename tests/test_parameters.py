@@ -4,6 +4,7 @@ import ast
 import asyncio
 import importlib
 import importlib.util
+import json
 import sys
 import types
 import unittest
@@ -4213,8 +4214,6 @@ class ParameterTests(unittest.TestCase):
         self.assertTrue(first.capabilities)
         self.assertTrue(first.configuration)
         # JSON storage converts tuples to lists; exercise the actual format.
-        import json
-
         stored = json.loads(json.dumps(first.inventory_checkpoint()))
         restored = parameters.RelayDiscovery.restore_inventory(
             stored, first.profile, first.controller, first.changeset, None
