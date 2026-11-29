@@ -630,7 +630,6 @@ def _read_actor_dependencies(
     values,
     controller,
     inventory,
-    relay_capabilities,
 ):
     """Resolve only referenced registry records and physical output evidence."""
     dependencies = {
@@ -695,19 +694,16 @@ def _read_actor_dependencies(
         device = find_device(inventory, group.address)
         if device is None or device.serial != controller.serial:
             continue
-        if relay_capabilities is None:
-            numbers = tuple(
-                number
-                for number in range(1, len(group.indices) + 1)
-                if group.parameter(number, "AktorFunktion") in outputs
-            )
-            if not numbers:
-                continue
-            _, relays = _read_group(
-                session, profile, changeset, group, controller, device, numbers
-            )
-        else:
-            relays = relay_capabilities
+        numbers = tuple(
+            number
+            for number in range(1, len(group.indices) + 1)
+            if group.parameter(number, "AktorFunktion") in outputs
+        )
+        if not numbers:
+            continue
+        _, relays = _read_group(
+            session, profile, changeset, group, controller, device, numbers
+        )
         if any(
             cap.group == group
             and cap.device == device
@@ -758,13 +754,11 @@ def _read_settings(
     controller,
     inventory,
     requested=None,
-    relay_capabilities=None,
     reasons=None,
 ):
     """Re-read exact hashes and conditional dependencies, never probe writes."""
-    # Reuse relay registration evidence during ordinary polling. Before a
-    # direct configuration action, independently re-read the specific relay
-    # (including the existing EM registration exception) in the same session.
+    # Reuse only same-grant relay registration evidence. Both polling and
+    # actions independently verify the relay and the exact EM exception.
     contracts = tuple(settings)
     eligible = []
     relay_reads = {}
@@ -777,21 +771,18 @@ def _read_settings(
             device = find_device(inventory, setting.owner_address)
             if group is None or device is None or device.serial != controller.serial:
                 continue
-            if relay_capabilities is None:
-                key = (group.address, setting.owner_relay)
-                if key not in relay_reads:
-                    _, relay_reads[key] = _read_group(
-                        session,
-                        profile,
-                        changeset,
-                        group,
-                        controller,
-                        device,
-                        (setting.owner_relay,),
-                    )
-                relays = relay_reads[key]
-            else:
-                relays = relay_capabilities
+            key = (group.address, setting.owner_relay)
+            if key not in relay_reads:
+                _, relay_reads[key] = _read_group(
+                    session,
+                    profile,
+                    changeset,
+                    group,
+                    controller,
+                    device,
+                    (setting.owner_relay,),
+                )
+            relays = relay_reads[key]
             if not any(
                 cap.group == group
                 and cap.number == setting.owner_relay
@@ -831,7 +822,6 @@ def _read_settings(
         values,
         controller,
         inventory,
-        relay_capabilities,
     )
     # Resolve the native pool only after observing the owner's exact reference.
     # A read-only refresh needs allocation/initialization; actual enable or

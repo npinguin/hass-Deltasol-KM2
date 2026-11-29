@@ -3175,6 +3175,16 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(stored["native_inventory"], {"old": 1})
         self.assertEqual(stored["native_observations"], {"new": 2})
         self.assertTrue(stored["resume"])
+        self.assertEqual(runtime.capture_store.async_save.await_count, 2)
+        # An unchanged observation or capture must not rewrite the Store.
+        await ns["_async_merge_checkpoint"](
+            runtime, {"native_observations": {"new": 2}, "resume": True}
+        )
+        self.assertEqual(runtime.capture_store.async_save.await_count, 2)
+        # An absent key differs from a stored null and must still be persisted.
+        await ns["_async_merge_checkpoint"](runtime, {"rejected_capture": None})
+        self.assertEqual(runtime.capture_store.async_save.await_count, 3)
+        self.assertIn("rejected_capture", stored)
         runtime.capture_store.async_load.side_effect = None
         runtime.capture_store.async_load.return_value = ["invalid"]
         with self.assertRaises(ValueError):

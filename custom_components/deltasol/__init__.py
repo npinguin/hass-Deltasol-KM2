@@ -411,6 +411,10 @@ async def _async_merge_checkpoint(runtime, changes):
         stored = await runtime.capture_store.async_load()
         if stored is not None and not isinstance(stored, dict):
             raise ValueError("Invalid checkpoint format")
+        if stored is not None and all(
+            key in stored and stored[key] == value for key, value in changes.items()
+        ):
+            return
         await runtime.capture_store.async_save({**(stored or {}), **changes})
 
 
