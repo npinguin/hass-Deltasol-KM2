@@ -441,7 +441,9 @@ class RelayDiscovery:
                 if len(candidates) != 1:
                     continue
                 setting = candidates[0]
-                device, stamp = observation(row, setting.owner_address or profile.address)
+                device, stamp = observation(
+                    row, setting.owner_address or profile.address
+                )
                 raw = row["raw"]
                 if isinstance(raw, list):
                     if len(raw) != 3 or any(
@@ -454,7 +456,9 @@ class RelayDiscovery:
                     continue
                 if setting.decode(raw) is None:
                     continue
-                cap = ConfigurationCapability(setting, controller, device, changeset, raw)
+                cap = ConfigurationCapability(
+                    setting, controller, device, changeset, raw
+                )
                 snapshot.retained_settings[cap.unique_id] = (cap, stamp)
             except (KeyError, TypeError, ValueError):
                 continue
