@@ -465,9 +465,7 @@ def _listen_for_observation_saves(hass, entry, runtime):
 
     entry.async_on_unload(runtime.coordinator.async_add_listener(save_if_due))
     if runtime.relay_coordinator:
-        entry.async_on_unload(
-            runtime.relay_coordinator.async_add_listener(save_if_due)
-        )
+        entry.async_on_unload(runtime.relay_coordinator.async_add_listener(save_if_due))
     save_if_due()
 
 
