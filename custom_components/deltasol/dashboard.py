@@ -99,7 +99,11 @@ def capability_section(setting, state, *, confirmed=False):
 
 def object_kind(setting):
     """Presentation type of the existing device, not a new object identity."""
-    if setting is None or setting.native_slot is None:
+    if setting is None:
+        return None
+    if setting.weekly_slot is not None:
+        return "weekly_program", setting.weekly_slot
+    if setting.native_slot is None:
         return None
     _, family, number = setting.native_slot
     return {
@@ -369,7 +373,10 @@ def dashboard_objects(hass, user):
                 continue
             state = hass.states.get(row.entity_id)
             cap = controls.get(row.unique_id)
-            setting = cap.setting if cap else None
+            known, stamp = (
+                snapshot.last_observation(row.unique_id) if snapshot else (None, None)
+            )
+            setting = getattr(known, "setting", None)
             # Retain category when a previously discovered control is unavailable.
             if not setting and state:
                 setting = static_settings.get(state.attributes.get("parameter"))
@@ -439,6 +446,11 @@ def dashboard_objects(hass, user):
                         else None
                     ),
                     "availability": availability,
+                    "last_observed_value": (
+                        known.current_option if relay_control and known else
+                        known.value if known else None
+                    ),
+                    "last_observed_at": stamp.isoformat() if stamp else None,
                     "native_label": setting.label if setting else None,
                     **(
                         {

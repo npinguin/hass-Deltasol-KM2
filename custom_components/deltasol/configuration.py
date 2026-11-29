@@ -778,6 +778,15 @@ class Setting:
             return None
         return slot, match[1], int(match[2])
 
+    def object_key(self, controller_address):
+        """Native owner of this property, scoped to the existing controller."""
+        if self.weekly_slot is not None:
+            return ("weekly", self.weekly_slot)
+        slot = self.native_slot
+        if slot is not None and slot[1] != "Wmz":
+            return ("function", slot[0])
+        return ("device", self.owner_address or controller_address)
+
     def numeric_definition(self):
         if self.kind != "number" or self.limits is None:
             raise CatalogError("Numeric setting bounds are not established")

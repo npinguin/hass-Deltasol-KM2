@@ -22,6 +22,7 @@ from homeassistant.const import (
     UnitOfVolumeFlowRate,
 )
 from homeassistant.core import HomeAssistant, callback
+from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity import EntityCategory
@@ -94,12 +95,64 @@ async def async_setup_entry(
     """Set up the Sensors."""
     coordinator = config.runtime_data.coordinator
     registry = er.async_get(hass)
+    devices = dr.async_get(hass)
+    product = coordinator.api.product_details
+    gateway_identifier = (DOMAIN, f"gateway:{product['serial']}")
+    gateway = devices.async_get_or_create(
+        config_entry_id=config.entry_id,
+        identifiers={gateway_identifier},
+        name=product["name"],
+        manufacturer=product["vendor"],
+        model=product["name"],
+        serial_number=product["serial"],
+        sw_version=product["version"],
+        hw_version=product["build"],
+    )
     registered = set()
 
     @callback
     def discover_entities():
         if not coordinator.last_update_success or not coordinator.data:
             return
+        # Preserve existing hardware device IDs. Only exact known modules
+        # and meters are children of the positively observed controller.
+        inventory = coordinator.observed_inventory
+        profile, controller = find_profile(inventory)
+        related = (
+            {group.address for group in profile.groups}
+            | {setting.owner_address for setting in profile.settings}
+            if profile
+            else set()
+        )
+        controller_device = None
+        ordered = sorted(inventory, key=lambda device: device != controller)
+        for device in ordered:
+            identifiers = {(DOMAIN, f"{device.serial}_{device.source}")}
+            if sum(other.source == device.source for other in inventory) != 1:
+                continue
+            existing = devices.async_get_device(identifiers=identifiers)
+            parent = (
+                controller_device
+                if controller_device
+                and device.serial == controller.serial
+                and device.address in related
+                else gateway
+            )
+            if existing and not controller and existing.via_device_id:
+                continue
+            if existing is None or existing.via_device_id != parent.id:
+                existing = devices.async_get_or_create(
+                    config_entry_id=config.entry_id,
+                    identifiers=identifiers,
+                    name=device.source,
+                    via_device=(
+                        gateway_identifier
+                        if parent is gateway
+                        else (DOMAIN, f"{controller.serial}_{controller.source}")
+                    ),
+                )
+            if device == controller:
+                controller_device = existing
         new = [
             DeltasolSensor(
                 coordinator,

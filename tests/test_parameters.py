@@ -4207,6 +4207,43 @@ class ParameterTests(unittest.TestCase):
         )
         self.session.write_verified.assert_not_called()
 
+    def test_object_grants_follow_existing_native_ownership(self):
+        setting = parameters_configuration.Setting
+        dependency = parameters_configuration.Dependency
+        first = setting(
+            "Heizung_Heizkreis1_A",
+            1,
+            "A",
+            "switch",
+            True,
+            installed_by=dependency("Heizung_Heizkreis1_Type", 2, (1,)),
+        )
+        second = replace(first, name="Heizung_Heizkreis1_B", index=3)
+        other = replace(
+            first,
+            name="Heizung_Heizkreis2_A",
+            index=4,
+            installed_by=dependency("Heizung_Heizkreis2_Type", 5, (1,)),
+        )
+        variant = replace(first, installed_by=replace(first.installed_by, allowed=(2,)))
+        self.assertEqual(first.object_key(0x7112), ("function", "Heizung_Heizkreis1"))
+        self.assertEqual(
+            replace(first, owner_relay=1, owner_address=0x6651).object_key(0x7112),
+            ("device", 0x6651),
+        )
+        self.assertEqual(
+            replace(first, weekly_slot=1).object_key(0x7112), ("weekly", 1)
+        )
+        batches = list(
+            parameters.setting_batches((first, other, second, variant), 0x7112)
+        )
+        self.assertEqual(batches, [(first, variant, second), (other,)])
+        with patch.object(parameters, "SETTINGS_PER_GRANT", 2):
+            batches = list(
+                parameters.setting_batches((first, second, variant), 0x7112)
+            )
+        self.assertEqual(batches, [(first, variant), (second,)])
+
     def test_native_inventory_checkpoint_restores_only_historical_controls(self):
         self.session.read.return_value = 0x2734DABC
         self.values["AutoSommerWinterzeit"] = (56, 1)

@@ -527,23 +527,31 @@ INITIAL_SELECTORS_PER_REFRESH = 16
 SETTINGS_PER_GRANT = 32
 
 
-def setting_batches(settings):
-    """Pack complete contracts; competing variants stay in the same grant."""
+def setting_batches(settings, controller_address):
+    """Pack complete property contracts within the same native object."""
     variants = {}
     for setting in settings:
         variants.setdefault(setting.name, []).append(setting)
-    batch = []
-    expected = set()
+    objects = {}
     for group in variants.values():
-        names = {name for setting in group for name in setting.expected}
-        if batch and len(expected | names) > SETTINGS_PER_GRANT:
+        keys = {setting.object_key(controller_address) for setting in group}
+        # Competing variants must be evaluated together, even if they disagree
+        # about ownership. Do not infer a new object from an ambiguous binding.
+        key = next(iter(keys)) if len(keys) == 1 else ("device", controller_address)
+        objects.setdefault(key, []).append(group)
+    for groups in objects.values():
+        batch = []
+        expected = set()
+        for group in groups:
+            names = {name for setting in group for name in setting.expected}
+            if batch and len(expected | names) > SETTINGS_PER_GRANT:
+                yield tuple(batch)
+                batch = []
+                expected = set()
+            batch.extend(group)
+            expected.update(names)
+        if batch:
             yield tuple(batch)
-            batch = []
-            expected = set()
-        batch.extend(group)
-        expected.update(names)
-    if batch:
-        yield tuple(batch)
 
 
 def _checked_parameters(session, profile, changeset, expected):
@@ -1504,7 +1512,7 @@ class RelayParameters:
         for setting in settings:
             if setting.weekly_slot is not None:
                 weekly.setdefault(setting.weekly_slot, []).append(setting)
-        for batch in setting_batches(ordinary):
+        for batch in setting_batches(ordinary, profile.address):
             observed = yield partial(
                 self._read_only_session,
                 profile.address,

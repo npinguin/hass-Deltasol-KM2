@@ -1971,6 +1971,16 @@ async def qualify(directory, phase):
         assert (
             registry.async_get(em).device_id == registry.async_get(em_sensor).device_id
         )
+        from homeassistant.helpers import device_registry as hardware_devices
+
+        hardware = hardware_devices.async_get(hass)
+        controller_device = hardware.async_get(registry.async_get(sensor).device_id)
+        module_device = hardware.async_get(registry.async_get(em_sensor).device_id)
+        gateway = hardware.async_get_device(
+            identifiers={("deltasol", "gateway:isolated-gateway")}
+        )
+        assert gateway and controller_device.via_device_id == gateway.id
+        assert module_device.via_device_id == controller_device.id
         assert Peer.writes == 0
         from custom_components.deltasol.diagnostics import (
             async_get_config_entry_diagnostics,
@@ -4244,6 +4254,11 @@ async def qualify(directory, phase):
         assert (
             schedule and hass.states.get(schedule).state == "08:00-10:00, 18:00-20:00"
         )
+        schedule_device = dr.async_get(hass).async_get(
+            registry.async_get(schedule).device_id
+        )
+        assert schedule_device.via_device_id == registry.async_get(sensor).device_id
+        assert schedule_device.name == "RESOL Weekly program 1"
         assert set(hass.states.get(schedule).attributes["observed_references"]) == {
             "Anlage_Wf1_SchaltuhrNr",
             "Anlage_Wf4_SchaltuhrNr",

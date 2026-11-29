@@ -51,11 +51,24 @@ def configuration_device_info(capability):
     meter. Configuration transactions still target its owning controller.
     """
     physical = (DOMAIN, f"{capability.device.serial}_{capability.device.source}")
-    slot = capability.setting.native_slot
-    if slot is None or slot[1] == "Wmz":
-        return DeviceInfo(identifiers={physical})
-    slot_id, family, number = slot
+    setting = capability.setting
     controller = capability.controller
+    kind, native_id = setting.object_key(controller.address)
+    if kind == "device":
+        return DeviceInfo(identifiers={physical})
+    parent = (DOMAIN, f"{controller.serial}_{controller.source}")
+    prefix = f"{controller.serial}_{controller.channel:02X}_{controller.address:04X}"
+    if kind == "weekly":
+        return DeviceInfo(
+            identifiers={(DOMAIN, f"{prefix}_weekly_{native_id}")},
+            name=f"RESOL Weekly program {native_id}",
+            translation_key="weekly_program",
+            translation_placeholders={"number": str(native_id)},
+            manufacturer="RESOL",
+            model="Native weekly program",
+            via_device=parent,
+        )
+    slot_id, family, number = setting.native_slot
     label = {
         "Anlage_Wf": "Arrangement function",
         "Solar_Wf": "Solar optional function",
@@ -70,21 +83,13 @@ def configuration_device_info(capability):
         "Heizung_Heizkreis": "Heating circuit",
     }[family]
     return DeviceInfo(
-        identifiers={
-            (
-                DOMAIN,
-                (
-                    f"{controller.serial}_{controller.channel:02X}_"
-                    f"{controller.address:04X}_function_{slot_id}"
-                ),
-            )
-        },
+        identifiers={(DOMAIN, f"{prefix}_function_{slot_id}")},
         name=f"RESOL {label} {number}",
         translation_key=f"function_{family.lower()}",
         translation_placeholders={"number": str(number)},
         manufacturer="RESOL",
         model="Native controller function",
-        via_device=(DOMAIN, f"{controller.serial}_{controller.source}"),
+        via_device=parent,
     )
 
 

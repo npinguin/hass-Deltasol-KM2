@@ -159,6 +159,9 @@
     }
   },
   "device": {
+    "weekly_program": {
+      "name": "RESOL Programme hebdomadaire {number}"
+    },
     "function_anlage_wf": {
       "name": "RESOL Fonction du régulateur {number}"
     },

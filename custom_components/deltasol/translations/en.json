@@ -159,6 +159,9 @@
     }
   },
   "device": {
+    "weekly_program": {
+      "name": "RESOL Weekly program {number}"
+    },
     "function_anlage_wf": {
       "name": "RESOL Arrangement function {number}"
     },
