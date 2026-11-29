@@ -156,6 +156,7 @@ class DeltasolSensorRegressionTests(unittest.TestCase):
         sensor._endpoint = SimpleNamespace(value=initial_value, unit=unit)
         sensor._unit = unit
         sensor._last_updated = INITIAL_TIME
+        sensor._last_observed_value = initial_value
         sensor.state_writes = []
         sensor.async_write_ha_state = lambda: sensor.state_writes.append(True)
         return sensor
@@ -212,6 +213,37 @@ class DeltasolSensorRegressionTests(unittest.TestCase):
         self.assertEqual(sensor.native_value, 22.5)
         self.assertEqual(sensor._last_updated, UPDATE_TIME)
         self.assertEqual(len(sensor.state_writes), 2)
+
+    def test_last_observed_value_is_not_a_live_measurement(self):
+        sensor = self.make_sensor(
+            {"vbus-field-1": SimpleNamespace(value=0, unit="°C")}, unit="°C"
+        )
+        sensor._handle_coordinator_update()
+        self.assertEqual(sensor.native_value, 0)
+        sensor.coordinator.data = {}
+        sensor._handle_coordinator_update()
+        self.assertFalse(sensor.available)
+        self.assertIsNone(sensor.native_value)
+        attrs = sensor.extra_state_attributes
+        self.assertEqual(attrs["last_observed_value"], 0)
+        self.assertEqual(attrs["last_observed_at"], UPDATE_TIME.isoformat())
+        self.assertEqual(attrs["Measurement status"], "field_missing")
+        sensor.coordinator.last_update_success = False
+        sensor._handle_coordinator_update()
+        self.assertEqual(sensor.extra_state_attributes["last_observed_value"], 0)
+        self.assertEqual(
+            sensor.extra_state_attributes["Measurement status"], "telemetry_unavailable"
+        )
+        sensor.coordinator.last_update_success = True
+        sensor.coordinator.data = {
+            "vbus-field-1": SimpleNamespace(value=122, unit="°F")
+        }
+        sensor._handle_coordinator_update()
+        self.assertTrue(sensor.available)
+        self.assertEqual(sensor.native_value, 50)
+        self.assertEqual(sensor._last_observed_value, 50)
+        self.assertNotIn("last_observed_value", sensor.extra_state_attributes)
+        self.assertEqual(sensor.unique_id, "gateway_vbus-field-1")
 
     def test_failed_poll_does_not_expose_cached_value(self):
         sensor = self.make_sensor(

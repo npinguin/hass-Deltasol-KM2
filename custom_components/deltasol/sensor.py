@@ -316,7 +316,7 @@ class DeltasolSensor(CoordinatorEntity, SensorEntity):
         self.data_key = data_key if data_key is not None else unique_id
         self._endpoint = endpoint
 
-        self._last_updated = dt_util.now()
+        self._last_updated = None
         self._attr_unique_id = unique_id
         key, placeholders = telemetry_name_translation(endpoint.name, endpoint.unit)
         if key:
@@ -328,7 +328,9 @@ class DeltasolSensor(CoordinatorEntity, SensorEntity):
         self._attr_icon = DeltasolSensor.icon_mapper[endpoint.unit]
 
         self._unit = endpoint.unit
-        self._state = None
+        self._last_observed_value = self.native_value
+        if self._last_observed_value is not None:
+            self._last_updated = dt_util.now()
 
         # Set entity category to diagnostic and disabled for sensors with no unit
         if not endpoint.unit:
@@ -377,7 +379,9 @@ class DeltasolSensor(CoordinatorEntity, SensorEntity):
     @callback
     def _handle_coordinator_update(self) -> None:
         """Handle updated data from the coordinator."""
-        if self.available:
+        value = self.native_value
+        if value is not None:
+            self._last_observed_value = value
             self._last_updated = dt_util.now()
         _LOGGER.debug("Updating %s", self.name)
         self.async_write_ha_state()
@@ -465,10 +469,18 @@ class DeltasolSensor(CoordinatorEntity, SensorEntity):
         attr = {}
         if self._last_updated is not None:
             attr["Last Updated"] = self._last_updated
+        if not self.available:
+            if not self.coordinator.last_update_success:
+                attr["Measurement status"] = "telemetry_unavailable"
+            elif not (self.coordinator.data or {}).get(self.data_key):
+                attr["Measurement status"] = "field_missing"
+            else:
+                attr["Measurement status"] = "unit_mismatch"
+            if self._last_updated is not None:
+                attr["last_observed_value"] = self._last_observed_value
+                attr["last_observed_at"] = self._last_updated.isoformat()
         if self.coordinator.last_update_success and self.coordinator.data:
             endpoint = self.coordinator.data.get(self.data_key)
             if endpoint and endpoint.unit != self._unit:
                 attr["Source unit"] = endpoint.unit
-                if not self._compatible_measurement(endpoint):
-                    attr["Measurement status"] = "unit_mismatch"
         return attr
