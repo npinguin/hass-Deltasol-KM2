@@ -535,6 +535,7 @@ class Peer:
     presence_lookup = True
     deny = False
     deny_http = False
+    gateway_serial = "isolated-gateway"
     writes = 0
     saves = 0
     settings: ClassVar[dict[int, int]] = {
@@ -1284,7 +1285,7 @@ class HttpHandler(BaseHTTPRequestHandler):
         serial = (
             "isolated-secondary"
             if self.server.server_port == 18081
-            else "isolated-gateway"
+            else Peer.gateway_serial
         )
         data = (
             f'product = "KM2"\nvendor = "RESOL"\nserial = "{serial}"\n'
@@ -1956,6 +1957,65 @@ async def qualify(directory, phase):
             "isolated-gateway_7112_AutoSommerWinterzeit_configuration",
         )
         assert identity["display"] and identity["daylight"]
+        if phase in ("baseline", "upgrade"):
+            # Same native no-op under concurrent normal refresh on the same
+            # independent peer and production pacing in both artifacts.
+            before = (Peer.sessions, Peer.reads, Peer.lookups)
+            Peer.offer_waiting.clear()
+            Peer.offer_release.clear()
+            Peer.hold_next_offer = True
+            relay = entry.runtime_data.relay_coordinator
+            started = time.monotonic()
+            refresh = asyncio.create_task(relay.async_refresh())
+            try:
+                assert await asyncio.to_thread(Peer.offer_waiting.wait, 10)
+                action_started = time.monotonic()
+                action = asyncio.create_task(
+                    hass.services.async_call(
+                        "select",
+                        "select_option",
+                        {"entity_id": select, "option": "On"},
+                        blocking=True,
+                    )
+                )
+                await asyncio.sleep(0)
+            finally:
+                Peer.offer_release.set()
+            await action
+            action_seconds = time.monotonic() - action_started
+            await refresh
+            await hass.async_block_till_done()
+            assert relay.last_update_success
+            assert hass.states.get(select).state == "On"
+            assert Peer.writes == 0 and Peer.saves == 0
+            metrics = {
+                "action_seconds": action_seconds,
+                "total_seconds": time.monotonic() - started,
+                "sessions": Peer.sessions - before[0],
+                "reads": Peer.reads - before[1],
+                "lookups": Peer.lookups - before[2],
+                "relays": sorted(relay.data.capabilities),
+                "settings": sorted(relay.data.configuration),
+            }
+            print(
+                f"QUALIFICATION_PERFORMANCE {phase} {json.dumps(metrics)}", flush=True
+            )
+            metrics_path = directory / "qualification-performance.json"
+            if phase == "baseline":
+                metrics_path.write_text(json.dumps(metrics), encoding="utf-8")
+            else:
+                prior = json.loads(metrics_path.read_text(encoding="utf-8"))
+                assert metrics["relays"] == prior["relays"]
+                print(
+                    "QUALIFICATION_PERFORMANCE comparison "
+                    + json.dumps(
+                        {
+                            "baseline": prior,
+                            "candidate": metrics,
+                        }
+                    ),
+                    flush=True,
+                )
         if phase == "baseline":
             baseline.write_text(json.dumps(identity), encoding="utf-8")
             assert Peer.writes == 0
@@ -2507,26 +2567,23 @@ async def qualify(directory, phase):
         assert all(device.address != 0x6651 for device in telemetry.observed_inventory)
         Peer.em_present = True
         with patch("custom_components.deltasol.load_catalog", return_value=fixture):
-            if hasattr(entry.runtime_data, "parameter_start_task"):
-                # Hold a real TCP offer during native reload. HA and HTTP
-                # telemetry must be ready while parameter startup is pending.
-                Peer.offer_waiting.clear()
-                Peer.offer_release.clear()
-                Peer.hold_next_offer = True
-                try:
-                    assert await asyncio.wait_for(
-                        hass.config_entries.async_reload(entry.entry_id), timeout=8
-                    )
-                    assert await asyncio.to_thread(Peer.offer_waiting.wait, 5)
-                    assert entry.state == ConfigEntryState.LOADED
-                    assert not entry.runtime_data.parameter_start_task.done()
-                    assert float(hass.states.get(sensor).state) == 42
-                    assert Peer.writes == 7
-                finally:
-                    Peer.offer_release.set()
-                await await_parameter_start(entry)
-            else:
-                assert await hass.config_entries.async_reload(entry.entry_id)
+            # Hold a real TCP offer during native reload. HA and HTTP
+            # telemetry must be ready while parameter startup is pending.
+            Peer.offer_waiting.clear()
+            Peer.offer_release.clear()
+            Peer.hold_next_offer = True
+            try:
+                assert await asyncio.wait_for(
+                    hass.config_entries.async_reload(entry.entry_id), timeout=8
+                )
+                assert await asyncio.to_thread(Peer.offer_waiting.wait, 5)
+                assert entry.state == ConfigEntryState.LOADED
+                assert not entry.runtime_data.parameter_start_task.done()
+                assert float(hass.states.get(sensor).state) == 42
+                assert Peer.writes == 7
+            finally:
+                Peer.offer_release.set()
+            await await_parameter_start(entry)
         await hass.async_block_till_done()
         assert registry.async_get_entity_id("select", "deltasol", EM_UID) == em
         assert hass.states.get(em).state == "Auto"
@@ -2548,21 +2605,20 @@ async def qualify(directory, phase):
         assert access["relays"]["R4"]["mode"] is None
         assert access["relays"]["R4"]["last_observed_mode"] == "Auto"
         assert access["relays"]["R4"]["writable_options"] == []
-        if hasattr(entry.runtime_data.relay_coordinator.data, "inventory_checkpoint"):
-            with patch("custom_components.deltasol.load_catalog", return_value=fixture):
-                assert await hass.config_entries.async_reload(entry.entry_id)
-                await await_parameter_start(entry)
-            await hass.async_block_till_done()
-            assert entry.state == ConfigEntryState.LOADED
-            assert (
-                registry.async_get_entity_id("select", "deltasol", SELECT_UID) == select
-            )
-            assert hass.states.get(select).state == "unavailable"
-            assert float(hass.states.get(sensor).state) == 42
-            snapshot = entry.runtime_data.relay_coordinator.data
-            assert not snapshot.capabilities and not snapshot.configuration
-            assert SELECT_UID in snapshot.known_relays
-            assert Peer.writes == 7
+        with patch("custom_components.deltasol.load_catalog", return_value=fixture):
+            assert await hass.config_entries.async_reload(entry.entry_id)
+            await await_parameter_start(entry)
+        await hass.async_block_till_done()
+        assert entry.state == ConfigEntryState.LOADED
+        assert (
+            registry.async_get_entity_id("select", "deltasol", SELECT_UID) == select
+        )
+        assert hass.states.get(select).state == "unavailable"
+        assert float(hass.states.get(sensor).state) == 42
+        snapshot = entry.runtime_data.relay_coordinator.data
+        assert not snapshot.capabilities and not snapshot.configuration
+        assert SELECT_UID in snapshot.known_relays
+        assert Peer.writes == 7
         Peer.deny = False
         with patch("custom_components.deltasol.load_catalog", return_value=fixture):
             assert await hass.config_entries.async_reload(entry.entry_id)
@@ -2574,38 +2630,46 @@ async def qualify(directory, phase):
         assert Peer.writes == 7
         assert Peer.saves == 2
 
-        if hasattr(entry.runtime_data.coordinator.api, "restore_gateway"):
-            # Restart while both channels are unavailable. Restore known
-            # entities, never live authority; recovery needs no reload.
-            Peer.deny_http = Peer.deny = True
-            sessions = Peer.sessions
-            try:
-                with patch(
-                    "custom_components.deltasol.load_catalog", return_value=fixture
-                ):
-                    assert await hass.config_entries.async_reload(entry.entry_id)
-                    await await_parameter_start(entry)
-                await hass.async_block_till_done()
-                assert entry.state == ConfigEntryState.LOADED
-                assert (
-                    registry.async_get_entity_id("select", "deltasol", SELECT_UID)
-                    == select
-                )
-                assert hass.states.get(sensor).state == "unavailable"
-                assert hass.states.get(select).state == "unavailable"
-                assert Peer.sessions == sessions
-                assert Peer.writes == 7
-            finally:
-                Peer.deny_http = Peer.deny = False
-            runtime = entry.runtime_data
-            with patch("custom_components.deltasol.load_catalog", return_value=fixture):
-                await runtime.coordinator.async_refresh()
-                await runtime.relay_coordinator.async_refresh()
-                await hass.async_block_till_done()
-            assert entry.runtime_data is runtime
-            assert hass.states.get(select).state == "Auto"
-            assert float(hass.states.get(sensor).state) == 42
-            assert Peer.writes == 7 and Peer.saves == 2
+        # Restart while both channels are unavailable. Restore known
+        # entities, never live authority; recovery needs no reload.
+        Peer.deny_http = Peer.deny = True
+        sessions = Peer.sessions
+        try:
+            with patch(
+                "custom_components.deltasol.load_catalog", return_value=fixture
+            ):
+                assert await hass.config_entries.async_reload(entry.entry_id)
+                await await_parameter_start(entry)
+            await hass.async_block_till_done()
+            assert entry.state == ConfigEntryState.LOADED
+            assert (
+                registry.async_get_entity_id("select", "deltasol", SELECT_UID)
+                == select
+            )
+            assert hass.states.get(sensor).state == "unavailable"
+            assert hass.states.get(select).state == "unavailable"
+            assert Peer.sessions == sessions
+            assert Peer.writes == 7
+        finally:
+            Peer.deny_http = Peer.deny = False
+        runtime = entry.runtime_data
+        # Replacement at the same endpoint cannot inherit the prior identity.
+        Peer.gateway_serial = "replacement-gateway"
+        try:
+            await runtime.coordinator.async_refresh()
+            assert not runtime.coordinator.last_update_success
+            assert hass.states.get(sensor).state == "unavailable"
+            assert hass.states.get(select).state == "unavailable"
+        finally:
+            Peer.gateway_serial = "isolated-gateway"
+        with patch("custom_components.deltasol.load_catalog", return_value=fixture):
+            await runtime.coordinator.async_refresh()
+            await runtime.relay_coordinator.async_refresh()
+            await hass.async_block_till_done()
+        assert entry.runtime_data is runtime
+        assert hass.states.get(select).state == "Auto"
+        assert float(hass.states.get(sensor).state) == 42
+        assert Peer.writes == 7 and Peer.saves == 2
 
         # Exercise real 16-item batches across 200+ independent TCP sessions.
         # Accelerate only pacing here; earlier and later lifecycle tests use

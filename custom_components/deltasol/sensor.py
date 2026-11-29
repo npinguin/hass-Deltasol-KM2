@@ -121,6 +121,7 @@ async def async_setup_entry(
             else set()
         )
         controller_device = None
+        entry_devices = dr.async_entries_for_config_entry(devices, config.entry_id)
         ordered = sorted(inventory, key=lambda device: device != controller)
         for device in ordered:
             identifiers = {(DOMAIN, f"{device.serial}_{device.source}")}
@@ -128,9 +129,7 @@ async def async_setup_entry(
                 continue
             matches = [
                 registered
-                for registered in dr.async_entries_for_config_entry(
-                    devices, config.entry_id
-                )
+                for registered in entry_devices
                 if identifiers <= registered.identifiers
             ]
             if len(matches) > 1:
@@ -146,16 +145,15 @@ async def async_setup_entry(
             )
             if existing and not controller and existing.via_device_id:
                 continue
-            if existing is None or existing.via_device_id != parent.id:
+            if existing is None:
                 existing = devices.async_get_or_create(
                     config_entry_id=config.entry_id,
                     identifiers=identifiers,
                     name=device.source,
-                    via_device=(
-                        gateway_identifier
-                        if parent is gateway
-                        else (DOMAIN, f"{controller.serial}_{controller.source}")
-                    ),
+                )
+            if existing.via_device_id != parent.id:
+                existing = devices.async_update_device(
+                    existing.id, via_device_id=parent.id
                 )
             if device == controller:
                 controller_device = existing

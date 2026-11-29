@@ -129,6 +129,7 @@ class TelemetryContinuityTests(unittest.TestCase):
             "gateway_checkpoint",
             "restore_gateway",
             "detect_product",
+            "fetch_data",
             "supports_parameter_access",
         }
         api_class.body = [
@@ -143,6 +144,7 @@ class TelemetryContinuityTests(unittest.TestCase):
             "HTTP_TIMEOUT": (5, 15),
             "IntegrationError": ValueError,
             "RequestException": OSError,
+            "DeltasolEndpoint": object,
             "_LOGGER": logging.getLogger(__name__),
         }
         exec(  # noqa: S102
@@ -196,6 +198,24 @@ class TelemetryContinuityTests(unittest.TestCase):
         self.assertEqual(api.detect_product(), "km2")
         self.assertEqual(api.gateway_checkpoint(), stored)
         self.assertEqual(request.call_count, 2)
+        api.fetch_data_km2 = Mock(side_effect=[42, 43, OSError("offline"), 44])
+        api._DeltasolApi__parse_data = Mock(
+            side_effect=lambda value: (api.product_details["serial"], value)
+        )
+        self.assertEqual(api.fetch_data(), ("known", 42))
+        self.assertEqual(api.fetch_data(), ("known", 43))
+        self.assertEqual(request.call_count, 2)
+        with self.assertRaisesRegex(ValueError, "HTTP telemetry request failed"):
+            api.fetch_data()
+        self.assertIsNone(api.product)
+        request.return_value = response("replacement")
+        with self.assertRaisesRegex(ValueError, "identity changed"):
+            api.fetch_data()
+        self.assertEqual(api.fetch_data_km2.call_count, 3)
+        request.return_value = response("known")
+        self.assertEqual(api.fetch_data(), ("known", 44))
+        self.assertEqual(request.call_count, 4)
+        self.assertEqual(api.gateway_checkpoint(), stored)
 
     def test_checkpoint_roundtrip_preserves_identity_and_timestamp(self):
         path = SENSOR_SOURCE.with_name("__init__.py")

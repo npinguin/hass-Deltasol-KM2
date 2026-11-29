@@ -81,7 +81,11 @@ class DeltasolApi:
             "host": self.host,
             "port": self.port,
             "product": self.product,
-            "details": self.product_details,
+            "details": {
+                key: value
+                for key, value in self.product_details.items()
+                if key != "product"
+            },
         }
 
     def restore_gateway(self, stored):
@@ -105,7 +109,7 @@ class DeltasolApi:
         product = stored["product"]
         if self.product_details is not None and (
             self.product_details["serial"] != details["serial"]
-            or self.product != product
+            or self.product_details.get("product") != product
         ):
             return False
         self.product_details = {
@@ -155,7 +159,7 @@ class DeltasolApi:
                     ):
                         raise IntegrationError("RESOL gateway identity changed")
                     self.product = product
-                    self.product_details = product_details
+                    self.product_details = {**product_details, "product": product}
                     _LOGGER.debug(f"Product Details: {product_details}")
                 else:
                     error = "Your device was reachable but we could not correctly detect it, please file an issue at: https://github.com/dm82m/hass-Deltasol-KM2/issues/new/choose"
@@ -174,19 +178,30 @@ class DeltasolApi:
     def fetch_data(self) -> dict[str, DeltasolEndpoint] | None:
         """Use api to get data"""
 
-        product = self.detect_product()
-
         try:
+            product = self.detect_product()
             if product in ("km2", "dl2plus"):
                 response = self.fetch_data_km2()
             elif product in ("dl2", "dl3"):
                 response = self.fetch_data_dlx()
             else:
                 raise IntegrationError("Unsupported RESOL gateway product")
-        except RequestException:
+            return self.__parse_data(response)
+        except IntegrationError:
+            self.product = None
+            raise
+        except (
+            RequestException,
+            KeyError,
+            IndexError,
+            TypeError,
+            ValueError,
+            AttributeError,
+        ):
+            # Preserve the verified identity, but re-detect after communication
+            # or malformed-response failure before accepting another snapshot.
+            self.product = None
             raise IntegrationError("RESOL HTTP telemetry request failed") from None
-
-        return self.__parse_data(response)
 
     @property
     def supports_parameter_access(self):

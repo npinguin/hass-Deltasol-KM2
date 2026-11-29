@@ -3,6 +3,7 @@
 import re
 
 from homeassistant.core import callback
+from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity import EntityCategory
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
@@ -79,7 +80,6 @@ def configuration_device_info(capability):
     kind, native_id = setting.object_key(controller.address)
     if kind == "device":
         return DeviceInfo(identifiers={physical})
-    parent = (DOMAIN, f"{controller.serial}_{controller.source}")
     prefix = f"{controller.serial}_{controller.channel:02X}_{controller.address:04X}"
     if kind == "weekly":
         return DeviceInfo(
@@ -89,7 +89,6 @@ def configuration_device_info(capability):
             translation_placeholders={"number": str(native_id)},
             manufacturer="RESOL",
             model="Native weekly program",
-            via_device=parent,
         )
     slot_id, family, number = setting.native_slot
     label = {
@@ -112,7 +111,6 @@ def configuration_device_info(capability):
         translation_placeholders={"number": str(number)},
         manufacturer="RESOL",
         model="Native controller function",
-        via_device=parent,
     )
 
 
@@ -150,6 +148,34 @@ class ConfigurationEntity(CoordinatorEntity):
         else:
             self._attr_name = self.setting.label
         self._attr_device_info = configuration_device_info(capability)
+        controller = capability.controller
+        self._parent_identifier = (
+            (DOMAIN, f"{controller.serial}_{controller.source}")
+            if self.setting.object_key(controller.address)[0] != "device"
+            else None
+        )
+
+    async def async_added_to_hass(self):
+        await super().async_added_to_hass()
+        row = self.registry_entry
+        if not self._parent_identifier or not row or not row.device_id:
+            return
+        registry = dr.async_get(self.hass)
+        parents = [
+            device
+            for device in dr.async_entries_for_config_entry(
+                registry, row.config_entry_id
+            )
+            if self._parent_identifier in device.identifiers
+        ]
+        device = registry.async_get(row.device_id)
+        if (
+            len(parents) == 1
+            and device
+            and device.id != parents[0].id
+            and device.via_device_id != parents[0].id
+        ):
+            registry.async_update_device(device.id, via_device_id=parents[0].id)
 
     @property
     def capability(self):
