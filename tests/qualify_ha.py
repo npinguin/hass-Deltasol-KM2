@@ -2947,9 +2947,7 @@ async def qualify(directory, phase):
             assert resumed.started_at == started_at
             assert resumed.offset >= 1
             if entry.runtime_data.capture_task:
-                await observed(
-                    "active capture resume", entry.runtime_data.capture_task
-                )
+                await observed("active capture resume", entry.runtime_data.capture_task)
             assert resumed.status == "complete" and resumed.offset == 3
             assert float(hass.states.get(percent).state) == 100
 
