@@ -603,6 +603,22 @@ INITIAL_SELECTORS_PER_REFRESH = 16
 SETTINGS_PER_GRANT = 32
 
 
+def scheduled_setting_names(contracts, hints):
+    """Select installed candidates; a hint never grants live write authority."""
+    return {
+        setting.name
+        for setting in contracts
+        if setting.weekly_slot is not None
+        or setting.installed_by is None
+        or (
+            (row := hints.get(setting.installed_by.name)) is not None
+            and row.status == "read"
+            and row.index == setting.installed_by.index
+            and setting.installed_by.matches({setting.installed_by.name: row.value})
+        )
+    }
+
+
 def setting_batches(settings, controller_address):
     """Pack complete property contracts within the same native object."""
     variants = {}
@@ -1569,10 +1585,19 @@ class RelayParameters:
                     and 1 <= row.value <= 50
                 ):
                     objects.add(("weekly", row.value))
+            # An affected object is not necessarily installed. A global unit
+            # change can touch every theoretical function slot in the profile.
+            # Reuse the normal discovery selection, plus previously observed
+            # properties invalidated by the action, so each is revalidated live.
+            candidates = scheduled_setting_names(contracts, hints)
+            candidates.update(
+                cap.setting.name for cap in previous.known_settings.values()
+            )
             selected_names = {
                 setting.name
                 for setting in contracts
                 if setting.object_key(profile.address) in objects
+                and setting.name in candidates
             }
             # Keep competing contracts together even if ownership differs.
             settings = tuple(
@@ -1701,21 +1726,7 @@ class RelayParameters:
             }
             # Historical/live hints never authorize writes. _read_settings
             # independently checks live conditions and identity.
-            selected_names = {
-                setting.name
-                for setting in contracts
-                if setting.weekly_slot is not None
-                or setting.installed_by is None
-                or (
-                    (observation := effective_hints.get(setting.installed_by.name))
-                    is not None
-                    and observation.status == "read"
-                    and observation.index == setting.installed_by.index
-                    and setting.installed_by.matches(
-                        {setting.installed_by.name: observation.value}
-                    )
-                )
-            }
+            selected_names = scheduled_setting_names(contracts, effective_hints)
             settings = tuple(
                 setting for setting in contracts if setting.name in selected_names
             )

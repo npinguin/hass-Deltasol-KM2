@@ -4935,6 +4935,31 @@ async def developer_smoke(directory, phase):
                     assert Peer.writes == Peer.saves == 0
                     assert float(hass.states.get(sensor).state) == 42
                 print("DEVELOPER_VBUS reconnect PASS", flush=True)
+                display = registry.async_get_entity_id(
+                    "select",
+                    "deltasol",
+                    "isolated-gateway_7112_TemperatureHysteresisSelector_configuration",
+                )
+                assert display and hass.states.get(display).state == "°C"
+                sessions_before = Peer.sessions
+                async with asyncio.timeout(30):
+                    await hass.services.async_call(
+                        "select",
+                        "select_option",
+                        {"entity_id": display, "option": "°F"},
+                        blocking=True,
+                    )
+                assert hass.states.get(display).state == "°F"
+                assert Peer.settings[60] == 1 and Peer.saves == 1
+                assert Peer.writes == 0
+                # Small fixture has no installed thermal functions. A unit
+                # change must not schedule every possible profile object.
+                sessions = Peer.sessions - sessions_before
+                assert sessions <= 12, sessions
+                print(
+                    f"DEVELOPER_VBUS unit change PASS sessions={sessions}",
+                    flush=True,
+                )
             assert await hass.config_entries.async_remove(entry.entry_id)
             assert "resol" not in hass.data.get(DATA_PANELS, {})
     finally:

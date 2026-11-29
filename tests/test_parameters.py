@@ -4272,7 +4272,13 @@ class ParameterTests(unittest.TestCase):
             index=200,
             installed_by=dependency("Heizung_Heizkreis2_Type", 201, (1,)),
         )
-        profile = replace(parameters.PROFILES[0], settings=(first, other))
+        absent = replace(
+            first,
+            name="Heizung_Heizkreis3_A",
+            index=300,
+            installed_by=dependency("Heizung_Heizkreis3_Type", 301, (1,)),
+        )
+        profile = replace(parameters.PROFILES[0], settings=(first, other, absent))
         self.session.read.return_value = profile.configuration_changeset
         self.values.update(
             {
@@ -4316,7 +4322,13 @@ class ParameterTests(unittest.TestCase):
                 telemetry(),
                 hints,
                 previous=initial,
-                scope=({first.object_key(profile.address)}, set()),
+                scope=(
+                    {
+                        first.object_key(profile.address),
+                        absent.object_key(profile.address),
+                    },
+                    set(),
+                ),
             ).reconcile(initial)
             self.assertEqual(result.configuration[previous_other.unique_id].raw, 0)
             self.assertEqual(
@@ -4331,6 +4343,8 @@ class ParameterTests(unittest.TestCase):
             }
             self.assertNotIn(other.name, read_names)
             self.assertNotIn(other.installed_by.name, read_names)
+            self.assertNotIn(absent.name, read_names)
+            self.assertNotIn(absent.installed_by.name, read_names)
             self.assertNotIn(NAME, read_names)
             # A late read failure must not erase the other successful object.
 
