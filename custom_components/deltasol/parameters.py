@@ -9,6 +9,7 @@ The BX Plus manual specifies five local relays and two EM slots.
 
 import asyncio
 import struct
+from collections import Counter
 from collections.abc import Callable
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
@@ -302,6 +303,21 @@ class RelayDiscovery:
         field(default_factory=dict)
     )
     observation_times: dict[str, datetime | None] = field(default_factory=dict)
+
+    @property
+    def selector_coverage(self):
+        """Separate attempted selectors from positively read observations."""
+        counts = Counter(item.status for item in self.selector_hints.values())
+        attempted = len(self.selector_hints)
+        return {
+            "total": self.selector_total,
+            "attempted": attempted,
+            "observed": counts["read"],
+            "refused": counts["read_refused"],
+            "unresolved": counts["not_resolved"],
+            "layout_mismatch": counts["layout_mismatch"],
+            "pending": self.selector_total - attempted,
+        }
 
     def last_observation(self, uid):
         """Return historical evidence; this is never a live capability gate."""
@@ -1212,7 +1228,6 @@ class RelayParameters:
                     ]
                     if missing:
                         batch = dict(missing[:INITIAL_SELECTORS_PER_REFRESH])
-                        count = len(batch)
                     else:
                         cursor %= len(selectors)
                         count = min(SELECTORS_PER_REFRESH, len(selectors))
@@ -1220,6 +1235,7 @@ class RelayParameters:
                             selectors[(cursor + i) % len(selectors)]
                             for i in range(count)
                         )
+                        cursor = (cursor + count) % len(selectors)
                     selector_hints.update(
                         session.read_parameter_observations(
                             profile.address,
@@ -1229,7 +1245,6 @@ class RelayParameters:
                             schema=profile.schema_index,
                         )
                     )
-                    cursor = (cursor + count) % len(selectors)
             effective_hints = {
                 **(configuration_hints or {}),
                 **selector_hints,

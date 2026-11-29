@@ -763,7 +763,7 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
         else:
             self.update_interval = (
                 timedelta(seconds=30)
-                if result.selector_total > len(result.selector_hints)
+                if result.selector_coverage["pending"]
                 else max(self.telemetry.update_interval, timedelta(seconds=60))
             )
             return result

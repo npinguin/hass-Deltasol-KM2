@@ -7,6 +7,7 @@ from .const import CONF_VBUS_PASSWORD
 from .discovery import compare_captures
 from .parameters import (
     OBSERVED_MODES,
+    RelayDiscovery,
     device_inventory,
     find_device,
     find_profile,
@@ -350,10 +351,9 @@ async def async_get_config_entry_diagnostics(hass, entry):
                 if relay and relay._configuration_catalog() is not None
                 else "not_confirmed"
             ),
-            "live_selector_coverage": {
-                "observed": len(discovery.selector_hints) if discovery else 0,
-                "total": discovery.selector_total if discovery else 0,
-            },
+            "live_selector_coverage": (
+                discovery or RelayDiscovery(None, {}, {})
+            ).selector_coverage,
             "comparison_checkpoint_rejected": runtime.rejected_previous is not None,
             "transport": api.parameter_transport_health(),
             "relays": relays,
