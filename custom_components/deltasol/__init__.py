@@ -515,9 +515,7 @@ async def _async_restore_observations(hass, runtime, *, telemetry_only=False):
         if relay.data is None:
             relay.last_update_success = False
             relay.data = inventory
-        elif (
-            relay.data.controller == controller and relay.data.changeset == changeset
-        ):
+        elif relay.data.controller == controller and relay.data.changeset == changeset:
             relay.data = relay.data.reconcile(inventory)
         relay.async_update_listeners()
     except (CatalogError, OSError, ValueError, TypeError, KeyError, HomeAssistantError):
