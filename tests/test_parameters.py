@@ -243,6 +243,33 @@ class QualificationFixtureTests(unittest.TestCase):
 
 
 class ParameterTests(unittest.TestCase):
+    def test_verified_selector_supersedes_stale_scheduling_hint(self):
+        setting = parameters_configuration.Setting(
+            "selector", 100, "Selector", "switch", True
+        )
+        identity = parameters.DeviceIdentity(0, 0x7112, "controller", "gateway")
+        capability = parameters_configuration.ConfigurationCapability(
+            setting, identity, identity, 123, 1
+        )
+        uid = capability.unique_id
+        previous = parameters.RelayDiscovery(
+            None,
+            {},
+            {},
+            controller=identity,
+            changeset=123,
+            configuration={uid: replace(capability, raw=0)},
+            selector_hints={
+                "selector": parameters.ParameterObservation(100, 0, "read")
+            },
+            selector_total=1,
+        )
+        current = previous.after_action(capability, set())
+        self.assertEqual(current.selector_hints["selector"].value, 1)
+        self.assertEqual(previous.selector_hints["selector"].value, 0)
+        self.assertEqual(current.selector_coverage, previous.selector_coverage)
+        self.assertEqual(current.configuration[uid].raw, 1)
+
     def test_due_scope_preserves_fairness_and_recent_observations(self):
         now = datetime.now(UTC)
         interval = timedelta(seconds=5)

@@ -1461,10 +1461,13 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
         self.update_interval = self._next_refresh_interval(snapshot)
         self.async_update_listeners()
 
-    async def _async_confirm_action_dependencies(self, names, owners):
-        """Finish a verified action with its exact dependent observations."""
+    async def _async_confirm_action_dependencies(
+        self, names, owners, *, mutation_verified=True
+    ):
+        """Reconcile the exact affected observations, without another mutation."""
         if not names and not owners:
             return
+        outcome = "Mutation verified" if mutation_verified else "Request rejected"
         # The caller already owns the same coordinator lock as polling and
         # discovery. Do not send a debounced refresh request and return before
         # its dependent controls are ready, or start a competing bus owner.
@@ -1503,24 +1506,28 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                 self._pending_weekly_owners.update(owners)
             self.async_set_update_error(error)
             raise HomeAssistantError(
-                "Mutation verified; dependent reconciliation incomplete"
+                f"{outcome}; dependent reconciliation incomplete"
             ) from error
         snapshot = result.reconcile(previous)
         self._publish_action(snapshot)
+        known_names = {cap.setting.name for cap in previous.known_settings.values()}
         failed = {
             name
             for name, reason in snapshot.property_reasons.items()
-            if reason == "parameter_unavailable"
-            and (
-                name in names
-                or previous.property_reasons.get(name) != reason
+            if (
+                reason == "parameter_unavailable"
+                or (
+                    name in known_names
+                    and reason in ("read_refused", "layout_mismatch")
+                )
             )
+            and (name in names or previous.property_reasons.get(name) != reason)
         }
         if failed:
             self._pending_names.update(names | failed)
             self._pending_weekly_owners.update(owners)
             raise HomeAssistantError(
-                "Mutation verified; dependent reconciliation incomplete"
+                f"{outcome}; dependent reconciliation incomplete"
             )
         try:
             await self._async_wait_action_entities(
@@ -1530,7 +1537,7 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
             self._pending_names.update(names)
             self._pending_weekly_owners.update(owners)
             raise HomeAssistantError(
-                "Mutation verified; dependent native entities not ready"
+                f"{outcome}; dependent native entities not ready"
             ) from error
 
     async def _async_wait_action_entities(self, snapshot, uids):
@@ -2035,6 +2042,10 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
 
     async def _async_action_failed(self, error):
         """Refresh capabilities, not the failed command; preserve real errors."""
+        if isinstance(error, ConfigurationConstraintRejected):
+            # The rejected action already reconciles its affected scope under
+            # the owner lock. Do not follow it with a redundant broad refresh.
+            return
         if (
             str(error).startswith("VBus write outcome uncertain")
             or isinstance(error, VBusTransientError)
@@ -2098,9 +2109,10 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                     capability.setting.name
                 )
                 names = dependents | set(capability.setting.expected)
-                self._pending_names.update(names)
-                self._pending_weekly_owners.update(owners)
                 self._publish_action(self.data.invalidate_configuration(names))
+                await self._async_confirm_action_dependencies(
+                    names, owners, mutation_verified=False
+                )
                 raise
             except VBusError as error:
                 self.async_set_update_error(error)

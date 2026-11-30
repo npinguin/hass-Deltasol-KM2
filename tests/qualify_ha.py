@@ -531,6 +531,8 @@ class Peer:
     temperature = (42.0, "°C")
     temperature_missing = False
     temperature_refused = False
+    refuse_after_save = None
+    refused_dependency_reads = 0
     packet_timestamp = None
     snapshot_timestamp = None
     temperature_reads = 0
@@ -861,12 +863,16 @@ class VBusHandler(socketserver.StreamRequestHandler):
                 if index == 225:
                     Peer.temperature_reads += 1
                 value = peer_scalar(index)
+                refused = index == 225 and Peer.temperature_refused
+                fault = Peer.refuse_after_save
+                if fault is not None and index == fault[0] and Peer.saves >= fault[1]:
+                    if fault[2]:
+                        Peer.refuse_after_save = (fault[0], fault[1], fault[2] - 1)
+                    else:
+                        refused = True
+                        Peer.refused_dependency_reads += 1
                 response = datagram(
-                    source,
-                    ADDRESS,
-                    0x4300 if index == 225 and Peer.temperature_refused else 0x0100,
-                    index,
-                    value,
+                    source, ADDRESS, 0x4300 if refused else 0x0100, index, value
                 )
             elif command in (0x0301, 0x0302):
                 Peer.reads += 1
@@ -3656,28 +3662,7 @@ async def qualify(directory, phase):
         await native_pump_dependencies(hass, registry)
         assert Peer.saves == 11
 
-        # The native Number remains the same entity as the active display
-        # unit changes. Write the parent only and verify reconnect/persistence.
-        name = "Anlage_Wf2_Feststoffkessel_dTEin"
-        room_delta = entity("Heizung_Heizkreis1_Raumthermostat1_dTRaum", "number")
-        assert room_delta and float(hass.states.get(room_delta).state) == 2
-        compound = entity(name, "number")
-        assert compound
-        assert float(hass.states.get(compound).state) == 10
-        await number(name, 12)
-        assert Peer.settings[6914] == 60 and Peer.saves == 12
-        await set_mode(display, "°C")
-        assert entity(name, "number") == compound
-        assert float(hass.states.get(compound).state) == 6
-        assert float(hass.states.get(room_delta).state) == 1
-        assert hass.states.get(compound).attributes["unit_of_measurement"] == "K"
-        await number(name, 7)
-        assert Peer.settings[6914] == 70 and Peer.saves == 14
-        await set_mode(display, "°F")
-        assert entity(name, "number") == compound
-        assert float(hass.states.get(compound).state) == 14
-        assert float(hass.states.get(room_delta).state) == 2
-        assert hass.states.get(compound).attributes["unit_of_measurement"] == "°R"
+        await native_unit_dependencies(hass, registry)
         assert Peer.saves == 15
 
         # The local relay has no resolved volatile role. Native speed control
@@ -4612,21 +4597,11 @@ async def qualify(directory, phase):
         assert Peer.saves == before_timer
         Peer.extra_values[18427] = 1
         await refresh_external_inventory(entry.runtime_data.relay_coordinator)
-        await timer_action("turn_on")
-        assert Peer.settings[8331] == 1 and Peer.saves == before_timer + 1
-        day_two = entity("Wsu2_Schaltuhr_Woche_TagMo_Daten", "text")
-        assert day_two and hass.states.get(day_two).state != "unavailable"
-        await timer_action("turn_on")
-        assert Peer.saves == before_timer + 1
-        await timer_action("turn_off")
-        assert Peer.settings[8331] == 0 and Peer.saves == before_timer + 2
-        assert hass.states.get(day_two).state == "unavailable"
-        assert Peer.extra_values[8377] == 2
+        await native_weekly_dependencies(hass, registry)
+        assert Peer.saves == before_timer + 3
         assert all(
             Peer.weekly_words[idx] == words for idx, words in week_before.items()
         )
-        await timer_action("turn_on")
-        assert Peer.saves == before_timer + 3
 
         schedule = entity("Wsu1_Schaltuhr_Woche_TagMo_Daten", "text")
         assert (
@@ -4790,6 +4765,8 @@ async def qualify(directory, phase):
             -1,
         ]
 
+        await native_partial_dependency_readback(hass, registry)
+
         # The shipped candidate must exercise the optional mode as well as
         # the complete original reconnect-mode matrix above.
         await keep_connected_lifecycle(hass, entry, registry)
@@ -4858,6 +4835,7 @@ async def independent_inventory_recovery(hass, entry):
 
 async def native_hqm_dependencies(hass, registry, *, restore=False):
     """DS-PAR-03/04/05: enable, immediately use both dependent native controls."""
+
     def entity(name, kind):
         return registry.async_get_entity_id(
             kind, "deltasol", f"isolated-gateway_7112_{name}_configuration"
@@ -4879,9 +4857,10 @@ async def native_hqm_dependencies(hass, registry, *, restore=False):
     )
     assert alternative and hqm_sensor
     assert hass.states.get(alternative).state == "off"
-    assert registry.async_get(alternative).device_id == registry.async_get(
-        hqm_sensor
-    ).device_id
+    assert (
+        registry.async_get(alternative).device_id
+        == registry.async_get(hqm_sensor).device_id
+    )
     await action("switch", "turn_on", alternative, {}, "on", 1)
     assert Peer.settings[17273] == 1
     unit = entity("Wmz1_AlternativAnzeigeEinheit", "select")
@@ -4891,9 +4870,7 @@ async def native_hqm_dependencies(hass, registry, *, restore=False):
     original_factor = float(hass.states.get(factor).state)
     assert original_unit != "unavailable"
     await action("select", "select_option", unit, {"option": "Gas"}, "Gas", 1)
-    await action(
-        "number", "set_value", factor, {"value": 0.5000001}, 0.5000001, 1
-    )
+    await action("number", "set_value", factor, {"value": 0.5000001}, 0.5000001, 1)
     assert Peer.settings[17275] == 5000001
     assert float(hass.states.get(hqm_sensor).state) == 1000
     if restore:
@@ -4935,9 +4912,9 @@ async def native_pump_dependencies(hass, registry, *, restore=False):
         "sensor", "deltasol", f"isolated-gateway_{EM_SENSOR_UID}"
     )
     assert minimum and maximum and em and unrelated and sensor and em_sensor
-    assert registry.async_get(minimum).device_id == registry.async_get(
-        em_sensor
-    ).device_id
+    assert (
+        registry.async_get(minimum).device_id == registry.async_get(em_sensor).device_id
+    )
     original_min, original_max = Peer.settings[2170], Peer.settings[2171]
     unrelated_state = hass.states.get(unrelated).state
     assert unrelated_state != "unavailable"
@@ -5000,6 +4977,203 @@ async def native_pump_dependencies(hass, registry, *, restore=False):
         unaffected()
     print("NATIVE_CONTRACT DS-REL/PAR pump dependency completion PASS", flush=True)
     return durations
+
+
+async def native_unit_dependencies(hass, registry, *, restore=False):
+    """DS-PAR-03/04/05: unit changes keep identity and independent values."""
+
+    def entity(name, kind):
+        return registry.async_get_entity_id(
+            kind, "deltasol", f"isolated-gateway_7112_{name}_configuration"
+        )
+
+    display = entity("TemperatureHysteresisSelector", "select")
+    name = "Anlage_Wf2_Feststoffkessel_dTEin"
+    compound = entity(name, "number")
+    room_name = "Heizung_Heizkreis1_Raumthermostat1_dTRaum"
+    room = entity(room_name, "number")
+    assert display and compound and room
+    original_unit = Peer.settings[60]
+    original_value = Peer.settings[6914]
+    before = (Peer.writes, Peer.saves)
+
+    async def unit(selected):
+        saves = Peer.saves
+        await hass.services.async_call(
+            "select",
+            "select_option",
+            {"entity_id": display, "option": "°F" if selected else "°C"},
+            blocking=True,
+        )
+        assert Peer.settings[60] == selected and Peer.saves == saves + 1
+        assert hass.states.get(display).state == ("°F" if selected else "°C")
+        assert entity(name, "number") == compound
+        assert entity(room_name, "number") == room
+        assert float(hass.states.get(compound).state) == (
+            Peer.settings[6914] * (1 + selected) / 10
+        )
+        assert float(hass.states.get(room).state) == (
+            Peer.settings[13827] * (1 + selected) / 10
+        )
+        assert hass.states.get(compound).attributes["unit_of_measurement"] == (
+            "°R" if selected else "K"
+        )
+
+    async def number(raw):
+        saves = Peer.saves
+        value = raw * (1 + Peer.settings[60]) / 10
+        await hass.services.async_call(
+            "number",
+            "set_value",
+            {"entity_id": compound, "value": value},
+            blocking=True,
+        )
+        assert Peer.settings[6914] == raw and Peer.saves == saves + 1
+        assert float(hass.states.get(compound).state) == value
+
+    if not original_unit:
+        await unit(1)
+    assert float(hass.states.get(compound).state) == 10
+    assert float(hass.states.get(room).state) == 2
+    await number(60)
+    await unit(0)
+    await number(70)
+    await unit(1)
+    if restore:
+        await number(original_value)
+        if not original_unit:
+            await unit(0)
+    assert Peer.writes == before[0]
+    assert Peer.saves == before[1] + 4 + (not original_unit) + (
+        (1 + (not original_unit)) if restore else 0
+    )
+    print("NATIVE_CONTRACT DS-PAR unit dependency completion PASS", flush=True)
+
+
+async def native_weekly_dependencies(hass, registry, *, restore=False):
+    """DS-PAR-03/04/05: enable, observe, no-op and disable shared weekly days."""
+
+    def entity(name, kind):
+        return registry.async_get_entity_id(
+            kind, "deltasol", f"isolated-gateway_7112_{name}_configuration"
+        )
+
+    timer = entity("Anlage_Wf8_OSchaltuhr", "switch")
+    assert timer and hass.states.get(timer).state == "off"
+    assert hass.states.get(timer).attributes["weekly_program_reference"] == 2
+    before = (Peer.writes, Peer.saves, Peer.bulk_saves)
+    words = {idx: list(Peer.weekly_words[idx]) for idx in range(18432, 18439)}
+
+    async def action(enabled, changed):
+        saves = Peer.saves
+        await hass.services.async_call(
+            "switch",
+            "turn_on" if enabled else "turn_off",
+            {"entity_id": timer},
+            blocking=True,
+        )
+        assert Peer.settings[8331] == enabled
+        assert Peer.saves == saves + changed
+        assert hass.states.get(timer).state == ("on" if enabled else "off")
+        for day in ("Mo", "Di", "Mi", "Do", "Fr", "Sa", "So"):
+            target = entity(f"Wsu2_Schaltuhr_Woche_Tag{day}_Daten", "text")
+            assert target, day
+            state = hass.states.get(target).state
+            assert (state != "unavailable") == enabled, (day, state)
+        assert Peer.extra_values[8377] == 2
+        assert all(Peer.weekly_words[idx] == value for idx, value in words.items())
+        assert (Peer.writes, Peer.bulk_saves) == (before[0], before[2])
+
+    await action(True, 1)
+    day = entity("Wsu2_Schaltuhr_Woche_TagMo_Daten", "text")
+    await action(True, 0)
+    await action(False, 1)
+    if not restore:
+        await action(True, 1)
+    assert entity("Wsu2_Schaltuhr_Woche_TagMo_Daten", "text") == day
+    assert Peer.saves == before[1] + (2 if restore else 3)
+    print("NATIVE_CONTRACT DS-PAR weekly dependency completion PASS", flush=True)
+
+
+async def native_partial_dependency_readback(hass, registry):
+    """A verified write with refused dependent read is partial, never replayed."""
+    from homeassistant.exceptions import HomeAssistantError
+
+    def entity(name, kind):
+        return registry.async_get_entity_id(
+            kind, "deltasol", f"isolated-gateway_7112_{name}_configuration"
+        )
+
+    flag = entity("Wmz1_OAlternativAnzeige", "switch")
+    assert flag
+    was_enabled = hass.states.get(flag).state == "on"
+
+    async def flag_action(enabled):
+        await hass.services.async_call(
+            "switch",
+            "turn_on" if enabled else "turn_off",
+            {"entity_id": flag},
+            blocking=True,
+        )
+
+    if not was_enabled:
+        await flag_action(True)
+    factor = entity("Wmz1_AlternativAnzeigeFaktor", "number")
+    unit = entity("Wmz1_AlternativAnzeigeEinheit", "select")
+    unrelated = registry.async_get_entity_id("select", "deltasol", SELECT_UID)
+    sensor = registry.async_get_entity_id(
+        "sensor", "deltasol", f"isolated-gateway_{SENSOR_UID}"
+    )
+    assert factor and unit and unrelated and sensor
+    original = Peer.settings[17275]
+    wanted = original + 1
+    expected_unit = hass.states.get(unit).state
+    unrelated_state = hass.states.get(unrelated).state
+    assert expected_unit != "unavailable" and unrelated_state != "unavailable"
+
+    async def number(raw):
+        await hass.services.async_call(
+            "number",
+            "set_value",
+            {"entity_id": factor, "value": raw / 10000000},
+            blocking=True,
+        )
+
+    before = (Peer.writes, Peer.saves, Peer.refused_dependency_reads)
+    # Permit the independent target verification to read the unit once after
+    # the save; refuse subsequent unit reads in the dependent observation.
+    Peer.refuse_after_save = (17274, before[1] + 1, 1)
+    try:
+        try:
+            await number(wanted)
+        except HomeAssistantError as error:
+            assert "Mutation verified; dependent reconciliation incomplete" in str(
+                error
+            ), str(error)
+        else:
+            raise AssertionError("Partial dependent readback reported success")
+        assert Peer.refused_dependency_reads > before[2]
+        assert Peer.settings[17275] == wanted
+        assert float(hass.states.get(factor).state) == wanted / 10000000
+        assert hass.states.get(unit).state == "unavailable"
+        assert hass.states.get(unrelated).state == unrelated_state
+        assert float(hass.states.get(sensor).state) == 42
+        assert (Peer.writes, Peer.saves) == (before[0], before[1] + 1)
+    finally:
+        Peer.refuse_after_save = None
+
+    # Wait for the ordinary scheduled read-only recovery, not a forced refresh.
+    async with asyncio.timeout(30):
+        while hass.states.get(unit).state != expected_unit:
+            await asyncio.sleep(0.1)
+    assert (Peer.writes, Peer.saves) == (before[0], before[1] + 1)
+    assert float(hass.states.get(factor).state) == wanted / 10000000
+    await number(original)
+    assert Peer.settings[17275] == original
+    assert Peer.saves == before[1] + 2
+    if not was_enabled:
+        await flag_action(False)
+    print("NATIVE_CONTRACT DS-PAR partial readback and recovery PASS", flush=True)
 
 
 async def representative_refresh(hass, entry, registry, directory, button):
@@ -5092,14 +5266,15 @@ async def representative_refresh(hass, entry, registry, directory, button):
             )
             # The exact same functional journeys run before release qualification.
             await native_hqm_dependencies(hass, registry, restore=True)
+            await native_unit_dependencies(hass, registry, restore=True)
+            await native_weekly_dependencies(hass, registry, restore=True)
+            await native_partial_dependency_readback(hass, registry)
             started = time.monotonic()
             before = relay.api.parameter_transport_health()["sessions"]
             with patch(
                 "custom_components.deltasol.parameters.SESSION_GAP_SECONDS", 1.5
             ):
-                durations = await native_pump_dependencies(
-                    hass, registry, restore=True
-                )
+                durations = await native_pump_dependencies(hass, registry, restore=True)
             grants = relay.api.parameter_transport_health()["sessions"] - before
             print(
                 f"DEVELOPER_VBUS sequential dependency recovery PASS grants={grants} "

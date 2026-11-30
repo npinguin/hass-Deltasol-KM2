@@ -724,14 +724,24 @@ class RelayDiscovery:
             if cap.setting.name not in dependents
         }
         capabilities = self.capabilities
+        selector_hints = self.selector_hints
         if isinstance(capability, ConfigurationCapability):
             configuration[uid] = capability
+            name = capability.setting.name
+            if name in selector_hints and type(capability.raw) is int:
+                selector_hints = {
+                    **selector_hints,
+                    name: ParameterObservation(
+                        capability.setting.index, capability.raw, "read"
+                    ),
+                }
         else:
             capabilities = {**capabilities, uid: capability}
         return replace(
             self,
             capabilities=capabilities,
             configuration=configuration,
+            selector_hints=selector_hints,
             property_reasons={
                 name: reason
                 for name, reason in self.property_reasons.items()
