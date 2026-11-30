@@ -14,6 +14,7 @@ from .parameters import (
     find_device,
     find_profile,
     http_field_identity,
+    telemetry_parameter_candidates,
     temperature_binding,
 )
 from .vbus import ERROR_CODES
@@ -40,6 +41,45 @@ def menu_parameter_reason(profile, definition):
     ):
         return profile.menu_review(definition.name)
     return None
+
+
+def candidate_read_evidence(candidates, capture):
+    """Classify exact cached component evidence without inventing a live value."""
+    result = []
+    for kind, components in candidates:
+        rows = []
+        for name, index in components:
+            observed = capture.results.get(name) if capture else None
+            status = observed.status if observed else "not_attempted"
+            if observed and status == "read" and (
+                observed.index != index or type(observed.value) is not int
+            ):
+                status = "layout_mismatch"
+            row = {"name": name, "index": index, "capture_status": status}
+            if status == "read":
+                row["raw_value"] = observed.value
+            rows.append(row)
+        statuses = {row["capture_status"] for row in rows}
+        if statuses == {"read"}:
+            status = "capture_readable"
+        elif "layout_mismatch" in statuses:
+            status = "layout_mismatch"
+        elif statuses == {"not_attempted"}:
+            status = "not_attempted"
+        elif statuses & {"not_resolved", "read_refused"}:
+            status = "capture_unresolved"
+        else:
+            status = "capture_incomplete"
+        result.append(
+            {
+                "kind": kind,
+                "components": rows,
+                "status": status,
+                "value_semantics": "capture_only_not_live",
+                "equivalence": "live_verification_required",
+            }
+        )
+    return result
 
 
 def telemetry_field_inventory(telemetry, discovery, capture, catalogue_identity):
@@ -76,11 +116,15 @@ def telemetry_field_inventory(telemetry, discovery, capture, catalogue_identity)
             continue
         route = http_field_identity(key, endpoint)
         if route is None:
-            fields.append({"mapping_status": "unrecognized_packet"})
+            fields.append(
+                {"mapping_status": "unrecognized_packet", "reconciliation_status": "unmapped"}
+            )
             continue
         device, (destination, protocol, command, field_id) = route
         if not re.fullmatch(r"[0-9A-Fa-f_]+", field_id):
-            fields.append({"mapping_status": "unrecognized_field"})
+            fields.append(
+                {"mapping_status": "unrecognized_field", "reconciliation_status": "unmapped"}
+            )
             continue
         fallback = key in telemetry.fallback_keys and previous is not None
         stale = key in telemetry.stale_http_keys
@@ -166,6 +210,29 @@ def telemetry_field_inventory(telemetry, discovery, capture, catalogue_identity)
             row["logical_device_address"] = f"{address:04X}"
             row["capability"] = capability
             row["mapping_status"] = "packet_semantics_verified"
+        candidates = telemetry_parameter_candidates(
+            key, endpoint, controller, changeset, catalog, fresh_inventory
+        )
+        row["vbus_candidates"] = candidate_read_evidence(
+            candidates, capture if matching_capture else None
+        )
+        row["reconciliation_status"] = (
+            "candidate_readable"
+            if any(
+                candidate["status"] == "capture_readable"
+                for candidate in row["vbus_candidates"]
+            )
+            else "candidate_unresolved"
+            if any(
+                candidate["status"] in ("capture_unresolved", "layout_mismatch")
+                for candidate in row["vbus_candidates"]
+            )
+            else "candidate_incomplete"
+            if candidates
+            else "no_verified_parameter_candidate"
+            if logical
+            else "unmapped"
+        )
         binding = temperature_binding(
             key, endpoint, controller, changeset, catalog, fresh_inventory
         )
@@ -190,6 +257,8 @@ def telemetry_field_inventory(telemetry, discovery, capture, catalogue_identity)
                 "scale": "0.1",
             }
             row["mapping_status"] = "profile_bound"
+            if read_status == "live_read":
+                row["reconciliation_status"] = "verified_live_alternative"
         fields.append(row)
     return fields
 
@@ -550,6 +619,9 @@ async def async_get_config_entry_diagnostics(hass, entry):
         coverage[item["write_access"]] += 1
     configuration["write_access_counts"] = dict(coverage)
     configuration["reference_contract_counts"] = dict(contract_coverage)
+    telemetry_fields = telemetry_field_inventory(
+        telemetry, discovery, capture, runtime.catalogue_identity
+    )
     return {
         "configuration_discovery": configuration,
         "configuration_controls": settings,
@@ -572,8 +644,9 @@ async def async_get_config_entry_diagnostics(hass, entry):
             if telemetry.last_update_success
             else len(telemetry.telemetry_observations),
             "last_error": None if telemetry.last_update_success else "telemetry_error",
-            "fields": telemetry_field_inventory(
-                telemetry, discovery, capture, runtime.catalogue_identity
+            "fields": telemetry_fields,
+            "reconciliation_counts": dict(
+                Counter(row["reconciliation_status"] for row in telemetry_fields)
             ),
             "registered_fields": telemetry_registry_inventory(
                 telemetry,

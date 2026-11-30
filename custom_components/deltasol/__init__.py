@@ -2005,6 +2005,7 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                 or row.index != index
                 or type(row.value) is not int
                 or not -9999 < row.value < 9999
+                or abs(row.value) == 8888
             ):
                 continue
             prior = telemetry.telemetry_observations[key][0]

@@ -85,6 +85,7 @@ class ControllerProfile:
     menu_review: Callable[[str], str] | None = None
     telemetry_binding: Callable | None = None
     temperature_parameter_binding: Callable | None = None
+    telemetry_parameter_candidates: Callable | None = None
 
     @cached_property
     def _dependency_index(self):
@@ -277,6 +278,172 @@ def bx_plus_temperature_parameter_binding(
     return name, index
 
 
+def bx_plus_telemetry_parameter_candidates(
+    key, endpoint, controller, catalog, inventory
+):
+    """Exact typed read candidates; never assert live or equivalent observations.
+
+    Reuse the native packet mapping and pinned layout, not field labels or
+    coincident captured values. Each group is one candidate source; all its
+    components must be read and coherently decoded before use.
+    """
+    binding = bx_plus_telemetry_binding(key, endpoint, controller)
+    if binding is None:
+        return ()
+    address, capability = binding
+    owner = find_device(inventory or {}, address)
+    if (
+        owner is None
+        or owner.serial != controller.serial
+        or owner.channel != controller.channel
+    ):
+        return ()
+
+    def component(name, index, storage, kind, **metadata):
+        row = catalog.by_name.get(name)
+        if (
+            row is None
+            or row.index != index
+            or row.metadata.get("rpt_storage") != storage
+            or kind not in row.metadata.get("type_chain", ())
+            or any(row.metadata.get(k) != v for k, v in metadata.items())
+            or (
+                row.excluded is not None
+                and not (
+                    storage == "abstract"
+                    and row.metadata.get("compound_parent_read_candidate") is True
+                    and row.excluded == "non_value_definition"
+                )
+            )
+        ):
+            return None
+        return name, index
+
+    if capability.endswith("/temperature"):
+        direct = bx_plus_temperature_parameter_binding(
+            key, endpoint, controller, catalog, inventory
+        )
+        if direct is None:
+            return ()
+        name, index = direct
+        parent = name[:-2]
+        base = index - (1 if endpoint.unit == "°C" else 2)
+        proxy = component(
+            parent,
+            base,
+            "abstract",
+            "TemperatureProxy",
+            selector_ref="TemperatureHysteresisSelector",
+            compound_parent_read_candidate=True,
+        )
+        selector = component(
+            "TemperatureHysteresisSelector",
+            60,
+            "preferences",
+            "VtTemperatureHysteresisSelector",
+        )
+        # Both selected variants must have the identical typed scale.
+        variants = [
+            component(
+                f"{parent}_{suffix}",
+                base + offset,
+                "volatile",
+                kind,
+                compound_ref=parent,
+                storeFactor="0.1",
+            )
+            for offset, suffix, kind in (
+                (1, "C", "TemperatureCelsiusSensor"),
+                (2, "F", "TemperatureFahrenheitSensor"),
+            )
+        ]
+        candidates = [("temperature_scalar", (direct,))]
+        if proxy and selector and all(variants):
+            candidates.append(("temperature_proxy", (selector, proxy)))
+        return tuple(candidates)
+
+    if not 0x7131 <= address <= 0x7137:
+        return ()
+    slot = address - 0x7130
+    prefix = f"Wmz{slot}"
+    base = 17260 + 133 * (slot - 1)
+    selector = component(f"{prefix}_Type", base, "preferences", "WmzX_Type")
+    if selector is None:
+        return ()
+    energy = {
+        "energy/total": ("Wert", 19),
+        "energy/today": ("WertHeute", 23),
+        "energy/week": ("WertWoche", 31),
+    }
+    if capability in energy:
+        name, offset = energy[capability]
+        parent = f"{prefix}_{name}"
+        parts = (
+            component(
+                f"{parent}_Wh",
+                base + offset,
+                "persistent",
+                "EnergyWattHour",
+                struct_ref=parent,
+            ),
+            component(
+                f"{parent}_GWh",
+                base + offset + 1,
+                "persistent",
+                "EnergyGigaWattHour",
+                struct_ref=parent,
+            ),
+        )
+        return (("energy_counter", (selector, *parts)),) if all(parts) else ()
+    if capability == "volume/total":
+        volume = component(
+            f"{prefix}_Volumen_L",
+            base + 55,
+            "persistent",
+            "VolumeLiter",
+            struct_ref=f"{prefix}_Volumen",
+        )
+        return (("volume_counter", (selector, volume)),) if volume else ()
+    if capability == "power":
+        # The exact volatile watt child is a candidate, not an energy counter.
+        # Its catalogue type is also asserted against the pinned archive.
+        power = catalog.by_name.get(f"{prefix}_Leistung_W")
+        if (
+            power is not None
+            and power.index == base + 86
+            and power.excluded is None
+            and power.metadata.get("rpt_storage") == "volatile"
+            and power.metadata.get("compound_ref") == f"{prefix}_Leistung"
+            and power.metadata.get("unit", "").strip() == "W"
+        ):
+            return (("power_scalar", (selector, (power.name, power.index))),)
+    return ()
+
+
+def telemetry_parameter_candidates(
+    key, endpoint, controller, changeset, catalog, inventory
+):
+    """Resolve reviewed read candidates through the matching controller profile."""
+    if (
+        controller is None
+        or catalog is None
+        or not catalog.matches(controller.address, changeset)
+    ):
+        return ()
+    profiles = [
+        profile
+        for profile in PROFILES
+        if profile.address == controller.address
+        and profile.configuration_changeset == changeset
+        and profile.telemetry_parameter_candidates is not None
+    ]
+    if len(profiles) != 1:
+        return ()
+    return profiles[0].telemetry_parameter_candidates(
+        key, endpoint, controller, catalog, inventory
+    )
+
+
 PROFILES = (
     ControllerProfile(
         "BX Plus 2.08",
@@ -311,6 +478,7 @@ PROFILES = (
         menu_review=native_menu_review_reason,
         telemetry_binding=bx_plus_telemetry_binding,
         temperature_parameter_binding=bx_plus_temperature_parameter_binding,
+        telemetry_parameter_candidates=bx_plus_telemetry_parameter_candidates,
         settings=SETTINGS,
     ),
 )

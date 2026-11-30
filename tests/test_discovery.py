@@ -88,7 +88,45 @@ class DiscoveryTests(unittest.TestCase):
         self.assertEqual(fields[1]["destination"], "6651")
         self.assertEqual(fields[0]["mapping_status"], "packet_semantics_verified")
         self.assertEqual(fields[0]["capability"], "input/S1/temperature")
+        self.assertEqual(
+            fields[0]["reconciliation_status"], "no_verified_parameter_candidate"
+        )
+        self.assertEqual(fields[0]["vbus_candidates"], [])
         self.assertNotIn("private-", json.dumps(fields))
+
+    def test_candidate_read_evidence_requires_every_exact_component(self):
+        diagnostics = importlib.import_module(f"{PACKAGE}.diagnostics")
+        candidate = (
+            (
+                "energy_counter",
+                (("Wmz1_Type", 17260), ("Wh", 17279), ("GWh", 17280)),
+            ),
+        )
+        capture = SimpleNamespace(
+            results={
+                "Wmz1_Type": vbus.ParameterObservation(17260, 1, "read"),
+                "Wh": vbus.ParameterObservation(17279, 250, "read"),
+                "GWh": vbus.ParameterObservation(None, None, "not_resolved"),
+            }
+        )
+        evidence = diagnostics.candidate_read_evidence(candidate, capture)[0]
+        self.assertEqual(evidence["status"], "capture_unresolved")
+        self.assertEqual(evidence["equivalence"], "live_verification_required")
+        self.assertNotIn("raw_value", evidence["components"][-1])
+        capture.results["GWh"] = vbus.ParameterObservation(17281, 0, "read")
+        self.assertEqual(
+            diagnostics.candidate_read_evidence(candidate, capture)[0]["status"],
+            "layout_mismatch",
+        )
+        capture.results["GWh"] = vbus.ParameterObservation(17280, 0, "read")
+        evidence = diagnostics.candidate_read_evidence(candidate, capture)[0]
+        self.assertEqual(evidence["status"], "capture_readable")
+        self.assertEqual(evidence["value_semantics"], "capture_only_not_live")
+        self.assertNotIn("value", evidence)
+        self.assertEqual(
+            diagnostics.candidate_read_evidence(candidate, None)[0]["status"],
+            "not_attempted",
+        )
 
     def test_registry_inventory_preserves_duplicate_and_registry_only_routes(self):
         diagnostics = importlib.import_module(f"{PACKAGE}.diagnostics")
@@ -2242,6 +2280,67 @@ class DiscoveryTests(unittest.TestCase):
                     self.assertEqual(row.metadata["rpt_storage"], "volatile")
                     self.assertEqual(row.metadata["storeFactor"], "0.1")
                     self.assertIn(kind, row.metadata["type_chain"])
+        parameters = importlib.import_module(f"{PACKAGE}.parameters")
+        controller = parameters.DeviceIdentity(0, 0x7112, "Controller", "fixture")
+        inventory = {controller: []}
+        for address in (0x6651, 0x6652, *range(0x7131, 0x7138)):
+            inventory[parameters.DeviceIdentity(0, address, "Fixture", "fixture")] = []
+        for address, count in ((0x7112, 9), (0x7E61, 6), (0x7E62, 6)):
+            for number in range(count):
+                endpoint = SimpleNamespace(
+                    product_details={"serial": "fixture"},
+                    bus_src="Controller" if address == 0x7112 else "Fixture",
+                    unit="°C",
+                )
+                key = f"00_0010_{address:04X}_0100__{2 * number:03d}_2_0"
+                candidates = parameters.telemetry_parameter_candidates(
+                    key,
+                    endpoint,
+                    controller,
+                    catalog.BX_PLUS_CHANGESET,
+                    parsed,
+                    inventory
+                )
+                self.assertEqual(
+                    [kind for kind, _ in candidates],
+                    ["temperature_scalar", "temperature_proxy"],
+                    key,
+                )
+        for address in range(0x7131, 0x7138):
+            for field, unit, expected in (
+                ("000_4_0", "Wh", "energy_counter"),
+                ("008_4_0", "Wh", "energy_counter"),
+                ("012_4_0", "Wh", "energy_counter"),
+                ("016_4_0", "l", "volume_counter"),
+                ("004_4_0", "W", "power_scalar"),
+            ):
+                endpoint = SimpleNamespace(
+                    product_details={"serial": "fixture"}, bus_src="Fixture", unit=unit
+                )
+                key = f"00_0010_{address:04X}_0100__{field}"
+                candidates = parameters.telemetry_parameter_candidates(
+                    key,
+                    endpoint,
+                    controller,
+                    catalog.BX_PLUS_CHANGESET,
+                    parsed,
+                    inventory
+                )
+                self.assertEqual([kind for kind, _ in candidates], [expected], key)
+                self.assertEqual(
+                    len(candidates[0][1]), 3 if expected == "energy_counter" else 2
+                )
+                self.assertEqual(
+                    parameters.telemetry_parameter_candidates(
+                        key,
+                        endpoint,
+                        controller,
+                        catalog.BX_PLUS_CHANGESET,
+                        parsed,
+                        {}
+                    ),
+                    (),
+                )
         self.assertEqual(
             Counter(row.metadata["rpt_storage"] for row in definitions.values()),
             {
