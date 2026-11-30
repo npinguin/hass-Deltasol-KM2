@@ -545,6 +545,7 @@ class VBusSession:
         expected=None,
         schema=None,
         packed=None,
+        stable=None,
     ):
         """Resolve and read known IDs; a refused value is not a bus outage.
 
@@ -561,7 +562,15 @@ class VBusSession:
             if index != schema:
                 raise VBusError("Unrecognized controller parameter layout")
             indices["Schema"] = index
-        for name in names:
+        # Guard parameters must be read before their dependent values in
+        # this same grant. No additional reads for unguarded batches.
+        stable = stable or {}
+        if any(
+            guard not in names or not set(dependents).issubset(names)
+            for guard, dependents in stable.items()
+        ):
+            raise VBusError("Unverified read guard layout")
+        for name in dict.fromkeys((*stable, *names)):
             if name in indices:
                 continue
             try:
@@ -627,6 +636,23 @@ class VBusSession:
             observations[name] = ParameterObservation(
                 observed.index, observed.value, observed.status, tuple(words)
             )
+        for guard, dependents in stable.items():
+            first = observations[guard]
+            unchanged = False
+            if first.status == "read":
+                try:
+                    unchanged = self.read(address, first.index) == first.value
+                except VBusReadRefused:
+                    pass
+            if not unchanged:
+                # A changed/refused selector withdraws only the dependent
+                # observations, not unrelated successful sibling reads.
+                for name in dependents:
+                    row = observations[name]
+                    if row.status == "read":
+                        observations[name] = ParameterObservation(
+                            row.index, None, "read_refused"
+                        )
         if self.read(address, 0) != changeset:
             raise VBusError("Controller changeset changed during discovery")
         return {name: observations[name] for name in names}

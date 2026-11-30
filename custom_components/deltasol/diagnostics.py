@@ -16,6 +16,7 @@ from .parameters import (
     http_field_identity,
     telemetry_parameter_candidates,
     temperature_binding,
+    temperature_proxy_codec_proven,
 )
 from .vbus import ERROR_CODES
 
@@ -224,6 +225,25 @@ def telemetry_field_inventory(telemetry, discovery, capture, catalogue_identity)
         row["vbus_candidates"] = candidate_read_evidence(
             candidates, capture if matching_capture else None
         )
+        for (kind, components), candidate in zip(
+            candidates, row["vbus_candidates"], strict=True
+        ):
+            if kind == "temperature_proxy":
+                candidate["encoding_evidence"] = (
+                    "same_input_typed_proxy_corroborated"
+                    if matching_capture
+                    and temperature_proxy_codec_proven(
+                        catalog, capture.results, components
+                    )
+                    else "not_verified"
+                )
+            name, index = components[-1]
+            if (
+                fallback
+                and getattr(observed, "parameter_mapping", None)
+                == f"{controller.address:04X}/{changeset & 0xFFFFFFFF:08X}/{name}/{index}"
+            ):
+                candidate["live_read"] = True
         row["reconciliation_status"] = (
             "candidate_readable"
             if any(
@@ -267,6 +287,8 @@ def telemetry_field_inventory(telemetry, discovery, capture, catalogue_identity)
             row["mapping_status"] = "profile_bound"
             if read_status == "live_read":
                 row["reconciliation_status"] = "verified_live_alternative"
+        if any(candidate.get("live_read") for candidate in row["vbus_candidates"]):
+            row["reconciliation_status"] = "verified_live_alternative"
         fields.append(row)
     return fields
 

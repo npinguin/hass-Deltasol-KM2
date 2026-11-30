@@ -91,7 +91,8 @@ from .parameters import (
     refresh_relay_modes,
     run_parameter_job,
     telemetry_capability_identities,
-    temperature_binding,
+    temperature_read_observation,
+    temperature_read_plan,
 )
 from .vbus import ERROR_CODES, VBusError, VBusTransientError
 
@@ -1916,6 +1917,22 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                 }
             )
         )
+        capture = None
+        if not self.runtime.capture_needs_confirmation:
+            capture = next(
+                (
+                    candidate
+                    for candidate in (
+                        self.runtime.capture,
+                        self.runtime.previous_capture,
+                    )
+                    if candidate
+                    and candidate.status == "complete"
+                    and candidate.controller == identity
+                    and candidate.changeset == self.data.changeset
+                ),
+                None,
+            )
         missing = {}
         for key in temperature_fallback_candidates(
             telemetry.telemetry_observations,
@@ -1924,8 +1941,14 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
             identity,
         ):
             endpoint = telemetry.telemetry_observations[key][0]
-            binding = temperature_binding(
-                key, endpoint, identity, self.data.changeset, catalog, inventory
+            binding = temperature_read_plan(
+                key,
+                endpoint,
+                identity,
+                self.data.changeset,
+                catalog,
+                inventory,
+                capture,
             )
             if binding:
                 missing[key] = binding
@@ -1937,7 +1960,13 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
             return
         # At most 21 verified scalar input channels (one per capability),
         # using the existing bounded read grant and no extra owner.
-        names = dict(missing.values())
+        names = dict(
+            component for _, components in missing.values() for component in components
+        )
+        stable = {}
+        for kind, components in missing.values():
+            if kind == "temperature_proxy":
+                stable.setdefault(components[0][0], []).append(components[-1][0])
         changeset = self.data.changeset
         try:
             async with self._lock:
@@ -1965,6 +1994,7 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                         names,
                         changeset,
                         catalog,
+                        stable or None,
                     )
                 else:
                     observed = await run_parameter_job(
@@ -1974,6 +2004,8 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                         identity,
                         names,
                         changeset,
+                        None,
+                        stable or None,
                     )
         except VBusError:
             observed = {}
@@ -1997,20 +2029,16 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
         telemetry.fallback_keys.difference_update(missing)
         stamp = datetime.now(UTC)
         observations = dict(telemetry.telemetry_observations)
-        for key, (name, index) in missing.items():
-            row = observed.get(name)
-            if (
-                row is None
-                or row.status != "read"
-                or row.index != index
-                or type(row.value) is not int
-                or not -9999 < row.value < 9999
-                or abs(row.value) == 8888
-            ):
-                continue
+        for key, plan in missing.items():
             prior = telemetry.telemetry_observations[key][0]
+            decoded = temperature_read_observation(plan, observed, prior.unit)
+            if decoded is None:
+                continue
+            name, index, value, unit = decoded
+            if unit != prior.unit:
+                value = TemperatureConverter.convert(value, unit, prior.unit)
             endpoint = prior._replace(
-                value=row.value / 10,
+                value=value,
                 packet_at=None,
                 snapshot_at=None,
                 parameter_mapping=(

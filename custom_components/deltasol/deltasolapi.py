@@ -14,7 +14,12 @@ import requests
 from homeassistant.exceptions import IntegrationError
 from requests.exceptions import RequestException
 
-from .parameters import RelayDiscovery, RelayParameters, temperature_binding
+from .parameters import (
+    RelayDiscovery,
+    RelayParameters,
+    telemetry_parameter_candidates,
+    temperature_binding,
+)
 from .vbus import VBusError
 
 _LOGGER = logging.getLogger(__name__)
@@ -355,17 +360,22 @@ class DeltasolApi:
         return result
 
     def read_configuration_batch(
-        self, telemetry, controller, names, changeset, packed=None
+        self, telemetry, controller, names, changeset, packed=None, stable=None
     ):
         """Share the same parameter transport and lock as relay operations."""
         if not self.supports_parameter_access:
             raise VBusError("VBus parameter access is not configured")
         return self._parameters.read_configuration_batch(
-            telemetry, controller, names, changeset, packed
+            telemetry,
+            controller,
+            names,
+            changeset,
+            packed,
+            **({"stable": stable} if stable else {}),
         )
 
     def read_temperatures_during_http_failure(
-        self, historical, controller, names, changeset, catalog
+        self, historical, controller, names, changeset, catalog, stable=None
     ):
         """Re-identify the gateway independently of its bulk data service.
 
@@ -387,16 +397,33 @@ class DeltasolApi:
             ):
                 raise VBusError("Gateway identity changed")
         expected = {}
+        guards = {}
         for key, endpoint in historical.items():
             binding = temperature_binding(key, endpoint, controller, changeset, catalog)
-            if binding is not None:
-                name, index = binding
-                if names.get(name) == index:
-                    expected[name] = index
-        if not expected or names != expected:
+            if binding is None:
+                continue
+            if names.get(binding[0]) == binding[1]:
+                expected.update((binding,))
+            for kind, components in telemetry_parameter_candidates(
+                key, endpoint, controller, changeset, catalog, {controller: []}
+            ):
+                if kind != "temperature_proxy" or not all(
+                    names.get(name) == index for name, index in components
+                ):
+                    continue
+                expected.update(components)
+                guards.setdefault(components[0][0], set()).add(components[-1][0])
+        requested_guards = {
+            name: set(dependents) for name, dependents in (stable or {}).items()
+        }
+        if not expected or names != expected or requested_guards != guards:
             raise VBusError("Unverified temperature binding")
         return self._parameters.read_configuration_batch(
-            historical, controller, expected, changeset
+            historical,
+            controller,
+            names,
+            changeset,
+            **({"stable": stable} if stable else {}),
         )
 
     def set_configuration(self, telemetry, capability, value, catalog=None):

@@ -623,6 +623,115 @@ def temperature_binding(key, endpoint, controller, changeset, catalog, inventory
     )
 
 
+def valid_temperature_raw(value):
+    """Reject reserved extremes observed on the native input contract."""
+    return type(value) is int and -9999 < value < 9999 and abs(value) != 8888
+
+
+def exact_read_value(observations, component):
+    """Use only the positively correlated exact parameter observation."""
+    name, index = component
+    row = observations.get(name)
+    if row and row.status == "read" and row.index == index and type(row.value) is int:
+        return row.value
+    return None
+
+
+def temperature_proxy_codec_proven(catalog, observations, components):
+    """Corroborate the exact input's selected proxy codec from capture evidence.
+
+    The native input value and its min/max properties share the exact
+    TemperatureProxy and Sensor_TemperatureSensor type chain. The same
+    physical object's readable min/max parent and selected child must match;
+    raw capture values never become current measurements.
+    """
+    selector, parent = components
+    selected = exact_read_value(observations, selector)
+    if selected not in (0, 1) or exact_read_value(observations, parent) is None:
+        return False
+    name, index = parent
+    definition = catalog.by_name[name]
+    suffix = "C" if selected == 0 else "F"
+    child = catalog.by_name[f"{name}_{suffix}"]
+    for field, offset in (("MinimumWert", 7), ("MaximumWert", 10)):
+        related = f"{name.removesuffix('_Wert')}_{field}"
+        proxy = catalog.by_name.get(related)
+        typed = catalog.by_name.get(f"{related}_{suffix}")
+        if (
+            proxy is None
+            or typed is None
+            or proxy.index != index + offset
+            or typed.index != proxy.index + 1 + selected
+            or proxy.metadata.get("compound_parent_read_candidate") is not True
+            or proxy.metadata.get("selector_ref") != selector[0]
+            or proxy.metadata.get("struct_ref") != definition.metadata.get("struct_ref")
+            or typed.metadata.get("compound_ref") != related
+            or typed.metadata.get("storeFactor") != "0.1"
+            or typed.metadata.get("rpt_storage") != "persistent"
+            or tuple(proxy.metadata.get("type_chain", ()))[2:]
+            != tuple(definition.metadata.get("type_chain", ()))[2:]
+            or tuple(typed.metadata.get("type_chain", ()))[2:]
+            != tuple(child.metadata.get("type_chain", ()))[2:]
+        ):
+            continue
+        value = exact_read_value(observations, (related, proxy.index))
+        if (
+            valid_temperature_raw(value)
+            and value != 0
+            and value
+            == exact_read_value(observations, (f"{related}_{suffix}", typed.index))
+        ):
+            return True
+    return False
+
+
+def temperature_read_plan(
+    key, endpoint, controller, changeset, catalog, inventory=None, capture=None
+):
+    """Prefer the corroborated parent when the exact direct child is unresolved."""
+    direct = temperature_binding(
+        key, endpoint, controller, changeset, catalog, inventory
+    )
+    if direct is None:
+        return None
+    scalar = ("temperature_scalar", (direct,))
+    if (
+        capture is None
+        or capture.status != "complete"
+        or capture.controller != controller
+        or capture.changeset != changeset
+        or capture.catalog.digest != catalog.digest
+    ):
+        return scalar
+    prior = capture.results.get(direct[0])
+    if prior is None or prior.status not in ("not_resolved", "read_refused"):
+        return scalar
+    for kind, components in telemetry_parameter_candidates(
+        key, endpoint, controller, changeset, catalog, inventory or {controller: []}
+    ):
+        if kind == "temperature_proxy" and temperature_proxy_codec_proven(
+            catalog, capture.results, components
+        ):
+            return kind, components
+    return scalar
+
+
+def temperature_read_observation(plan, observations, native_unit):
+    """Decode a fresh exact scalar or guarded proxy into its source unit."""
+    kind, components = plan
+    name, index = components[-1]
+    raw = exact_read_value(observations, (name, index))
+    if not valid_temperature_raw(raw):
+        return None
+    unit = native_unit
+    if kind == "temperature_proxy":
+        selected = exact_read_value(observations, components[0])
+        if selected not in (0, 1):
+            return None
+        unit = "°C" if selected == 0 else "°F"
+    return name, index, raw / 10, unit
+
+
 def module_temperature_groups(current, historical, *, historical_bindings=False):
     """Project exact equivalent HTTP temperature routes for observed modules.
 
@@ -3034,7 +3143,7 @@ class RelayParameters:
         )
 
     def read_configuration_batch(
-        self, telemetry, controller, names, changeset, packed=None
+        self, telemetry, controller, names, changeset, packed=None, stable=None
     ):
         """One bounded read batch using the existing session and identity gates."""
         inventory = device_inventory(telemetry)
@@ -3063,6 +3172,7 @@ class RelayParameters:
                 expected=expected,
                 schema=profile.schema_index,
                 packed=packed,
+                **({"stable": stable} if stable else {}),
             )
 
         observations = self._read_only_session(profile.address, read)

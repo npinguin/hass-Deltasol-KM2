@@ -784,6 +784,48 @@ class ObservationTests(unittest.TestCase):
         sent = [vbus.Datagram.decode(c.args[0]) for c in conn.sendall.call_args_list]
         self.assertTrue(all(p.command in (0x1100, 0x0300) for p in sent))
 
+    def test_guarded_read_rejects_changed_selector_without_losing_sibling(self):
+        names = {"Selector": 60, "Proxy": 224, NAME: 2019}
+        for after in (0, 1):
+            conn = Mock()
+            conn.recv.return_value = b"".join(
+                (
+                    response(0x0100, 60, vbus.parameter_hash("Selector")),
+                    response(0x0100, 224, vbus.parameter_hash("Proxy")),
+                    response(0x0100, 2019, vbus.parameter_hash(NAME)),
+                    response(0x0100, 0, 12345),
+                    response(0x0100, 60, 0),
+                    response(0x0100, 224, 371),
+                    response(0x0100, 2019, 2),
+                    response(0x0100, 60, after),
+                    response(0x0100, 0, 12345),
+                )
+            )
+            result = vbus.VBusSession(conn).read_parameter_observations(
+                ADDRESS,
+                names,
+                12345,
+                expected=names,
+                stable={"Selector": ("Proxy",)},
+            )
+            self.assertEqual(
+                result["Proxy"],
+                vbus.ParameterObservation(
+                    224,
+                    371 if after == 0 else None,
+                    "read" if after == 0 else "read_refused",
+                ),
+            )
+            self.assertEqual(result[NAME], vbus.ParameterObservation(2019, 2, "read"))
+            sent = [
+                vbus.Datagram.decode(call.args[0]) for call in conn.sendall.call_args_list
+            ]
+            self.assertTrue(all(packet.command in (0x1100, 0x0300) for packet in sent))
+            self.assertEqual(
+                [packet.index for packet in sent if packet.command == 0x0300],
+                [0, 60, 224, 2019, 60, 0],
+            )
+
     def test_layout_mismatch_is_not_read(self):
         conn = Mock()
         conn.recv.return_value = b"".join(

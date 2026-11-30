@@ -2306,6 +2306,64 @@ class DiscoveryTests(unittest.TestCase):
                     ["temperature_scalar", "temperature_proxy"],
                     key,
                 )
+        endpoint = SimpleNamespace(
+            product_details={"serial": "fixture"}, bus_src="Controller", unit="°C"
+        )
+        key = "00_0010_7112_0100__000_2_0"
+        plan = parameters.temperature_read_plan
+        capture = SimpleNamespace(
+            status="complete",
+            catalog=parsed,
+            controller=controller,
+            changeset=catalog.BX_PLUS_CHANGESET,
+            results={
+                "TemperatureHysteresisSelector": vbus.ParameterObservation(
+                    60, 0, "read"
+                ),
+                "Sensor_Regler_S1_Wert_C": vbus.ParameterObservation(
+                    None, None, "not_resolved"
+                ),
+                "Sensor_Regler_S1_Wert": vbus.ParameterObservation(224, 371, "read"),
+                "Sensor_Regler_S1_MinimumWert": vbus.ParameterObservation(
+                    231, 173, "read"
+                ),
+                "Sensor_Regler_S1_MinimumWert_C": vbus.ParameterObservation(
+                    232, 173, "read"
+                ),
+            },
+        )
+        args = (key, endpoint, controller, catalog.BX_PLUS_CHANGESET, parsed, inventory)
+        self.assertEqual(plan(*args)[0], "temperature_scalar")
+        proxy = plan(*args, capture)
+        self.assertEqual(
+            proxy,
+            (
+                "temperature_proxy",
+                (("TemperatureHysteresisSelector", 60), ("Sensor_Regler_S1_Wert", 224)),
+            ),
+        )
+        decode = parameters.temperature_read_observation
+        self.assertEqual(
+            decode(proxy, capture.results, "°C"),
+            ("Sensor_Regler_S1_Wert", 224, 37.1, "°C"),
+        )
+        capture.results["TemperatureHysteresisSelector"] = vbus.ParameterObservation(
+            60, 1, "read"
+        )
+        self.assertEqual(
+            decode(proxy, capture.results, "°C"),
+            ("Sensor_Regler_S1_Wert", 224, 37.1, "°F"),
+        )
+        for raw in (8888, -8888, 9999, -9999):
+            capture.results["Sensor_Regler_S1_Wert"] = vbus.ParameterObservation(
+                224, raw, "read"
+            )
+            self.assertIsNone(decode(proxy, capture.results, "°C"))
+        capture.results["Sensor_Regler_S1_Wert"] = vbus.ParameterObservation(
+            224, None, "read_refused"
+        )
+        self.assertIsNone(decode(proxy, capture.results, "°C"))
+        self.assertEqual(plan(*args, capture)[0], "temperature_scalar")
         for address in range(0x7131, 0x7138):
             for field, unit, expected in (
                 ("000_4_0", "Wh", "energy_counter"),
