@@ -63,7 +63,7 @@ class DeltasolApi:
         def indexed(rows, count, key):
             """Resolve explicit DLx indices; legacy positional rows must be complete."""
             if not isinstance(rows, list):
-                raise ValueError("Invalid RESOL telemetry rows")
+                raise TypeError("Invalid RESOL telemetry rows")
             if any(key in row for row in rows):
                 result = {}
                 for row in rows:

@@ -171,6 +171,40 @@ class TelemetryContinuityTests(unittest.TestCase):
         )
         self.assertIsNone(identity(registry, "third", "serial", "field"))
 
+    def test_physical_identifier_preserves_existing_legacy_device(self):
+        path = SENSOR_SOURCE.with_name("__init__.py")
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        function = next(
+            node
+            for node in tree.body
+            if isinstance(node, ast.FunctionDef) and node.name == "physical_identifier"
+        )
+        legacy = ("deltasol", "gateway_EM #1")
+        native = ("deltasol", "vbus:gateway/00/6651")
+        devices = SimpleNamespace(
+            async_get=lambda _id: SimpleNamespace(identifiers={legacy}),
+            async_get_device=lambda **_kwargs: SimpleNamespace(identifiers={native}),
+        )
+        entities = SimpleNamespace(
+            async_get_entity_id=lambda *_args: "sensor.old",
+            async_get=lambda _id: SimpleNamespace(device_id="old"),
+        )
+        namespace = {
+            "DOMAIN": "deltasol",
+            "dr": SimpleNamespace(async_get=lambda _hass: devices),
+            "er": SimpleNamespace(async_get=lambda _hass: entities),
+        }
+        exec(  # noqa: S102
+            compile(ast.Module(body=[function], type_ignores=[]), str(path), "exec"),
+            namespace,
+        )
+        resolve = namespace["physical_identifier"]
+        device = SimpleNamespace(
+            serial="gateway", source="EM #1", native_key="gateway/00/6651"
+        )
+        self.assertEqual(resolve(None, device), native)
+        self.assertEqual(resolve(None, device, "sensor", "existing"), legacy)
+
     def test_offline_gateway_identity_requires_live_redetection(self):
         path = SENSOR_SOURCE.with_name("deltasolapi.py")
         tree = ast.parse(path.read_text(encoding="utf-8"))

@@ -2171,6 +2171,10 @@ async def qualify(directory, phase):
         ]
         assert gateway and controller_device.via_device_id == gateway.id
         assert module_device.via_device_id == controller_device.id
+        assert (
+            "deltasol", "vbus:isolated-gateway/00/7112"
+        ) in controller_device.identifiers
+        assert ("deltasol", "vbus:isolated-gateway/00/6651") in module_device.identifiers
         assert Peer.writes == 0
         from custom_components.deltasol.diagnostics import (
             async_get_config_entry_diagnostics,

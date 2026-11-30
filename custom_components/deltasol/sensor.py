@@ -32,11 +32,17 @@ from . import (
     DeltasolCoordinator,
     measurement_value,
     normalized_unit,
+    physical_identifier,
 )
 from .const import DOMAIN
 from .deltasolapi import DeltasolEndpoint
 from .diagnostics import ERROR_CODES
-from .parameters import device_inventory, find_profile, http_property_identity
+from .parameters import (
+    device_inventory,
+    find_profile,
+    http_field_identity,
+    http_property_identity,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -124,18 +130,35 @@ async def async_setup_entry(
         entry_devices = dr.async_entries_for_config_entry(devices, config.entry_id)
         ordered = sorted(inventory, key=lambda device: device != controller)
         for device in ordered:
-            identifiers = {(DOMAIN, f"{device.serial}_{device.source}")}
-            if sum(other.source == device.source for other in inventory) != 1:
+            native = (DOMAIN, f"vbus:{device.native_key}")
+            legacy = (DOMAIN, f"{device.serial}_{device.source}")
+            # An ambiguous native address must not gain a shared registry alias.
+            if sum(other.native_key == device.native_key for other in inventory) != 1:
                 continue
-            matches = [
-                registered
-                for registered in entry_devices
-                if identifiers <= registered.identifiers
-            ]
-            if len(matches) > 1:
-                # Do not attach an ambiguous device to an inferred parent.
-                continue
-            existing = matches[0] if matches else None
+            unique_label = sum(
+                other.serial == device.serial and other.source == device.source
+                for other in inventory
+            ) == 1
+            existing = devices.async_get_device(identifiers={native})
+            if existing is None and unique_label:
+                matches = [
+                    registered
+                    for registered in entry_devices
+                    if legacy in registered.identifiers
+                ]
+                if len(matches) == 1 and not any(
+                    domain == DOMAIN and identifier.startswith("vbus:")
+                    for domain, identifier in matches[0].identifiers
+                ):
+                    # Add the native alias to the original device, not a new
+                    # device. Keep all existing identifiers and entity links.
+                    existing = devices.async_update_device(
+                        matches[0].id,
+                        new_identifiers=matches[0].identifiers | {native},
+                    )
+            identifiers = {native}
+            if unique_label and devices.async_get_device(identifiers={legacy}) is None:
+                identifiers.add(legacy)
             parent = (
                 controller_device
                 if controller_device
@@ -167,7 +190,21 @@ async def async_setup_entry(
             if uid is None:
                 continue
             if key in current or registry.async_get_entity_id("sensor", DOMAIN, uid):
-                new.append(DeltasolSensor(coordinator, uid, endpoint, data_key=key))
+                identity = http_field_identity(key, endpoint)
+                identifier = (
+                    physical_identifier(hass, identity[0], "sensor", uid)
+                    if identity is not None
+                    else None
+                )
+                new.append(
+                    DeltasolSensor(
+                        coordinator,
+                        uid,
+                        endpoint,
+                        data_key=key,
+                        device_identifier=identifier,
+                    )
+                )
         registered.update(entity.data_key for entity in new)
         if not current:
             _, controller = find_profile(device_inventory(coordinator.historical_data))
@@ -200,7 +237,14 @@ class DiscoverySensor(SensorEntity):
         self.runtime = entry.runtime_data
         self._attr_unique_id = f"{entry.entry_id}_configuration_discovery_{suffix}"
         self._attr_device_info = DeviceInfo(
-            identifiers={(DOMAIN, f"{controller.serial}_{controller.source}")}
+            identifiers={
+                physical_identifier(
+                    self.runtime.coordinator.hass,
+                    controller,
+                    "sensor",
+                    self._attr_unique_id,
+                )
+            }
         )
 
     async def async_added_to_hass(self):
@@ -367,6 +411,7 @@ class DeltasolSensor(CoordinatorEntity, SensorEntity):
         endpoint: DeltasolEndpoint,
         *,
         data_key: str | None = None,
+        device_identifier: tuple[str, str] | None = None,
     ) -> None:
         """Initialize the sensor."""
         super().__init__(coordinator)
@@ -377,6 +422,7 @@ class DeltasolSensor(CoordinatorEntity, SensorEntity):
         self._attr_unique_id = unique_id
         self.data_key = data_key if data_key is not None else unique_id
         self._endpoint = endpoint
+        self._device_identifier = device_identifier
 
         key, placeholders = telemetry_name_translation(endpoint.name, endpoint.unit)
         if key:
@@ -482,7 +528,8 @@ class DeltasolSensor(CoordinatorEntity, SensorEntity):
         product_details = self._endpoint.product_details
         return DeviceInfo(
             identifiers={
-                (DOMAIN, product_details["serial"] + "_" + self._endpoint.bus_src)
+                self._device_identifier
+                or (DOMAIN, product_details["serial"] + "_" + self._endpoint.bus_src)
             },
             name=self._endpoint.bus_src,
             manufacturer=product_details["vendor"],

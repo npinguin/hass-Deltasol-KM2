@@ -35,6 +35,8 @@ from homeassistant.exceptions import (
     IntegrationError,
 )
 from homeassistant.helpers import config_validation as cv
+from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.storage import Store
 from homeassistant.helpers.update_coordinator import (
     DataUpdateCoordinator,
@@ -936,6 +938,26 @@ async def _start_capture(hass, entry, runtime):
     runtime.capture_task = entry.async_create_background_task(
         hass, capture_and_replan(), "deltasol_configuration_capture"
     )
+
+
+def physical_identifier(hass, device, platform=None, unique_id=None):
+    """Use the native physical alias without moving an existing legacy entity."""
+    native = (DOMAIN, f"vbus:{device.native_key}")
+    legacy = (DOMAIN, f"{device.serial}_{device.source}")
+    devices = dr.async_get(hass)
+    if platform and unique_id:
+        entities = er.async_get(hass)
+        entity_id = entities.async_get_entity_id(platform, DOMAIN, unique_id)
+        row = entities.async_get(entity_id) if entity_id else None
+        existing = devices.async_get(row.device_id) if row and row.device_id else None
+        if existing:
+            if native in existing.identifiers:
+                return native
+            if legacy in existing.identifiers:
+                return legacy
+    if devices.async_get_device(identifiers={native}):
+        return native
+    return legacy
 
 
 def normalized_unit(unit):

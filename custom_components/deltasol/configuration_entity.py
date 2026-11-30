@@ -8,6 +8,7 @@ from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity import EntityCategory
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
+from . import physical_identifier
 from .configuration import is_operating_control
 from .const import DOMAIN
 from .parameters import find_device
@@ -68,14 +69,16 @@ def register_configuration_entities(entry, async_add_entities, kind, entity_type
     add_discovered()
 
 
-def configuration_device_info(capability):
+def configuration_device_info(hass, capability):
     """Preserve existing hardware identities; group new native function controls.
 
     HQM uses the verified, observed vendor telemetry device, not a synthetic
     meter. Configuration transactions still target its owning controller.
     """
-    physical = (DOMAIN, f"{capability.device.serial}_{capability.device.source}")
     setting = capability.setting
+    physical = physical_identifier(
+        hass, capability.device, setting.kind, capability.unique_id
+    )
     controller = capability.controller
     kind, native_id = setting.object_key(controller.address)
     if kind == "device":
@@ -147,10 +150,10 @@ class ConfigurationEntity(CoordinatorEntity):
                 self._attr_name = self.setting.label
         else:
             self._attr_name = self.setting.label
-        self._attr_device_info = configuration_device_info(capability)
+        self._attr_device_info = configuration_device_info(coordinator.hass, capability)
         controller = capability.controller
         self._parent_identifier = (
-            (DOMAIN, f"{controller.serial}_{controller.source}")
+            physical_identifier(coordinator.hass, controller)
             if self.setting.object_key(controller.address)[0] != "device"
             else None
         )
