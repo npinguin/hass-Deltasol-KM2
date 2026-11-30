@@ -1369,9 +1369,7 @@ def telemetry_fallback_candidates(previous, current, stale, controller):
             continue
         # A conflicting current route must not be hidden by an alternative.
         routes = set(keys)
-        native_routes = {
-            http_field_identity(key, historical[key]) for key in keys
-        }
+        native_routes = {http_field_identity(key, historical[key]) for key in keys}
         for key, endpoint in known.items():
             if (
                 http_field_identity(key, endpoint) in native_routes
@@ -2232,7 +2230,9 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
             if decoded is None:
                 continue
             name, index, value, unit = decoded
-            value = measurement_value(prior._replace(value=value, unit=unit), prior.unit)
+            value = measurement_value(
+                prior._replace(value=value, unit=unit), prior.unit
+            )
             if value is None:
                 continue
             endpoint = prior._replace(

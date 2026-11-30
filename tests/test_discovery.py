@@ -2402,9 +2402,7 @@ class DiscoveryTests(unittest.TestCase):
                 self.assertIsNotNone(decoded, (key, plan))
                 self.assertEqual(decoded[2], expected_value, (key, plan))
                 guards = parameters.telemetry_read_guards((plan,))
-                self.assertEqual(
-                    guards[parts[0][0]], {name for name, _ in parts[1:]}
-                )
+                self.assertEqual(guards[parts[0][0]], {name for name, _ in parts[1:]})
                 if expected == "energy_counter":
                     self.assertEqual(guards[parts[2][0]], {parts[1][0]})
                 observed[parts[0][0]] = vbus.ParameterObservation(
