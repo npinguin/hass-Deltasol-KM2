@@ -4867,6 +4867,17 @@ async def representative_refresh(hass, entry, registry, directory, button):
             )
             # Exercise a real periodic inventory cycle with the production
             # success cooldown, not a synthetic shortened bus-gap benchmark.
+            # Drain foreground dependency work before starting a NEW rotation.
+            # An action refresh has higher priority and is not this benchmark.
+            from dataclasses import replace
+
+            if relay._dependency_refresh is not None:
+                await relay._dependency_refresh
+            await relay.async_refresh()
+            await hass.async_block_till_done()
+            assert relay.last_update_success
+            assert not relay._pending_names and not relay._pending_weekly_owners
+            relay.data = replace(relay.data, inventory_cursor=None)
             # The same coordinator must retain all installed capabilities.
             known_controls = set(relay.data.configuration)
             make_relay_observations_due(relay)
