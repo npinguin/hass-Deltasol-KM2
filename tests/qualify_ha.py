@@ -5809,6 +5809,26 @@ async def native_temperature_fallback(hass, entry, registry):
         assert alias.disabled_by is None and alias.name == "Historical input"
         assert alias.device_id == historical.device_id
         assert float(hass.states.get(alias.entity_id).state) == 39
+        from custom_components.deltasol.dashboard import dashboard_objects, enabled
+        from homeassistant.auth.const import GROUP_ID_ADMIN, GROUP_ID_USER
+
+        # The archive developer journey has the actual panel enabled.
+        if enabled(entry):
+            for group in (GROUP_ID_ADMIN, GROUP_ID_USER):
+                user = await hass.auth.async_create_user(
+                    "Canonical projection qualification", group_ids=[group]
+                )
+                view = next(
+                    row
+                    for row in dashboard_objects(hass, user)
+                    if row["id"] == entry.entry_id
+                )
+                ids = [
+                    row["entity_id"]
+                    for asset in view["objects"]
+                    for row in asset["capabilities"]
+                ]
+                assert ids.count(entity) == 1 and alias.entity_id not in ids
         await relay.async_refresh()
         assert Peer.module_temperature_reads == before
         Peer.module_temperature_packets.clear()
@@ -5827,7 +5847,10 @@ async def native_temperature_fallback(hass, entry, registry):
         assert hass.states.get(entity).attributes["source"] == "http"
         assert float(hass.states.get(alias.entity_id).state) == 40
         assert hass.states.get(alias.entity_id).attributes["source"] == "http"
-        assert registry.async_get(alias.entity_id).hidden_by == er.RegistryEntryHider.INTEGRATION
+        assert (
+            registry.async_get(alias.entity_id).hidden_by
+            == er.RegistryEntryHider.INTEGRATION
+        )
         before = Peer.module_temperature_reads
         await relay.async_refresh()
         assert Peer.module_temperature_reads == before

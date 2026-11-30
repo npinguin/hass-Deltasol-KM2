@@ -279,12 +279,18 @@ class TelemetryContinuityTests(unittest.TestCase):
         user_hidden = row("serial_aggregate", hidden="user")
         foreign = row("serial_other", entry="foreign")
         registry_only = row("missing")
-        rows = [aggregate, legacy, foreign, user_hidden, primary, distinct, registry_only]
+        rows = [
+            aggregate,
+            legacy,
+            foreign,
+            user_hidden,
+            primary,
+            distinct,
+            registry_only,
+        ]
         endpoint = SimpleNamespace(product_details={"serial": "serial"})
         known = dict.fromkeys(("direct", "aggregate", "other"), endpoint)
-        equivalent = dict.fromkeys(
-            ("direct", "aggregate"), ("direct", "aggregate")
-        )
+        equivalent = dict.fromkeys(("direct", "aggregate"), ("direct", "aggregate"))
         group_rows = ns["canonical_sensor_groups"]
         select = ns["canonical_sensor_primary"]
         reconcile = ns["reconcile_sensor_presentation"]
@@ -1086,6 +1092,10 @@ class DeltasolSensorRegressionTests(unittest.TestCase):
         coordinator.telemetry_observations.pop(original)
         coordinator.history_groups = dict(coordinator.module_temperature_groups)
         coordinator.module_temperature_groups.clear()
+        coordinator.module_temperature_identity_groups = coordinator.history_groups
+        # An aggregate packet alone cannot make a retained module live.
+        self.assertFalse(sensor.available)
+        self.assertFalse(other.available)
         coordinator.last_update_success = False
         self.assertFalse(sensor.available)
         self.assertIsNone(sensor.native_value)

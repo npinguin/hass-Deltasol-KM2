@@ -376,17 +376,16 @@ def dashboard_objects(hass, user):
             visible_rows.append((row, device))
         # Apply the same native identity grouping only after permission and
         # visibility filtering. A denied primary cannot disclose its state.
-        duplicates = {
-            row.entity_id
-            for group in canonical_sensor_groups(
-                (row for row, _ in visible_rows),
-                entry.entry_id,
-                {**telemetry.historical_data, **(telemetry.data or {})},
-                telemetry.module_temperature_identity_groups,
-            )
-            for row in group
-            if row.unique_id != canonical_sensor_primary(group).unique_id
-        }
+        current = telemetry.data or {} if telemetry_current else {}
+        duplicates = set()
+        for group in canonical_sensor_groups(
+            (row for row, _ in visible_rows),
+            entry.entry_id,
+            {**telemetry.historical_data, **current},
+            telemetry.module_temperature_identity_groups,
+        ):
+            primary = canonical_sensor_primary(group)
+            duplicates.update(row.entity_id for row in group if row != primary)
         for row, device in visible_rows:
             if row.entity_id in duplicates:
                 continue

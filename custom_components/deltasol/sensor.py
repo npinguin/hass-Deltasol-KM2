@@ -119,9 +119,7 @@ def canonical_sensor_groups(rows, entry_id, known, equivalent_groups):
 
 def canonical_sensor_primary(rows):
     """Keep the original primary; never select identity by live values."""
-    claimed = {
-        row.options.get(DOMAIN, {}).get("canonical_alias_of") for row in rows
-    }
+    claimed = {row.options.get(DOMAIN, {}).get("canonical_alias_of") for row in rows}
     primaries = [row for row in rows if row.unique_id in claimed]
     if len(primaries) == 1:
         return primaries[0]
@@ -157,10 +155,7 @@ def reconcile_sensor_presentation(registry, groups):
                 ):
                     registry.async_update_entity(row.entity_id, hidden_by=None)
             else:
-                if (
-                    "canonical_alias_of" not in options
-                    and row.hidden_by is None
-                ):
+                if "canonical_alias_of" not in options and row.hidden_by is None:
                     registry.async_update_entity(
                         row.entity_id, hidden_by=er.RegistryEntryHider.INTEGRATION
                     )
@@ -358,7 +353,7 @@ async def async_setup_entry(
             if device == controller:
                 controller_device = existing
         new = []
-        groups = coordinator.module_temperature_groups
+        groups = coordinator.module_temperature_identity_groups
         existing_keys = set(registered.values()) | {
             key for key, ids in owned_ids.items() if ids
         }
@@ -654,6 +649,12 @@ class DeltasolSensor(CoordinatorEntity, SensorEntity):
             routes = self.coordinator.module_temperature_routes
             if self.data_key in routes:
                 return routes[self.data_key]
+            # A retained identity alone is not evidence that the physical
+            # module is still observed. Do not select aggregate-only data.
+            if self.data_key in getattr(
+                self.coordinator, "module_temperature_identity_groups", {}
+            ):
+                return None
         if self.data_key in getattr(self.coordinator, "fallback_keys", ()):
             return self.data_key
         if not self.coordinator.last_update_success:
