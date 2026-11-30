@@ -377,7 +377,9 @@ class DeltasolApi:
             self.product = None
             try:
                 self.detect_product()
-            except IntegrationError as error:
+            except (IntegrationError, AttributeError, KeyError, ValueError) as error:
+                self.product = None
+                self._reset_http_connection()
                 raise VBusError("Gateway identity is unavailable") from error
             if (
                 not self.supports_parameter_access
