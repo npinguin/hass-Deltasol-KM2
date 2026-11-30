@@ -4718,6 +4718,25 @@ class ParameterTests(unittest.TestCase):
                     profile.address,
                 )
             )
+            # A generator object is always truthy. Only a yielded
+            # dependency must prevent the single-grant optimisation.
+            for dependency in (
+                parameters_configuration.WeeklyProgram("Weekly", 101),
+                parameters_configuration.ActorReferences("Actor_Nr", 101, ()),
+                parameters_configuration.FunctionSelection("Function", 101),
+            ):
+                with (
+                    self.subTest(dependency=type(dependency).__name__),
+                    patch.object(parameters, "ROUTINE_NAMES_PER_GRANT", 1000),
+                ):
+                    self.assertIsNone(
+                        parameters.routine_settings_batch(
+                            replace(scope, routine=True),
+                            (replace(first, dependencies=(dependency,)),),
+                            initial,
+                            profile.address,
+                        )
+                    )
             with patch.object(parameters, "ROUTINE_NAMES_PER_GRANT", 1):
                 self.assertIsNone(
                     parameters.routine_settings_batch(

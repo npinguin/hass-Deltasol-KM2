@@ -1730,9 +1730,9 @@ def routine_settings_batch(scope, settings, previous, controller_address):
         or any(
             setting.weekly_slot is not None
             or setting.owner_relay is not None
-            or setting.weekly_references()
-            or setting.actor_references()
-            or setting.function_selections()
+            or next(setting.weekly_references(), None) is not None
+            or next(setting.actor_references(), None) is not None
+            or next(setting.function_selections(), None) is not None
             for setting in settings
         )
         or len({name for setting in settings for name in setting.expected})
