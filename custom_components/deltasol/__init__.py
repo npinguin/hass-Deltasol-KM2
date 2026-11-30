@@ -1304,6 +1304,39 @@ def temperature_fallback_candidates(previous, current, stale, controller):
     return tuple(sorted(candidates))
 
 
+def disabled_temperature_routes(rows, devices, entry_id, serial, candidates, groups):
+    """Suppress optional reads only for positively disabled native projections.
+
+    A route may have both historical and scoped registry IDs, and a proven
+    module input may have multiple packet routes. One enabled alias is enough
+    to retain monitoring. Missing or foreign registry evidence is not disable.
+    """
+    projections = {}
+    for row in rows:
+        if (
+            row.config_entry_id != entry_id
+            or row.platform != DOMAIN
+            or not row.entity_id.startswith("sensor.")
+        ):
+            continue
+        key = row.unique_id.removeprefix(f"{serial}_")
+        device = devices.async_get(row.device_id) if row.device_id else None
+        disabled = row.disabled_by is not None or (
+            device is not None and device.disabled_by is not None
+        )
+        projections.setdefault(key, []).append(disabled)
+    suppressed = set()
+    for key in candidates:
+        states = [
+            disabled
+            for route in groups.get(key, (key,))
+            for disabled in projections.get(route, ())
+        ]
+        if states and all(states):
+            suppressed.add(key)
+    return suppressed
+
+
 def packet_observation_order(previous, current):
     """Compare only known packet times on the same verified gateway route."""
     old = getattr(previous, "packet_at", None) or getattr(
@@ -1447,6 +1480,7 @@ class DeltasolCoordinator(DataUpdateCoordinator):
     def __init__(self, hass: HomeAssistant, config: DeltasolConfigEntry) -> None:
         """Initialize coordinator."""
         self.hass = hass
+        self.entry_id = config.entry_id
         self._inventory_source = None
         self._inventory = {}
         self._module_groups_data = None
@@ -1933,13 +1967,30 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                 ),
                 None,
             )
-        missing = {}
-        for key in temperature_fallback_candidates(
+        candidates = temperature_fallback_candidates(
             telemetry.telemetry_observations,
             live,
             telemetry.stale_http_keys,
             identity,
-        ):
+        )
+        suppressed = (
+            disabled_temperature_routes(
+                er.async_entries_for_config_entry(
+                    er.async_get(self.hass), telemetry.entry_id
+                ),
+                dr.async_get(self.hass),
+                telemetry.entry_id,
+                identity.serial,
+                candidates,
+                telemetry.module_temperature_groups,
+            )
+            if candidates
+            else set()
+        )
+        missing = {}
+        for key in candidates:
+            if key in suppressed:
+                continue
             endpoint = telemetry.telemetry_observations[key][0]
             binding = temperature_read_plan(
                 key,

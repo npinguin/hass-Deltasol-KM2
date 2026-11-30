@@ -272,6 +272,33 @@ class ParameterTests(unittest.TestCase):
         self.assertEqual(current.selector_coverage, previous.selector_coverage)
         self.assertEqual(current.configuration[uid].raw, 1)
 
+    def test_inactive_rotation_requires_exact_negative_selector_for_every_variant(self):
+        setting = parameters_configuration.Setting
+        dependency = parameters_configuration.Dependency
+        selector = dependency("Native_Type", 90, (1,))
+        alternative = dependency("Native_Type", 90, (2,))
+        first = setting("Test_A", 100, "A", "switch", True, installed_by=selector)
+        second = replace(first, installed_by=alternative)
+        ordinary = replace(first, name="Test_B", installed_by=None)
+        reasons = {"Test_A": "inactive", "Test_B": "inactive"}
+        inactive = parameters.inactive_rotation_names
+        contracts = (first, second, ordinary)
+        for value in (1, 2):
+            hints = {"Native_Type": parameters.ParameterObservation(90, value, "read")}
+            self.assertEqual(inactive(contracts, hints, reasons), set())
+        hints = {"Native_Type": parameters.ParameterObservation(90, 0, "read")}
+        self.assertEqual(inactive(contracts, hints, reasons), {"Test_A"})
+        self.assertEqual(inactive(contracts, hints, {}), set())
+        self.assertEqual(inactive(contracts, {}, reasons), set())
+        for observation in (
+            parameters.ParameterObservation(91, 0, "read"),
+            parameters.ParameterObservation(None, None, "not_resolved"),
+            parameters.ParameterObservation(90, None, "read_refused"),
+        ):
+            self.assertEqual(
+                inactive(contracts, {"Native_Type": observation}, reasons), set()
+            )
+
     def test_due_scope_preserves_fairness_and_recent_observations(self):
         now = datetime.now(UTC)
         interval = timedelta(seconds=5)
@@ -5067,6 +5094,59 @@ class ParameterTests(unittest.TestCase):
                     self.assertEqual(
                         result.last_observation(uid), initial.last_observation(uid)
                     )
+
+    def test_inactive_history_is_not_polled_until_selector_changes(self):
+        setting = parameters_configuration.Setting
+        dependency = parameters_configuration.Dependency
+        selector = dependency("Native_Type", 90, (1,))
+        first = setting("Test_A", 100, "A", "switch", True, installed_by=selector)
+        other = setting("Test_B", 101, "B", "switch", True)
+        settings = (first, other)
+        profile = replace(parameters.PROFILES[0], settings=settings)
+        self.session.read.return_value = profile.configuration_changeset
+        self.values.update({first.name: (100, 1), other.name: (101, 0)})
+        self.values[selector.name] = (90, 1)
+        scope = parameters.RefreshScope(rotate_inventory=True)
+        with (
+            patch.object(parameters, "PROFILES", (profile,)),
+            patch.object(
+                parameters.ControllerProfile, "settings_for", return_value=settings
+            ),
+            patch.object(parameters, "SETTINGS_PER_GRANT", 2),
+        ):
+            snapshot = self.api.discover(telemetry(), catalog=object())
+            uid = next(
+                uid
+                for uid, cap in snapshot.configuration.items()
+                if cap.setting.name == first.name
+            )
+            retained = snapshot.last_observation(uid)
+            self.values[selector.name] = (90, 0)
+            snapshot = self.api.discover(
+                telemetry(), catalog=object(), previous=snapshot, scope=scope
+            ).reconcile(snapshot)
+            self.assertNotIn(uid, snapshot.configuration)
+            self.assertEqual(snapshot.property_quality(uid), "inactive")
+            self.assertEqual(snapshot.last_observation(uid), retained)
+            self.session.read_parameter_observations.reset_mock()
+            snapshot = self.api.discover(
+                telemetry(), catalog=object(), previous=snapshot, scope=scope
+            ).reconcile(snapshot)
+            reads = {
+                name
+                for call in self.session.read_parameter_observations.call_args_list
+                for name in call.args[1]
+            }
+            self.assertNotIn(first.name, reads)
+            self.assertIn(selector.name, reads)
+            self.assertIn(other.name, reads)
+            self.assertEqual(snapshot.last_observation(uid), retained)
+            self.values[selector.name] = (90, 1)
+            snapshot = self.api.discover(
+                telemetry(), catalog=object(), previous=snapshot, scope=scope
+            ).reconcile(snapshot)
+            self.assertIn(uid, snapshot.configuration)
+            self.assertEqual(snapshot.configuration[uid].raw, 1)
 
     def test_periodic_rotation_preserves_live_values_and_visits_every_grant(self):
         setting = parameters_configuration.Setting

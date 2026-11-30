@@ -1355,6 +1355,32 @@ def scheduled_setting_names(contracts, hints):
     }
 
 
+def inactive_rotation_names(contracts, hints, reasons):
+    """Exclude only retained, already disproved ordinary property variants.
+
+    A negative exact selector is scheduling evidence, never authority.
+    Unknown/refused/changed selectors and explicit recovery remain eligible.
+    """
+    variants = {}
+    for setting in contracts:
+        variants.setdefault(setting.name, []).append(setting)
+    return {
+        name
+        for name, candidates in variants.items()
+        if reasons.get(name) == "inactive"
+        and all(
+            setting.weekly_slot is None
+            and (selector := setting.installed_by) is not None
+            and (row := hints.get(selector.name)) is not None
+            and row.status == "read"
+            and row.index == selector.index
+            and type(row.value) is int
+            and not selector.matches({selector.name: row.value})
+            for setting in candidates
+        )
+    }
+
+
 def setting_batches(settings, controller_address, isolated_objects=()):
     """Pack complete property contracts into bounded transport grants."""
     variants = {}
@@ -2739,10 +2765,15 @@ class RelayParameters:
             if scope.rotate_inventory:
                 # Select one dependency-complete background grant by stable
                 # semantic key, not by a mutable positional list offset.
+                inactive = inactive_rotation_names(
+                    contracts, hints, previous.property_reasons
+                )
                 ordinary = (
                     setting
                     for setting in contracts
-                    if setting.name in candidates and setting.weekly_slot is None
+                    if setting.name in candidates
+                    and setting.name not in inactive
+                    and setting.weekly_slot is None
                 )
                 rotation = {
                     min(setting.name for setting in batch): {

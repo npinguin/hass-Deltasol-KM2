@@ -108,6 +108,7 @@ def load_sensor_properties():
             "measurement_value",
             "temperature_route_needs_fallback",
             "temperature_fallback_candidates",
+            "disabled_temperature_routes",
             "select_module_temperature_routes",
             "packet_observation_order",
             "current_telemetry",
@@ -1110,6 +1111,56 @@ class DeltasolSensorRegressionTests(unittest.TestCase):
             ),
             (direct,),
         )
+
+    def test_disabled_temperature_demand_respects_all_native_aliases(self):
+        suppress = self.reconcile.__globals__["disabled_temperature_routes"]
+        direct = "00_0010_7E61_0100__000_2_0"
+        aggregate = "00_0010_7113_0100__000_2_0"
+        unrelated = "00_0010_7112_0100__002_2_0"
+        groups = dict.fromkeys((direct, aggregate), (direct, aggregate))
+        devices = SimpleNamespace(
+            async_get={
+                "disabled-device": SimpleNamespace(disabled_by="user"),
+                "enabled-device": SimpleNamespace(disabled_by=None),
+            }.get
+        )
+
+        def row(uid, **kwargs):
+            return SimpleNamespace(
+                **{
+                    "config_entry_id": "entry",
+                    "platform": "deltasol",
+                    "entity_id": "sensor.fixture",
+                    "unique_id": uid,
+                    "device_id": "enabled-device",
+                    "disabled_by": None,
+                    **kwargs,
+                }
+            )
+
+        def result(rows):
+            return suppress(
+                rows, devices, "entry", "gateway", (direct, unrelated), groups
+            )
+
+        self.assertEqual(result([]), set())
+        disabled = row(f"gateway_{direct}", disabled_by="user")
+        self.assertEqual(result([disabled]), {direct})
+        self.assertEqual(result([disabled, row(aggregate)]), set())
+        self.assertEqual(result([disabled, row(direct)]), set())
+        self.assertEqual(
+            result([disabled, row(aggregate, device_id="disabled-device")]),
+            {direct},
+        )
+        self.assertEqual(
+            result([row(direct, device_id="disabled-device")]), {direct}
+        )
+        self.assertEqual(
+            result([row(direct, disabled_by="user", config_entry_id="other")]),
+            set(),
+        )
+        disabled.disabled_by = None
+        self.assertEqual(result([disabled]), set())
 
     def test_missing_field_is_unavailable_without_exception(self):
         sensor = self.make_sensor({})
