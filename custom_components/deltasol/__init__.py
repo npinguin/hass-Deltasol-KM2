@@ -1529,6 +1529,7 @@ class DeltasolCoordinator(DataUpdateCoordinator):
         self._module_groups_data = None
         self._module_groups_observations = None
         self._module_groups = {}
+        self._module_identity_groups = {}
         self._module_routes = {}
         self._module_history_routes = {}
         self._capability_identities = {}
@@ -1613,6 +1614,14 @@ class DeltasolCoordinator(DataUpdateCoordinator):
         # Historical inventory can explain previous equivalent observations;
         # it must never participate in the live route or control authority.
         history_groups = module_temperature_groups(historical, {})
+        # Identity can survive source loss, but current conflicting metadata
+        # must take precedence over a historical binding. Never use these
+        # groups for live availability or parameter access.
+        self._module_identity_groups = (
+            module_temperature_groups({**historical, **current}, {})
+            if current
+            else history_groups
+        )
         self._module_history_routes = select_module_temperature_routes(
             historical, history_groups, ()
         )
@@ -1628,6 +1637,12 @@ class DeltasolCoordinator(DataUpdateCoordinator):
     def module_temperature_groups(self):
         self._refresh_telemetry_projection()
         return self._module_groups
+
+    @property
+    def module_temperature_identity_groups(self):
+        """Retained verified identities, not current observation authority."""
+        self._refresh_telemetry_projection()
+        return self._module_identity_groups
 
     @property
     def module_temperature_routes(self):

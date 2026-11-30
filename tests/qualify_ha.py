@@ -5784,12 +5784,31 @@ async def native_temperature_fallback(hass, entry, registry):
             )
             is None
         )
+        # Simulate a previously registered aggregate-route entity. Keep its
+        # identity, device, custom name and usable state for old automations.
+        from homeassistant.helpers import entity_registry as er
+
+        historical = registry.async_get_or_create(
+            "sensor",
+            "deltasol",
+            aggregate,
+            config_entry=entry,
+            device_id=registry.async_get(entity).device_id,
+            suggested_object_id="historical_module_temperature",
+        )
+        registry.async_update_entity(historical.entity_id, name="Historical input")
         before = Peer.module_temperature_reads
         await relay.async_refresh()
         assert Peer.module_temperature_reads == before
         Peer.module_temperature_packets.pop("7E61")
         await telemetry.async_refresh()
+        await hass.async_block_till_done()
         assert float(hass.states.get(entity).state) == 39
+        alias = registry.async_get(historical.entity_id)
+        assert alias.hidden_by == er.RegistryEntryHider.INTEGRATION
+        assert alias.disabled_by is None and alias.name == "Historical input"
+        assert alias.device_id == historical.device_id
+        assert float(hass.states.get(alias.entity_id).state) == 39
         await relay.async_refresh()
         assert Peer.module_temperature_reads == before
         Peer.module_temperature_packets.clear()
@@ -5800,10 +5819,15 @@ async def native_temperature_fallback(hass, entry, registry):
         assert hass.states.get(entity).attributes["source"] == "vbus"
         assert telemetry.module_temperature_routes[direct] == direct
         assert telemetry.module_temperature_routes[aggregate] == direct
+        assert float(hass.states.get(alias.entity_id).state) == 38.1
+        assert hass.states.get(alias.entity_id).attributes["source"] == "vbus"
         Peer.module_temperature_packets = {"7113": (40.0, "°C")}
         await telemetry.async_refresh()
         assert float(hass.states.get(entity).state) == 40
         assert hass.states.get(entity).attributes["source"] == "http"
+        assert float(hass.states.get(alias.entity_id).state) == 40
+        assert hass.states.get(alias.entity_id).attributes["source"] == "http"
+        assert registry.async_get(alias.entity_id).hidden_by == er.RegistryEntryHider.INTEGRATION
         before = Peer.module_temperature_reads
         await relay.async_refresh()
         assert Peer.module_temperature_reads == before

@@ -39,7 +39,11 @@ from .configuration_entity import configuration_name
 from .const import CONF_DASHBOARD, CONF_ENGINEERING, DOMAIN
 from .diagnostics import async_get_config_entry_diagnostics, menu_parameter_reason
 from .parameters import http_field_identity
-from .sensor import registered_sensor_ids
+from .sensor import (
+    canonical_sensor_groups,
+    canonical_sensor_primary,
+    registered_sensor_ids,
+)
 
 _PANEL = "resol"
 _READY = "deltasol_dashboard_registered"
@@ -351,6 +355,7 @@ def dashboard_objects(hass, user):
             serial = endpoint.product_details["serial"]
             for uid in registered_sensor_ids(registry, entry.entry_id, serial, key):
                 observations.setdefault(uid, []).append((key, endpoint, timestamp))
+        visible_rows = []
         for row in er.async_entries_for_config_entry(registry, entry.entry_id):
             if (
                 row.platform != DOMAIN
@@ -367,6 +372,23 @@ def dashboard_objects(hass, user):
                 or not device_belongs_to_entry(device, entry.entry_id)
                 or not any(domain == DOMAIN for domain, _ in device.identifiers)
             ):
+                continue
+            visible_rows.append((row, device))
+        # Apply the same native identity grouping only after permission and
+        # visibility filtering. A denied primary cannot disclose its state.
+        duplicates = {
+            row.entity_id
+            for group in canonical_sensor_groups(
+                (row for row, _ in visible_rows),
+                entry.entry_id,
+                {**telemetry.historical_data, **(telemetry.data or {})},
+                telemetry.module_temperature_identity_groups,
+            )
+            for row in group
+            if row.unique_id != canonical_sensor_primary(group).unique_id
+        }
+        for row, device in visible_rows:
+            if row.entity_id in duplicates:
                 continue
             state = hass.states.get(row.entity_id)
             cap = controls.get(row.unique_id)

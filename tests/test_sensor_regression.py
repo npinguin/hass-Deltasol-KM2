@@ -229,6 +229,123 @@ class TelemetryContinuityTests(unittest.TestCase):
             ns["registered_sensor_ids"](registry, "other", "serial", "field"), ()
         )
 
+    def test_canonical_presentation_preserves_and_reverses_native_aliases(self):
+        tree = ast.parse(SENSOR_SOURCE.read_text(encoding="utf-8"))
+        names = {
+            "canonical_sensor_groups",
+            "canonical_sensor_primary",
+            "reconcile_sensor_presentation",
+        }
+        ns = {
+            "DOMAIN": "deltasol",
+            "er": SimpleNamespace(
+                RegistryEntryHider=SimpleNamespace(INTEGRATION="integration")
+            ),
+        }
+        exec(  # noqa: S102
+            compile(
+                ast.Module(
+                    body=[
+                        node
+                        for node in tree.body
+                        if isinstance(node, ast.FunctionDef) and node.name in names
+                    ],
+                    type_ignores=[],
+                ),
+                str(SENSOR_SOURCE),
+                "exec",
+            ),
+            ns,
+        )
+
+        def row(uid, *, entry="entry", hidden=None, created="2026-01-02"):
+            return SimpleNamespace(
+                unique_id=uid,
+                entity_id=f"sensor.{uid}",
+                config_entry_id=entry,
+                platform="deltasol",
+                device_id="original_device",
+                name="Original name",
+                disabled_by=None,
+                hidden_by=hidden,
+                created_at=created,
+                options={"other": {"preserved": True}},
+            )
+
+        primary = row("direct", created="2026-01-01")
+        legacy = row("serial_direct")
+        aggregate = row("aggregate")
+        distinct = row("other")
+        user_hidden = row("serial_aggregate", hidden="user")
+        foreign = row("serial_other", entry="foreign")
+        registry_only = row("missing")
+        rows = [aggregate, legacy, foreign, user_hidden, primary, distinct, registry_only]
+        endpoint = SimpleNamespace(product_details={"serial": "serial"})
+        known = dict.fromkeys(("direct", "aggregate", "other"), endpoint)
+        equivalent = dict.fromkeys(
+            ("direct", "aggregate"), ("direct", "aggregate")
+        )
+        group_rows = ns["canonical_sensor_groups"]
+        select = ns["canonical_sensor_primary"]
+        reconcile = ns["reconcile_sensor_presentation"]
+
+        def update(entity_id, **changes):
+            target = next(item for item in rows if item.entity_id == entity_id)
+            for key, value in changes.items():
+                setattr(target, key, value)
+
+        def update_options(entity_id, domain, options):
+            target = next(item for item in rows if item.entity_id == entity_id)
+            if options is None:
+                target.options.pop(domain, None)
+            else:
+                target.options[domain] = options
+
+        registry = SimpleNamespace(
+            async_update_entity=Mock(side_effect=update),
+            async_update_entity_options=Mock(side_effect=update_options),
+        )
+        groups = group_rows(rows, "entry", known, equivalent)
+        combined = next(group for group in groups if len(group) == 4)
+        self.assertIs(select(combined), primary)
+        reconcile(registry, groups)
+        for alias in (legacy, aggregate):
+            self.assertEqual(alias.hidden_by, "integration")
+            self.assertEqual(alias.options["deltasol"]["canonical_alias_of"], "direct")
+        self.assertEqual(user_hidden.hidden_by, "user")
+        self.assertIsNone(primary.hidden_by)
+        self.assertIsNone(distinct.hidden_by)
+        self.assertIsNone(foreign.hidden_by)
+        self.assertIsNone(registry_only.hidden_by)
+        self.assertTrue(all(item.disabled_by is None for item in rows))
+        self.assertTrue(all(item.device_id == "original_device" for item in rows))
+        self.assertTrue(all(item.name == "Original name" for item in rows))
+        self.assertTrue(all(item.options["other"]["preserved"] for item in rows))
+
+        registry.async_update_entity.reset_mock()
+        registry.async_update_entity_options.reset_mock()
+        reconcile(registry, group_rows(reversed(rows), "entry", known, equivalent))
+        registry.async_update_entity.assert_not_called()
+        registry.async_update_entity_options.assert_not_called()
+        self.assertIs(select(combined), primary)
+
+        # An explicit user unhide survives repeated reconciliation.
+        aggregate.hidden_by = None
+        reconcile(registry, groups)
+        self.assertIsNone(aggregate.hidden_by)
+        self.assertIs(select(combined), primary)
+        # Dashboard selects only from its permitted/visible subset.
+        self.assertIs(select((aggregate,)), aggregate)
+        self.assertIs(select((primary, aggregate)), primary)
+
+        # Loss of cross-route binding: undo only our own hidden marker.
+        reconcile(registry, group_rows(rows, "entry", known, {}))
+        self.assertIsNone(aggregate.hidden_by)
+        self.assertNotIn("canonical_alias_of", aggregate.options.get("deltasol", {}))
+        self.assertEqual(legacy.hidden_by, "integration")
+        self.assertEqual(user_hidden.hidden_by, "user")
+        self.assertIsNone(distinct.hidden_by)
+
     def test_sensor_device_binding_preserves_historical_owner_and_name(self):
         tree = ast.parse(SENSOR_SOURCE.read_text(encoding="utf-8"))
         function = next(

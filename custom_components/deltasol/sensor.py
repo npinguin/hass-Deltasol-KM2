@@ -98,6 +98,80 @@ def sensor_identity(registry, entry_id, serial, field):
     return None if registry.async_get_entity_id("sensor", DOMAIN, scoped) else scoped
 
 
+def canonical_sensor_groups(rows, entry_id, known, equivalent_groups):
+    """Group registered sensors only through existing proven route bindings."""
+    by_uid = {
+        row.unique_id: row
+        for row in rows
+        if row.config_entry_id == entry_id
+        and row.platform == DOMAIN
+        and row.entity_id.startswith("sensor.")
+    }
+    groups = {}
+    for key, endpoint in known.items():
+        serial = endpoint.product_details["serial"]
+        group = equivalent_groups.get(key, (key,))
+        for uid in (f"{serial}_{key}", key):
+            if (row := by_uid.get(uid)) is not None:
+                groups.setdefault(group, {})[uid] = row
+    return tuple(tuple(members.values()) for members in groups.values())
+
+
+def canonical_sensor_primary(rows):
+    """Keep the original primary; never select identity by live values."""
+    claimed = {
+        row.options.get(DOMAIN, {}).get("canonical_alias_of") for row in rows
+    }
+    primaries = [row for row in rows if row.unique_id in claimed]
+    if len(primaries) == 1:
+        return primaries[0]
+    return min(
+        rows,
+        key=lambda row: (
+            row.disabled_by is not None,
+            row.hidden_by is not None,
+            getattr(row, "created_at", None) is None,
+            str(getattr(row, "created_at", "")),
+            row.unique_id,
+        ),
+    )
+
+
+def reconcile_sensor_presentation(registry, groups):
+    """Hide redundant presentations without retiring historical entities.
+
+    Native registry options record only the reversible visibility migration.
+    An explicit user unhide stays respected, including across reloads.
+    """
+    for rows in groups:
+        primary = canonical_sensor_primary(rows)
+        for row in rows:
+            options = dict(row.options.get(DOMAIN, {}))
+            updated = dict(options)
+            if row.unique_id == primary.unique_id:
+                if updated.pop("canonical_alias_of", None) is None:
+                    continue
+                if (
+                    updated.pop("canonical_hidden", False)
+                    and row.hidden_by == er.RegistryEntryHider.INTEGRATION
+                ):
+                    registry.async_update_entity(row.entity_id, hidden_by=None)
+            else:
+                if (
+                    "canonical_alias_of" not in options
+                    and row.hidden_by is None
+                ):
+                    registry.async_update_entity(
+                        row.entity_id, hidden_by=er.RegistryEntryHider.INTEGRATION
+                    )
+                    updated["canonical_hidden"] = True
+                updated["canonical_alias_of"] = primary.unique_id
+            if updated != options:
+                registry.async_update_entity_options(
+                    row.entity_id, DOMAIN, updated or None
+                )
+
+
 def sensor_device_binding(hass, registry, entry_devices, entry_id, uid, source, owner):
     """Preserve the exact registry device link; use logical ownership for new IDs."""
     entity_id = registry.async_get_entity_id("sensor", DOMAIN, uid)
@@ -168,6 +242,15 @@ async def async_setup_entry(
         # can change the device hierarchy.
         inventory = coordinator.observed_inventory if current else {}
         known = {**coordinator.historical_data, **current}
+        reconcile_sensor_presentation(
+            registry,
+            canonical_sensor_groups(
+                er.async_entries_for_config_entry(registry, config.entry_id),
+                config.entry_id,
+                known,
+                coordinator.module_temperature_identity_groups,
+            ),
+        )
         known_inventory = device_inventory(known)
         profile, controller = find_profile(inventory)
         owned_ids = {
