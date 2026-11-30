@@ -68,6 +68,8 @@ def load_sensor_properties():
     ]
     # The HA @callback decorator is an identity decorator for these tests.
     namespace = {
+        "DOMAIN": "deltasol",
+        "re": re,
         "callback": lambda function: function,
         "date": date,
         "dt_util": SimpleNamespace(now=lambda: UPDATE_TIME),
@@ -109,6 +111,8 @@ def load_sensor_properties():
             "temperature_route_needs_fallback",
             "temperature_fallback_candidates",
             "disabled_temperature_routes",
+            "native_monitoring_disabled",
+            "disabled_static_setting_names",
             "select_module_temperature_routes",
             "packet_observation_order",
             "current_telemetry",
@@ -156,6 +160,20 @@ def load_sensor_properties():
         SimpleNamespace(
             address=0x7112, telemetry_binding=namespace["bx_plus_telemetry_binding"]
         ),
+    )
+    config_tree = ast.parse(
+        SENSOR_SOURCE.with_name("configuration.py").read_text(encoding="utf-8")
+    )
+    operating = next(
+        node
+        for node in config_tree.body
+        if isinstance(node, ast.FunctionDef) and node.name == "is_operating_control"
+    )
+    exec(  # noqa: S102
+        compile(
+            ast.Module(body=[operating], type_ignores=[]), str(SENSOR_SOURCE), "exec"
+        ),
+        namespace,
     )
     # Only our checked-in sensor.py methods are executed in this test harness.
     exec(  # noqa: S102
@@ -1159,6 +1177,59 @@ class DeltasolSensorRegressionTests(unittest.TestCase):
         )
         disabled.disabled_by = None
         self.assertEqual(result([disabled]), set())
+
+    def test_disabled_static_monitoring_keeps_operating_and_dependency_reads(self):
+        suppress = self.reconcile.__globals__["disabled_static_setting_names"]
+
+        def setting(name, **kwargs):
+            return SimpleNamespace(
+                **{
+                    "name": name,
+                    "kind": "switch",
+                    "save": True,
+                    "weekly_slot": None,
+                    "owner_relay": None,
+                    "timer_reference": None,
+                    "actor_references": lambda: (),
+                    **kwargs,
+                }
+            )
+
+        settings = [
+            setting("Optional"),
+            setting("Dependency"),
+            setting("HC1_Betriebsart"),
+            setting("Weekly", weekly_slot=1),
+            setting("Relay", owner_relay=1),
+            setting("MissingRegistry"),
+        ]
+        snapshot = SimpleNamespace(
+            profile=True,
+            controller=True,
+            known_settings={
+                item.name: SimpleNamespace(setting=item, assignment_observations=())
+                for item in settings
+            },
+            affected_configuration=lambda name: (
+                ({"Other"}, set(), set())
+                if name == "Dependency"
+                else (set(), set(), set())
+            ),
+        )
+        rows = [
+            SimpleNamespace(
+                config_entry_id="entry",
+                platform="deltasol",
+                unique_id=item.name,
+                device_id="disabled",
+                disabled_by=None,
+            )
+            for item in settings[:-1]
+        ]
+        devices = SimpleNamespace(async_get=lambda _: SimpleNamespace(disabled_by="user"))
+        self.assertEqual(suppress(snapshot, rows, devices, "entry"), {"Optional"})
+        rows[0].device_id = None
+        self.assertEqual(suppress(snapshot, rows, devices, "entry"), set())
 
     def test_missing_field_is_unavailable_without_exception(self):
         sensor = self.make_sensor({})

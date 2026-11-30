@@ -897,6 +897,7 @@ class RefreshScope:
     relays: bool = False
     recovery_relays: frozenset[str] = frozenset()
     rotate_inventory: bool = False
+    monitoring_disabled: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True)
@@ -1162,12 +1163,16 @@ class RelayDiscovery:
             remaining = min(remaining, (stamp + interval - lead - now).total_seconds())
         return max(0, remaining)
 
-    def due_scope(self, now, interval, static_interval, *, lead=NO_REFRESH_LEAD):
+    def due_scope(
+        self, now, interval, static_interval, *, lead=NO_REFRESH_LEAD, excluded_names=()
+    ):
         """Schedule observed properties by age, reserving capacity for static reads."""
         operational = {}
         static = {}
         for uid, capability in self.configuration.items():
             setting = capability.setting
+            if setting.name in excluded_names:
+                continue
             stamp = self.observation_times.get(uid, self.observed_at)
             urgent = is_operating_control(setting)
             deadline = interval - lead if urgent else static_interval
@@ -2773,6 +2778,7 @@ class RelayParameters:
                     for setting in contracts
                     if setting.name in candidates
                     and setting.name not in inactive
+                    and setting.name not in scope.monitoring_disabled
                     and setting.weekly_slot is None
                 )
                 rotation = {
@@ -2834,6 +2840,9 @@ class RelayParameters:
             settings = tuple(
                 setting for setting in contracts if setting.name in selected_names
             )
+            # Explicit dependency/recovery demand always wins over optional
+            # monitoring. Suspended leaves retain history, not live authority.
+            suspended = scope.monitoring_disabled - selected_names
             # Do not restamp or invalidate unrelated live observations.
             configuration = {
                 uid: cap
@@ -2841,6 +2850,7 @@ class RelayParameters:
                 if cap.setting.object_key(profile.address) not in objects
                 and cap.setting.name not in selected_names
                 and cap.setting.name not in invalidated
+                and cap.setting.name not in suspended
             }
             times = {
                 uid: previous.last_observation(uid)[1]
@@ -2862,9 +2872,16 @@ class RelayParameters:
                 selector_total=selector_total,
                 inventory_cursor=inventory_cursor,
                 property_reasons={
-                    name: reason
-                    for name, reason in previous.property_reasons.items()
-                    if name not in selected_names and name not in invalidated
+                    **{
+                        name: reason
+                        for name, reason in previous.property_reasons.items()
+                        if name not in selected_names and name not in invalidated
+                    },
+                    **{
+                        name: "monitoring_disabled"
+                        for name in suspended
+                        if previous.property_reasons.get(name) != "inactive"
+                    },
                 },
             )
             return snapshot, settings, hints

@@ -58,7 +58,7 @@ from .catalog import (
     load_catalog,
     source_for,
 )
-from .configuration import encode_action
+from .configuration import encode_action, is_operating_control
 from .const import (
     CONF_DASHBOARD,
     CONF_KEEP_CONNECTED,
@@ -1304,6 +1304,48 @@ def temperature_fallback_candidates(previous, current, stale, controller):
     return tuple(sorted(candidates))
 
 
+def native_monitoring_disabled(row, devices):
+    """Native registry state, not a second monitoring preference."""
+    device = devices.async_get(row.device_id) if row.device_id else None
+    return row.disabled_by is not None or (
+        device is not None and getattr(device, "disabled_by", None) is not None
+    )
+
+
+def disabled_static_setting_names(snapshot, rows, devices, entry_id):
+    """Suspend only optional static leaves with positive native disable evidence."""
+    if snapshot.profile is None or snapshot.controller is None:
+        return frozenset()
+    registry_states = {}
+    for row in rows:
+        if row.config_entry_id == entry_id and row.platform == DOMAIN:
+            registry_states.setdefault(row.unique_id, []).append(
+                native_monitoring_disabled(row, devices)
+            )
+    disabled = {uid for uid, states in registry_states.items() if all(states)}
+    by_name = {}
+    for uid, cap in snapshot.known_settings.items():
+        by_name.setdefault(cap.setting.name, []).append((uid, cap))
+    result = set()
+    for name, entries in by_name.items():
+        if not all(
+            uid in disabled
+            and cap.setting.save
+            and not is_operating_control(cap.setting)
+            and cap.setting.weekly_slot is None
+            and cap.setting.owner_relay is None
+            and not cap.setting.timer_reference
+            and not cap.setting.actor_references()
+            and not cap.assignment_observations
+            for uid, cap in entries
+        ):
+            continue
+        dependents, _, owners = snapshot.affected_configuration(name)
+        if not dependents and not owners:
+            result.add(name)
+    return frozenset(result)
+
+
 def disabled_temperature_routes(rows, devices, entry_id, serial, candidates, groups):
     """Suppress optional reads only for positively disabled native projections.
 
@@ -1320,11 +1362,7 @@ def disabled_temperature_routes(rows, devices, entry_id, serial, candidates, gro
         ):
             continue
         key = row.unique_id.removeprefix(f"{serial}_")
-        device = devices.async_get(row.device_id) if row.device_id else None
-        disabled = row.disabled_by is not None or (
-            device is not None and device.disabled_by is not None
-        )
-        projections.setdefault(key, []).append(disabled)
+        projections.setdefault(key, []).append(native_monitoring_disabled(row, devices))
     suppressed = set()
     for key in candidates:
         states = [
@@ -2164,11 +2202,25 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
             elif self._last_full_attempt is not None:
                 # Once startup/invalidation has been fully revalidated, periodic
                 # discovery rotates one background grant alongside due work.
+                disabled = disabled_static_setting_names(
+                    previous,
+                    er.async_entries_for_config_entry(
+                        er.async_get(self.hass), self.telemetry.entry_id
+                    ),
+                    dr.async_get(self.hass),
+                    self.telemetry.entry_id,
+                )
+                resumed = {
+                    name
+                    for name, reason in previous.property_reasons.items()
+                    if reason == "monitoring_disabled" and name not in disabled
+                }
                 due = previous.due_scope(
                     datetime.now(UTC),
                     timedelta(seconds=MIN_SCAN_INTERVAL),
                     self._full_refresh_interval(),
                     lead=OPERATIONAL_REFRESH_LEAD,
+                    excluded_names=disabled,
                 )
                 # Recover failed objects alongside ordinary due observations.
                 # A persistent object failure must not starve healthy relays.
@@ -2176,16 +2228,21 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                     objects=frozenset(
                         previous.failed_objects[:FAILED_OBJECTS_PER_REFRESH]
                     ),
-                    names=due.names,
+                    names=due.names | frozenset(resumed),
                     relays=due.relays
                     or (full_due and previous.inventory_cursor is None),
                     rotate_inventory=full_due,
+                    monitoring_disabled=disabled,
                 )
                 if (
                     not scope.names
                     and not scope.relays
                     and not scope.objects
                     and not scope.rotate_inventory
+                    and not any(
+                        cap.setting.name in disabled
+                        for cap in previous.configuration.values()
+                    )
                 ):
                     await self._async_refresh_missing_temperatures(identity)
                     result = self.data

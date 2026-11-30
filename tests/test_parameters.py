@@ -5149,6 +5149,63 @@ class ParameterTests(unittest.TestCase):
             self.assertIn(uid, snapshot.configuration)
             self.assertEqual(snapshot.configuration[uid].raw, 1)
 
+    def test_disabled_static_leaf_retains_history_and_resumes_scoped_read(self):
+        setting = parameters_configuration.Setting
+        first = setting("Test_A", 100, "A", "switch", True)
+        other = setting("Test_B", 101, "B", "switch", True)
+        settings = (first, other)
+        profile = replace(parameters.PROFILES[0], settings=settings)
+        self.session.read.return_value = profile.configuration_changeset
+        self.values.update({first.name: (100, 1), other.name: (101, 0)})
+        with (
+            patch.object(parameters, "PROFILES", (profile,)),
+            patch.object(parameters, "SETTINGS_PER_GRANT", 1),
+        ):
+            snapshot = self.api.discover(telemetry())
+            uid = next(
+                uid
+                for uid, cap in snapshot.configuration.items()
+                if cap.setting.name == first.name
+            )
+            retained = snapshot.last_observation(uid)
+            disabled = frozenset({first.name})
+            now = datetime.now(UTC) + timedelta(minutes=5)
+            due = snapshot.due_scope(
+                now,
+                timedelta(seconds=5),
+                timedelta(minutes=1),
+                excluded_names=disabled,
+            )
+            self.assertNotIn(first.name, due.names)
+            self.assertIn(other.name, due.names)
+            scope = parameters.RefreshScope(
+                rotate_inventory=True, monitoring_disabled=disabled
+            )
+            self.session.read_parameter_observations.reset_mock()
+            snapshot = self.api.discover(
+                telemetry(), previous=snapshot, scope=scope
+            ).reconcile(snapshot)
+            self.assertNotIn(uid, snapshot.configuration)
+            self.assertEqual(snapshot.property_quality(uid), "monitoring_disabled")
+            self.assertEqual(snapshot.last_observation(uid), retained)
+            reads = {
+                name
+                for call in self.session.read_parameter_observations.call_args_list
+                for name in call.args[1]
+            }
+            self.assertNotIn(first.name, reads)
+            self.assertIn(other.name, reads)
+            # Explicit action dependency/recovery demand remains authorized to
+            # read a disabled projection; registry disable never blocks safety.
+            self.values[first.name] = (100, 0)
+            requested = parameters.RefreshScope(names=frozenset({first.name}))
+            resumed = self.api.discover(
+                telemetry(), previous=snapshot, scope=requested
+            ).reconcile(snapshot)
+            self.assertIn(uid, resumed.configuration)
+            self.assertEqual(resumed.configuration[uid].raw, 0)
+            self.assertEqual(resumed.property_quality(uid), "available")
+
     def test_periodic_rotation_preserves_live_values_and_visits_every_grant(self):
         setting = parameters_configuration.Setting
         settings = tuple(
