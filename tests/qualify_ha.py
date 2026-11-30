@@ -5564,6 +5564,63 @@ async def representative_refresh(hass, entry, registry, directory, button):
             )
 
             await native_temperature_fallback(hass, entry, registry)
+            await native_monitoring_lifecycle(hass, entry, registry)
+
+
+async def native_monitoring_lifecycle(hass, entry, registry):
+    """Native registry disable/re-enable must change optional read demand."""
+    from homeassistant.helpers import entity_registry as er
+
+    uid = f"isolated-gateway_{SENSOR_UID}"
+    sensor = registry.async_get_entity_id("sensor", "deltasol", uid)
+    original = registry.async_get(sensor)
+    assert original.disabled_by is None
+    mutations = (Peer.writes, Peer.saves, Peer.bulk_saves)
+
+    async def reload_healthy():
+        Peer.temperature_missing = False
+        assert await hass.config_entries.async_reload(entry.entry_id)
+        await await_parameter_start(entry)
+        await hass.async_block_till_done()
+        runtime = entry.runtime_data
+        assert runtime.relay_coordinator.last_update_success
+        assert registry.async_get_entity_id("sensor", "deltasol", uid) == sensor
+        row = registry.async_get(sensor)
+        assert row.device_id == original.device_id and row.name == original.name
+        return runtime.coordinator, runtime.relay_coordinator
+
+    Peer.extra_lookups[semantic_hash("Sensor_Regler_S1_Wert_C")] = 225
+    try:
+        registry.async_update_entity(sensor, disabled_by=er.RegistryEntryDisabler.USER)
+        telemetry, relay = await reload_healthy()
+        assert registry.async_get(sensor).disabled_by == er.RegistryEntryDisabler.USER
+        assert hass.states.get(sensor) is None
+        before = (Peer.temperature_reads, Peer.temperature_parent_reads)
+        Peer.temperature_missing = True
+        await telemetry.async_refresh()
+        await relay.async_refresh()
+        assert relay.last_update_success
+        assert SENSOR_UID not in telemetry.fallback_keys
+        assert (Peer.temperature_reads, Peer.temperature_parent_reads) == before
+
+        registry.async_update_entity(sensor, disabled_by=None)
+        telemetry, relay = await reload_healthy()
+        assert registry.async_get(sensor).disabled_by is None
+        assert float(hass.states.get(sensor).state) == 42
+        Peer.temperature_missing = True
+        before = Peer.temperature_reads
+        await telemetry.async_refresh()
+        await relay.async_refresh()
+        assert Peer.temperature_reads > before
+        assert float(hass.states.get(sensor).state) == 43.7
+        assert hass.states.get(sensor).attributes["source"] == "vbus"
+        assert (Peer.writes, Peer.saves, Peer.bulk_saves) == mutations
+        print("NATIVE_CONTRACT DS-REL/PAR monitoring disable/re-enable PASS", flush=True)
+    finally:
+        Peer.temperature_missing = False
+        Peer.extra_lookups.pop(semantic_hash("Sensor_Regler_S1_Wert_C"), None)
+        if registry.async_get(sensor).disabled_by is not None:
+            registry.async_update_entity(sensor, disabled_by=None)
 
 
 async def native_temperature_fallback(hass, entry, registry):
