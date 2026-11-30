@@ -395,6 +395,42 @@ class TelemetryContinuityTests(unittest.TestCase):
         unknown = conflict._replace(packet_at=None)
         self.assertEqual(current(previous, {"a": unknown}), {"a": unknown})
 
+    def test_lower_packet_epoch_recovers_only_after_consecutive_progress(self):
+        _, reconcile = load_sensor_properties()
+        current = reconcile.__globals__["current_telemetry"]
+        endpoint = namedtuple(
+            "Endpoint", "product_details value unit bus_src bus_dest packet_at"
+        )
+        first = endpoint(
+            {"serial": "gateway"}, 20, "°C", "controller", "gateway", UPDATE_TIME
+        )
+        previous = {"a": (first, UPDATE_TIME)}
+        candidates = {}
+        rebased = set()
+
+        def poll(data):
+            rebased.clear()
+            return current(
+                previous, data, clock_candidates=candidates, rebased=rebased
+            )
+
+        lower = first._replace(packet_at=datetime(2025, 1, 1, tzinfo=UTC), value=21)
+        advanced = lower._replace(packet_at=INITIAL_TIME, value=22)
+        self.assertEqual(poll({"a": lower}), {})
+        self.assertEqual(poll({"a": lower}), {})
+        self.assertEqual(poll({}), {})
+        self.assertEqual(poll({"a": advanced}), {})
+        self.assertEqual(poll({"a": lower}), {})
+        self.assertEqual(poll({"a": advanced}), {"a": advanced})
+        self.assertEqual(rebased, {"a"})
+        self.assertEqual(
+            reconcile(
+                previous, {"a": advanced}, "gateway", UPDATE_TIME, rebased=rebased
+            ),
+            {"a": (advanced, UPDATE_TIME)},
+        )
+        self.assertFalse(candidates)
+
     def test_partial_empty_and_recovered_snapshots_preserve_evidence(self):
         _, reconcile = load_sensor_properties()
         endpoint = namedtuple("Endpoint", "product_details value unit bus_src bus_dest")

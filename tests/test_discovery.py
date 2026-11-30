@@ -2086,6 +2086,29 @@ class DiscoveryTests(unittest.TestCase):
             )
         ]
         print("RPT physical read candidates:", candidates, flush=True)
+        # Examine the children of exact native input-value proxies rather than
+        # guessing a temperature scalar from a sensor number. Report storage,
+        # parent reference, type chain, bounds and scaling for review.
+        input_parents = {
+            row[0] for row in candidates if row[0].startswith("Sensor_")
+        }
+        input_children = [
+            (
+                row.name,
+                row.index,
+                row.metadata.get("rpt_storage"),
+                row.excluded,
+                row.metadata.get("compound_ref"),
+                row.metadata.get("type_chain"),
+                row.metadata.get("minimum"),
+                row.metadata.get("maximum"),
+                row.metadata.get("storeFactor"),
+            )
+            for row in definitions.values()
+            if row.metadata.get("compound_ref") in input_parents
+            or any(row.name.startswith(parent + "_") for parent in input_parents)
+        ]
+        print("RPT physical input children:", input_children, flush=True)
         self.assertEqual(
             Counter(row.metadata["rpt_storage"] for row in definitions.values()),
             {

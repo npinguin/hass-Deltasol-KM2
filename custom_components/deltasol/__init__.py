@@ -546,7 +546,13 @@ async def _async_restore_observations(hass, runtime, *, telemetry_only=False):
                     {key: endpoint for key, (endpoint, _) in historical.items()},
                     telemetry.data or {},
                 )
-                live = current_telemetry(historical, live)
+                rebased = set()
+                live = current_telemetry(
+                    historical,
+                    live,
+                    clock_candidates=telemetry.packet_clock_candidates,
+                    rebased=rebased,
+                )
                 telemetry.data = live
                 telemetry.source_routes = {
                     key: telemetry.source_routes.get(route, route)
@@ -557,6 +563,7 @@ async def _async_restore_observations(hass, runtime, *, telemetry_only=False):
                     live,
                     telemetry.api.product_details["serial"],
                     stamp,
+                    rebased=rebased,
                 )
             telemetry.telemetry_observations = historical
             return
@@ -1013,9 +1020,15 @@ def packet_observation_order(previous, current):
     return (new > old) - (new < old)
 
 
-def current_telemetry(previous, current):
-    """Reject older or conflicting same-time gateway packets without restamping."""
+def current_telemetry(previous, current, *, clock_candidates=None, rebased=None):
+    """Reject stale packets; recover an advancing lower gateway packet epoch.
+
+    Two consecutive valid, strictly advancing lower packet times on the same
+    native route establish receipt of a progressing stream, not proof of
+    physical capture time or of a particular gateway clock adjustment.
+    """
     valid = {}
+    next_candidates = {}
     for key, endpoint in current.items():
         if key in previous:
             prior = previous[key][0]
@@ -1025,16 +1038,33 @@ def current_telemetry(previous, current):
                 and prior.bus_dest == endpoint.bus_dest
             ):
                 order = packet_observation_order(prior, endpoint)
-                if order == -1 or (
+                if order == -1:
+                    # A single delayed packet must not replace newer evidence.
+                    # Recover only after the next poll advances the lower epoch.
+                    if clock_candidates is None or rebased is None:
+                        continue
+                    if measurement_value(endpoint, prior.unit) is None:
+                        continue
+                    candidate = clock_candidates.get(key)
+                    stamp = endpoint.packet_at
+                    if candidate is not None and candidate < stamp:
+                        rebased.add(key)
+                    else:
+                        next_candidates[key] = stamp
+                        continue
+                elif (
                     order == 0
                     and measurement_value(endpoint, prior.unit) != prior.value
                 ):
                     continue
         valid[key] = endpoint
+    if clock_candidates is not None:
+        clock_candidates.clear()
+        clock_candidates.update(next_candidates)
     return valid
 
 
-def reconcile_telemetry(previous, current, serial, observed_at):
+def reconcile_telemetry(previous, current, serial, observed_at, *, rebased=()):
     """Keep prior observations only within the same verified gateway identity.
 
     This is historical evidence, not a replacement for the live HTTP snapshot.
@@ -1056,7 +1086,11 @@ def reconcile_telemetry(previous, current, serial, observed_at):
             continue
         unit = prior[0].unit if prior else endpoint.unit
         value = measurement_value(endpoint, unit)
-        if prior and packet_observation_order(prior[0], endpoint) in (-1, 0):
+        if (
+            prior
+            and key not in rebased
+            and packet_observation_order(prior[0], endpoint) in (-1, 0)
+        ):
             # A repeated packet is not a new observation, even when HTTP
             # successfully returned it again.
             continue
@@ -1080,6 +1114,8 @@ class DeltasolCoordinator(DataUpdateCoordinator):
         self._inventory = {}
         self.telemetry_observations = {}
         self.source_routes = {}
+        # Ephemeral evidence only; never restore a pending lower clock epoch.
+        self.packet_clock_candidates = {}
         self.api = DeltasolApi(
             host=config.data.get(CONF_HOST),
             port=config.data.get(CONF_PORT),
@@ -1129,11 +1165,18 @@ class DeltasolCoordinator(DataUpdateCoordinator):
             try:
                 data = await self.hass.async_add_executor_job(self.api.fetch_data)
             except IntegrationError as error:
+                self.packet_clock_candidates.clear()
                 raise UpdateFailed(str(error)) from error
             else:
                 if data is not None and self.api.product_details:
                     data, routes = reconcile_http_routes(self.historical_data, data)
-                    data = current_telemetry(self.telemetry_observations, data)
+                    rebased = set()
+                    data = current_telemetry(
+                        self.telemetry_observations,
+                        data,
+                        clock_candidates=self.packet_clock_candidates,
+                        rebased=rebased,
+                    )
                     self.source_routes.update(
                         {key: route for key, route in routes.items() if key in data}
                     )
@@ -1142,7 +1185,10 @@ class DeltasolCoordinator(DataUpdateCoordinator):
                         data,
                         self.api.product_details["serial"],
                         datetime.now(UTC),
+                        rebased=rebased,
                     )
+                else:
+                    self.packet_clock_candidates.clear()
                 return data
 
 

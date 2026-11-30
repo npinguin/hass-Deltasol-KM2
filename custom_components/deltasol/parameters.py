@@ -2446,8 +2446,8 @@ class RelayParameters:
                 if name in expected and expected[name] != index:
                     raise VBusError("Conflicting configuration parameter layout")
                 expected[name] = index
-        with self._session(profile.address, reuse=True) as session:
-            observations = session.read_parameter_observations(
+        def read(session):
+            return session.read_parameter_observations(
                 profile.address,
                 expected,
                 changeset,
@@ -2455,6 +2455,8 @@ class RelayParameters:
                 schema=profile.schema_index,
                 packed=packed,
             )
+
+        observations = self._read_only_session(profile.address, read)
         return {name: observations[name] for name in names}
 
     def set_configuration(self, telemetry, capability, value, catalog=None):
