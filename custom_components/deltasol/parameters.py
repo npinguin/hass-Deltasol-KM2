@@ -2148,8 +2148,7 @@ class RelayParameters:
         grants.sort(
             key=lambda grant: (
                 min(
-                    priority.get(key, len(priority))
-                    for key in grant_objects(grant[0])
+                    priority.get(key, len(priority)) for key in grant_objects(grant[0])
                 ),
                 not any(is_operating_control(setting) for setting in grant[0]),
             )
