@@ -541,6 +541,7 @@ class Peer:
     em_present = True
     presence_lookup = True
     deny = False
+    authentication_denials = 0
     deny_http = False
     deny_http_data = False
     gateway_serial = "isolated-gateway"
@@ -760,6 +761,7 @@ class VBusHandler(socketserver.StreamRequestHandler):
     def handle(self):
         self.wfile.write(b"+HELLO\r\n")
         if self.rfile.readline() != b"PASS local-test\r\n" or Peer.deny:
+            Peer.authentication_denials += 1
             self.wfile.write(b"-DENIED\r\n")
             return
         self.wfile.write(b"+OK\r\n")
@@ -2805,23 +2807,8 @@ async def qualify(directory, phase):
         assert registry.async_get_entity_id("select", "deltasol", EM_UID) == em
         assert hass.states.get(em).state == "Auto"
 
-        Peer.deny = True
-        try:
-            await set_mode(select, "Off")
-        except HomeAssistantError:
-            pass
-        else:
-            raise AssertionError("Authentication failure accepted")
+        await rejected_authentication_action(hass, entry, select, sensor)
         assert Peer.writes == 7
-        assert hass.states.get(select).state == "unavailable"
-        assert float(hass.states.get(sensor).state) == 42
-        diagnostic = await async_get_config_entry_diagnostics(hass, entry)
-        access = diagnostic["parameter_access"]
-        assert access["status"] == "unavailable"
-        assert access["last_error"] == "authentication"
-        assert access["relays"]["R4"]["mode"] is None
-        assert access["relays"]["R4"]["last_observed_mode"] == "Auto"
-        assert access["relays"]["R4"]["writable_options"] == []
         with patch("custom_components.deltasol.load_catalog", return_value=fixture):
             assert await reload_entry()
             await await_parameter_start(entry)
@@ -2910,14 +2897,25 @@ async def qualify(directory, phase):
             patch("custom_components.deltasol.DISCOVERY_BATCH_GAP_SECONDS", 0.02),
             patch("custom_components.deltasol.parameters.SESSION_GAP_SECONDS", 0.05),
         ):
+            api = entry.runtime_data.relay_coordinator.api
+            read_batch = api.read_configuration_batch
+            armed = False
+
+            def hold_soak_batch(*args, **kwargs):
+                nonlocal armed
+                if not armed:
+                    armed = True
+                    Peer.hold_next_offer = True
+                    Peer.failed_release_sessions = 1
+                return read_batch(*args, **kwargs)
+
             Peer.offer_waiting.clear()
             Peer.offer_release.clear()
-            Peer.hold_next_offer = True
-            Peer.failed_release_sessions = 1
-            await hass.services.async_call(
-                "button", "press", {"entity_id": button}, blocking=True
-            )
-            assert await hass.async_add_executor_job(Peer.offer_waiting.wait, 10)
+            with patch.object(api, "read_configuration_batch", new=hold_soak_batch):
+                await hass.services.async_call(
+                    "button", "press", {"entity_id": button}, blocking=True
+                )
+                assert await hass.async_add_executor_job(Peer.offer_waiting.wait, 10)
             action = asyncio.create_task(set_mode(select, "Auto"))
             try:
                 await asyncio.sleep(0.1)
@@ -3092,17 +3090,30 @@ async def qualify(directory, phase):
         # An acquisition failure must recover the native entity without
         # repeating a write. The user sees the failed action and can retry.
         writes_before = Peer.writes
-        Peer.drop_next_offer = True
-        try:
-            await set_mode(select, "Auto")
-        except HomeAssistantError:
-            pass
-        else:
-            raise AssertionError("Failed acquisition reported success")
+        relay = entry.runtime_data.relay_coordinator
+        api = relay.api
+        set_relay_mode = api.set_relay_mode
+
+        def drop_action_offer(*args, **kwargs):
+            Peer.drop_next_offer = True
+            return set_relay_mode(*args, **kwargs)
+
+        with patch.object(api, "set_relay_mode", new=drop_action_offer):
+            try:
+                await set_mode(select, "Auto")
+            except HomeAssistantError:
+                pass
+            else:
+                raise AssertionError("Failed acquisition reported success")
         assert not Peer.drop_next_offer
         assert Peer.writes == writes_before and Peer.mode == 0
         assert hass.states.get(select).state == "Off"
-        assert hass.states.get(em).state == "Auto"
+        # The targeted recovery must not falsely renew unrelated controls.
+        # Observe ordinary coordinator recovery of the remaining inventory.
+        async with asyncio.timeout(30):
+            while hass.states.get(em).state != "Auto":
+                await asyncio.sleep(0.1)
+        assert Peer.writes == writes_before
         await set_mode(select, "Auto")
         await set_mode(display, "°F")
         assert Peer.mode == 2 and Peer.settings[60] == 1
@@ -5349,6 +5360,72 @@ async def keep_connected_lifecycle(hass, entry, registry):
         Peer.keep_connected = False
 
 
+async def rejected_authentication_action(hass, entry, select, sensor):
+    """Exercise a real rejected command competing with an older read plan."""
+    from homeassistant.exceptions import HomeAssistantError
+
+    from custom_components.deltasol.diagnostics import (
+        async_get_config_entry_diagnostics,
+    )
+
+    relay = entry.runtime_data.relay_coordinator
+    api = relay.api
+    original = api.set_relay_mode
+    previous = hass.states.get(select).state
+    assert previous != "unavailable"
+    writes, saves = Peer.writes, Peer.saves
+    denials = Peer.authentication_denials
+    armed = False
+
+    def deny_action(*args, **kwargs):
+        nonlocal armed
+        armed = True
+        Peer.deny = True
+        return original(*args, **kwargs)
+
+    # The old refresh must genuinely have an outstanding VBus grant.
+    relay.invalidate_inventory_refresh()
+    Peer.offer_waiting.clear()
+    Peer.offer_release.clear()
+    Peer.hold_next_offer = True
+    refresh = asyncio.create_task(relay.async_refresh())
+    with patch.object(api, "set_relay_mode", new=deny_action):
+        try:
+            assert await asyncio.to_thread(Peer.offer_waiting.wait, 10)
+            action = asyncio.create_task(
+                hass.services.async_call(
+                    "select",
+                    "select_option",
+                    {"entity_id": select, "option": "Off"},
+                    blocking=True,
+                )
+            )
+            await asyncio.sleep(0.1)
+            assert not action.done()
+        finally:
+            Peer.offer_release.set()
+        try:
+            await action
+        except HomeAssistantError as error:
+            assert "credentials" in str(error), str(error)
+        else:
+            raise AssertionError("Authentication failure accepted")
+        await refresh
+    assert armed and Peer.authentication_denials > denials
+    assert (Peer.writes, Peer.saves) == (writes, saves)
+    assert hass.states.get(select).state == "unavailable"
+    assert float(hass.states.get(sensor).state) == 42
+    access = (await async_get_config_entry_diagnostics(hass, entry))[
+        "parameter_access"
+    ]
+    assert access["status"] == "unavailable", access
+    assert access["last_error"] == "authentication", access
+    assert access["relays"]["R4"]["mode"] is None
+    assert access["relays"]["R4"]["last_observed_mode"] == previous
+    assert access["relays"]["R4"]["writable_options"] == []
+    print("DEVELOPER_VBUS concurrent authentication rejection PASS", flush=True)
+
+
 async def refresh_external_inventory(relay):
     """Observe fixture mutations through a real inventory scan, not a no-op poll."""
     before = Peer.sessions
@@ -5826,6 +5903,17 @@ async def developer_smoke(directory, phase):
                     assert Peer.writes == Peer.saves == 0
                     assert float(hass.states.get(sensor).state) == 42
                 print("DEVELOPER_VBUS reconnect PASS", flush=True)
+                select = registry.async_get_entity_id("select", "deltasol", SELECT_UID)
+                assert select
+                previous = hass.states.get(select).state
+                try:
+                    await rejected_authentication_action(hass, entry, select, sensor)
+                finally:
+                    Peer.deny = False
+                await relay.async_refresh()
+                assert relay.last_update_success
+                assert hass.states.get(select).state == previous
+                assert Peer.writes == Peer.saves == 0
                 display = registry.async_get_entity_id(
                     "select",
                     "deltasol",

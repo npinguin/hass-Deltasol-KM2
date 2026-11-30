@@ -1813,16 +1813,16 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                     and isinstance(error, (VBusTransientError, RefreshSuperseded))
                 ):
                     self._pending_relay_recovery.update(recovery)
-            if (
-                isinstance(error, RefreshSuperseded)
-                and self.data is not expected_snapshot
-                and self.last_update_success
-            ):
-                # A successful newer action is not a transport failure.
-                # Preserve the due inventory/dependency deadline instead of
-                # replacing it with the error backoff of the discarded scan.
-                self.update_interval = self._next_refresh_interval(self.data)
-                return self.data
+            if isinstance(error, RefreshSuperseded):
+                if self.last_update_success and self.data is not expected_snapshot:
+                    # A successful newer action is not a transport failure.
+                    self.update_interval = self._next_refresh_interval(self.data)
+                    return self.data
+                if not self.last_update_success and self.last_exception is not None:
+                    # A newer failed action already withdrew live authority.
+                    # Never replace its actual transport error with the
+                    # internal supersession marker from an older read plan.
+                    error = self.last_exception
             if self.telemetry.fallback_keys:
                 self.telemetry.fallback_keys.clear()
                 self.telemetry.async_update_listeners()
@@ -2052,7 +2052,13 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                     option,
                 )
             except VBusError as error:
-                self._pending_relay_recovery.add(unique_id)
+                if ERROR_CODES.get(str(error)) == "authentication":
+                    # Rejected credentials apply to the entire channel, not
+                    # an uncertain write to one relay. Revalidate inventory
+                    # after authentication recovers, never replay the action.
+                    self.invalidate_inventory_refresh()
+                else:
+                    self._pending_relay_recovery.add(unique_id)
                 self.async_set_update_error(error)
                 raise
             # Manual mode is a prerequisite of pump settings. Invalidate
