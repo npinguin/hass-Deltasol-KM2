@@ -213,8 +213,7 @@ def http_field_identity(key, endpoint):
     if len(parts) == 4:
         parts.insert(3, "10")
     if any(
-        len(value) != width
-        for value, width in zip(parts, (2, 4, 4, 2, 4), strict=True)
+        len(value) != width for value, width in zip(parts, (2, 4, 4, 2, 4), strict=True)
     ):
         return None
     if any(char not in "0123456789abcdefABCDEF" for value in parts for char in value):
@@ -254,7 +253,7 @@ def reconcile_http_routes(previous, current):
             if identity := http_property_identity(key, endpoint):
                 routes.setdefault(identity, []).append(key)
     normalized = dict(current)
-    bindings = dict(zip(current, current, strict=True))
+    bindings = {key: key for key in current}
     for identity, keys in current_routes.items():
         old_keys = prior_routes.get(identity, ())
         if len(keys) != 1 or len(old_keys) != 1:

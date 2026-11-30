@@ -535,9 +535,20 @@ async def _async_restore_observations(hass, runtime, *, telemetry_only=False):
             current = telemetry.telemetry_observations
             if current:
                 stamp = next(iter(current.values()))[1]
+                # The first HTTP fetch precedes loading the checkpoint. Bind
+                # exact spelling aliases to saved keys before HA registers entities.
+                live, routes = reconcile_http_routes(
+                    {key: endpoint for key, (endpoint, _) in historical.items()},
+                    telemetry.data or {},
+                )
+                telemetry.data = live
+                telemetry.source_routes = {
+                    key: telemetry.source_routes.get(route, route)
+                    for key, route in routes.items()
+                }
                 historical = reconcile_telemetry(
                     historical,
-                    telemetry.data or {},
+                    live,
                     telemetry.api.product_details["serial"],
                     stamp,
                 )
@@ -1081,9 +1092,8 @@ class DeltasolCoordinator(DataUpdateCoordinator):
                 raise UpdateFailed(str(error)) from error
             else:
                 if data is not None and self.api.product_details:
-                    data, self.source_routes = reconcile_http_routes(
-                        self.historical_data, data
-                    )
+                    data, routes = reconcile_http_routes(self.historical_data, data)
+                    self.source_routes.update(routes)
                     self.telemetry_observations = reconcile_telemetry(
                         self.telemetry_observations,
                         data,

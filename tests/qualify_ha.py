@@ -2172,9 +2172,13 @@ async def qualify(directory, phase):
         assert gateway and controller_device.via_device_id == gateway.id
         assert module_device.via_device_id == controller_device.id
         assert (
-            "deltasol", "vbus:isolated-gateway/00/7112"
+            "deltasol",
+            "vbus:isolated-gateway/00/7112",
         ) in controller_device.identifiers
-        assert ("deltasol", "vbus:isolated-gateway/00/6651") in module_device.identifiers
+        assert (
+            "deltasol",
+            "vbus:isolated-gateway/00/6651",
+        ) in module_device.identifiers
         assert Peer.writes == 0
         from custom_components.deltasol.diagnostics import (
             async_get_config_entry_diagnostics,
@@ -5209,6 +5213,17 @@ async def developer_smoke(directory, phase):
                 "sensor", "deltasol", f"isolated-gateway_{HQM_SENSOR_UID}"
             )
             assert power and float(hass.states.get(power).state) == 1000
+            from homeassistant.helpers import device_registry as hardware_devices
+
+            hardware = hardware_devices.async_get(hass)
+            controller_device = hardware.async_get(registry.async_get(sensor).device_id)
+            assert (
+                "deltasol",
+                "vbus:isolated-gateway/00/7112",
+            ) in controller_device.identifiers
+            assert hass.states.get(sensor).attributes["property_identity"].startswith(
+                "isolated-gateway/00/7112/packet/"
+            )
             Peer.temperature = (122.0, "°F")
             Peer.thermal_power = (2.0, "kW")
             await coordinator.async_refresh()

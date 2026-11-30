@@ -135,10 +135,13 @@ async def async_setup_entry(
             # An ambiguous native address must not gain a shared registry alias.
             if sum(other.native_key == device.native_key for other in inventory) != 1:
                 continue
-            unique_label = sum(
-                other.serial == device.serial and other.source == device.source
-                for other in inventory
-            ) == 1
+            unique_label = (
+                sum(
+                    other.serial == device.serial and other.source == device.source
+                    for other in inventory
+                )
+                == 1
+            )
             existing = devices.async_get_device(identifiers={native})
             if existing is None and unique_label:
                 matches = [

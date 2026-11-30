@@ -2067,6 +2067,25 @@ class DiscoveryTests(unittest.TestCase):
         definitions = {d.name: d for d in parsed.definitions}
         self.assertGreater(len(definitions), 7000)
         self.assertEqual(definitions["Schema"].index, 86)
+        # Extract exact catalogue metadata for physical input/output candidates.
+        # This is research evidence only, not a declared HTTP equivalence.
+        candidates = [
+            (
+                row.name,
+                row.index,
+                row.metadata.get("rpt_storage"),
+                row.type_id,
+                row.metadata.get("storeFactor"),
+            )
+            for row in definitions.values()
+            if re.fullmatch(
+                r"Sensor_(?:Regler|Modul[12])_S[1-9X][0-9]?_Wert"
+                r"|Relais_(?:Regler|Modul[12])_R[1-9]_"
+                r"(?:Drehzahl|Status|Handbetrieb|ODrehzahl)",
+                row.name,
+            )
+        ]
+        print("RPT physical read candidates:", candidates, flush=True)
         self.assertEqual(
             Counter(row.metadata["rpt_storage"] for row in definitions.values()),
             {
