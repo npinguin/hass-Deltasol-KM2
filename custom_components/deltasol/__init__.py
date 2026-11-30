@@ -1257,9 +1257,8 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                         previous.failed_objects[:FAILED_OBJECTS_PER_REFRESH]
                     ),
                     names=due.names,
-                    relays=due.relays or (
-                        full_due and previous.inventory_cursor is None
-                    ),
+                    relays=due.relays
+                    or (full_due and previous.inventory_cursor is None),
                     rotate_inventory=full_due,
                 )
                 if (
