@@ -5583,8 +5583,7 @@ async def native_temperature_fallback(hass, entry, registry):
         assert float(hass.states.get(sensor).state) == 43.7
         assert hass.states.get(sensor).attributes["source"] == "vbus"
         assert not any(
-            key.startswith("00_0010_7112_")
-            for key in telemetry.action_telemetry
+            key.startswith("00_0010_7112_") for key in telemetry.action_telemetry
         )
         Peer.packet_timestamp = Peer.snapshot_timestamp
         await telemetry.async_refresh()
@@ -6010,7 +6009,8 @@ async def developer_smoke(directory, phase):
     sys.path.insert(0, str(directory))
     initial_catalog = (
         patch(
-            "custom_components.deltasol.load_catalog", return_value=small_capture_catalog()
+            "custom_components.deltasol.load_catalog",
+            return_value=small_capture_catalog(),
         )
         if phase == "smoke-archive-stored"
         else nullcontext()

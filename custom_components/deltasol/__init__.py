@@ -1129,7 +1129,7 @@ def measurement_value(endpoint, target_unit):
 def temperature_route_needs_fallback(key, previous, current, stale, routes):
     """Only a missing, stale or invalid value on an unambiguous exact route."""
     route = http_field_identity(key, previous)
-    if route is None:
+    if route is None or previous.unit not in ("°C", "°F"):
         return False
     if key not in current:
         return route not in routes
@@ -1137,7 +1137,7 @@ def temperature_route_needs_fallback(key, previous, current, stale, routes):
         return False
     endpoint = current[key]
     # An incompatible current unit is conflicting evidence, not absence.
-    if endpoint.unit not in ("°C", "°F") or previous.unit not in ("°C", "°F"):
+    if endpoint.unit not in ("°C", "°F") or endpoint.bus_dest != previous.bus_dest:
         return False
     return key in stale or measurement_value(endpoint, previous.unit) is None
 

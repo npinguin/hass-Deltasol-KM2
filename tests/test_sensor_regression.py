@@ -777,6 +777,14 @@ class DeltasolSensorRegressionTests(unittest.TestCase):
         self.assertFalse(
             needs_fallback(key, endpoint, {key: wrong_unit}, {key}, {route: [key]})
         )
+        wrong_destination = SimpleNamespace(
+            **{**vars(endpoint), "bus_dest": "different"}
+        )
+        self.assertFalse(
+            needs_fallback(
+                key, endpoint, {key: wrong_destination}, {key}, {route: [key]}
+            )
+        )
         other = SimpleNamespace(**{**vars(endpoint), "bus_src": "different"})
         self.assertFalse(
             needs_fallback(
@@ -784,10 +792,14 @@ class DeltasolSensorRegressionTests(unittest.TestCase):
             )
         )
         self.assertFalse(
-            needs_fallback(key, endpoint, {key: endpoint}, {key}, {route: [key, "alias"]})
+            needs_fallback(
+                key, endpoint, {key: endpoint}, {key}, {route: [key, "alias"]}
+            )
         )
         self.assertFalse(
-            needs_fallback(key, endpoint, {"alias": endpoint}, set(), {route: ["alias"]})
+            needs_fallback(
+                key, endpoint, {"alias": endpoint}, set(), {route: ["alias"]}
+            )
         )
 
     def test_missing_field_is_unavailable_without_exception(self):
