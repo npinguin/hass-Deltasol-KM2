@@ -845,8 +845,20 @@ async def _async_restore_capture(hass, runtime, *, catalog=None, historical=Fals
                 runtime.rejected_previous = previous
         runtime.capture = capture
         runtime.capture_needs_confirmation = historical
-        if not historical and not catalogue_changed:
-            runtime.relay_coordinator.invalidate_inventory_refresh()
+        if not historical:
+            relay = runtime.relay_coordinator
+            if (
+                capture.status == "complete"
+                and not capture.extension_pending
+                and relay.data
+                and relay.data.inventory_cursor is None
+            ):
+                # A live-confirmed completed capture supplies scheduling
+                # evidence. Revalidate it through the bounded rotation, not
+                # a second exhaustive pass immediately after startup.
+                relay.invalidate_inventory_refresh(rotate=True)
+            elif not catalogue_changed:
+                relay.invalidate_inventory_refresh()
         runtime.resume_on_load = (
             stored.get("resume") is True or capture.extension_pending
         )
@@ -1893,10 +1905,14 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
         if self.closing:
             raise VBusError("Parameter owner is unloading")
 
-    def invalidate_inventory_refresh(self):
+    def invalidate_inventory_refresh(self, *, rotate=False):
         """New selector evidence requires a fresh inventory plan."""
         self._inventory_revision += 1
-        self._last_full_attempt = None
+        self._last_full_attempt = (
+            monotonic() - self._full_refresh_interval().total_seconds()
+            if rotate
+            else None
+        )
         self._measurement_retries.clear()
 
     def _full_refresh_interval(self):

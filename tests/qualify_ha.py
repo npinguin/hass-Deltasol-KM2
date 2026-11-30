@@ -5711,6 +5711,8 @@ async def native_monitoring_lifecycle(hass, entry, registry):
 
     async def reload_healthy():
         Peer.temperature_missing = False
+        started = time.monotonic()
+        grants = Peer.grants
         assert await hass.config_entries.async_reload(entry.entry_id)
         await await_parameter_start(entry)
         await hass.async_block_till_done()
@@ -5719,6 +5721,11 @@ async def native_monitoring_lifecycle(hass, entry, registry):
         assert registry.async_get_entity_id("sensor", "deltasol", uid) == sensor
         row = registry.async_get(sensor)
         assert row.device_id == original.device_id and row.name == original.name
+        print(
+            "DEVELOPER_PERFORMANCE monitoring reload "
+            f"grants={Peer.grants - grants} elapsed={time.monotonic() - started:.2f}s",
+            flush=True,
+        )
         return runtime.coordinator, runtime.relay_coordinator
 
     Peer.extra_lookups[semantic_hash("Sensor_Regler_S1_Wert_C")] = 225

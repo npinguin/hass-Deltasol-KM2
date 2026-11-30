@@ -3604,9 +3604,8 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
             node
             for node in tree.body
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
-            and node.name in (
-                "_async_restore_observations", "_async_catalog", "_remember_catalogue"
-            )
+            and node.name
+            in ("_async_restore_observations", "_async_catalog", "_remember_catalogue")
         ]
         parameters = importlib.import_module(f"{PACKAGE}.parameters")
         profile = parameters.PROFILES[0]
@@ -3682,7 +3681,9 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
         vendor = catalog.Catalog(source.digest, (), source)
         ns["_async_catalog"] = AsyncMock(return_value=vendor)
         await ns["_async_restore_observations"](None, runtime)
-        self.assertEqual(runtime.catalogue_identity, (controller, source.changeset, vendor))
+        self.assertEqual(
+            runtime.catalogue_identity, (controller, source.changeset, vendor)
+        )
         self.assertFalse(relay.last_update_success)
         self.assertFalse(relay.data.capabilities)
         relay.invalidate_inventory_refresh.assert_called_once()
@@ -3728,7 +3729,10 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
             coordinator=SimpleNamespace(
                 api=SimpleNamespace(supports_parameter_access=True)
             ),
-            relay_coordinator=SimpleNamespace(invalidate_inventory_refresh=MagicMock()),
+            relay_coordinator=SimpleNamespace(
+                invalidate_inventory_refresh=MagicMock(),
+                data=SimpleNamespace(inventory_cursor=None),
+            ),
             capture_store=SimpleNamespace(
                 async_load=AsyncMock(return_value={"capture": {"identity": "old"}}),
                 async_save=AsyncMock(),
@@ -3810,7 +3814,11 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
         runtime.capture_store.async_save.assert_not_called()
         self.assertTrue(await ns["_async_restore_capture"](None, runtime))
         self.assertFalse(runtime.capture_needs_confirmation)
-        runtime.relay_coordinator.invalidate_inventory_refresh.assert_called_once()
+        # Catalogue confirmation and completed capture revalidation are
+        # separate; the final request uses the existing bounded rotation.
+        invalidate = runtime.relay_coordinator.invalidate_inventory_refresh
+        self.assertEqual(invalidate.call_count, 2)
+        invalidate.assert_called_with(rotate=True)
         self.assertIsNone(runtime.checkpoint_error)
         self.assertEqual(runtime.capture.started_at, historical.started_at)
 

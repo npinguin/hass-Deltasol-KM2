@@ -205,7 +205,10 @@ class TelemetryContinuityTests(unittest.TestCase):
         sibling = ("temperature_scalar", (("Temperature", 3),))
         context = ("controller", 123, False, "catalogue")
         plans = {"power": plan, "temperature": sibling}
-        observations = {"power": (None, INITIAL_TIME), "temperature": (None, INITIAL_TIME)}
+        observations = {
+            "power": (None, INITIAL_TIME),
+            "temperature": (None, INITIAL_TIME),
+        }
         retries = {"power": (context, plan, INITIAL_TIME, 30)}
         self.assertEqual(
             due(plans, retries, context, observations, 29), {"temperature": sibling}
@@ -222,22 +225,67 @@ class TelemetryContinuityTests(unittest.TestCase):
         ):
             retry = {"power": (context, plan, INITIAL_TIME, 30)}
             self.assertEqual(
-                due({"power": changed_plan}, retry, changed_context,
-                    {"power": (None, changed_stamp)}, 1),
+                due(
+                    {"power": changed_plan},
+                    retry,
+                    changed_context,
+                    {"power": (None, changed_stamp)},
+                    1,
+                ),
                 {"power": changed_plan},
             )
             self.assertFalse(retry)
         retry = {"power": (context, plan, INITIAL_TIME, 30)}
         self.assertEqual(due({}, retry, context, observations, 1), {})
         self.assertFalse(retry)
-        self.assertTrue(unresolved(plan, {"Power": SimpleNamespace(
-            status="not_resolved", index=None
-        )}))
-        for status, index in (("read_refused", 2), ("layout_mismatch", 99), ("read", 2)):
-            self.assertFalse(unresolved(plan, {"Power": SimpleNamespace(
-                status=status, index=index
-            )}))
+        self.assertTrue(
+            unresolved(
+                plan, {"Power": SimpleNamespace(status="not_resolved", index=None)}
+            )
+        )
+        for status, index in (
+            ("read_refused", 2),
+            ("layout_mismatch", 99),
+            ("read", 2),
+        ):
+            self.assertFalse(
+                unresolved(plan, {"Power": SimpleNamespace(status=status, index=index)})
+            )
         self.assertFalse(unresolved(plan, {}))
+
+    def test_completed_capture_revalidation_uses_existing_rotation_deadline(self):
+        tree = ast.parse(SENSOR_SOURCE.with_name("__init__.py").read_text())
+        relay = next(
+            node
+            for node in tree.body
+            if isinstance(node, ast.ClassDef)
+            and node.name == "DeltasolRelayCoordinator"
+        )
+        methods = [
+            node
+            for node in relay.body
+            if isinstance(node, ast.FunctionDef)
+            and node.name == "invalidate_inventory_refresh"
+        ]
+        ns = {"monotonic": lambda: 100}
+        exec(  # noqa: S102
+            compile(ast.Module(body=methods, type_ignores=[]), str(SENSOR_SOURCE), "exec"),
+            ns,
+        )
+        coordinator = SimpleNamespace(
+            _inventory_revision=0,
+            _measurement_retries={"old": ()},
+            _last_full_attempt=None,
+            _full_refresh_interval=lambda: timedelta(seconds=60),
+        )
+        invalidate = ns["invalidate_inventory_refresh"]
+        invalidate(coordinator, rotate=True)
+        self.assertEqual(coordinator._last_full_attempt, 40)
+        self.assertEqual(coordinator._inventory_revision, 1)
+        self.assertFalse(coordinator._measurement_retries)
+        invalidate(coordinator)
+        self.assertIsNone(coordinator._last_full_attempt)
+        self.assertEqual(coordinator._inventory_revision, 2)
 
     def test_structure_signature_ignores_measurements_and_source_quality(self):
         _, reconcile = load_sensor_properties()
