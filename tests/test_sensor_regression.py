@@ -1226,7 +1226,9 @@ class DeltasolSensorRegressionTests(unittest.TestCase):
             )
             for item in settings[:-1]
         ]
-        devices = SimpleNamespace(async_get=lambda _: SimpleNamespace(disabled_by="user"))
+        devices = SimpleNamespace(
+            async_get=lambda _: SimpleNamespace(disabled_by="user")
+        )
         self.assertEqual(suppress(snapshot, rows, devices, "entry"), {"Optional"})
         rows[0].device_id = None
         self.assertEqual(suppress(snapshot, rows, devices, "entry"), set())

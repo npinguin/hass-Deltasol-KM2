@@ -1323,6 +1323,8 @@ def disabled_static_setting_names(snapshot, rows, devices, entry_id):
                 native_monitoring_disabled(row, devices)
             )
     disabled = {uid for uid, states in registry_states.items() if all(states)}
+    if not disabled:
+        return frozenset()
     by_name = {}
     for uid, cap in snapshot.known_settings.items():
         by_name.setdefault(cap.setting.name, []).append((uid, cap))
