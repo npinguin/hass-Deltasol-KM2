@@ -79,6 +79,7 @@ class DiscoveryTests(unittest.TestCase):
             },
             fallback_keys=set(),
             stale_http_keys=set(),
+            module_temperature_routes={},
         )
         fields = diagnostics.telemetry_field_inventory(telemetry, None, None, None)
         self.assertEqual(len(fields), 2)

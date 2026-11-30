@@ -89,6 +89,7 @@ from .parameters import (
     reconcile_http_routes,
     refresh_relay_modes,
     run_parameter_job,
+    telemetry_capability_identities,
     temperature_binding,
 )
 from .vbus import ERROR_CODES, VBusError, VBusTransientError
@@ -1144,6 +1145,7 @@ def reconcile_registered_routes(hass, entry_id, coordinator):
             )
     if aliases:
         coordinator._inventory_source = None
+        coordinator._module_groups_data = None
 
 
 def physical_identifier(hass, device, platform=None, unique_id=None):
@@ -1193,6 +1195,40 @@ def measurement_value(endpoint, target_unit):
         if source in converter.VALID_UNITS and target in converter.VALID_UNITS:
             return converter.convert(value, source, target)
     return None
+
+
+def select_module_temperature_routes(current, groups, stale):
+    """Choose one observation per proven equivalent route group.
+
+    Compare in a common unit, not in the native unit of each HA alias.
+    Unknown packet timing cannot resolve conflicting observations.
+    """
+    selected = {}
+    for group in dict.fromkeys(groups.values()):
+        candidates = [
+            key
+            for key in group
+            if key in current
+            and key not in stale
+            and measurement_value(current[key], UnitOfTemperature.CELSIUS) is not None
+        ]
+        if candidates:
+            stamps = [getattr(current[key], "packet_at", None) for key in candidates]
+            if all(stamp is not None for stamp in stamps):
+                latest = max(stamps)
+                candidates = [
+                    key for key in candidates if current[key].packet_at == latest
+                ]
+            values = [
+                measurement_value(current[key], UnitOfTemperature.CELSIUS)
+                for key in candidates
+            ]
+            # Allow only numerical conversion round-off, not a sensor tolerance.
+            chosen = candidates[0] if max(values) - min(values) <= 1e-9 else None
+        else:
+            chosen = None
+        selected.update(dict.fromkeys(group, chosen))
+    return selected
 
 
 def temperature_route_needs_fallback(key, previous, current, stale, routes):
@@ -1359,6 +1395,9 @@ class DeltasolCoordinator(DataUpdateCoordinator):
         self._module_groups_data = None
         self._module_groups_observations = None
         self._module_groups = {}
+        self._module_routes = {}
+        self._capability_identities = {}
+        self._projection_success = None
         self.telemetry_observations = {}
         self.source_routes = {}
         # Live alternative-route authority is never restored from checkpoint.
@@ -1419,21 +1458,41 @@ class DeltasolCoordinator(DataUpdateCoordinator):
             self._inventory_source = self.data
         return self._inventory
 
+    def _refresh_telemetry_projection(self):
+        """Derive source selection and identities once per existing snapshot."""
+        if (
+            self._module_groups_data is self.data
+            and self._module_groups_observations is self.telemetry_observations
+            and self._projection_success == self.last_update_success
+        ):
+            return
+        current = self.data or {} if self.last_update_success else {}
+        historical = self.historical_data
+        self._module_groups = module_temperature_groups(current, historical)
+        self._module_routes = select_module_temperature_routes(
+            current, self._module_groups, self.stale_http_keys
+        )
+        self._capability_identities = telemetry_capability_identities(
+            current, historical
+        )
+        self._module_groups_data = self.data
+        self._module_groups_observations = self.telemetry_observations
+        self._projection_success = self.last_update_success
+
     @property
     def module_temperature_groups(self):
-        """One derived projection per existing telemetry snapshot, not a store."""
-        if not self.last_update_success:
-            return {}
-        if (
-            self._module_groups_data is not self.data
-            or self._module_groups_observations is not self.telemetry_observations
-        ):
-            self._module_groups = module_temperature_groups(
-                self.data or {}, self.historical_data
-            )
-            self._module_groups_data = self.data
-            self._module_groups_observations = self.telemetry_observations
+        self._refresh_telemetry_projection()
         return self._module_groups
+
+    @property
+    def module_temperature_routes(self):
+        self._refresh_telemetry_projection()
+        return self._module_routes
+
+    @property
+    def capability_identities(self):
+        self._refresh_telemetry_projection()
+        return self._capability_identities
 
     async def async_update_data(self):
         """Fetch data from the Resol KM1/KM2, DL2/DL2Plus/DL3, VBus/LAN, VBus/USB."""

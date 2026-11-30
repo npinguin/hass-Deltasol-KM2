@@ -59,6 +59,7 @@ def telemetry_field_inventory(telemetry, discovery, capture, catalogue_identity)
     )
     if catalog is None and matching_capture:
         catalog = capture.catalog
+    selected_routes = telemetry.module_temperature_routes
     for key in sorted(known.keys() | live.keys()):
         previous, stamp = known.get(key, (None, None))
         endpoint = live.get(key, previous)
@@ -137,6 +138,11 @@ def telemetry_field_inventory(telemetry, discovery, capture, catalogue_identity)
             "last_observed_at": stamp.isoformat() if stamp else None,
             "mapping_status": "unmapped",
         }
+        if key in selected_routes:
+            selected = selected_routes[key]
+            row["equivalent_source_selected"] = (
+                selected if selected and re.fullmatch(r"[0-9A-Fa-f_]+", selected) else None
+            )
         logical = (
             profile.telemetry_binding(key, endpoint, controller)
             if profile and profile.telemetry_binding

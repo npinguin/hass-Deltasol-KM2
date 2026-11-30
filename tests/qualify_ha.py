@@ -6232,6 +6232,10 @@ async def developer_smoke(directory, phase):
                 .attributes["property_identity"]
                 .startswith("isolated-gateway/00/7112/packet/")
             )
+            assert (
+                hass.states.get(sensor).attributes["capability_identity"]
+                == "isolated-gateway/00/7112/input/S1/temperature"
+            )
             Peer.temperature = (122.0, "°F")
             Peer.thermal_power = (2.0, "kW")
             await coordinator.async_refresh()

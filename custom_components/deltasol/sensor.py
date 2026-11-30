@@ -489,32 +489,11 @@ class DeltasolSensor(CoordinatorEntity, SensorEntity):
             return self.data_key
         if not self.coordinator.last_update_success:
             return None
-        current = self.coordinator.data or {}
+        routes = self.coordinator.module_temperature_routes
+        if self.data_key in routes:
+            return routes[self.data_key]
         stale = getattr(self.coordinator, "stale_http_keys", ())
-        group = getattr(self.coordinator, "module_temperature_groups", {}).get(
-            self.data_key
-        )
-        if not group:
-            return self.data_key if self.data_key not in stale else None
-        candidates = [
-            key
-            for key in group
-            if key in current
-            and key not in stale
-            and measurement_value(current[key], self._unit) is not None
-        ]
-        if not candidates:
-            return None
-        timestamps = [getattr(current[key], "packet_at", None) for key in candidates]
-        if all(stamp is not None for stamp in timestamps):
-            latest = max(timestamps)
-            candidates = [key for key in candidates if current[key].packet_at == latest]
-        values = {measurement_value(current[key], self._unit) for key in candidates}
-        if len(values) != 1:
-            # Contradictory equally current evidence cannot be a reliable
-            # shared observation, even though the packet semantics match.
-            return None
-        return candidates[0]
+        return self.data_key if self.data_key not in stale else None
 
     @property
     def _live_endpoint(self):
@@ -655,6 +634,9 @@ class DeltasolSensor(CoordinatorEntity, SensorEntity):
             "source_mapping": mapping
             or getattr(self.coordinator, "source_routes", {}).get(key, key),
             "property_identity": http_property_identity(self.data_key, self._endpoint),
+            "capability_identity": self.coordinator.capability_identities.get(
+                self.data_key
+            ),
             "observed_at": stamp.isoformat() if stamp else None,
             "captured_at": None,
             "packet_at": (
@@ -683,6 +665,11 @@ class DeltasolSensor(CoordinatorEntity, SensorEntity):
         if not available:
             if not self.coordinator.last_update_success:
                 attr["Measurement status"] = "telemetry_unavailable"
+            elif (
+                self.data_key in self.coordinator.module_temperature_routes
+                and self.coordinator.module_temperature_routes[self.data_key] is None
+            ):
+                attr["Measurement status"] = "equivalent_source_unavailable"
             elif self.data_key in getattr(self.coordinator, "stale_http_keys", ()):
                 attr["Measurement status"] = "packet_stale"
             elif not (self.coordinator.data or {}).get(self.data_key):

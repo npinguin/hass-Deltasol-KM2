@@ -332,6 +332,28 @@ def http_property_identity(key, endpoint):
     )
 
 
+def telemetry_capability_identities(current, historical):
+    """Describe verified packet semantics independently of HA entity identity.
+
+    Historical packet evidence can explain a binding, but cannot establish
+    current installation, availability, or write authority.
+    """
+    known = {**historical, **current}
+    profile, controller = find_profile(device_inventory(known))
+    if not profile or not profile.telemetry_binding:
+        return {}
+    identities = {}
+    for key, endpoint in known.items():
+        binding = profile.telemetry_binding(key, endpoint, controller)
+        if binding:
+            address, capability = binding
+            identities[key] = (
+                f"{controller.serial}/{controller.channel:02X}/{address:04X}/"
+                f"{capability}"
+            )
+    return identities
+
+
 def temperature_binding(key, endpoint, controller, changeset, catalog):
     """Exact BX Plus controller S1–S9 broadcast and pinned RPT scalar route.
 

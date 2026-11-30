@@ -106,6 +106,7 @@ def load_sensor_properties():
             "normalized_unit",
             "measurement_value",
             "temperature_route_needs_fallback",
+            "select_module_temperature_routes",
             "packet_observation_order",
             "current_telemetry",
             "stale_packet_keys",
@@ -717,9 +718,21 @@ class DeltasolSensorRegressionTests(unittest.TestCase):
         sensor.data_key = "vbus-field-1"
         sensor.name = "test_sensor"
         sensor._attr_name = attr_name
-        sensor.coordinator = SimpleNamespace(
+        select_routes = self.reconcile.__globals__["select_module_temperature_routes"]
+
+        class Telemetry(SimpleNamespace):
+            @property
+            def module_temperature_routes(self):
+                return select_routes(
+                    self.data or {},
+                    getattr(self, "module_temperature_groups", {}),
+                    getattr(self, "stale_http_keys", ()),
+                )
+
+        sensor.coordinator = Telemetry(
             last_update_success=success,
             data=data,
+            capability_identities={},
         )
         endpoint_type = namedtuple(
             "Endpoint", "value unit product_details bus_src bus_dest"
@@ -794,17 +807,43 @@ class DeltasolSensorRegressionTests(unittest.TestCase):
             original: (original, alternate),
             alternate: (original, alternate),
         }
+        coordinator.capability_identities = dict.fromkeys(
+            (original, alternate), "gateway/00/6651/input/S1/temperature"
+        )
         coordinator.data = {alternate: live}
         coordinator.telemetry_observations[alternate] = (live, UPDATE_TIME)
         self.assertTrue(sensor.available)
         self.assertEqual(sensor.native_value, 39.6)
         self.assertEqual(sensor.extra_state_attributes["source_mapping"], alternate)
         self.assertEqual(sensor._last_updated, UPDATE_TIME)
+        self.assertEqual(
+            sensor.extra_state_attributes["capability_identity"],
+            "gateway/00/6651/input/S1/temperature",
+        )
+        other = self.make_sensor({}, unit="°F")
+        other.coordinator = coordinator
+        other.data_key = alternate
+        self.assertAlmostEqual(other.native_value, 103.28)
+        self.assertEqual(other._live_key, sensor._live_key)
+        self.assertEqual(
+            other.extra_state_attributes["capability_identity"],
+            sensor.extra_state_attributes["capability_identity"],
+        )
         coordinator.stale_http_keys = {alternate}
         self.assertFalse(sensor.available)
         coordinator.stale_http_keys.clear()
         coordinator.data[original] = SimpleNamespace(**{**vars(live), "value": 41})
         self.assertFalse(sensor.available)
+        coordinator.data[original] = SimpleNamespace(
+            **{**vars(live), "value": 103.28, "unit": "°F"}
+        )
+        self.assertTrue(sensor.available)
+        self.assertEqual(other._live_key, sensor._live_key)
+        coordinator.data[original] = SimpleNamespace(
+            **{**vars(live), "value": 41, "packet_at": None}
+        )
+        self.assertFalse(sensor.available)
+        self.assertFalse(other.available)
         coordinator.data.pop(original)
         coordinator.module_temperature_groups.clear()
         self.assertFalse(sensor.available)

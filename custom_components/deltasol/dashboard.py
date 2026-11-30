@@ -38,6 +38,7 @@ from .configuration import (
 from .configuration_entity import configuration_name
 from .const import CONF_DASHBOARD, CONF_ENGINEERING, DOMAIN
 from .diagnostics import async_get_config_entry_diagnostics, menu_parameter_reason
+from .parameters import http_field_identity
 from .sensor import sensor_identity
 
 _PANEL = "resol"
@@ -290,34 +291,25 @@ def capability_access(registered, setting, state, user, engineering, *, relay=Fa
     return depth, control
 
 
-def telemetry_sources(registry, entry_id, coordinator):
-    """Use the existing sensor identity rule and exact observed packet fields."""
-    sources = {}
-    if not coordinator.last_update_success:
-        return sources
-    for key, endpoint in (coordinator.data or {}).items():
-        serial = (endpoint.product_details or {}).get("serial")
-        if not serial or not endpoint.bus_src:
-            continue
-        uid = sensor_identity(registry, entry_id, serial, key)
-        sources.setdefault(uid, []).append((key, f"{serial}_{endpoint.bus_src}"))
-    return sources
-
-
-def telemetry_evidence(row, device, sources):
-    """Only expose unambiguous, current, device-scoped packet provenance."""
-    if not row.entity_id.startswith("sensor."):
+def telemetry_evidence(state):
+    """Use the permitted native sensor's selected source, not a second lookup."""
+    if (
+        state is None
+        or not state.entity_id.startswith("sensor.")
+        or state.state in ("unknown", "unavailable")
+    ):
         return {}
-    matches = [
-        key
-        for key, identifier in sources.get(row.unique_id, ())
-        if (DOMAIN, identifier) in device.identifiers
-    ]
-    if len(matches) != 1:
+    attrs = state.attributes
+    mapping = attrs.get("source_mapping")
+    if not isinstance(mapping, str):
         return {}
-    # The native packet/field key contains bus addresses, not gateway serial.
-    key = matches[0]
-    packet, separator, field = key.partition("__")
+    if attrs.get("source") == "vbus" and re.fullmatch(
+        r"[0-9A-Fa-f]{4}/[0-9A-Fa-f]{8}/[A-Za-z0-9_]+/[0-9]+", mapping
+    ):
+        return {"telemetry_source": "vbus", "telemetry_parameter_mapping": mapping}
+    if attrs.get("source") != "http":
+        return {}
+    packet, separator, field = mapping.partition("__")
     if not separator or not re.fullmatch(r"[0-9A-Fa-f_]+", packet + field):
         return {}
     return {"telemetry_packet": packet, "telemetry_field": field}
@@ -354,16 +346,11 @@ def dashboard_objects(hass, user):
         assignments = {}
         visible_devices = {}
         telemetry = entry.runtime_data.coordinator
-        sources = (
-            telemetry_sources(registry, entry.entry_id, telemetry)
-            if engineering
-            else {}
-        )
         observations = {}
         for key, (endpoint, timestamp) in telemetry.telemetry_observations.items():
             serial = endpoint.product_details["serial"]
             uid = sensor_identity(registry, entry.entry_id, serial, key)
-            observations.setdefault(uid, []).append((endpoint, timestamp))
+            observations.setdefault(uid, []).append((key, endpoint, timestamp))
         for row in er.async_entries_for_config_entry(registry, entry.entry_id):
             if (
                 row.platform != DOMAIN
@@ -392,16 +379,41 @@ def dashboard_objects(hass, user):
             if row.entity_id.startswith("sensor."):
                 matches = [
                     (endpoint, timestamp)
-                    for endpoint, timestamp in observations.get(row.unique_id, ())
+                    for key, endpoint, timestamp in observations.get(row.unique_id, ())
                     if (
-                        DOMAIN,
-                        f"{endpoint.product_details['serial']}_{endpoint.bus_src}",
+                        (
+                            DOMAIN,
+                            f"{endpoint.product_details['serial']}_{endpoint.bus_src}",
+                        )
+                        in device.identifiers
+                        or (
+                            (route := http_field_identity(key, endpoint)) is not None
+                            and (DOMAIN, f"vbus:{route[0].native_key}")
+                            in device.identifiers
+                        )
                     )
-                    in device.identifiers
                 ]
                 if len(matches) == 1:
                     endpoint, stamp = matches[0]
                     value, unit = endpoint.value, endpoint.unit
+                attrs = getattr(state, "attributes", {})
+                # Native state is the selected observation authority, including
+                # equivalent HTTP routes and VBus fallback. Historical cache
+                # remains a fallback when HA has not published attributes.
+                if attrs.get("observed_at"):
+                    observed = attrs["observed_at"]
+                    if state.state not in ("unknown", "unavailable"):
+                        value = state.state
+                        unit = attrs.get("unit_of_measurement")
+                    elif "last_observed_value" in attrs:
+                        value = attrs["last_observed_value"]
+                        unit = attrs.get("unit_of_measurement", unit)
+                    else:
+                        observed = None
+                else:
+                    observed = None
+            else:
+                observed = None
             # Retain category when a previously discovered control is unavailable.
             if not setting and state:
                 setting = static_settings.get(state.attributes.get("parameter"))
@@ -481,7 +493,8 @@ def dashboard_objects(hass, user):
                     "last_observed_value": (
                         known.current_option if relay_control and known else value
                     ),
-                    "last_observed_at": stamp.isoformat() if stamp else None,
+                    "last_observed_at": observed
+                    or (stamp.isoformat() if stamp else None),
                     "last_observed_unit": unit,
                     "native_label": setting.label if setting else None,
                     "translation_key": translation_key,
@@ -510,7 +523,7 @@ def dashboard_objects(hass, user):
                         if engineering and row.unique_id in relays
                         else {}
                     ),
-                    **(telemetry_evidence(row, device, sources) if engineering else {}),
+                    **(telemetry_evidence(state) if engineering else {}),
                     "control": control,
                     "schedule": bool(setting and setting.weekly_slot is not None),
                     "program": setting.weekly_slot if setting else None,

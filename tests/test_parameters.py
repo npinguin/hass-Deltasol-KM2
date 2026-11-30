@@ -4674,6 +4674,35 @@ class ParameterTests(unittest.TestCase):
             (0x7131, "energy/today"),
         )
 
+    def test_semantic_identity_is_independent_of_packet_and_destination_labels(self):
+        controller = telemetry()
+        aggregate = "00_0010_7113_0100__000_2_0"
+        direct = "00_0010_7E61_0100__000_2_0"
+        command_one = "00_6651_7112_0200__000_1_0"
+        command_four = "00_6654_7112_0200__000_1_0"
+        endpoint = SimpleNamespace(
+            product_details={"serial": "gateway"}, bus_src="Module", unit="°C"
+        )
+        command = SimpleNamespace(
+            product_details={"serial": "gateway"},
+            bus_src="DeltaSol BX Plus [Regler]",
+            unit="%",
+        )
+        known = {
+            **controller,
+            aggregate: endpoint,
+            direct: endpoint,
+            command_one: command,
+            command_four: command,
+        }
+        identities = parameters.telemetry_capability_identities(known, {})
+        self.assertEqual(identities[aggregate], identities[direct])
+        self.assertEqual(identities[direct], "gateway/00/6651/input/S1/temperature")
+        self.assertNotEqual(identities[command_one], identities[command_four])
+        self.assertEqual(
+            parameters.telemetry_capability_identities({}, known), identities
+        )
+
     def test_module_temperature_aliases_require_an_observed_physical_module(self):
         controller = telemetry()
         physical = module(1)
