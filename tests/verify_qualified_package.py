@@ -10,16 +10,20 @@ ROOT = "custom_components/deltasol/"
 
 def verify(package, root):
     """Do not accept an extra, missing, duplicate or modified archive member."""
-    tracked = subprocess.check_output(
-        ["git", "ls-files", "-z", ROOT, "LICENSE"], cwd=root
-    ).decode().split("\0")
+    tracked = (
+        subprocess.check_output(["git", "ls-files", "-z", ROOT, "LICENSE"], cwd=root)
+        .decode()
+        .split("\0")
+    )
     expected = {
         name.removeprefix(ROOT): root / name
         for name in tracked
         if name and not name.endswith(".pyc") and "__pycache__" not in name
     }
     with ZipFile(package) as archive:
-        files = [member.filename for member in archive.infolist() if not member.is_dir()]
+        files = [
+            member.filename for member in archive.infolist() if not member.is_dir()
+        ]
         if len(files) != len(set(files)) or set(files) != set(expected):
             raise ValueError("Archive inventory differs from tracked source")
         for name, path in expected.items():

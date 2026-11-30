@@ -23,9 +23,10 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       verified: ${{ steps.proof.outputs.verified }}
+      source_verified: ${{ steps.source-proof.outputs.verified }}
     steps:
       - uses: actions/checkout@v7.0.1
-        if: github.event_name == 'push'
+        if: github.event_name == 'push' || github.event.action == 'ready_for_review'
         with:
           fetch-depth: 0
       - name: Reuse qualified bytes only for the exact merged tree
@@ -64,6 +65,37 @@ jobs:
             echo "verified=false" >> "$GITHUB_OUTPUT"
             echo "::notice::Exact full PR proof unavailable; run existing complete validation."
           fi
+      - name: Reuse exact developer checks on the same Ready candidate
+        id: source-proof
+        if: github.event.action == 'ready_for_review'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        shell: bash
+        run: |
+          set -uo pipefail
+          verify_source() {
+            local tree run id attempt jobs
+            tree=$(git rev-parse HEAD^{tree}) || return 1
+            test "$tree" = "$(git merge-tree --write-tree "$PR_BASE" "$PR_HEAD")" || return 1
+            run=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/publish-validated.yml/runs?head_sha=$PR_HEAD&event=pull_request&per_page=100" | jq -ce --arg head "$PR_HEAD" --argjson current "$GITHUB_RUN_ID" '[.workflow_runs[] | select(.head_sha == $head and .event == "pull_request" and .id < $current)] | sort_by(.id) | last | select(.status == "completed" and .conclusion == "success")') || return 1
+            id=$(jq -er .id <<<"$run") || return 1
+            attempt=$(jq -er .run_attempt <<<"$run") || return 1
+            jobs=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$id/attempts/$attempt/jobs?per_page=100") || return 1
+            jq -e '[.jobs[] | select(.name == "Source lint and frontend contracts" or .name == "Regression and native HA (Python 3.13)" or .name == "Regression and native HA (Python 3.14)" or .name == "Hassfest" or .name == "HACS")] | length == 5 and all(.[]; .conclusion == "success")' <<<"$jobs" >/dev/null || return 1
+            mkdir -p "$RUNNER_TEMP/source-proof" || return 1
+            gh run download "$id" --repo "$GITHUB_REPOSITORY" --name "developer-tree-$attempt" --dir "$RUNNER_TEMP/source-proof" || return 1
+            jq -e --arg repo "$GITHUB_REPOSITORY" --arg head "$PR_HEAD" --arg base "$PR_BASE" --arg tree "$tree" --argjson pr "$PR_NUMBER" --argjson id "$id" --argjson attempt "$attempt" '.kind == "developer_source_only" and .repository == $repo and .head == $head and .base == $base and .tree == $tree and .pr == $pr and .run_id == $id and .attempt == $attempt' "$RUNNER_TEMP/source-proof/source.json" >/dev/null || return 1
+            echo "PASS: exact developer checks reused from run $id attempt $attempt; full qualification still mandatory." >> "$GITHUB_STEP_SUMMARY"
+          }
+          if verify_source; then
+            echo "verified=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "verified=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::No exact developer evidence; execute existing source checks."
+          fi
       - uses: actions/upload-artifact@v4
         if: steps.proof.outputs.verified == 'true'
         with:
@@ -75,7 +107,10 @@ jobs:
   source-lint:
     name: Source lint and frontend contracts
     needs: reuse
-    if: needs.reuse.outputs.verified != 'true'
+    if: >-
+      needs.reuse.outputs.verified != 'true' &&
+      needs.reuse.outputs.source_verified != 'true' &&
+      github.event.action != 'converted_to_draft'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7.0.1
@@ -92,10 +127,31 @@ jobs:
           node --check custom_components/deltasol/frontend/dashboard.js
           node --test tests/test_dashboard_ui.mjs
           node --test tests/test_dashboard_browser.mjs
+      - name: Record developer-only source tree (not qualification)
+        if: github.event_name == 'pull_request' && github.event.pull_request.draft
+        env:
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/developer-tree"
+          jq -n --arg repository "$GITHUB_REPOSITORY" --arg head "$PR_HEAD" --arg base "$PR_BASE" --arg tree "$(git rev-parse HEAD^{tree})" --argjson pr "$PR_NUMBER" --argjson run_id "$GITHUB_RUN_ID" --argjson attempt "$GITHUB_RUN_ATTEMPT" '{kind:"developer_source_only",repository:$repository,head:$head,base:$base,tree:$tree,pr:$pr,run_id:$run_id,attempt:$attempt}' > "$RUNNER_TEMP/developer-tree/source.json"
+      - uses: actions/upload-artifact@v4
+        if: github.event_name == 'pull_request' && github.event.pull_request.draft
+        with:
+          name: developer-tree-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/developer-tree/source.json
+          if-no-files-found: error
+          retention-days: 7
+
   test-and-lint:
     name: Regression and native HA (Python ${{ matrix.python-version }})
     needs: reuse
-    if: needs.reuse.outputs.verified != 'true'
+    if: >-
+      needs.reuse.outputs.verified != 'true' &&
+      needs.reuse.outputs.source_verified != 'true' &&
+      github.event.action != 'converted_to_draft'
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -146,7 +202,10 @@ jobs:
   validate-hassfest:
     name: Hassfest
     needs: reuse
-    if: needs.reuse.outputs.verified != 'true'
+    if: >-
+      needs.reuse.outputs.verified != 'true' &&
+      needs.reuse.outputs.source_verified != 'true' &&
+      github.event.action != 'converted_to_draft'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7.0.1
@@ -155,7 +214,10 @@ jobs:
   validate-hacs:
     name: HACS
     needs: reuse
-    if: needs.reuse.outputs.verified != 'true'
+    if: >-
+      needs.reuse.outputs.verified != 'true' &&
+      needs.reuse.outputs.source_verified != 'true' &&
+      github.event.action != 'converted_to_draft'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7.0.1
@@ -166,9 +228,11 @@ jobs:
   qualify-ha:
     name: Qualify actual HA lifecycle and packaged bytes
     if: >-
-      !cancelled() && needs.reuse.outputs.verified != 'true' &&
-      needs.source-lint.result == 'success' && needs.test-and-lint.result == 'success' &&
-      needs.validate-hassfest.result == 'success' && needs.validate-hacs.result == 'success' &&
+      !cancelled() && needs.reuse.result == 'success' &&
+      needs.reuse.outputs.verified != 'true' &&
+      (needs.reuse.outputs.source_verified == 'true' ||
+      (needs.source-lint.result == 'success' && needs.test-and-lint.result == 'success' &&
+      needs.validate-hassfest.result == 'success' && needs.validate-hacs.result == 'success')) &&
       ((github.event_name == 'pull_request' && !github.event.pull_request.draft) ||
       (github.event_name == 'push' && github.ref == 'refs/heads/dev' &&
       startsWith(github.event.head_commit.message, 'release:')))

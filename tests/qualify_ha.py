@@ -2510,7 +2510,9 @@ async def qualify(directory, phase):
                     (5, (("Raumeinfluss_Faktor", "number", 7),)),
                 ):
                     Peer.extra_values[13978] = mode
-                    await refresh_external_inventory(entry.runtime_data.relay_coordinator)
+                    await refresh_external_inventory(
+                        entry.runtime_data.relay_coordinator
+                    )
                     await hass.async_block_till_done()
                     for suffix, kind, value in expected:
                         name = "Heizung_Heizkreis1_Heizsystem_" + suffix
