@@ -6034,7 +6034,9 @@ async def native_naming_continuity(hass, entry, registry, sensor, power):
         assert registry.async_get(sensor).name == "Owner temperature"
         assert registry.async_get(power).name is None
         assert devices.async_get(device_id).name_by_user == "Owner controller"
-        assert hass.states.get(sensor).attributes["friendly_name"] == "Owner temperature"
+        assert (
+            hass.states.get(sensor).attributes["friendly_name"] == "Owner temperature"
+        )
         assert float(hass.states.get(sensor).state) == 42
         assert float(hass.states.get(power).state) == 1000
 
