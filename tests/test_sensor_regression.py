@@ -802,6 +802,7 @@ class DeltasolSensorRegressionTests(unittest.TestCase):
             bus_dest="Broadcast",
             packet_at=UPDATE_TIME,
         )
+        sensor._endpoint = SimpleNamespace(**{**vars(live), "bus_src": "Module1"})
         coordinator = sensor.coordinator
         coordinator.module_temperature_groups = {
             original: (original, alternate),
@@ -833,15 +834,17 @@ class DeltasolSensorRegressionTests(unittest.TestCase):
         coordinator.stale_http_keys = {alternate}
         self.assertFalse(sensor.available)
         coordinator.stale_http_keys.clear()
-        coordinator.data[original] = SimpleNamespace(**{**vars(live), "value": 41})
+        coordinator.data[original] = SimpleNamespace(
+            **{**vars(sensor._endpoint), "value": 41}
+        )
         self.assertFalse(sensor.available)
         coordinator.data[original] = SimpleNamespace(
-            **{**vars(live), "value": 103.28, "unit": "°F"}
+            **{**vars(sensor._endpoint), "value": 103.28, "unit": "°F"}
         )
         self.assertTrue(sensor.available)
         self.assertEqual(other._live_key, sensor._live_key)
         coordinator.data[original] = SimpleNamespace(
-            **{**vars(live), "value": 41, "packet_at": None}
+            **{**vars(sensor._endpoint), "value": 41, "packet_at": None}
         )
         self.assertFalse(sensor.available)
         self.assertFalse(other.available)
