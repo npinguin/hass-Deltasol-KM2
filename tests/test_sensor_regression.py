@@ -1093,10 +1093,12 @@ class DeltasolSensorRegressionTests(unittest.TestCase):
         prior = {
             direct: (endpoint("Module local"), INITIAL_TIME),
             aggregate: (endpoint("Aggregate"), INITIAL_TIME),
+            controller_key: (core[controller_key], INITIAL_TIME),
         }
         controller = ns["http_field_identity"](controller_key, core[controller_key])[0]
         self.assertEqual(plan(prior, core, set(), controller), (direct,))
         self.assertEqual(plan(prior, {}, set(), controller), ())
+        self.assertEqual(plan(prior, core, {controller_key}, controller), (direct,))
         self.assertEqual(plan(prior, core, {module_key}, controller), ())
         self.assertEqual(
             plan(prior, {**core, aggregate: prior[aggregate][0]}, set(), controller),

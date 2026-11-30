@@ -299,6 +299,39 @@ class ParameterTests(unittest.TestCase):
                 inactive(contracts, {"Native_Type": observation}, reasons), set()
             )
 
+    def test_weekly_rotation_drops_only_positively_detached_history(self):
+        owner = SimpleNamespace(name="Owner", index=90)
+        other = SimpleNamespace(name="Other", index=91)
+        cap = SimpleNamespace(
+            setting=SimpleNamespace(name="Day", weekly_slot=1), owners=("Owner",)
+        )
+        previous = SimpleNamespace(
+            known_settings={"day": cap}, property_reasons={"Day": "inactive"}
+        )
+        rotation = parameters.weekly_rotation_slots
+
+        def row(index, value, status="read"):
+            return parameters.ParameterObservation(index, value, status)
+
+        hints = {"Owner": row(90, 0), "Other": row(91, 0)}
+        self.assertEqual(rotation(previous, (owner, other), hints), set())
+        hints["Other"] = row(91, 1)
+        self.assertEqual(rotation(previous, (owner, other), hints), {1})
+        hints["Other"] = row(91, 2)
+        self.assertEqual(rotation(previous, (owner, other), hints), {2})
+        for evidence in (
+            row(90, None, "read_refused"),
+            row(90, None, "not_resolved"),
+            row(91, 0),
+            row(90, -1),
+            row(90, 51),
+        ):
+            hints["Owner"] = evidence
+            self.assertEqual(rotation(previous, (owner, other), hints), {1, 2})
+        hints["Owner"] = row(90, 0)
+        previous.property_reasons.clear()
+        self.assertEqual(rotation(previous, (owner, other), hints), {1, 2})
+
     def test_due_scope_preserves_fairness_and_recent_observations(self):
         now = datetime.now(UTC)
         interval = timedelta(seconds=5)

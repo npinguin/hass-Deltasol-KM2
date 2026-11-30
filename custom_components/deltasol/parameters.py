@@ -1386,6 +1386,47 @@ def inactive_rotation_names(contracts, hints, reasons):
     }
 
 
+def weekly_reference(hints, name, index):
+    """Return an exact observed weekly reference, including unlinked zero."""
+    row = hints.get(name)
+    if (
+        row is not None
+        and row.status == "read"
+        and row.index == index
+        and type(row.value) is int
+        and 0 <= row.value <= 50
+    ):
+        return row.value
+    return None
+
+
+def weekly_rotation_slots(previous, owners, hints):
+    """Rotate linked or uncertain programs, not positively detached history."""
+    references = {
+        owner.name: weekly_reference(hints, owner.name, owner.index)
+        for owner in owners
+    }
+    linked = {value for value in references.values() if value}
+    historical = {}
+    for cap in previous.known_settings.values():
+        if cap.setting.weekly_slot is not None:
+            historical.setdefault(cap.setting.weekly_slot, []).append(cap)
+    for slot, capabilities in historical.items():
+        known_owners = {name for cap in capabilities for name in cap.owners}
+        if (
+            slot not in linked
+            and known_owners
+            and all(
+                previous.property_reasons.get(cap.setting.name) == "inactive"
+                for cap in capabilities
+            )
+            and all(references.get(name) is not None for name in known_owners)
+        ):
+            continue
+        linked.add(slot)
+    return linked
+
+
 def setting_batches(settings, controller_address, isolated_objects=()):
     """Pack complete property contracts into bounded transport grants."""
     variants = {}
@@ -1833,10 +1874,7 @@ def _read_weekly_settings(
         if complete
         or owner.name in known_owners
         or (
-            (row := hints.get(owner.name)) is not None
-            and row.status == "read"
-            and row.index == owner.index
-            and row.value in slots
+            weekly_reference(hints, owner.name, owner.index) in slots
         )
     )
     if not candidates:
@@ -2691,6 +2729,7 @@ class RelayParameters:
             inventory_cursor = previous.inventory_cursor
             invalidated = set()
             new_names = set()
+            fresh = {}
             if scope.rotate_inventory:
                 selector_hints, fresh, _, selector_cursor, selector_total = (
                     read_selectors(session, changeset, contracts)
@@ -2723,42 +2762,33 @@ class RelayParameters:
             }
             # Include previously linked programs before replacing references.
             for name, index in owners.items():
-                row = previous.selector_hints.get(name)
-                if (
-                    row
-                    and row.status == "read"
-                    and row.index == index
-                    and type(row.value) is int
-                    and 1 <= row.value <= 50
-                ):
-                    objects.add(("weekly", row.value))
+                slot = weekly_reference(previous.selector_hints, name, index)
+                if slot:
+                    objects.add(("weekly", slot))
             for cap in previous.known_settings.values():
                 if cap.setting.weekly_slot and owner_names.intersection(cap.owners):
                     objects.add(("weekly", cap.setting.weekly_slot))
             # Each selected property revalidates its own installed selector
             # in the grant. Only shared weekly links need a planning read.
-            observed = (
-                session.read_parameter_observations(
-                    profile.address,
-                    owners,
-                    changeset,
-                    expected=owners,
-                    schema=profile.schema_index,
+            observed = {name: fresh[name] for name in owners if name in fresh}
+            remaining_owners = {
+                name: index for name, index in owners.items() if name not in observed
+            }
+            if remaining_owners:
+                observed.update(
+                    session.read_parameter_observations(
+                        profile.address,
+                        remaining_owners,
+                        changeset,
+                        expected=remaining_owners,
+                        schema=profile.schema_index,
+                    )
                 )
-                if owners
-                else {}
-            )
             hints.update(observed)
             for name, index in owners.items():
-                row = observed.get(name)
-                if (
-                    row
-                    and row.status == "read"
-                    and row.index == index
-                    and type(row.value) is int
-                    and 1 <= row.value <= 50
-                ):
-                    objects.add(("weekly", row.value))
+                slot = weekly_reference(observed, name, index)
+                if slot:
+                    objects.add(("weekly", slot))
             # An affected object is not necessarily installed. A global unit
             # change can touch every theoretical function slot in the profile.
             # Reuse the normal discovery selection, plus previously observed
@@ -2787,21 +2817,7 @@ class RelayParameters:
                     }
                     for batch in setting_batches(ordinary, profile.address)
                 }
-                weekly_slots = {
-                    cap.setting.weekly_slot
-                    for cap in previous.known_settings.values()
-                    if cap.setting.weekly_slot is not None
-                }
-                weekly_slots.update(
-                    row.value
-                    for owner in profile.weekly_owners
-                    if (row := hints.get(owner.name)) is not None
-                    and row.status == "read"
-                    and row.index == owner.index
-                    and type(row.value) is int
-                    and 1 <= row.value <= 50
-                )
-                for slot in weekly_slots:
+                for slot in weekly_rotation_slots(previous, profile.weekly_owners, hints):
                     batch_names = {
                         setting.name
                         for setting in contracts
@@ -3028,10 +3044,7 @@ class RelayParameters:
             for slot, batch in weekly.items()
             if known_weekly_owners.get(slot)
             or any(
-                (row := hints.get(owner.name)) is not None
-                and row.status == "read"
-                and row.index == owner.index
-                and row.value == slot
+                weekly_reference(hints, owner.name, owner.index) == slot
                 for owner in profile.weekly_owners
             )
         )

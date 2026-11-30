@@ -1269,7 +1269,7 @@ def temperature_fallback_candidates(previous, current, stale, controller):
         known_routes[route] = known_routes.get(route, 0) + 1
 
     def missing(key):
-        if key not in historical:
+        if key not in historical or historical[key].unit not in ("°C", "°F"):
             return False
         endpoint = historical[key]
         route = http_field_identity(key, endpoint)
