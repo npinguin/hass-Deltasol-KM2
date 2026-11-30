@@ -5809,8 +5809,9 @@ async def native_temperature_fallback(hass, entry, registry):
         assert alias.disabled_by is None and alias.name == "Historical input"
         assert alias.device_id == historical.device_id
         assert float(hass.states.get(alias.entity_id).state) == 39
-        from custom_components.deltasol.dashboard import dashboard_objects, enabled
         from homeassistant.auth.const import GROUP_ID_ADMIN, GROUP_ID_USER
+
+        from custom_components.deltasol.dashboard import dashboard_objects, enabled
 
         # The archive developer journey has the actual panel enabled.
         if enabled(entry):
