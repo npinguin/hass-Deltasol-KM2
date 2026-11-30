@@ -3374,6 +3374,7 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
             "ConfigurationCapture": discovery.ConfigurationCapture,
             "CheckpointError": discovery.CheckpointError,
             "CatalogMissing": catalog.CatalogMissing,
+            "CatalogUnavailable": catalog.CatalogUnavailable,
             "CatalogError": catalog.CatalogError,
             "VBusError": vbus.VBusError,
             "HomeAssistantError": RuntimeError,

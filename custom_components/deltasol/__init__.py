@@ -53,6 +53,7 @@ from .catalog import (
     Catalog,
     CatalogError,
     CatalogMissing,
+    CatalogUnavailable,
     download_catalog,
     load_catalog,
     source_for,
@@ -92,6 +93,7 @@ from .vbus import VBusError, VBusTransientError
 
 _LOGGER = logging.getLogger(__name__)
 DISCOVERY_BATCH_GAP_SECONDS = 1
+DISCOVERY_START_RETRY_SECONDS = 60
 OBSERVATION_SAVE_INTERVAL = 60
 # Relay and operating-setting reads can need separate serialized grants.
 # Reserve two 1.5s cooldowns plus a small scheduling/wire margin, without
@@ -150,6 +152,7 @@ class RuntimeData:
     checkpoint_rejection_reason: str | None = None
     resume_on_load: bool = False
     auto_start_task: asyncio.Task | None = None
+    discovery_retry_after: float | None = None
     parameter_start_task: asyncio.Task | None = None
     closing: bool = False
     dashboard_registered: bool = False
@@ -272,27 +275,28 @@ async def _async_start_parameters(hass, entry, runtime):
     await relay.async_refresh()
     if runtime.closing:
         return
-    if relay.last_update_success and relay.data and relay.data.controller:
+    restore_pending = not (
+        relay.last_update_success and relay.data and relay.data.controller
+    )
+    if not restore_pending:
         await _async_restore_and_resume(hass, entry, runtime)
-        _listen_for_observation_saves(hass, entry, runtime)
-        return
-
-    # A compatible persisted capture can be displayed as historical evidence
-    # even when live parameter communication is down.
-    async with runtime.capture_lock:
-        if (
-            not runtime.closing
-            and runtime.capture is None
-            and await _async_restore_capture(hass, runtime, historical=True)
-        ):
-            runtime.notify_capture()
+    else:
+        # A compatible persisted capture can be displayed as historical
+        # evidence even when live parameter communication is down.
+        async with runtime.capture_lock:
+            if (
+                not runtime.closing
+                and runtime.capture is None
+                and await _async_restore_capture(hass, runtime, historical=True)
+            ):
+                runtime.notify_capture()
     if runtime.closing:
         return
 
     @callback
     def remove_recovery_listener():
-        # HA's coordinator unsubscribe is not idempotent. Recovery and entry
-        # unload share this one callback, so remove the listener exactly once.
+        # HA's coordinator unsubscribe is not idempotent. Remove the one
+        # existing recovery listener exactly once on entry unload.
         nonlocal unsubscribe
         if unsubscribe is not None:
             remove = unsubscribe
@@ -301,13 +305,27 @@ async def _async_start_parameters(hass, entry, runtime):
 
     @callback
     def restore_when_ready():
+        nonlocal restore_pending
         if (
-            not runtime.closing
-            and relay.last_update_success
-            and relay.data
-            and relay.data.controller
+            runtime.closing
+            or not relay.last_update_success
+            or not relay.data
+            or not relay.data.controller
         ):
-            remove_recovery_listener()
+            return
+        retry_due = (
+            runtime.discovery_retry_after is not None
+            and monotonic() >= runtime.discovery_retry_after
+            and (runtime.capture is None or runtime.capture_needs_confirmation)
+            and (runtime.auto_start_task is None or runtime.auto_start_task.done())
+            and (
+                runtime.parameter_start_task is None
+                or runtime.parameter_start_task.done()
+            )
+        )
+        if restore_pending or retry_due:
+            restore_pending = False
+            runtime.discovery_retry_after = None
             runtime.parameter_start_task = entry.async_create_background_task(
                 hass,
                 _async_restore_and_resume(hass, entry, runtime),
@@ -759,6 +777,12 @@ async def _async_restore_capture(hass, runtime, *, catalog=None, historical=Fals
                 catalog = await _async_catalog(hass, source, runtime=runtime)
             except CatalogMissing:
                 raise
+            except CatalogUnavailable:
+                runtime.checkpoint_error = "checkpoint_catalogue_unavailable"
+                runtime.discovery_retry_after = (
+                    monotonic() + DISCOVERY_START_RETRY_SECONDS
+                )
+                return False
             except (CatalogError, OSError, ValueError):
                 runtime.checkpoint_error = "checkpoint_catalogue_unavailable"
                 return False
@@ -824,6 +848,7 @@ async def _async_restore_and_resume(hass, entry, runtime):
     async with runtime.capture_lock:
         if runtime.closing:
             return
+        runtime.discovery_retry_after = None
         if runtime.capture_needs_confirmation:
             # Revalidate the original stored evidence against the live layout;
             # never promote an unconfirmed snapshot by changing its status.
@@ -843,7 +868,7 @@ async def _async_restore_and_resume(hass, entry, runtime):
             not runtime.closing
             and runtime.checkpoint_error
             in (None, "checkpoint_catalogue_missing", "checkpoint_incompatible")
-            and runtime.auto_start_task is None
+            and (runtime.auto_start_task is None or runtime.auto_start_task.done())
             and not (
                 runtime.checkpoint_error == "checkpoint_incompatible"
                 and runtime.catalogue_identity is not None
@@ -859,7 +884,7 @@ async def _async_restore_and_resume(hass, entry, runtime):
 
 
 async def _async_start_initial_capture(hass, entry, runtime):
-    """Acquire the pinned catalogue once outside setup; never replace a checkpoint."""
+    """Acquire the pinned catalogue outside setup; never replace a checkpoint."""
     async with runtime.capture_lock:
         if runtime.closing or runtime.capture is not None:
             return
@@ -869,10 +894,19 @@ async def _async_start_initial_capture(hass, entry, runtime):
             controller, source = _catalog_identity(runtime)
         except (CatalogError, VBusError):
             runtime.checkpoint_error = "discovery_controller_unverified"
+            if not runtime.relay_coordinator.last_update_success:
+                runtime.discovery_retry_after = (
+                    monotonic() + DISCOVERY_START_RETRY_SECONDS
+                )
             runtime.notify_capture()
             return
         try:
             catalog = await _async_catalog(hass, source, acquire=True, runtime=runtime)
+        except CatalogUnavailable:
+            runtime.checkpoint_error = "discovery_catalogue_unavailable"
+            runtime.discovery_retry_after = monotonic() + DISCOVERY_START_RETRY_SECONDS
+            runtime.notify_capture()
+            return
         except (CatalogError, OSError, ValueError):
             runtime.checkpoint_error = "discovery_catalogue_unavailable"
             runtime.notify_capture()
@@ -885,10 +919,12 @@ async def _async_start_initial_capture(hass, entry, runtime):
             current_controller, current_source = _catalog_identity(runtime)
         except (CatalogError, VBusError):
             runtime.checkpoint_error = "discovery_controller_unverified"
+            runtime.discovery_retry_after = monotonic() + DISCOVERY_START_RETRY_SECONDS
             runtime.notify_capture()
             return
         if (current_controller, current_source) != (controller, source):
             runtime.checkpoint_error = "discovery_controller_unverified"
+            runtime.discovery_retry_after = monotonic() + DISCOVERY_START_RETRY_SECONDS
             runtime.notify_capture()
             return
         _remember_catalogue(runtime, controller, source, catalog)
@@ -964,6 +1000,7 @@ async def _async_toggle_capture_locked(hass, entry, runtime):
 
 async def _start_capture(hass, entry, runtime):
     capture = runtime.capture
+    runtime.discovery_retry_after = None
     capture.status = "running"
     capture.error = None
     runtime.resume_on_load = False

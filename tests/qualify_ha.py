@@ -5681,8 +5681,37 @@ async def developer_smoke(directory, phase):
                 # reload and the two subsequent real transport recoveries on
                 # the current native HA, before the full artifact gate.
                 fixture = small_capture_catalog()
-                with patch(
-                    "custom_components.deltasol.load_catalog", return_value=fixture
+                from custom_components.deltasol.catalog import (
+                    CatalogMissing,
+                    CatalogUnavailable,
+                )
+
+                downloaded = False
+                attempts = []
+
+                def cached_catalog(*args):
+                    if not downloaded:
+                        raise CatalogMissing("RPT catalogue not cached")
+                    return fixture
+
+                def acquire_catalog(*args):
+                    nonlocal downloaded
+                    attempts.append(True)
+                    if len(attempts) == 1:
+                        raise CatalogUnavailable("RPT catalogue download failed")
+                    downloaded = True
+                    return fixture
+
+                with (
+                    patch(
+                        "custom_components.deltasol.load_catalog",
+                        side_effect=cached_catalog,
+                    ),
+                    patch(
+                        "custom_components.deltasol.download_catalog",
+                        side_effect=acquire_catalog,
+                    ),
+                    patch("custom_components.deltasol.DISCOVERY_START_RETRY_SECONDS", 1),
                 ):
                     async with asyncio.timeout(60):
                         flow = hass.config_entries.options
@@ -5703,10 +5732,21 @@ async def developer_smoke(directory, phase):
                         runtime = entry.runtime_data
                         if runtime.auto_start_task:
                             await runtime.auto_start_task
+                        assert len(attempts) == 1
+                        assert runtime.capture is None
+                        assert runtime.checkpoint_error == "discovery_catalogue_unavailable"
+                        # Recovery comes from ordinary HA polling, not a
+                        # button, reload or explicitly triggered refresh.
+                        while runtime.capture is None:
+                            await asyncio.sleep(0.1)
+                        assert len(attempts) == 2
                         if runtime.capture_task:
                             await runtime.capture_task
                         assert runtime.capture.status == "complete"
                         assert runtime.capture.offset == 3
+                        assert runtime.checkpoint_error is None
+                        assert Peer.writes == Peer.saves == 0
+                    print("DEVELOPER_VBUS initial catalogue auto-recovery PASS", flush=True)
                     started_at = runtime.capture.started_at
                     print("DEVELOPER_VBUS capture PASS; reload start", flush=True)
                     async with asyncio.timeout(60):
