@@ -1315,7 +1315,8 @@ def temperature_fallback_candidates(previous, current, stale, controller):
         if missing(key)
         and http_field_identity(key, endpoint)[0] == controller
         and (
-            key not in exact or key == next(alias for alias in exact[key] if alias in historical)
+            key not in exact
+            or key == next(alias for alias in exact[key] if alias in historical)
         )
     ]
     fresh_inventory = device_inventory(

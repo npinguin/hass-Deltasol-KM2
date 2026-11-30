@@ -1140,9 +1140,7 @@ class DeltasolSensorRegressionTests(unittest.TestCase):
         self.assertEqual(select(current, live, ())[short], full)
         self.assertEqual(select(current, live, {full})[short], short)
         current[full].unit = "W"
-        self.assertNotIn(
-            short, ns["telemetry_equivalence_groups"](current, {})[0]
-        )
+        self.assertNotIn(short, ns["telemetry_equivalence_groups"](current, {})[0])
 
     def test_exact_temperature_spellings_request_one_fallback(self):
         ns = self.reconcile.__globals__
@@ -1166,9 +1164,9 @@ class DeltasolSensorRegressionTests(unittest.TestCase):
         self.assertEqual(plan(previous, {full: conflict}, set(), controller), ())
         # Both preserved identities see the same VBus observation even if
         # the HTTP service is down.
-        identity, live = ns["telemetry_equivalence_groups"]({}, dict.fromkeys(
-            (short, full), endpoint
-        ))
+        identity, live = ns["telemetry_equivalence_groups"](
+            {}, dict.fromkeys((short, full), endpoint)
+        )
         self.assertEqual(
             ns["select_equivalent_sensor_routes"]({}, live, (), (short,)),
             {short: short, full: short},
