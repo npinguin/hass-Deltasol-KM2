@@ -2019,7 +2019,11 @@ async def qualify(directory, phase):
             await hass.async_start()
             await hass.async_block_till_done()
             await qualify_http_ready(hass, initial_boot=phase == "baseline")
-            if phase in ("upgrade", "restart"):
+            if phase in ("upgrade", "restart", "rollback"):
+                # The exact predecessor also starts parameters asynchronously.
+                # Rollback must observe completed live startup, not LOADED
+                # with historical/unavailable controls. Never force a read or
+                # write to make the rollback assertion pass.
                 (initial_entry,) = hass.config_entries.async_entries("deltasol")
                 await await_parameter_start(initial_entry)
             if phase == "upgrade":
@@ -2091,7 +2095,8 @@ async def qualify(directory, phase):
         assert hqm_sensor and float(hass.states.get(hqm_sensor).state) == 1000
         identity["hqm_sensor"] = hqm_sensor
         em = registry.async_get_entity_id("select", "deltasol", EM_UID)
-        assert em and hass.states.get(em).state == "Auto"
+        em_state = hass.states.get(em) if em else None
+        assert em_state and em_state.state == "Auto", (phase, em, em_state)
         identity["em_select"] = em
         identity["display"] = registry.async_get_entity_id(
             "select",
