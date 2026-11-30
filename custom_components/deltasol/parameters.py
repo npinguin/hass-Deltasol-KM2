@@ -229,6 +229,20 @@ def http_field_identity(key, endpoint):
     return device, (destination, protocol, command, field_id)
 
 
+def http_route_alias(key, endpoint):
+    """The documented alternative spelling of the same protocol-10 field."""
+    identity = http_field_identity(key, endpoint)
+    if identity is None or identity[1][1] != 0x10:
+        return None
+    header, _, field_id = key.partition("__")
+    parts = header.split("_")
+    if len(parts) == 4:
+        parts.insert(3, "10")
+    else:
+        parts.pop(3)
+    return "_".join(parts) + "__" + field_id
+
+
 def http_property_identity(key, endpoint):
     """Expose an exact native field identity until a semantic binding is proven."""
     identity = http_field_identity(key, endpoint)

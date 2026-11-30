@@ -84,6 +84,7 @@ from .parameters import (
     device_inventory,
     find_profile,
     http_field_identity,
+    http_route_alias,
     reconcile_http_routes,
     refresh_relay_modes,
     run_parameter_job,
@@ -246,6 +247,7 @@ async def _async_setup_coordinator(hass, config_entry, coordinator):
         )
     # Restore historical telemetry before native platforms register entities.
     await _async_restore_observations(hass, runtime, telemetry_only=True)
+    reconcile_registered_routes(hass, config_entry.entry_id, coordinator)
     await hass.config_entries.async_forward_entry_setups(config_entry, PLATFORMS)
     if not runtime.relay_coordinator:
         _listen_for_observation_saves(hass, config_entry, runtime)
@@ -1075,6 +1077,75 @@ async def _start_capture(hass, entry, runtime):
     runtime.capture_task = entry.async_create_background_task(
         hass, capture_and_replan(), "deltasol_configuration_capture"
     )
+
+
+def registered_route_aliases(registry, devices, entry_id, current, historical):
+    """Recover a verified registry route even without its old checkpoint.
+
+    Only the documented protocol-10 spelling may change. The existing
+    entity must belong to this entry and the exact native physical device.
+    Never choose between two already registered identities.
+    """
+    aliases = {}
+    known = {**historical, **current}
+
+    def entries(field, serial):
+        return [
+            row
+            for uid in (f"{serial}_{field}", field)
+            if (eid := registry.async_get_entity_id("sensor", DOMAIN, uid))
+            and (row := registry.async_get(eid))
+            and row.config_entry_id == entry_id
+        ]
+
+    for key, endpoint in current.items():
+        alternate = http_route_alias(key, endpoint)
+        if alternate is None or alternate in known:
+            continue
+        identity = http_field_identity(key, endpoint)[0]
+        if entries(key, identity.serial):
+            continue
+        candidates = entries(alternate, identity.serial)
+        if len(candidates) != 1 or not candidates[0].device_id:
+            continue
+        device = devices.async_get(candidates[0].device_id)
+        if (
+            device
+            and (DOMAIN, f"vbus:{identity.native_key}") in device.identifiers
+        ):
+            aliases[key] = alternate
+    return aliases
+
+
+def reconcile_registered_routes(hass, entry_id, coordinator):
+    """Keep the original registry identity before native platform setup."""
+    if not coordinator.last_update_success:
+        return
+    aliases = registered_route_aliases(
+        er.async_get(hass),
+        dr.async_get(hass),
+        entry_id,
+        coordinator.data or {},
+        coordinator.historical_data,
+    )
+    for key, alternate in aliases.items():
+        # A usable observation is required to anchor subsequent route refresh.
+        if key not in coordinator.telemetry_observations:
+            continue
+        coordinator.data[alternate] = coordinator.data.pop(key)
+        coordinator.telemetry_observations[alternate] = (
+            coordinator.telemetry_observations.pop(key)
+        )
+        coordinator.source_routes[alternate] = coordinator.source_routes.pop(key, key)
+        if key in coordinator.stale_http_keys:
+            coordinator.stale_http_keys.remove(key)
+            coordinator.stale_http_keys.add(alternate)
+        if key in coordinator.packet_clock_candidates:
+            coordinator.packet_clock_candidates[alternate] = (
+                coordinator.packet_clock_candidates.pop(key)
+            )
+    if aliases:
+        coordinator._inventory_source = None
 
 
 def physical_identifier(hass, device, platform=None, unique_id=None):

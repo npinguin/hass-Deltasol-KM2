@@ -183,6 +183,61 @@ class TelemetryContinuityTests(unittest.TestCase):
         )
         self.assertIsNone(identity(registry, "third", "serial", "field"))
 
+    def test_registered_route_alias_reuses_only_exact_native_owner(self):
+        tree = ast.parse(SENSOR_SOURCE.with_name("__init__.py").read_text())
+        parameter_tree = ast.parse(SENSOR_SOURCE.with_name("parameters.py").read_text())
+        from dataclasses import dataclass
+
+        nodes = [
+            node
+            for node in parameter_tree.body
+            if (isinstance(node, ast.ClassDef) and node.name == "DeviceIdentity")
+            or (
+                isinstance(node, ast.FunctionDef)
+                and node.name in ("http_field_identity", "http_route_alias")
+            )
+        ]
+        nodes.extend(
+            node
+            for node in tree.body
+            if isinstance(node, ast.FunctionDef)
+            and node.name == "registered_route_aliases"
+        )
+        ns = {"dataclass": dataclass, "DOMAIN": "deltasol"}
+        exec(  # noqa: S102
+            compile(ast.Module(body=nodes, type_ignores=[]), "<routes>", "exec"),
+            ns,
+        )
+        alias = ns["registered_route_aliases"]
+        old = "00_0010_7112_0100__000_2_0"
+        new = "00_0010_7112_10_0100__000_2_0"
+        endpoint = SimpleNamespace(
+            product_details={"serial": "serial"}, bus_src="Controller"
+        )
+        rows = {
+            old: SimpleNamespace(config_entry_id="entry", device_id="device"),
+        }
+        registry = SimpleNamespace(
+            async_get_entity_id=lambda platform, domain, uid: (
+                uid if uid in rows else None
+            ),
+            async_get=rows.get,
+        )
+        physical = SimpleNamespace(identifiers={("deltasol", "vbus:serial/00/7112")})
+        devices = SimpleNamespace(async_get=lambda _: physical)
+        self.assertEqual(
+            alias(registry, devices, "entry", {new: endpoint}, {}), {new: old}
+        )
+        self.assertEqual(alias(registry, devices, "other", {new: endpoint}, {}), {})
+        self.assertEqual(
+            alias(registry, devices, "entry", {new: endpoint, old: endpoint}, {}), {}
+        )
+        physical.identifiers = {("deltasol", "vbus:serial/00/6651")}
+        self.assertEqual(alias(registry, devices, "entry", {new: endpoint}, {}), {})
+        physical.identifiers = {("deltasol", "vbus:serial/00/7112")}
+        rows[new] = rows[old]
+        self.assertEqual(alias(registry, devices, "entry", {new: endpoint}, {}), {})
+
     def test_physical_identifier_preserves_existing_legacy_device(self):
         path = SENSOR_SOURCE.with_name("__init__.py")
         tree = ast.parse(path.read_text(encoding="utf-8"))
