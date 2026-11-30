@@ -119,6 +119,7 @@ async def async_setup_entry(
         # Preserve existing hardware device IDs. Only live observations
         # can change the device hierarchy.
         inventory = coordinator.observed_inventory if current else {}
+        known_inventory = device_inventory({**coordinator.historical_data, **current})
         profile, controller = find_profile(inventory)
         related = (
             {group.address for group in profile.groups}
@@ -135,13 +136,12 @@ async def async_setup_entry(
             # An ambiguous native address must not gain a shared registry alias.
             if sum(other.native_key == device.native_key for other in inventory) != 1:
                 continue
-            unique_label = (
-                sum(
-                    other.serial == device.serial and other.source == device.source
-                    for other in inventory
-                )
-                == 1
-            )
+            known_addresses = {
+                other.native_key
+                for other in known_inventory
+                if other.serial == device.serial and other.source == device.source
+            }
+            unique_label = known_addresses == {device.native_key}
             existing = devices.async_get_device(identifiers={native})
             if existing is None and unique_label:
                 matches = [
@@ -149,9 +149,27 @@ async def async_setup_entry(
                     for registered in entry_devices
                     if legacy in registered.identifiers
                 ]
-                if len(matches) == 1 and not any(
-                    domain == DOMAIN and identifier.startswith("vbus:")
-                    for domain, identifier in matches[0].identifiers
+                # A label alone is not migration evidence: the original
+                # device must already own an exact observed packet field.
+                existing_field_devices = set()
+                for key in inventory[device]:
+                    uid = sensor_identity(registry, config.entry_id, device.serial, key)
+                    entity_id = (
+                        registry.async_get_entity_id("sensor", DOMAIN, uid)
+                        if uid is not None
+                        else None
+                    )
+                    if entity_id:
+                        row = registry.async_get(entity_id)
+                        if row and row.device_id:
+                            existing_field_devices.add(row.device_id)
+                if (
+                    len(matches) == 1
+                    and existing_field_devices == {matches[0].id}
+                    and not any(
+                        domain == DOMAIN and identifier.startswith("vbus:")
+                        for domain, identifier in matches[0].identifiers
+                    )
                 ):
                     # Add the native alias to the original device, not a new
                     # device. Keep all existing identifiers and entity links.

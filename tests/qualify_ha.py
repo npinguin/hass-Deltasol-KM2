@@ -5221,8 +5221,10 @@ async def developer_smoke(directory, phase):
                 "deltasol",
                 "vbus:isolated-gateway/00/7112",
             ) in controller_device.identifiers
-            assert hass.states.get(sensor).attributes["property_identity"].startswith(
-                "isolated-gateway/00/7112/packet/"
+            assert (
+                hass.states.get(sensor)
+                .attributes["property_identity"]
+                .startswith("isolated-gateway/00/7112/packet/")
             )
             Peer.temperature = (122.0, "°F")
             Peer.thermal_power = (2.0, "kW")
