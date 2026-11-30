@@ -1302,6 +1302,7 @@ def _read_weekly_settings(
     *,
     complete=False,
     reasons=None,
+    known_owners=(),
 ):
     """Read live program context through the same owner; full proof on mutation."""
     slots = {setting.weekly_slot for setting in settings}
@@ -1312,6 +1313,7 @@ def _read_weekly_settings(
         owner
         for owner in profile.weekly_owners
         if complete
+        or owner.name in known_owners
         or (
             (row := hints.get(owner.name)) is not None
             and row.status == "read"
@@ -1349,7 +1351,22 @@ def _read_weekly_settings(
             unknown.append(owner)
         elif row.value in slots:
             links.setdefault(row.value, []).append(owner)
+    # Previously linked owners must be reobserved, even when their current
+    # reference cannot be resolved. Do not silently drop a shared effect.
+    # This history selects reads only; it never authorizes a live capability.
+    if not complete and unknown:
+        if reasons is not None:
+            reasons.update(
+                dict.fromkeys(
+                    (setting.name for setting in settings), "parameter_unavailable"
+                )
+            )
+        return {}
     if not links:
+        if reasons is not None and not unknown:
+            reasons.update(
+                dict.fromkeys((setting.name for setting in settings), "inactive")
+            )
         return {}
     conditions = {
         name: index
@@ -1386,6 +1403,14 @@ def _read_weekly_settings(
     }
     eligible = tuple(setting for setting in settings if active.get(setting.weekly_slot))
     if not eligible:
+        if reasons is not None:
+            for setting in settings:
+                owners = links.get(setting.weekly_slot, ())
+                reasons[setting.name] = (
+                    "inactive"
+                    if all(owner.inactive(values) for owner in owners)
+                    else "parameter_unavailable"
+                )
         return {}
     expected = {
         name: index for setting in eligible for name, index in setting.expected.items()
@@ -2347,6 +2372,20 @@ class RelayParameters:
             else dict.fromkeys(snapshot.capabilities, snapshot.observed_at)
         )
 
+        # A failed fresh reference must not remove the last known program
+        # from the recovery plan. Prior linkage is scheduling evidence only;
+        # the same grant verifies whether the owner is still linked.
+        known_weekly_owners = {}
+        if (
+            previous is not None
+            and previous.controller == controller
+            and previous.changeset == changeset
+        ):
+            for cap in previous.known_settings.values():
+                slot = cap.setting.weekly_slot
+                if slot is not None:
+                    known_weekly_owners.setdefault(slot, set()).update(cap.owners)
+
         def checked_read(session, batch, weekly=False):
             if session.read(profile.address, 0) != changeset:
                 raise VBusError("Controller changeset changed during discovery")
@@ -2366,6 +2405,7 @@ class RelayParameters:
                         controller,
                         hints,
                         reasons=quality,
+                        known_owners=known_weekly_owners.get(batch[0].weekly_slot, ()),
                     ),
                     quality,
                 )
@@ -2399,7 +2439,8 @@ class RelayParameters:
         grants.extend(
             (tuple(batch), True)
             for slot, batch in weekly.items()
-            if any(
+            if known_weekly_owners.get(slot)
+            or any(
                 (row := hints.get(owner.name)) is not None
                 and row.status == "read"
                 and row.index == owner.index
@@ -2548,7 +2589,8 @@ class RelayParameters:
                 for setting in batch:
                     if (
                         setting.name in known_names
-                        and quality.get(setting.name) == "read_refused"
+                        and quality.get(setting.name)
+                        in ("read_refused", "parameter_unavailable")
                     ):
                         failed.setdefault(setting.object_key(profile.address), None)
             if progressive and index + 1 < len(grants):

@@ -5382,12 +5382,29 @@ async def representative_refresh(hass, entry, registry, directory, button):
                 flush=True,
             )
             # A verified no-op must not restart the native polling timer.
-            scheduled = relay._unsub_refresh
-            assert scheduled is not None
-            saves = Peer.saves
-            await select_option(heating, "Auto")
-            assert Peer.saves == saves
-            assert relay._unsub_refresh is scheduled
+            # Ordinary polling can legitimately replace its handle while the
+            # wire command awaits its grant. Check the synchronous publication
+            # boundary, where another coroutine cannot change that handle.
+            publish = relay._publish_action
+
+            def check_noop_publication(snapshot):
+                scheduled = relay._unsub_refresh
+                prior = relay.data
+                deadline = relay._last_full_attempt
+                publish(snapshot)
+                assert relay._unsub_refresh is scheduled
+                assert relay._last_full_attempt == deadline
+                assert snapshot.capabilities == prior.capabilities
+                assert snapshot.configuration == prior.configuration
+
+            mutations = (Peer.writes, Peer.saves, Peer.bulk_saves)
+            with patch.object(
+                relay, "_publish_action", side_effect=check_noop_publication
+            ) as publication:
+                await select_option(heating, "Auto")
+                publication.assert_called_once()
+            assert (Peer.writes, Peer.saves, Peer.bulk_saves) == mutations
+            assert hass.states.get(heating).state == "Auto"
             # A local scoped refresh must keep the already due full deadline.
             before = Peer.sessions
             saves = Peer.saves

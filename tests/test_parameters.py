@@ -1792,6 +1792,46 @@ class ParameterTests(unittest.TestCase):
         self.assertEqual(cap.value, "08:00-10:00, 18:00-20:00")
         self.assertEqual(cap.owners, (owner.name,))
         prior = self.api.discover(telemetry(), hints, catalogue)
+        scope = parameters.RefreshScope(objects=frozenset({("weekly", 1)}))
+
+        def refused_reference(address, names, changeset, **kwargs):
+            result = observe(address, names, changeset, **kwargs)
+            if owner.name in result:
+                result[owner.name] = parameters.ParameterObservation(
+                    owner.index, None, "read_refused"
+                )
+            return result
+
+        self.session.read_parameter_observations.side_effect = refused_reference
+        refused = self.api.discover(
+            telemetry(), hints, catalogue, prior, scope=scope
+        ).reconcile(prior)
+        self.assertNotIn(cap.unique_id, refused.configuration)
+        self.assertEqual(
+            refused.property_quality(cap.unique_id), "parameter_unavailable"
+        )
+        self.assertEqual(
+            refused.last_observation(cap.unique_id),
+            prior.last_observation(cap.unique_id),
+        )
+        self.assertIn(("weekly", 1), refused.failed_objects)
+        self.session.read_parameter_observations.side_effect = observe
+        # Even with a negative scheduling hint, recover the last known
+        # reference through a real read of the existing owner, not a save.
+        negative_hint = parameters.ParameterObservation(
+            owner.index, None, "read_refused"
+        )
+        refused = replace(
+            refused,
+            selector_hints={**refused.selector_hints, owner.name: negative_hint},
+        )
+        recovered = self.api.discover(
+            telemetry(), hints, catalogue, refused, scope=scope
+        ).reconcile(refused)
+        self.assertEqual(recovered.configuration[cap.unique_id].value, cap.value)
+        self.assertNotIn(("weekly", 1), recovered.failed_objects)
+        self.session.write_packed_verified.assert_not_called()
+        self.session.write_verified.assert_not_called()
         self.values["Wsu1_Belegt"] = (18414, 0)
         unavailable = self.api.discover(
             telemetry(),
