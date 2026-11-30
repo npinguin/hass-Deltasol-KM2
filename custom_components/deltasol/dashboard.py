@@ -150,6 +150,20 @@ def capability_role(setting, state, depth):
 def capability_availability(state, setting, cap, telemetry_current, parameter_current):
     """Current state is distinct from discovery and static reference evidence."""
     if not telemetry_current:
+        attributes = getattr(state, "attributes", {})
+        if (
+            setting is None
+            and state is not None
+            and state.state not in ("unknown", "unavailable")
+            and attributes.get("source") == "vbus"
+            and attributes.get("property_identity")
+            and attributes.get("source_mapping")
+            and attributes.get("freshness") == "unknown"
+            and getattr(state, "entity_id", "").startswith("sensor.")
+        ):
+            # Native sensor already verified the live read-only fallback.
+            # Do not impose HTTP availability on a valid VBus observation.
+            return "available"
         return "telemetry_unavailable"
     if setting and not parameter_current:
         return "parameter_unavailable"

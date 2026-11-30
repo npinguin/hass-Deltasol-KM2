@@ -58,6 +58,35 @@ def menu():
 
 
 class DiscoveryTests(unittest.TestCase):
+    def test_telemetry_inventory_retains_routes_without_private_labels(self):
+        diagnostics = importlib.import_module(f"{PACKAGE}.diagnostics")
+        key = "00_0010_7112_0100__000_2_0"
+        historical = "00_6651_7112_0200__004_1_0"
+        endpoint = SimpleNamespace(
+            product_details={"serial": "private-serial"},
+            bus_src="private-name",
+            unit="°C",
+            value=20,
+        )
+        stamp = datetime.now(UTC)
+        telemetry = SimpleNamespace(
+            data={key: endpoint},
+            last_update_success=True,
+            telemetry_observations={
+                key: (endpoint, stamp),
+                historical: (endpoint, stamp),
+            },
+            fallback_keys=set(),
+            stale_http_keys=set(),
+        )
+        fields = diagnostics.telemetry_field_inventory(telemetry, None, None, None)
+        self.assertEqual(len(fields), 2)
+        self.assertEqual(fields[0]["quality"], "http_present")
+        self.assertEqual(fields[1]["quality"], "historical")
+        self.assertEqual(fields[1]["destination"], "6651")
+        self.assertEqual(fields[0]["mapping_status"], "unmapped")
+        self.assertNotIn("private-", json.dumps(fields))
+
     def test_metadata_inheritance_and_redaction(self):
         parsed = catalog.parse_menu(menu(), "test")
         definitions = {d.name: d for d in parsed.definitions}

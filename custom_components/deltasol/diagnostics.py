@@ -2,6 +2,7 @@
 
 import re
 from collections import Counter
+from math import isfinite
 
 from .const import CONF_VBUS_PASSWORD
 from .discovery import compare_captures
@@ -11,6 +12,8 @@ from .parameters import (
     device_inventory,
     find_device,
     find_profile,
+    http_field_identity,
+    temperature_binding,
 )
 from .vbus import ERROR_CODES
 
@@ -36,6 +39,115 @@ def menu_parameter_reason(profile, definition):
     ):
         return profile.menu_review(definition.name)
     return None
+
+
+def telemetry_field_inventory(telemetry, discovery, capture, catalogue_identity):
+    """Export cached native field evidence, not gateway IDs or raw payloads."""
+    live = telemetry.data or {} if telemetry.last_update_success else {}
+    known = telemetry.telemetry_observations
+    fields = []
+    controller = discovery.controller if discovery else None
+    changeset = discovery.changeset if discovery else None
+    owner, layout, catalog = catalogue_identity or (None, None, None)
+    if owner != controller or layout != changeset:
+        catalog = None
+    matching_capture = (
+        capture
+        and capture.controller == controller
+        and capture.changeset == changeset
+    )
+    if catalog is None and matching_capture:
+        catalog = capture.catalog
+    for key in sorted(known.keys() | live.keys()):
+        previous, stamp = known.get(key, (None, None))
+        endpoint = live.get(key, previous)
+        if endpoint is None:
+            continue
+        route = http_field_identity(key, endpoint)
+        if route is None:
+            fields.append({"mapping_status": "unrecognized_packet"})
+            continue
+        device, (destination, protocol, command, field_id) = route
+        if not re.fullmatch(r"[0-9A-Fa-f_]+", field_id):
+            fields.append({"mapping_status": "unrecognized_field"})
+            continue
+        fallback = key in telemetry.fallback_keys and previous is not None
+        stale = key in telemetry.stale_http_keys
+        observed = previous if fallback else endpoint
+        value = observed.value
+        unit = observed.unit
+        # The gateway may contain arbitrary text. Export only native
+        # numerical evidence and a bounded set of measurement units.
+        if unit not in (
+            "°C",
+            "°F",
+            "%",
+            "Wh",
+            "kWh",
+            "MWh",
+            "GWh",
+            "W",
+            "kW",
+            "l",
+            "L",
+            "l/h",
+            "L/h",
+            "l/min",
+            "L/min",
+            "m³",
+            "m³/h",
+            "bar",
+            "Pa",
+            "kPa",
+            "psi",
+            "Ω",
+            "Ohm",
+            "s",
+            "h",
+            "W/m²",
+            "W/qm",
+            "V",
+            "mV",
+            "A",
+            "mA",
+            "Hz",
+            "%RH",
+        ):
+            unit = None
+        numeric = type(value) is int or (type(value) is float and isfinite(value))
+        row = {
+            "channel": f"{device.channel:02X}",
+            "source_address": f"{device.address:04X}",
+            "destination": f"{destination:04X}",
+            "protocol": f"{protocol:02X}",
+            "command": f"{command:04X}",
+            "field": field_id,
+            "unit": unit,
+            "value": value if unit and numeric else None,
+            "quality": (
+                "vbus_fallback"
+                if fallback
+                else "http_stale"
+                if stale
+                else "http_present"
+                if key in live
+                else "historical"
+            ),
+            "last_observed_at": stamp.isoformat() if stamp else None,
+            "mapping_status": "unmapped",
+        }
+        binding = temperature_binding(key, endpoint, controller, changeset, catalog)
+        if binding:
+            name, index = binding
+            result = capture.results.get(name) if matching_capture else None
+            row["parameter_binding"] = {
+                "name": name,
+                "index": index,
+                "capture_status": result.status if result else "not_attempted",
+            }
+            row["mapping_status"] = "profile_bound"
+        fields.append(row)
+    return fields
 
 
 async def async_get_config_entry_diagnostics(hass, entry):
@@ -346,6 +458,9 @@ async def async_get_config_entry_diagnostics(hass, entry):
             if telemetry.last_update_success
             else len(telemetry.telemetry_observations),
             "last_error": None if telemetry.last_update_success else "telemetry_error",
+            "fields": telemetry_field_inventory(
+                telemetry, discovery, capture, runtime.catalogue_identity
+            ),
         },
         "parameter_access": {
             "configured": configured,

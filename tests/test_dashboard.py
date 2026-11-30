@@ -234,6 +234,18 @@ class DashboardTests(unittest.TestCase):
             "requirements_not_confirmed",
         )
         self.assertEqual(availability(state, None, None, True, False), "available")
+        state.entity_id = "sensor.temperature"
+        state.attributes = {
+            "source": "vbus",
+            "property_identity": "native",
+            "source_mapping": "verified",
+            "freshness": "unknown",
+        }
+        self.assertEqual(availability(state, None, None, False, False), "available")
+        state.attributes["freshness"] = "stale_last_known"
+        self.assertEqual(
+            availability(state, None, None, False, False), "telemetry_unavailable"
+        )
 
     def test_assignments_deduplicate_and_reject_conflicting_native_observations(self):
         project = self.ns["project_assignments"]
