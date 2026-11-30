@@ -498,9 +498,15 @@ def bx_plus_review_candidates(address, capability, catalog):
             for number in numbers:
                 base = 225 + 17 * (number - 1)
                 for suffix, offset in (("C", 0), ("F", 1)):
-                    refs.append((f"Sensor_Regler_S{number}_Wert_{suffix}", base + offset))
+                    refs.append(
+                        (f"Sensor_Regler_S{number}_Wert_{suffix}", base + offset)
+                    )
     if address in (0x7112, 0x6651, 0x6652) and capability.endswith("/actual_speed"):
-        group = {0x7112: ("Regler", 1972), 0x6651: ("Modul1", 2168), 0x6652: ("Modul2", 2238)}
+        group = {
+            0x7112: ("Regler", 1972),
+            0x6651: ("Modul1", 2168),
+            0x6652: ("Modul2", 2238),
+        }
         owner, base = group[address]
         number = int(capability.split("/")[1][1:])
         if 1 <= number <= 5:

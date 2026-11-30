@@ -2445,14 +2445,23 @@ class DiscoveryTests(unittest.TestCase):
             (0x7127, "002_1_0", "", (16656,)),
         ):
             if 0x7121 <= address <= 0x7127:
-                inventory[parameters.DeviceIdentity(0, address, "Fixture", "fixture")] = []
+                inventory[
+                    parameters.DeviceIdentity(0, address, "Fixture", "fixture")
+                ] = []
             endpoint = SimpleNamespace(
                 product_details={"serial": "fixture"},
                 bus_src="Controller" if address == 0x7112 else "Fixture",
                 unit=unit,
             )
             key = f"00_0010_{address:04X}_0100__{field}"
-            args = (key, endpoint, controller, catalog.BX_PLUS_CHANGESET, parsed, inventory)
+            args = (
+                key,
+                endpoint,
+                controller,
+                catalog.BX_PLUS_CHANGESET,
+                parsed,
+                inventory,
+            )
             candidates = parameters.telemetry_parameter_candidates(*args)
             self.assertEqual(
                 tuple(index for _, ((_, index),) in candidates), expected, key
