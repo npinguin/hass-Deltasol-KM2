@@ -136,6 +136,8 @@ class QualificationFixtureTests(unittest.TestCase):
                 expected = {
                     0: f["CHANGESET"],
                     86: 1,
+                    225: peer.temperature_vbus,
+                    920: peer.module_temperature_vbus,
                     f["RELAY"]: peer.mode,
                     2015: 0,
                     191: 1,

@@ -539,6 +539,7 @@ class Peer:
     temperature_vbus = 437
     module_temperature_packets: ClassVar[dict[str, tuple[float, str]]] = {}
     module_temperature_reads = 0
+    module_temperature_vbus = 381
     thermal_power = (1000.0, "W")
     mode = 4
     em_mode = 2
@@ -609,6 +610,8 @@ def peer_scalar(index):
     Peer.reads += 1
     if index == 225:
         return Peer.temperature_vbus
+    if index == 920:
+        return Peer.module_temperature_vbus
     if index in _TEMPERATURE_BY_INDEX:
         parent, delta = _TEMPERATURE_BY_INDEX[index]
         if parent == ROOM_SETPOINT:
@@ -5679,7 +5682,6 @@ async def native_temperature_fallback(hass, entry, registry):
         Peer.packet_timestamp = None
         Peer.snapshot_timestamp = None
         Peer.extra_lookups[semantic_hash("Sensor_Modul1_S1_Wert_C")] = 920
-        Peer.extra_values[920] = 381
         Peer.module_temperature_packets = {
             "7E61": (39.0, "°C"),
             "7113": (39.0, "°C"),
@@ -5739,7 +5741,6 @@ async def native_temperature_fallback(hass, entry, registry):
         Peer.deny_http_data = False
         Peer.extra_lookups.pop(semantic_hash("Sensor_Regler_S1_Wert_C"), None)
         Peer.extra_lookups.pop(semantic_hash("Sensor_Modul1_S1_Wert_C"), None)
-        Peer.extra_values.pop(920, None)
         Peer.module_temperature_packets.clear()
         Peer.em_present = True
 
