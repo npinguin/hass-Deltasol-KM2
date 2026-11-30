@@ -2095,8 +2095,8 @@ class RelayParameters:
                     prior = hints.get(name)
                     if row == prior:
                         continue
-                    dependents, _, affected_owners = (
-                        previous.affected_configuration(name)
+                    dependents, _, affected_owners = previous.affected_configuration(
+                        name
                     )
                     if prior is None:
                         # A first observation is not a change. Do not fan
