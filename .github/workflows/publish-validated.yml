@@ -147,8 +147,9 @@ jobs:
 
   test-and-lint:
     name: Regression and native HA (Python ${{ matrix.python-version }})
-    needs: reuse
+    needs: [reuse, source-lint]
     if: >-
+      needs.source-lint.result == 'success' &&
       needs.reuse.outputs.verified != 'true' &&
       needs.reuse.outputs.source_verified != 'true' &&
       github.event.action != 'converted_to_draft'

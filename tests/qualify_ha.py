@@ -5415,9 +5415,7 @@ async def rejected_authentication_action(hass, entry, select, sensor):
     assert (Peer.writes, Peer.saves) == (writes, saves)
     assert hass.states.get(select).state == "unavailable"
     assert float(hass.states.get(sensor).state) == 42
-    access = (await async_get_config_entry_diagnostics(hass, entry))[
-        "parameter_access"
-    ]
+    access = (await async_get_config_entry_diagnostics(hass, entry))["parameter_access"]
     assert access["status"] == "unavailable", access
     assert access["last_error"] == "authentication", access
     assert access["relays"]["R4"]["mode"] is None
