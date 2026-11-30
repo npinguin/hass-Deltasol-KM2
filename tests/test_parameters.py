@@ -5128,19 +5128,20 @@ class ParameterTests(unittest.TestCase):
             self.assertNotIn(uid, snapshot.configuration)
             self.assertEqual(snapshot.property_quality(uid), "inactive")
             self.assertEqual(snapshot.last_observation(uid), retained)
-            self.session.read_parameter_observations.reset_mock()
-            snapshot = self.api.discover(
-                telemetry(), catalog=object(), previous=snapshot, scope=scope
-            ).reconcile(snapshot)
-            reads = {
-                name
-                for call in self.session.read_parameter_observations.call_args_list
-                for name in call.args[1]
-            }
-            self.assertNotIn(first.name, reads)
-            self.assertIn(selector.name, reads)
-            self.assertIn(other.name, reads)
-            self.assertEqual(snapshot.last_observation(uid), retained)
+            for _ in range(3):
+                self.session.read_parameter_observations.reset_mock()
+                snapshot = self.api.discover(
+                    telemetry(), catalog=object(), previous=snapshot, scope=scope
+                ).reconcile(snapshot)
+                reads = [
+                    name
+                    for call in self.session.read_parameter_observations.call_args_list
+                    for name in call.args[1]
+                ]
+                self.assertNotIn(first.name, reads)
+                self.assertEqual(reads.count(selector.name), 1)
+                self.assertIn(other.name, reads)
+                self.assertEqual(snapshot.last_observation(uid), retained)
             self.values[selector.name] = (90, 1)
             snapshot = self.api.discover(
                 telemetry(), catalog=object(), previous=snapshot, scope=scope

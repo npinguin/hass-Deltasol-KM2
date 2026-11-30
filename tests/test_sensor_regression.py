@@ -1152,9 +1152,7 @@ class DeltasolSensorRegressionTests(unittest.TestCase):
             result([disabled, row(aggregate, device_id="disabled-device")]),
             {direct},
         )
-        self.assertEqual(
-            result([row(direct, device_id="disabled-device")]), {direct}
-        )
+        self.assertEqual(result([row(direct, device_id="disabled-device")]), {direct})
         self.assertEqual(
             result([row(direct, disabled_by="user", config_entry_id="other")]),
             set(),
