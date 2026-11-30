@@ -358,14 +358,21 @@ jobs:
   publish:
     name: Publish version and HACS artifact
     if: >-
-      !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/dev' &&
+      !cancelled() && needs.reuse.result == 'success' &&
+      ((github.event_name == 'push' && github.ref == 'refs/heads/dev' &&
       startsWith(github.event.head_commit.message, 'release:') &&
-      needs.reuse.result == 'success' &&
-      (needs.reuse.outputs.verified == 'true' || needs.qualify-ha.result == 'success')
+      (needs.reuse.outputs.verified == 'true' || needs.qualify-ha.result == 'success')) ||
+      (github.event_name == 'pull_request' && !github.event.pull_request.draft &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.pull_request.head.ref == 'work' &&
+      github.event.pull_request.base.ref == 'dev' &&
+      startsWith(github.event.pull_request.title, 'release:') &&
+      needs.qualify-ha.result == 'success'))
     needs: [reuse, qualify-ha]
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      pull-requests: write
     concurrency:
       group: deltasol-publish
       cancel-in-progress: false
@@ -375,9 +382,12 @@ jobs:
         with:
           name: qualified-deltasol-${{ github.run_attempt }}
           path: ${{ runner.temp }}/qualified-deltasol
-      - name: Publish only a validated, not-yet-released dev version
+      - name: Promote exact qualified source and package
         env:
           GH_TOKEN: ${{ github.token }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
         shell: bash
         run: |
           set -euo pipefail
@@ -387,15 +397,68 @@ jobs:
             exit 1
           fi
 
-          # An older workflow run must not publish from an outdated dev.
+          Q="$RUNNER_TEMP/qualified-deltasol"
+          PACKAGE="$Q/deltasol.zip"
+          (cd "$Q" && sha256sum -c deltasol.zip.sha256)
+          TREE="$(git rev-parse HEAD^{tree})"
+          DIGEST="$(sha256sum "$PACKAGE" | cut -d' ' -f1)"
+          test "$(jq -er .tree "$Q/proof.json")" = "$TREE"
+          test "$(jq -er .sha256 "$Q/proof.json")" = "$DIGEST"
+          python tests/verify_qualified_package.py "$PACKAGE"
+          unzip -Z1 "$PACKAGE" | grep -Eq '(^|/)manifest.json$'
+          unzip -Z1 "$PACKAGE" | grep -Eq '(^|/)sensor.py$'
+
           DEV_SHA="$(gh api "repos/$GITHUB_REPOSITORY/branches/dev" --jq '.commit.sha')"
-          if [[ "$DEV_SHA" != "$GITHUB_SHA" ]]; then
-            echo "Dev advanced since this run started; skip stale release."
-            exit 0
+          RELEASE_SHA="$GITHUB_SHA"
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            # A ready transition alone is not release authorization. Recheck
+            # the explicit exact-version title and current same-repo PR.
+            TITLE="release: DeltaSol $VERSION TEST"
+            PR="$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER")"
+            jq -e --arg repo "$GITHUB_REPOSITORY" --arg head "$PR_HEAD" --arg base "$PR_BASE" --arg title "$TITLE" '
+              .state == "open" and .draft == false and .title == $title and
+              .head.repo.full_name == $repo and .head.ref == "work" and
+              .head.sha == $head and .base.ref == "dev" and .base.sha == $base
+            ' <<<"$PR" >/dev/null
+            test "$DEV_SHA" = "$PR_BASE"
+            jq -e --arg repo "$GITHUB_REPOSITORY" --arg head "$PR_HEAD" --arg base "$PR_BASE" --arg tree "$TREE" --argjson pr "$PR_NUMBER" --argjson id "$GITHUB_RUN_ID" --argjson attempt "$GITHUB_RUN_ATTEMPT" '
+              .qualification == "full_packaged_lifecycle" and .repository == $repo and
+              .head == $head and .base == $base and .tree == $tree and
+              .pr == $pr and .run_id == $id and .attempt == $attempt
+            ' "$Q/proof.json" >/dev/null
+            if gh release view "$VERSION" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 ||
+               git ls-remote --tags origin "refs/tags/$VERSION" | grep -q .; then
+              echo "::error::Version $VERSION already exists; refusing automatic promotion."
+              exit 1
+            fi
+            MERGE="$(gh api --method PUT "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER/merge" \
+              -f sha="$PR_HEAD" -f merge_method=squash -f commit_title="$TITLE" \
+              -f commit_message="Exact qualified PR #$PR_NUMBER; run $GITHUB_RUN_ID attempt $GITHUB_RUN_ATTEMPT. Physical acceptance separate.")"
+            RELEASE_SHA="$(jq -er 'select(.merged == true) | .sha' <<<"$MERGE")"
+            git fetch --no-tags origin dev
+            test "$(git rev-parse FETCH_HEAD)" = "$RELEASE_SHA"
+            git checkout --detach "$RELEASE_SHA"
+            test "$(git rev-parse HEAD^{tree})" = "$TREE"
+            test "$(git rev-parse HEAD^)" = "$PR_BASE"
+            python tests/verify_qualified_package.py "$PACKAGE"
+            # GITHUB_TOKEN merges do not trigger another workflow. Publish
+            # the same qualified bytes here, not through a second build/run.
           fi
 
+          DEV_SHA="$(gh api "repos/$GITHUB_REPOSITORY/branches/dev" --jq '.commit.sha')"
+          if [[ "$DEV_SHA" != "$RELEASE_SHA" ]]; then
+            echo "::error::Dev advanced; refusing to publish a stale candidate."
+            exit 1
+          fi
           if gh release view "$VERSION" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            echo "Version $VERSION is already published; nothing to do."
+            # Idempotence is exact, not merely a matching version string.
+            test "$(git ls-remote --tags origin "refs/tags/$VERSION" | cut -f1)" = "$RELEASE_SHA"
+            gh api "repos/$GITHUB_REPOSITORY/releases/tags/$VERSION" |
+              jq -e --arg digest "sha256:$DIGEST" '
+                .prerelease == true and .draft == false and
+                ([.assets[] | select(.name == "deltasol.zip" and .digest == $digest)] | length == 1)
+              ' >/dev/null
+            echo "Version $VERSION already published with the exact qualified bytes."
             exit 0
           fi
 
@@ -404,22 +467,14 @@ jobs:
             exit 1
           fi
 
-          PACKAGE="$RUNNER_TEMP/qualified-deltasol/deltasol.zip"
-          (cd "$RUNNER_TEMP/qualified-deltasol" && sha256sum -c deltasol.zip.sha256)
-          test "$(jq -er .tree "$RUNNER_TEMP/qualified-deltasol/proof.json")" = "$(git rev-parse HEAD^{tree})"
-          test "$(jq -er .sha256 "$RUNNER_TEMP/qualified-deltasol/proof.json")" = "$(sha256sum "$PACKAGE" | cut -d' ' -f1)"
-          python tests/verify_qualified_package.py "$PACKAGE"
-          unzip -Z1 "$PACKAGE" | grep -Eq '(^|/)manifest.json$'
-          unzip -Z1 "$PACKAGE" | grep -Eq '(^|/)sensor.py$'
-
-          RELEASE_NOTES="$(git show -s --format=%b "$GITHUB_SHA")"
+          RELEASE_NOTES="$(git show -s --format=%b "$RELEASE_SHA")"
           if [[ -z "$RELEASE_NOTES" ]]; then
             RELEASE_NOTES="Qualified DeltaSol $VERSION TEST. Isolated Home Assistant install, upgrade, restart and rollback passed; physical installation acceptance is separate."
           fi
 
           gh release create "$VERSION" "$PACKAGE" \
             --repo "$GITHUB_REPOSITORY" \
-            --target "$GITHUB_SHA" \
+            --target "$RELEASE_SHA" \
             --title "DeltaSol $VERSION TEST" \
             --prerelease \
             --notes "$RELEASE_NOTES"

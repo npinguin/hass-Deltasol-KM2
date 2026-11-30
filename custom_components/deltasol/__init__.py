@@ -1109,10 +1109,7 @@ def registered_route_aliases(registry, devices, entry_id, current, historical):
         if len(candidates) != 1 or not candidates[0].device_id:
             continue
         device = devices.async_get(candidates[0].device_id)
-        if (
-            device
-            and (DOMAIN, f"vbus:{identity.native_key}") in device.identifiers
-        ):
+        if device and (DOMAIN, f"vbus:{identity.native_key}") in device.identifiers:
             aliases[key] = alternate
     return aliases
 
