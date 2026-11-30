@@ -2613,6 +2613,7 @@ async def qualify(directory, phase):
             assert attrs["started_at"] and attrs["finished_at"]
             assert capture["summary"]["progress_percent"] == 100
             assert Peer.writes == 0
+            await sustained_discovery_recovery(hass, entry, button)
             Peer.mode = 2
             await hass.services.async_call(
                 "button", "press", {"entity_id": button}, blocking=True
@@ -5342,6 +5343,73 @@ def make_relay_observations_due(relay):
     )
 
 
+async def sustained_discovery_recovery(hass, entry, button):
+    """Real HTTP outage after a committed batch; resume without another press."""
+    runtime = entry.runtime_data
+    relay = runtime.relay_coordinator
+    second_batch = asyncio.Event()
+    outage_ready = asyncio.Event()
+    capped_recovery = asyncio.Event()
+    original_read = relay.async_read_configuration_batch
+    writes = (Peer.writes, Peer.saves)
+
+    async def read_after_outage(capture, names):
+        if capture.offset == 1 and not outage_ready.is_set():
+            second_batch.set()
+            await outage_ready.wait()
+        return await original_read(capture, names)
+
+    def observe():
+        capture = runtime.capture
+        if capture.status == "recovering" and capture.consecutive_failures >= 3:
+            capped_recovery.set()
+
+    runtime.capture_listeners.add(observe)
+    try:
+        with (
+            patch.object(relay, "async_read_configuration_batch", read_after_outage),
+            patch("custom_components.deltasol.discovery.BATCH_SIZE", 1),
+            patch("custom_components.deltasol.discovery.RETRY_DELAYS", (0.1, 0.2)),
+        ):
+            async with asyncio.timeout(60):
+                await hass.services.async_call(
+                    "button", "press", {"entity_id": button}, blocking=True
+                )
+                await second_batch.wait()
+                capture = runtime.capture
+                marker = capture.started_at
+                assert capture.offset == 1
+                Peer.deny_http = True
+                await runtime.coordinator.async_refresh()
+                assert not runtime.coordinator.last_update_success
+                outage_ready.set()
+                await capped_recovery.wait()
+                assert capture.offset == 1
+                assert capture.status == "recovering"
+                assert capture.retry_count >= 3
+                assert capture.retry_in_seconds == 0.2
+                assert not runtime.capture_task.done()
+                assert (Peer.writes, Peer.saves) == writes
+                # No button press, reload, new capture or runtime injection.
+                Peer.deny_http = False
+                await runtime.coordinator.async_refresh()
+                assert runtime.coordinator.last_update_success
+                await runtime.capture_task
+                assert runtime.capture is capture
+                assert capture.started_at == marker
+                assert capture.status == "complete" and capture.offset == 3
+                assert capture.consecutive_failures == 0
+                assert capture.retry_count >= 3
+                assert capture.error is None
+                assert relay.last_update_success
+                assert (Peer.writes, Peer.saves) == writes
+    finally:
+        Peer.deny_http = False
+        outage_ready.set()
+        runtime.capture_listeners.discard(observe)
+    print("DEVELOPER_VBUS sustained discovery auto-recovery PASS", flush=True)
+
+
 async def developer_smoke(directory, phase):
     """Short real-HA startup/auth/panel check; not artifact qualification."""
     from datetime import UTC, datetime, timedelta
@@ -5650,6 +5718,13 @@ async def developer_smoke(directory, phase):
                         assert runtime.capture.started_at == started_at
                         assert runtime.capture_task is None
                     print("DEVELOPER_VBUS reload PASS; response recovery", flush=True)
+                    discovery_button = registry.async_get_entity_id(
+                        "button",
+                        "deltasol",
+                        f"{entry.entry_id}_configuration_discovery",
+                    )
+                    assert discovery_button
+                    await sustained_discovery_recovery(hass, entry, discovery_button)
                 relay = runtime.relay_coordinator
                 async with asyncio.timeout(60):
                     before = runtime.coordinator.api.parameter_transport_health()
