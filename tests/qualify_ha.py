@@ -2353,7 +2353,7 @@ async def qualify(directory, phase):
                 accelerate_semantics()
                 await observed(
                     "restart native refresh",
-                    entry.runtime_data.relay_coordinator.async_refresh(),
+                    refresh_external_inventory(entry.runtime_data.relay_coordinator),
                 )
                 await hass.async_block_till_done()
                 for name, kind, value in (
@@ -2474,7 +2474,7 @@ async def qualify(directory, phase):
                     observed = hass.states.get(entity).state
                     assert (float(observed) if kind == "number" else observed) == value
                 Peer.extra_values[14075] = 1
-                await entry.runtime_data.relay_coordinator.async_refresh()
+                await refresh_external_inventory(entry.runtime_data.relay_coordinator)
                 await hass.async_block_till_done()
                 for suffix, value in (
                     ("TAussen1", 68),
@@ -2510,7 +2510,7 @@ async def qualify(directory, phase):
                     (5, (("Raumeinfluss_Faktor", "number", 7),)),
                 ):
                     Peer.extra_values[13978] = mode
-                    await entry.runtime_data.relay_coordinator.async_refresh()
+                    await refresh_external_inventory(entry.runtime_data.relay_coordinator)
                     await hass.async_block_till_done()
                     for suffix, kind, value in expected:
                         name = "Heizung_Heizkreis1_Heizsystem_" + suffix
@@ -2704,7 +2704,7 @@ async def qualify(directory, phase):
         Peer.presence_lookup = False
         await observed(
             "module presence fallback",
-            entry.runtime_data.relay_coordinator.async_refresh(),
+            refresh_external_inventory(entry.runtime_data.relay_coordinator),
         )
         assert hass.states.get(em).state == "Auto"
         assert (
@@ -2946,13 +2946,16 @@ async def qualify(directory, phase):
         # failures are exercised through the actual coordinator, not mocks.
         relay = entry.runtime_data.relay_coordinator
         Peer.release_silence = 1
+        make_relay_observations_due(relay)
         await relay.async_refresh()
         assert relay.last_update_success
         Peer.release_other_first = True
+        make_relay_observations_due(relay)
         await relay.async_refresh()
         assert relay.last_update_success
         Peer.failed_release_sessions = 1
         Peer.silent_offers = 1
+        make_relay_observations_due(relay)
         await relay.async_refresh()
         assert relay.last_update_success
         health = (await async_get_config_entry_diagnostics(hass, entry))[
@@ -2976,11 +2979,24 @@ async def qualify(directory, phase):
             Peer.hold_next_offer = True
 
         async def start_held_capture():
-            hold_offer()
-            await hass.services.async_call(
-                "button", "press", {"entity_id": button}, blocking=True
-            )
-            assert await hass.async_add_executor_job(Peer.offer_waiting.wait, 10)
+            api = entry.runtime_data.relay_coordinator.api
+            read_batch = api.read_configuration_batch
+            armed = False
+
+            def hold_batch(*args, **kwargs):
+                nonlocal armed
+                if not armed:
+                    armed = True
+                    hold_offer()
+                return read_batch(*args, **kwargs)
+
+            Peer.offer_waiting.clear()
+            Peer.offer_release.clear()
+            with patch.object(api, "read_configuration_batch", new=hold_batch):
+                await hass.services.async_call(
+                    "button", "press", {"entity_id": button}, blocking=True
+                )
+                assert await hass.async_add_executor_job(Peer.offer_waiting.wait, 10)
             assert entry.runtime_data.capture.status == "running"
             return entry.runtime_data.capture
 
@@ -3461,7 +3477,7 @@ async def qualify(directory, phase):
         assert {d.name for d in capture.candidates} == qualification_names
         assert capture.catalog.matches(ADDRESS, CHANGESET)
         assert len(capture.catalog.definitions) == 15680
-        await entry.runtime_data.relay_coordinator.async_refresh()
+        await refresh_external_inventory(entry.runtime_data.relay_coordinator)
         await hass.async_block_till_done()
         diagnostic = await async_get_config_entry_diagnostics(hass, entry)
         assert (
@@ -3651,10 +3667,10 @@ async def qualify(directory, phase):
         await number(solar_name, 14)
         assert Peer.settings[3579] == 70 and Peer.saves == 22
         Peer.extra_values[3452] = 0
-        await entry.runtime_data.relay_coordinator.async_refresh()
+        await refresh_external_inventory(entry.runtime_data.relay_coordinator)
         assert hass.states.get(solar).state == "unavailable"
         Peer.extra_values[3452] = 1
-        await entry.runtime_data.relay_coordinator.async_refresh()
+        await refresh_external_inventory(entry.runtime_data.relay_coordinator)
         assert entity(solar_name, "number") == solar
         assert float(hass.states.get(solar).state) == 14
 
@@ -3666,10 +3682,10 @@ async def qualify(directory, phase):
         await number(name, 122)
         assert Peer.settings[11408] == 500 and Peer.saves == 23
         Peer.extra_values[11405] = 1
-        await entry.runtime_data.relay_coordinator.async_refresh()
+        await refresh_external_inventory(entry.runtime_data.relay_coordinator)
         assert hass.states.get(circulation).state == "unavailable"
         Peer.extra_values[11405] = 0
-        await entry.runtime_data.relay_coordinator.async_refresh()
+        await refresh_external_inventory(entry.runtime_data.relay_coordinator)
         assert entity(name, "number") == circulation
         assert float(hass.states.get(circulation).state) == 122
 
@@ -3684,10 +3700,10 @@ async def qualify(directory, phase):
         assert Peer.saves == 27
         sequence = entity("Solar_Pendelpause", "number")
         Peer.extra_values[3612] = 0
-        await entry.runtime_data.relay_coordinator.async_refresh()
+        await refresh_external_inventory(entry.runtime_data.relay_coordinator)
         assert hass.states.get(sequence).state == "unavailable"
         Peer.extra_values[3612] = 3
-        await entry.runtime_data.relay_coordinator.async_refresh()
+        await refresh_external_inventory(entry.runtime_data.relay_coordinator)
         assert entity("Solar_Pendelpause", "number") == sequence
         assert float(hass.states.get(sequence).state) == 3
         assert Peer.saves == 27
@@ -3705,10 +3721,10 @@ async def qualify(directory, phase):
         else:
             raise AssertionError("Invalid return mixing pair accepted")
         Peer.extra_values[7102] = 0
-        await entry.runtime_data.relay_coordinator.async_refresh()
+        await refresh_external_inventory(entry.runtime_data.relay_coordinator)
         assert hass.states.get(target).state == "unavailable"
         Peer.extra_values[7102] = 2
-        await entry.runtime_data.relay_coordinator.async_refresh()
+        await refresh_external_inventory(entry.runtime_data.relay_coordinator)
         assert entity(mixing, "number") == target
         assert float(hass.states.get(target).state) == 11
         assert Peer.saves == 28
@@ -3728,10 +3744,10 @@ async def qualify(directory, phase):
         assert target and float(hass.states.get(target).state) == 12
         await number(bypass, 14)
         Peer.extra_values[3550] = 0
-        await entry.runtime_data.relay_coordinator.async_refresh()
+        await refresh_external_inventory(entry.runtime_data.relay_coordinator)
         assert hass.states.get(target).state == "unavailable"
         Peer.extra_values[3550] = 5
-        await entry.runtime_data.relay_coordinator.async_refresh()
+        await refresh_external_inventory(entry.runtime_data.relay_coordinator)
         assert entity(bypass, "number") == target
         assert float(hass.states.get(target).state) == 14
         for name, value in (
@@ -3776,11 +3792,11 @@ async def qualify(directory, phase):
         tube_entity = entity(tube + "_tBeginn", "number")
         exchanger_entity = entity(exchanger + "_dTein", "number")
         Peer.extra_values[3416] = 10101
-        await entry.runtime_data.relay_coordinator.async_refresh()
+        await refresh_external_inventory(entry.runtime_data.relay_coordinator)
         assert hass.states.get(tube_entity).state == "unavailable"
         assert hass.states.get(exchanger_entity).state == "unavailable"
         Peer.extra_values[3416] = 20201
-        await entry.runtime_data.relay_coordinator.async_refresh()
+        await refresh_external_inventory(entry.runtime_data.relay_coordinator)
         assert entity(tube + "_tBeginn", "number") == tube_entity
         assert entity(exchanger + "_dTein", "number") == exchanger_entity
         assert float(hass.states.get(tube_entity).state) == 390
@@ -3798,10 +3814,10 @@ async def qualify(directory, phase):
         assert Peer.saves == before_comfort + 5
         day_clock = entity("Heizung_Heizkreis1_tSommerTagEin", "number")
         Peer.settings[13740] = 0
-        await entry.runtime_data.relay_coordinator.async_refresh()
+        await refresh_external_inventory(entry.runtime_data.relay_coordinator)
         assert hass.states.get(day_clock).state == "unavailable"
         Peer.settings[13740] = 1
-        await entry.runtime_data.relay_coordinator.async_refresh()
+        await refresh_external_inventory(entry.runtime_data.relay_coordinator)
         assert entity("Heizung_Heizkreis1_tSommerTagEin", "number") == day_clock
         assert float(hass.states.get(day_clock).state) == 555
 
@@ -3835,19 +3851,19 @@ async def qualify(directory, phase):
         assert Peer.saves == before_operating + 11
         early = entity("Heizung_Heizkreis1_Nachheizung_tFruehstart", "number")
         Peer.settings[13714] = 0
-        await entry.runtime_data.relay_coordinator.async_refresh()
+        await refresh_external_inventory(entry.runtime_data.relay_coordinator)
         assert hass.states.get(early).state == "unavailable"
         Peer.settings[13714] = 1
-        await entry.runtime_data.relay_coordinator.async_refresh()
+        await refresh_external_inventory(entry.runtime_data.relay_coordinator)
         assert float(hass.states.get(early).state) == 90
         assert entity("Heizung_Heizkreis1_Nachheizung_tFruehstart", "number") == early
 
         pump = entity("Heizung_RelaisPumpe1_Nachlauf_TNachlauf", "number")
         Peer.extra_values[11189] = 0
-        await entry.runtime_data.relay_coordinator.async_refresh()
+        await refresh_external_inventory(entry.runtime_data.relay_coordinator)
         assert hass.states.get(pump).state == "unavailable"
         Peer.extra_values[11189] = 6
-        await entry.runtime_data.relay_coordinator.async_refresh()
+        await refresh_external_inventory(entry.runtime_data.relay_coordinator)
         assert float(hass.states.get(pump).state) == 140
 
         before_native = Peer.saves
@@ -3873,16 +3889,16 @@ async def qualify(directory, phase):
         assert Peer.saves == before_native + 5
         mixer = entity("Heizung_Heizkreis1_MischerIntervall", "number")
         Peer.extra_values[13780] = 0
-        await entry.runtime_data.relay_coordinator.async_refresh()
+        await refresh_external_inventory(entry.runtime_data.relay_coordinator)
         assert hass.states.get(mixer).state == "unavailable"
         Peer.extra_values[13780] = 3
-        await entry.runtime_data.relay_coordinator.async_refresh()
+        await refresh_external_inventory(entry.runtime_data.relay_coordinator)
         assert float(hass.states.get(mixer).state) == 6
 
         before_curve = Peer.saves
         root = "Heizung_Heizkreis1_Heizsystem_"
         Peer.extra_values[13978] = 3
-        await entry.runtime_data.relay_coordinator.async_refresh()
+        await refresh_external_inventory(entry.runtime_data.relay_coordinator)
         await hass.async_block_till_done()
         for suffix, value in (
             ("Gerade_TAussen1", 32),
@@ -3893,7 +3909,7 @@ async def qualify(directory, phase):
             await number(root + suffix, value)
         assert Peer.saves == before_curve + 4
         Peer.extra_values[13978] = 4
-        await entry.runtime_data.relay_coordinator.async_refresh()
+        await refresh_external_inventory(entry.runtime_data.relay_coordinator)
         await hass.async_block_till_done()
         await number(root + "Raum_TStart", 122)
         aggregation = entity(root + "Raumeinfluss_Abweichung", "select")
@@ -3901,16 +3917,16 @@ async def qualify(directory, phase):
         await set_mode(aggregation, "Maximum")
         assert Peer.saves == before_curve + 6
         Peer.extra_values[13978] = 5
-        await entry.runtime_data.relay_coordinator.async_refresh()
+        await refresh_external_inventory(entry.runtime_data.relay_coordinator)
         await hass.async_block_till_done()
         await number(root + "Raumeinfluss_Faktor", 7)
         assert Peer.saves == before_curve + 7
         Peer.extra_values[13834] = 0
-        await entry.runtime_data.relay_coordinator.async_refresh()
+        await refresh_external_inventory(entry.runtime_data.relay_coordinator)
         assert hass.states.get(aggregation).state == "unavailable"
         Peer.extra_values[13834] = 4
         Peer.extra_values[13978] = 1
-        await entry.runtime_data.relay_coordinator.async_refresh()
+        await refresh_external_inventory(entry.runtime_data.relay_coordinator)
 
         before_cooling = Peer.saves
         await number("Anlage_Wf1_Mischer_TZiel", 158)
@@ -3926,7 +3942,7 @@ async def qualify(directory, phase):
         await number(cooling + "Kuehlsystem_TVorlauf", 50)
         assert Peer.saves == before_cooling + 6
         Peer.extra_values[14075] = 1
-        await entry.runtime_data.relay_coordinator.async_refresh()
+        await refresh_external_inventory(entry.runtime_data.relay_coordinator)
         await hass.async_block_till_done()
         for suffix, value in (
             ("TAussen1", 68),
@@ -3940,10 +3956,10 @@ async def qualify(directory, phase):
         assert hass.states.get(constant).state == "unavailable"
         Peer.extra_values[14075] = 0
         Peer.extra_values[18231] = 1
-        await entry.runtime_data.relay_coordinator.async_refresh()
+        await refresh_external_inventory(entry.runtime_data.relay_coordinator)
         assert hass.states.get(logging_method).state == "unavailable"
         Peer.extra_values[18231] = 0
-        await entry.runtime_data.relay_coordinator.async_refresh()
+        await refresh_external_inventory(entry.runtime_data.relay_coordinator)
         assert hass.states.get(logging_method).state == "Cyclic (overwrite oldest)"
         assert float(hass.states.get(constant).state) == 50
 
@@ -3960,7 +3976,7 @@ async def qualify(directory, phase):
             raise AssertionError("Priority exceeds actual native store count")
         assert Peer.saves == before_priority + 2
         Peer.extra_values[7835] = 0
-        await entry.runtime_data.relay_coordinator.async_refresh()
+        await refresh_external_inventory(entry.runtime_data.relay_coordinator)
         assert (
             hass.states.get(
                 entity("Anlage_Wf6_Waermeaustausch_HMinMax", "number")
@@ -3968,7 +3984,7 @@ async def qualify(directory, phase):
             == "unavailable"
         )
         Peer.extra_values[7835] = 2
-        await entry.runtime_data.relay_coordinator.async_refresh()
+        await refresh_external_inventory(entry.runtime_data.relay_coordinator)
         assert (
             float(
                 hass.states.get(
@@ -3990,10 +4006,10 @@ async def qualify(directory, phase):
         assert Peer.saves == before_analogue + 4
         interval = entity(root + "Vorlauf_dtIntervall", "number")
         Peer.extra_values[10775] = 0
-        await entry.runtime_data.relay_coordinator.async_refresh()
+        await refresh_external_inventory(entry.runtime_data.relay_coordinator)
         assert hass.states.get(interval).state == "unavailable"
         Peer.extra_values[10775] = 2
-        await entry.runtime_data.relay_coordinator.async_refresh()
+        await refresh_external_inventory(entry.runtime_data.relay_coordinator)
         assert float(hass.states.get(interval).state) == 35
 
         matrix_checkpoint("priority/analogue PASS")
@@ -4003,7 +4019,7 @@ async def qualify(directory, phase):
         assert Peer.saves == before_spread + 1
         spread = entity(name, "number")
         Peer.extra_values[3439] = 0
-        await entry.runtime_data.relay_coordinator.async_refresh()
+        await refresh_external_inventory(entry.runtime_data.relay_coordinator)
         assert hass.states.get(spread).state == "unavailable"
         # HA may skip a service on an already unavailable entity without
         # raising. Test the service's observable no-op separately from the
@@ -4030,7 +4046,7 @@ async def qualify(directory, phase):
         assert (Peer.writes, Peer.saves, Peer.settings[3425]) == before_rejected
         assert Peer.saves == before_spread + 1
         Peer.extra_values[3439] = 1
-        await entry.runtime_data.relay_coordinator.async_refresh()
+        await refresh_external_inventory(entry.runtime_data.relay_coordinator)
         assert float(hass.states.get(spread).state) == 70
 
         matrix_checkpoint("spread eligibility PASS")
@@ -4242,7 +4258,7 @@ async def qualify(directory, phase):
         await set_mode(heating_mode, "Day")
         assert Peer.saves == before + 6 and Peer.settings[14014] == 1
         Peer.extra_values[14534] = 0
-        await entry.runtime_data.relay_coordinator.async_refresh()
+        await refresh_external_inventory(entry.runtime_data.relay_coordinator)
         await hass.async_block_till_done()
         independent = entity("Heizung_Heizkreis2_Betriebsart", "select")
         assert independent
@@ -4298,7 +4314,7 @@ async def qualify(directory, phase):
         # action edits activity, not allocation, sensor or variant preferences.
         for variant in range(5):
             Peer.extra_values[11405] = variant
-            await entry.runtime_data.relay_coordinator.async_refresh()
+            await refresh_external_inventory(entry.runtime_data.relay_coordinator)
             await hass.async_block_till_done()
             await set_mode(circulation_activity, "Deactivated")
             before = Peer.saves
@@ -4320,7 +4336,7 @@ async def qualify(directory, phase):
             assert Peer.extra_values[11405] == variant
             assert Peer.extra_values[11346] == 2
         Peer.extra_values[11405] = 0
-        await entry.runtime_data.relay_coordinator.async_refresh()
+        await refresh_external_inventory(entry.runtime_data.relay_coordinator)
         await hass.async_block_till_done()
         # Existing dedicated solar functions use the same activity owner.
         for root, index, companion in (
@@ -4387,7 +4403,7 @@ async def qualify(directory, phase):
         await reject_mode(logic, "AND")
         assert Peer.settings[7740] == 2 and Peer.saves == before + 1
         Peer.extra_values[7741] = 257
-        await entry.runtime_data.relay_coordinator.async_refresh()
+        await refresh_external_inventory(entry.runtime_data.relay_coordinator)
         await hass.async_block_till_done()
         await set_mode(logic, "OR")
         assert Peer.settings[7740] == 0
@@ -4565,7 +4581,7 @@ async def qualify(directory, phase):
             raise AssertionError("Expired weekly program enabled")
         assert Peer.saves == before_timer
         Peer.extra_values[18427] = 1
-        await entry.runtime_data.relay_coordinator.async_refresh()
+        await refresh_external_inventory(entry.runtime_data.relay_coordinator)
         await timer_action("turn_on")
         assert Peer.settings[8331] == 1 and Peer.saves == before_timer + 1
         day_two = entity("Wsu2_Schaltuhr_Woche_TagMo_Daten", "text")
@@ -4691,7 +4707,7 @@ async def qualify(directory, phase):
         assert Peer.bulk_saves == 1
         assert hass.states.get(schedule).state == "unavailable"
         Peer.extra_values[18414] = 1
-        await entry.runtime_data.relay_coordinator.async_refresh()
+        await refresh_external_inventory(entry.runtime_data.relay_coordinator)
         assert entity("Wsu1_Schaltuhr_Woche_TagMo_Daten", "text") == schedule
         assert hass.states.get(schedule).state == "08:30-10:00, 18:00-20:00"
 
@@ -5329,6 +5345,15 @@ async def keep_connected_lifecycle(hass, entry, registry):
             print("DEVELOPER_VBUS keep-connected lifecycle PASS", flush=True)
     finally:
         Peer.keep_connected = False
+
+
+async def refresh_external_inventory(relay):
+    """Observe fixture mutations through a real inventory scan, not a no-op poll."""
+    before = Peer.sessions
+    relay.invalidate_inventory_refresh()
+    await relay.async_refresh()
+    assert relay.last_update_success
+    assert Peer.sessions > before, "Expected a real VBus inventory observation"
 
 
 def make_relay_observations_due(relay):
