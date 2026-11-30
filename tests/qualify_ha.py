@@ -2719,6 +2719,7 @@ async def qualify(directory, phase):
         )
 
         async def set_mode(entity_id, option):
+            assert entity_id, option
             await observed(
                 f"native select {entity_id}",
                 hass.services.async_call(
@@ -3587,10 +3588,33 @@ async def qualify(directory, phase):
                 entity(name, kind) is None for kind in ("number", "select", "switch")
             )
 
+        async def native_action(domain, service, data, *, blocking):
+            """Run a semantic action and observe its queued read-only scope."""
+            assert data["entity_id"], (domain, service, data)
+            await hass.services.async_call(domain, service, data, blocking=blocking)
+            await hass.async_block_till_done()
+            relay = entry.runtime_data.relay_coordinator
+            if relay._dependency_refresh is not None:
+                await relay._dependency_refresh
+            # HA's debounced request can return before the refresh starts.
+            # Exercise the existing pending action scope, never a full scan.
+            if relay._pending_names or relay._pending_weekly_owners:
+                await relay.async_refresh()
+                assert relay.last_update_success
+            await hass.async_block_till_done()
+
+        async def set_mode(entity_id, option):
+            await native_action(
+                "select",
+                "select_option",
+                {"entity_id": entity_id, "option": option},
+                blocking=True,
+            )
+
         async def number(name, value):
             target = entity(name, "number")
-            assert target
-            await hass.services.async_call(
+            assert target, name
+            await native_action(
                 "number",
                 "set_value",
                 {"entity_id": target, "value": value},
@@ -3618,8 +3642,20 @@ async def qualify(directory, phase):
         await hass.services.async_call(
             "switch", "turn_on", {"entity_id": alternative}, blocking=True
         )
-        await hass.async_block_till_done()
         assert hass.states.get(alternative).state == "on"
+        # Dependent controls are discovered asynchronously after the verified
+        # switch write. Prove ordinary polling, not a forced inventory refresh.
+        async with asyncio.timeout(30):
+            while not all(
+                (target := entity(name, kind))
+                and hass.states.get(target) is not None
+                and hass.states.get(target).state != "unavailable"
+                for name, kind in (
+                    ("Wmz1_AlternativAnzeigeEinheit", "select"),
+                    ("Wmz1_AlternativAnzeigeFaktor", "number"),
+                )
+            ):
+                await asyncio.sleep(0.1)
         await set_mode(entity("Wmz1_AlternativAnzeigeEinheit", "select"), "Gas")
         await number("Wmz1_AlternativAnzeigeFaktor", 0.5000001)
         await number("Relais_Modul1_R1_MinDrehzahl", 40)
@@ -3965,7 +4001,7 @@ async def qualify(directory, phase):
         logging_method = entity("SDKarte_Logging_Methode", "select")
         await set_mode(logging_method, "Cyclic (overwrite oldest)")
         invert = entity("Display_Invertiert", "switch")
-        await hass.services.async_call(
+        await native_action(
             "switch", "turn_on", {"entity_id": invert}, blocking=True
         )
         cooling = "Heizung_Heizkreis1_Kuehlung_"
@@ -4057,7 +4093,7 @@ async def qualify(directory, phase):
         # integration owner's mandatory rejection of an unavailable command.
         before_rejected = (Peer.writes, Peer.saves, Peer.settings[3425])
         try:
-            await hass.services.async_call(
+            await native_action(
                 "number",
                 "set_value",
                 {"entity_id": spread, "value": 80},
@@ -4088,12 +4124,12 @@ async def qualify(directory, phase):
         ):
             target = entity(name, "switch")
             before = Peer.saves
-            await hass.services.async_call(
+            await native_action(
                 "switch", "turn_on", {"entity_id": target}, blocking=True
             )
             assert Peer.settings[index] == 1
             assert Peer.saves == before + 1
-            await hass.services.async_call(
+            await native_action(
                 "switch", "turn_off", {"entity_id": target}, blocking=True
             )
             assert Peer.settings[index] == 0
@@ -4170,17 +4206,15 @@ async def qualify(directory, phase):
             assert target and number_id
             original = hass.states.get(number_id).state
             before = Peer.saves
-            await hass.services.async_call(
+            await native_action(
                 "switch", "turn_off", {"entity_id": target}, blocking=True
             )
-            await hass.async_block_till_done()
             assert Peer.settings[index] == 0 and Peer.saves == before + 1
             assert hass.states.get(target).state == "off"
             assert hass.states.get(number_id).state == "unavailable"
-            await hass.services.async_call(
+            await native_action(
                 "switch", "turn_on", {"entity_id": target}, blocking=True
             )
-            await hass.async_block_till_done()
             assert Peer.settings[index] == 1 and Peer.saves == before + 2
             assert hass.states.get(target).state == "on"
             assert hass.states.get(number_id).state == original
@@ -4192,11 +4226,11 @@ async def qualify(directory, phase):
         differential = entity("Anlage_Wf5_Funktionsblock_ODifferenz", "switch")
         before_thermal = Peer.saves
         for option in (second, differential):
-            await hass.services.async_call(
+            await native_action(
                 "switch", "turn_off", {"entity_id": option}, blocking=True
             )
         try:
-            await hass.services.async_call(
+            await native_action(
                 "switch", "turn_off", {"entity_id": first}, blocking=True
             )
         except HomeAssistantError:
@@ -4205,7 +4239,7 @@ async def qualify(directory, phase):
             raise AssertionError("Last function-block predicate removed")
         assert Peer.saves == before_thermal + 2
         for option in (second, differential):
-            await hass.services.async_call(
+            await native_action(
                 "switch", "turn_on", {"entity_id": option}, blocking=True
             )
         assert Peer.saves == before_thermal + 4
@@ -4278,7 +4312,7 @@ async def qualify(directory, phase):
         assert Peer.settings[14014] == 4
         holiday = entity("Heizung_Heizkreis1_OUrlaub", "switch")
         assert holiday
-        await hass.services.async_call(
+        await native_action(
             "switch", "turn_on", {"entity_id": holiday}, blocking=True
         )
         assert Peer.settings[14176] == 1
@@ -4314,10 +4348,9 @@ async def qualify(directory, phase):
             switch = entity(name, "switch")
             assert switch and hass.states.get(switch).state == "off", name
             before_coordination = Peer.saves
-            await hass.services.async_call(
+            await native_action(
                 "switch", "turn_on", {"entity_id": switch}, blocking=True
             )
-            await hass.async_block_till_done()
             assert Peer.settings[index] == 1
             assert Peer.saves == before_coordination + 1
 
@@ -4399,10 +4432,9 @@ async def qualify(directory, phase):
         before = Peer.saves
         original_duration = Peer.settings[7748]
         for service, raw in (("turn_off", 0), ("turn_on", 1), ("turn_on", 1)):
-            await hass.services.async_call(
+            await native_action(
                 "switch", service, {"entity_id": delay_flag}, blocking=True
             )
-            await hass.async_block_till_done()
             assert Peer.settings[7747] == raw
             assert (hass.states.get(delay).state == "unavailable") == (raw == 0)
             assert Peer.settings[7748] == original_duration
@@ -4416,12 +4448,11 @@ async def qualify(directory, phase):
             flag = entity(root + "_" + suffix, "switch")
             assert flag
             before = Peer.saves
-            await hass.services.async_call(
+            await native_action(
                 "switch", "turn_on", {"entity_id": flag}, blocking=True
             )
-            await hass.async_block_till_done()
             assert Peer.settings[index] == 1 and Peer.saves == before + 1
-            await hass.services.async_call(
+            await native_action(
                 "switch", "turn_on", {"entity_id": flag}, blocking=True
             )
             assert Peer.saves == before + 1
@@ -4458,10 +4489,9 @@ async def qualify(directory, phase):
         before = Peer.saves
         original_duration = Peer.settings[10799]
         for action, expected in (("turn_off", 0), ("turn_on", 1)):
-            await hass.services.async_call(
+            await native_action(
                 "switch", action, {"entity_id": runtime}, blocking=True
             )
-            await hass.async_block_till_done()
             assert Peer.settings[10798] == expected
             assert (hass.states.get(duration).state == "unavailable") == (expected == 0)
             assert Peer.settings[10799] == original_duration
@@ -4532,10 +4562,9 @@ async def qualify(directory, phase):
             option = entity(name, "switch")
             assert option and hass.states.get(option).state == "off"
             before_option = Peer.saves
-            await hass.services.async_call(
+            await native_action(
                 "switch", "turn_on", {"entity_id": option}, blocking=True
             )
-            await hass.async_block_till_done()
             assert Peer.settings[index] == 1
             assert Peer.saves == before_option + 1
 
@@ -4561,10 +4590,9 @@ async def qualify(directory, phase):
         pulse = entity("Solar_Losreissimpuls", "number")
         assert pulse
         before_pulse = Peer.saves
-        await hass.services.async_call(
+        await native_action(
             "number", "set_value", {"entity_id": pulse, "value": 25}, blocking=True
         )
-        await hass.async_block_till_done()
         assert Peer.settings[3438] == 25 and Peer.saves == before_pulse + 1
         assert float(hass.states.get(pulse).state) == 25
 
@@ -4598,10 +4626,9 @@ async def qualify(directory, phase):
         week_before = {idx: list(Peer.weekly_words[idx]) for idx in range(18432, 18439)}
 
         async def timer_action(action):
-            await hass.services.async_call(
+            await native_action(
                 "switch", action, {"entity_id": timer}, blocking=True
             )
-            await hass.async_block_till_done()
 
         Peer.extra_values[18427] = 0
         try:
@@ -4664,7 +4691,7 @@ async def qualify(directory, phase):
         # The reviewed HA action itself must reject an unauthorized caller,
         # independently of dashboard visibility and websocket checks.
         try:
-            await hass.services.async_call(
+            await native_action(
                 "deltasol",
                 "save_reviewed_weekly_program",
                 {
@@ -4710,7 +4737,7 @@ async def qualify(directory, phase):
         assert hass.states.get(schedule).state == "08:30-10:00, 18:00-20:00"
         assert Peer.weekly_words[18419] == [0x50482822, -1, -1]
         assert Peer.bulk_saves == 1
-        await hass.services.async_call(
+        await native_action(
             "text",
             "set_value",
             {"entity_id": schedule, "value": "08:30-10:00, 18:00-20:00"},
@@ -4720,7 +4747,7 @@ async def qualify(directory, phase):
 
         async def rejected_schedule(value):
             try:
-                await hass.services.async_call(
+                await native_action(
                     "text",
                     "set_value",
                     {"entity_id": schedule, "value": value},

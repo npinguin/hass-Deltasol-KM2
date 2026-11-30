@@ -2050,8 +2050,19 @@ class ParameterTests(unittest.TestCase):
             return value
 
         self.session.write_verified.side_effect = write
-        self.api.set_configuration(data, controls()[switch.name], True)
-        caps = controls()
+        initial = self.api.discover(data, hints)
+        verified = self.api.set_configuration(data, controls()[switch.name], True)
+        dependents, _, owners = initial.affected_configuration(switch.name)
+        self.assertEqual(dependents, {unit.name, factor.name})
+        self.assertFalse(owners)
+        current = initial.after_action(verified, dependents)
+        refreshed = self.api.discover(
+            data,
+            hints,
+            previous=current,
+            scope=parameters.RefreshScope(names=frozenset(dependents)),
+        ).reconcile(current)
+        caps = {cap.setting.name: cap for cap in refreshed.configuration.values()}
         self.assertEqual(set(caps), {switch.name, unit.name, factor.name})
         self.api.set_configuration(data, caps[unit.name], "Gas")
         self.api.set_configuration(data, caps[factor.name], 0.5000001)
