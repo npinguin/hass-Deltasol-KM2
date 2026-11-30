@@ -4819,38 +4819,6 @@ async def representative_refresh(hass, entry, registry, directory, button):
             await select_option(heating, "Auto")
             assert Peer.saves == saves
             assert relay._unsub_refresh is scheduled
-            # Exercise a real periodic inventory cycle with the production
-            # success cooldown, not a synthetic shortened bus-gap benchmark.
-            # The same coordinator must retain all installed capabilities.
-            known_controls = set(relay.data.configuration)
-            make_relay_observations_due(relay)
-            before_rotation = relay.api.parameter_transport_health()
-            started = time.monotonic()
-            with (
-                patch.object(relay, "_last_full_attempt", 0.0),
-                patch(
-                    "custom_components.deltasol.parameters.SESSION_GAP_SECONDS",
-                    1.5,
-                ),
-            ):
-                await relay.async_refresh()
-                assert relay.last_update_success
-            await hass.async_block_till_done()
-            rotation = relay.api.parameter_transport_health()
-            rotation_grants = rotation["sessions"] - before_rotation["sessions"]
-            assert 0 < rotation_grants < full_sessions, rotation_grants
-            assert relay.data.inventory_cursor is not None
-            assert known_controls <= relay.data.configuration.keys(), sorted(
-                known_controls - relay.data.configuration.keys()
-            )
-            print(
-                f"DEVELOPER_PERFORMANCE periodic rotation grants={rotation_grants} "
-                f"controls={len(relay.data.configuration)} "
-                f"elapsed={time.monotonic() - started:.2f}s "
-                "(production cooldown, loopback peer)",
-                flush=True,
-            )
-
             # A local scoped refresh must keep the already due full deadline.
             before = Peer.sessions
             saves = Peer.saves
@@ -4896,6 +4864,37 @@ async def representative_refresh(hass, entry, registry, directory, button):
             assert hass.states.get(circulation).state == "Activated"
             print(
                 "DEVELOPER_PERFORMANCE representative native actions PASS", flush=True
+            )
+            # Exercise a real periodic inventory cycle with the production
+            # success cooldown, not a synthetic shortened bus-gap benchmark.
+            # The same coordinator must retain all installed capabilities.
+            known_controls = set(relay.data.configuration)
+            make_relay_observations_due(relay)
+            before_rotation = relay.api.parameter_transport_health()
+            started = time.monotonic()
+            with (
+                patch.object(relay, "_last_full_attempt", 0.0),
+                patch(
+                    "custom_components.deltasol.parameters.SESSION_GAP_SECONDS",
+                    1.5,
+                ),
+            ):
+                await relay.async_refresh()
+                assert relay.last_update_success
+            await hass.async_block_till_done()
+            rotation = relay.api.parameter_transport_health()
+            rotation_grants = rotation["sessions"] - before_rotation["sessions"]
+            assert 0 < rotation_grants < full_sessions, rotation_grants
+            assert relay.data.inventory_cursor is not None
+            assert known_controls <= relay.data.configuration.keys(), sorted(
+                known_controls - relay.data.configuration.keys()
+            )
+            print(
+                f"DEVELOPER_PERFORMANCE periodic rotation grants={rotation_grants} "
+                f"controls={len(relay.data.configuration)} "
+                f"elapsed={time.monotonic() - started:.2f}s "
+                "(production cooldown, loopback peer)",
+                flush=True,
             )
 
 

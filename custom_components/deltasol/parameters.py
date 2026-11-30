@@ -998,6 +998,16 @@ def _read_settings(
     contracts = tuple(settings)
     eligible = []
     relay_reads = {}
+    # The existing grant already owns all these reads. Group multiple
+    # physical outputs on the same module so its registration flags and
+    # changeset anchors are not requested once per relay.
+    group_numbers = {}
+    if reasons is not None:
+        for setting in contracts:
+            if setting.owner_relay is not None:
+                group_numbers.setdefault(setting.owner_address, set()).add(
+                    setting.owner_relay
+                )
     for setting in contracts:
         if setting.owner_relay is not None:
             group = next(
@@ -1007,7 +1017,10 @@ def _read_settings(
             device = find_device(inventory, setting.owner_address)
             if group is None or device is None or device.serial != controller.serial:
                 continue
-            key = (group.address, setting.owner_relay)
+            numbers = tuple(
+                sorted(group_numbers.get(group.address, {setting.owner_relay}))
+            )
+            key = (group.address, numbers)
             if key not in relay_reads:
                 _, relay_reads[key] = _read_group(
                     session,
@@ -1016,7 +1029,7 @@ def _read_settings(
                     group,
                     controller,
                     device,
-                    (setting.owner_relay,),
+                    numbers,
                 )
             relays = relay_reads[key]
             if not any(

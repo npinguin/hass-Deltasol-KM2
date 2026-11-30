@@ -1361,13 +1361,17 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                     and isinstance(error, (VBusTransientError, RefreshSuperseded))
                 ):
                     self._pending_relay_recovery.update(recovery)
-            self.update_interval = timedelta(seconds=30)
             if (
                 isinstance(error, RefreshSuperseded)
                 and self.data is not expected_snapshot
                 and self.last_update_success
             ):
+                # A successful newer action is not a transport failure.
+                # Preserve the due inventory/dependency deadline instead of
+                # replacing it with the error backoff of the discarded scan.
+                self.update_interval = self._next_refresh_interval(self.data)
                 return self.data
+            self.update_interval = timedelta(seconds=30)
             # Retry ordinary polling, never replay the command.
             raise UpdateFailed(str(error)) from error
         else:

@@ -2165,6 +2165,53 @@ class ParameterTests(unittest.TestCase):
             self.api.set_configuration(telemetry(), cap, 1.6)
         self.session.write_verified.assert_called_once()
 
+    def test_read_only_pump_group_registration_is_shared_between_relays(self):
+        self.session.read.return_value = 0x2734DABC
+        self.activate_modules()
+        settings = bx_plus.BX_PLUS_PUMP_SETTINGS[10:14]
+        self.assertEqual({setting.owner_relay for setting in settings}, {1, 2})
+        for setting in settings:
+            role = setting.optional_role
+            self.values[role.name] = (role.index, 2)
+            self.values[setting.name] = (
+                setting.index,
+                30 if "MinDrehzahl" in setting.name else 80,
+            )
+        self.values.update(
+            {
+                "Relais_Modul1_R2_Handbetrieb": (2187, 2),
+                "Relais_Modul1_R2_ODrehzahl": (2183, 1),
+            }
+        )
+        inventory = parameters.device_inventory({**telemetry(), **module(1)})
+        profile, controller = parameters.find_profile(inventory)
+        with patch.object(
+            parameters, "_read_group", wraps=parameters._read_group
+        ) as read:
+            observed = parameters._read_settings(
+                self.session,
+                profile,
+                0x2734DABC,
+                settings,
+                controller,
+                inventory,
+                reasons={},
+            )
+            self.assertEqual(len(observed), 4)
+            self.assertEqual(read.call_count, 1)
+            self.assertEqual(read.call_args.args[6], (1, 2))
+        self.values["Relais_Modul1_R2_Handbetrieb"] = (2187, 1)
+        observed = parameters._read_settings(
+            self.session,
+            profile,
+            0x2734DABC,
+            settings,
+            controller,
+            inventory,
+            reasons={},
+        )
+        self.assertEqual({cap.setting.owner_relay for cap in observed.values()}, {1})
+
     def test_pump_speed_requires_registered_speed_controlled_pump_and_pair(self):
         self.session.read.return_value = 0x2734DABC
         self.activate_modules()
