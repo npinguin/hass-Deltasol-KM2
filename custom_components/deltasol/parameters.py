@@ -2499,8 +2499,21 @@ class RelayParameters:
                     }
                     failed = {**unread, **failed}
                     failed.update(dict.fromkeys(grant_objects(batch)))
+                    reasons.update(
+                        dict.fromkeys(pending_names, "parameter_unavailable")
+                    )
+                    reasons.update(
+                        dict.fromkeys(
+                            (setting.name for setting in batch), "parameter_unavailable"
+                        )
+                    )
                     break
                 failed.update(dict.fromkeys(grant_objects(batch)))
+                reasons.update(
+                    dict.fromkeys(
+                        (setting.name for setting in batch), "parameter_unavailable"
+                    )
+                )
             else:
                 if prior_live is not None:
                     for uid, cap in observed.items():

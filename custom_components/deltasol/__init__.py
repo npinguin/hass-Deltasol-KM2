@@ -1502,8 +1502,79 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                 self._pending_names.update(names)
                 self._pending_weekly_owners.update(owners)
             self.async_set_update_error(error)
+            raise HomeAssistantError(
+                "Mutation verified; dependent reconciliation incomplete"
+            ) from error
+        snapshot = result.reconcile(previous)
+        self._publish_action(snapshot)
+        failed = {
+            name
+            for name, reason in snapshot.property_reasons.items()
+            if reason == "parameter_unavailable"
+            and (
+                name in names
+                or previous.property_reasons.get(name) != reason
+            )
+        }
+        if failed:
+            self._pending_names.update(names | failed)
+            self._pending_weekly_owners.update(owners)
+            raise HomeAssistantError(
+                "Mutation verified; dependent reconciliation incomplete"
+            )
+        try:
+            await self._async_wait_action_entities(
+                snapshot, snapshot.configuration.keys() - previous.configuration.keys()
+            )
+        except (TimeoutError, VBusError) as error:
+            self._pending_names.update(names)
+            self._pending_weekly_owners.update(owners)
+            raise HomeAssistantError(
+                "Mutation verified; dependent native entities not ready"
+            ) from error
+
+    async def _async_wait_action_entities(self, snapshot, uids):
+        """Wait for native platform registration, not a second refresh or write."""
+        if not uids:
             return
-        self._publish_action(result.reconcile(previous))
+        registry = er.async_get(self.hass)
+        changed = asyncio.Event()
+
+        @callback
+        def wake(_event):
+            changed.set()
+
+        def ready():
+            self._check_open()
+            if self.data is not snapshot or not self.telemetry.last_update_success:
+                raise VBusError("Dependent entity projection superseded")
+            for uid in uids:
+                capability = snapshot.configuration[uid]
+                entity_id = registry.async_get_entity_id(
+                    capability.setting.kind, DOMAIN, uid
+                )
+                if entity_id is None:
+                    return False
+                row = registry.async_get(entity_id)
+                if row is not None and row.disabled_by is not None:
+                    continue
+                state = self.hass.states.get(entity_id)
+                if state is None or state.state in ("unknown", "unavailable"):
+                    return False
+            return True
+
+        if ready():
+            return
+        remove_state = self.hass.bus.async_listen("state_changed", wake)
+        remove_registry = self.hass.bus.async_listen("entity_registry_updated", wake)
+        try:
+            async with asyncio.timeout(10):
+                while not ready():
+                    await changed.wait()
+                    changed.clear()
+        finally:
+            remove_state()
+            remove_registry()
 
     async def async_close(self):
         self.closing = True

@@ -5685,6 +5685,57 @@ class WeeklyReviewTests(unittest.IsolatedAsyncioTestCase):
             review.validate(cap)
 
 
+class ActionCompletionTests(unittest.IsolatedAsyncioTestCase):
+    async def test_verified_mutation_reports_failed_dependency_read(self):
+        path = (
+            Path(__file__).resolve().parents[1]
+            / "custom_components/deltasol/__init__.py"
+        )
+        method = next(
+            node
+            for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
+            if isinstance(node, ast.AsyncFunctionDef)
+            and node.name == "_async_confirm_action_dependencies"
+        )
+        identity = object()
+        snapshot = SimpleNamespace(controller=identity, changeset=123)
+        refresh = AsyncMock(side_effect=parameters.VBusError("read failed"))
+        namespace = {
+            "HomeAssistantError": ValueError,
+            "VBusError": parameters.VBusError,
+            "RefreshScope": parameters.RefreshScope,
+            "find_profile": lambda inventory: (None, identity),
+            "refresh_relay_modes": refresh,
+        }
+        exec(  # noqa: S102
+            compile(ast.Module(body=[method], type_ignores=[]), str(path), "exec"),
+            namespace,
+        )
+        coordinator = SimpleNamespace(
+            data=snapshot,
+            telemetry=SimpleNamespace(last_update_success=True, observed_inventory={}),
+            runtime=SimpleNamespace(closing=False),
+            last_update_success=True,
+            _check_open=Mock(),
+            _configuration_hints=Mock(return_value={}),
+            _configuration_catalog=Mock(return_value=None),
+            _pending_names=set(),
+            _pending_weekly_owners=set(),
+            async_set_update_error=Mock(),
+            _publish_action=Mock(),
+        )
+        with self.assertRaisesRegex(ValueError, "Mutation verified"):
+            await namespace["_async_confirm_action_dependencies"](
+                coordinator, {"dependent"}, {"weekly"}
+            )
+        self.assertEqual(coordinator._pending_names, {"dependent"})
+        self.assertEqual(coordinator._pending_weekly_owners, {"weekly"})
+        self.assertIs(coordinator.data, snapshot)
+        coordinator.async_set_update_error.assert_called_once()
+        coordinator._publish_action.assert_not_called()
+        refresh.assert_awaited_once()
+
+
 class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
     def coordinator(self, operation):
         async def execute(function, *args):

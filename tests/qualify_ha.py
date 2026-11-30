@@ -2729,7 +2729,7 @@ async def qualify(directory, phase):
                     blocking=True,
                 ),
             )
-            await observed("native select HA task drain", hass.async_block_till_done())
+            assert hass.states.get(entity_id).state == option
 
         # Both actions use the independent peer's 0x0400 persistence path.
         await set_mode(display, "°F")
@@ -3652,51 +3652,9 @@ async def qualify(directory, phase):
         assert mixer.via_device_id == registry.async_get(sensor).device_id
         assert mixer.name == "RESOL Arrangement function 1"
         await number("Heizung_Heizkreis1_Heizkurve", 1.5)
-        alternative = entity("Wmz1_OAlternativAnzeige", "switch")
-        assert alternative and hass.states.get(alternative).state == "off"
-        assert (
-            registry.async_get(alternative).device_id
-            == registry.async_get(hqm_sensor).device_id
-        )
-        await hass.services.async_call(
-            "switch", "turn_on", {"entity_id": alternative}, blocking=True
-        )
-        assert hass.states.get(alternative).state == "on"
-        # Both controls must be usable when the enabling service returns.
-        for name, kind in (
-            ("Wmz1_AlternativAnzeigeEinheit", "select"),
-            ("Wmz1_AlternativAnzeigeFaktor", "number"),
-        ):
-            target = entity(name, kind)
-            assert target, name
-            assert hass.states.get(target).state != "unavailable", name
-        await set_mode(entity("Wmz1_AlternativAnzeigeEinheit", "select"), "Gas")
-        await number("Wmz1_AlternativAnzeigeFaktor", 0.5000001)
-        await number("Relais_Modul1_R1_MinDrehzahl", 40)
-        maximum = entity("Relais_Modul1_R1_MaxDrehzahl", "number")
-        assert maximum and hass.states.get(maximum).state != "unavailable"
-        await number("Relais_Modul1_R1_MaxDrehzahl", 70)
+        await native_hqm_dependencies(hass, registry)
+        await native_pump_dependencies(hass, registry)
         assert Peer.saves == 11
-        await number("Relais_Modul1_R1_MinDrehzahl", 40)
-        assert Peer.saves == 11
-        try:
-            await number("Relais_Modul1_R1_MinDrehzahl", 71)
-        except HomeAssistantError:
-            pass
-        else:
-            raise AssertionError("Invalid pump pair accepted")
-        assert Peer.saves == 11 and Peer.settings[2170] == 40
-        pump = entity("Relais_Modul1_R1_MinDrehzahl", "number")
-        assert (
-            registry.async_get(pump).device_id
-            == registry.async_get(em_sensor).device_id
-        )
-        await set_mode(em, "Off")
-        assert hass.states.get(pump).state == "unavailable"
-        await set_mode(em, "Auto")
-        assert float(hass.states.get(pump).state) == 40
-        assert Peer.saves == 11
-        assert float(hass.states.get(sensor).state) == 42
 
         # The native Number remains the same entity as the active display
         # unit changes. Write the parent only and verify reconnect/persistence.
@@ -4041,7 +3999,10 @@ async def qualify(directory, phase):
         assert hass.states.get(logging_method).state == "unavailable"
         Peer.extra_values[18231] = 0
         await refresh_external_inventory(entry.runtime_data.relay_coordinator)
-        assert await observed_state(logging_method, "Cyclic (overwrite oldest)") == "Cyclic (overwrite oldest)"
+        assert (
+            await observed_state(logging_method, "Cyclic (overwrite oldest)")
+            == "Cyclic (overwrite oldest)"
+        )
         assert float(await observed_state(constant, 50)) == 50
 
         matrix_checkpoint("thermal/cooling PASS")
@@ -4895,6 +4856,152 @@ async def independent_inventory_recovery(hass, entry):
     )
 
 
+async def native_hqm_dependencies(hass, registry, *, restore=False):
+    """DS-PAR-03/04/05: enable, immediately use both dependent native controls."""
+    def entity(name, kind):
+        return registry.async_get_entity_id(
+            kind, "deltasol", f"isolated-gateway_7112_{name}_configuration"
+        )
+
+    async def action(domain, service, target, data, expected, save_delta):
+        assert target, (domain, service)
+        before = (Peer.writes, Peer.saves)
+        await hass.services.async_call(
+            domain, service, {"entity_id": target, **data}, blocking=True
+        )
+        state = hass.states.get(target).state
+        assert (float(state) if isinstance(expected, float) else state) == expected
+        assert (Peer.writes, Peer.saves) == (before[0], before[1] + save_delta)
+
+    alternative = entity("Wmz1_OAlternativAnzeige", "switch")
+    hqm_sensor = registry.async_get_entity_id(
+        "sensor", "deltasol", f"isolated-gateway_{HQM_SENSOR_UID}"
+    )
+    assert alternative and hqm_sensor
+    assert hass.states.get(alternative).state == "off"
+    assert registry.async_get(alternative).device_id == registry.async_get(
+        hqm_sensor
+    ).device_id
+    await action("switch", "turn_on", alternative, {}, "on", 1)
+    assert Peer.settings[17273] == 1
+    unit = entity("Wmz1_AlternativAnzeigeEinheit", "select")
+    factor = entity("Wmz1_AlternativAnzeigeFaktor", "number")
+    assert unit and factor, (unit, factor)
+    original_unit = hass.states.get(unit).state
+    original_factor = float(hass.states.get(factor).state)
+    assert original_unit != "unavailable"
+    await action("select", "select_option", unit, {"option": "Gas"}, "Gas", 1)
+    await action(
+        "number", "set_value", factor, {"value": 0.5000001}, 0.5000001, 1
+    )
+    assert Peer.settings[17275] == 5000001
+    assert float(hass.states.get(hqm_sensor).state) == 1000
+    if restore:
+        await action(
+            "number",
+            "set_value",
+            factor,
+            {"value": original_factor},
+            original_factor,
+            1,
+        )
+        await action(
+            "select", "select_option", unit, {"option": original_unit}, original_unit, 1
+        )
+        await action("switch", "turn_off", alternative, {}, "off", 1)
+        assert Peer.settings[17273] == 0
+        assert hass.states.get(unit).state == "unavailable"
+        assert hass.states.get(factor).state == "unavailable"
+    print("NATIVE_CONTRACT DS-PAR HQM dependency completion PASS", flush=True)
+
+
+async def native_pump_dependencies(hass, registry, *, restore=False):
+    """DS-REL-02/03/06/07 and DS-PAR: immediate reciprocal bounds and mode."""
+    from homeassistant.exceptions import HomeAssistantError
+
+    def entity(name):
+        return registry.async_get_entity_id(
+            "number", "deltasol", f"isolated-gateway_7112_{name}_configuration"
+        )
+
+    minimum = entity("Relais_Modul1_R1_MinDrehzahl")
+    maximum = entity("Relais_Modul1_R1_MaxDrehzahl")
+    em = registry.async_get_entity_id("select", "deltasol", EM_UID)
+    unrelated = registry.async_get_entity_id("select", "deltasol", SELECT_UID)
+    sensor = registry.async_get_entity_id(
+        "sensor", "deltasol", f"isolated-gateway_{SENSOR_UID}"
+    )
+    em_sensor = registry.async_get_entity_id(
+        "sensor", "deltasol", f"isolated-gateway_{EM_SENSOR_UID}"
+    )
+    assert minimum and maximum and em and unrelated and sensor and em_sensor
+    assert registry.async_get(minimum).device_id == registry.async_get(
+        em_sensor
+    ).device_id
+    original_min, original_max = Peer.settings[2170], Peer.settings[2171]
+    unrelated_state = hass.states.get(unrelated).state
+    assert unrelated_state != "unavailable"
+    assert hass.states.get(em).state == "Auto"
+    durations = []
+
+    def unaffected():
+        assert hass.states.get(unrelated).state == unrelated_state
+        assert float(hass.states.get(sensor).state) == 42
+
+    async def number(target, index, value, *, changed):
+        before = (Peer.writes, Peer.saves)
+        started = time.monotonic()
+        await hass.services.async_call(
+            "number", "set_value", {"entity_id": target, "value": value}, blocking=True
+        )
+        durations.append(time.monotonic() - started)
+        assert Peer.settings[index] == value
+        assert float(hass.states.get(target).state) == value
+        assert float(hass.states.get(minimum).state) == Peer.settings[2170]
+        assert float(hass.states.get(maximum).state) == Peer.settings[2171]
+        assert (Peer.writes, Peer.saves) == (before[0], before[1] + changed)
+        unaffected()
+
+    await number(minimum, 2170, 40, changed=1)
+    await number(maximum, 2171, 70, changed=1)
+    await number(minimum, 2170, 40, changed=0)
+    before = (Peer.writes, Peer.saves)
+    try:
+        await hass.services.async_call(
+            "number", "set_value", {"entity_id": minimum, "value": 71}, blocking=True
+        )
+    except HomeAssistantError:
+        pass
+    else:
+        raise AssertionError("Invalid pump pair accepted")
+    assert (Peer.writes, Peer.saves) == before and Peer.settings[2170] == 40
+    if restore:
+        await number(maximum, 2171, original_max, changed=1)
+        await number(minimum, 2170, original_min, changed=1)
+
+    for option in ("Off", "Auto"):
+        before = (Peer.writes, Peer.saves)
+        started = time.monotonic()
+        await hass.services.async_call(
+            "select",
+            "select_option",
+            {"entity_id": em, "option": option},
+            blocking=True,
+        )
+        durations.append(time.monotonic() - started)
+        assert hass.states.get(em).state == option
+        assert (Peer.writes, Peer.saves) == (before[0] + 1, before[1])
+        if option == "Off":
+            assert hass.states.get(minimum).state == "unavailable"
+            assert hass.states.get(maximum).state == "unavailable"
+        else:
+            assert float(hass.states.get(minimum).state) == Peer.settings[2170]
+            assert float(hass.states.get(maximum).state) == Peer.settings[2171]
+        unaffected()
+    print("NATIVE_CONTRACT DS-REL/PAR pump dependency completion PASS", flush=True)
+    return durations
+
+
 async def representative_refresh(hass, entry, registry, directory, button):
     """Fail early on real archive refresh amplification, before the release gate."""
     from homeassistant.exceptions import HomeAssistantError
@@ -4983,64 +5090,16 @@ async def representative_refresh(hass, entry, registry, directory, button):
                 f"controls={len(relay.data.configuration)}",
                 flush=True,
             )
-            # Consecutive native actions must not silently skip an unavailable
-            # dependent target after the previous successful service returns.
-            minimum, maximum = (
-                registry.async_get_entity_id(
-                    "number", "deltasol", f"isolated-gateway_7112_{name}_configuration"
-                )
-                for name in (
-                    "Relais_Modul1_R1_MinDrehzahl",
-                    "Relais_Modul1_R1_MaxDrehzahl",
-                )
-            )
-            em = registry.async_get_entity_id("select", "deltasol", EM_UID)
-            assert minimum and maximum and em
-            original_min, original_max = Peer.settings[2170], Peer.settings[2171]
-            saves = Peer.saves
+            # The exact same functional journeys run before release qualification.
+            await native_hqm_dependencies(hass, registry, restore=True)
             started = time.monotonic()
             before = relay.api.parameter_transport_health()["sessions"]
-            unrelated = registry.async_get_entity_id("select", "deltasol", SELECT_UID)
-            assert unrelated
-            unrelated_state = hass.states.get(unrelated).state
-            assert unrelated_state != "unavailable"
-            durations = []
             with patch(
                 "custom_components.deltasol.parameters.SESSION_GAP_SECONDS", 1.5
             ):
-                for target, index, value in (
-                    (minimum, 2170, 40),
-                    (maximum, 2171, 70),
-                    (maximum, 2171, original_max),
-                    (minimum, 2170, original_min),
-                ):
-                    assert hass.states.get(target).state != "unavailable", target
-                    action_start = time.monotonic()
-                    await hass.services.async_call(
-                        "number",
-                        "set_value",
-                        {"entity_id": target, "value": value},
-                        blocking=True,
-                    )
-                    durations.append(time.monotonic() - action_start)
-                    assert Peer.settings[index] == value
-                    assert float(hass.states.get(target).state) == value
-                    assert hass.states.get(minimum).state != "unavailable"
-                    assert hass.states.get(maximum).state != "unavailable"
-                    assert hass.states.get(unrelated).state == unrelated_state
-                assert Peer.saves == saves + 4
-                action_start = time.monotonic()
-                await select_option(em, "Off")
-                durations.append(time.monotonic() - action_start)
-                assert hass.states.get(minimum).state == "unavailable"
-                assert hass.states.get(maximum).state == "unavailable"
-                action_start = time.monotonic()
-                await select_option(em, "Auto")
-                durations.append(time.monotonic() - action_start)
-                assert float(hass.states.get(minimum).state) == original_min
-                assert float(hass.states.get(maximum).state) == original_max
-                assert hass.states.get(unrelated).state == unrelated_state
-                assert Peer.saves == saves + 4
+                durations = await native_pump_dependencies(
+                    hass, registry, restore=True
+                )
             grants = relay.api.parameter_transport_health()["sessions"] - before
             print(
                 f"DEVELOPER_VBUS sequential dependency recovery PASS grants={grants} "
