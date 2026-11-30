@@ -186,15 +186,16 @@ def legacy_device_candidate(devices, rows_for_device, entry_id, owner, bindings)
         if rows and all(
             row.config_entry_id == entry_id
             and row.platform == DOMAIN
-            and bindings.get((row.entity_id.split(".", 1)[0], row.unique_id))
-            == {owner}
+            and bindings.get((row.entity_id.split(".", 1)[0], row.unique_id)) == {owner}
             for row in rows
         ):
             matches.append(device)
     return matches[0] if len(matches) == 1 else None
 
 
-def physical_registry_bindings(entry_id, current, owners, owned_ids, inventory, profile, controller):
+def physical_registry_bindings(
+    entry_id, current, owners, owned_ids, inventory, profile, controller
+):
     """Exact entity ownership for additive registry migration, never write authority."""
     bindings = {}
 
@@ -206,20 +207,21 @@ def physical_registry_bindings(entry_id, current, owners, owned_ids, inventory, 
         owner = owners.get(key)
         if owner is None:
             continue
-        if profile and profile.telemetry_binding:
-            semantic = profile.telemetry_binding(key, endpoint, controller)
-            if semantic is not None and semantic[0] != owner.address:
-                continue
+        semantic = (
+            profile.telemetry_binding(key, endpoint, controller)
+            if profile and profile.telemetry_binding
+            else None
+        )
+        if semantic is not None and semantic[0] != owner.address:
+            continue
         route = http_field_identity(key, endpoint)
-        if route is None or sum(
-            other.native_key == owner.native_key for other in inventory
-        ) != 1:
+        if (
+            route is None
+            or sum(other.native_key == owner.native_key for other in inventory) != 1
+        ):
             continue
         # Unclassified addressed commands are not physical ownership proof.
-        if route[1][2] != 0x0100 and not (
-            profile and profile.telemetry_binding
-            and profile.telemetry_binding(key, endpoint, controller)
-        ):
+        if route[1][2] != 0x0100 and semantic is None:
             continue
         for uid in owned_ids[key]:
             add("sensor", uid, owner)
@@ -231,7 +233,9 @@ def physical_registry_bindings(entry_id, current, owners, owned_ids, inventory, 
         if owner is None or owner.serial != controller.serial:
             continue
         for number in range(1, len(group.indices) + 1):
-            key = f"R{number}" if group.key == "controller" else f"{group.key}_R{number}"
+            key = (
+                f"R{number}" if group.key == "controller" else f"{group.key}_R{number}"
+            )
             add("select", f"{prefix}_{key}_mode", owner)
     for setting in profile.settings:
         kind, address = setting.object_key(controller.address)

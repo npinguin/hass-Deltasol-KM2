@@ -422,9 +422,7 @@ class TelemetryContinuityTests(unittest.TestCase):
         )
         attached = {"old": [row]}
         bindings = {("sensor", "exact"): {owner}}
-        self.assertIs(
-            select([device], attached.get, "entry", owner, bindings), device
-        )
+        self.assertIs(select([device], attached.get, "entry", owner, bindings), device)
         unknown = SimpleNamespace(
             entity_id="sensor.unknown",
             unique_id="unknown",
@@ -436,9 +434,7 @@ class TelemetryContinuityTests(unittest.TestCase):
         bindings[("sensor", "unknown")] = {other}
         self.assertIsNone(select([device], attached.get, "entry", owner, bindings))
         bindings[("sensor", "unknown")] = {owner}
-        self.assertIs(
-            select([device], attached.get, "entry", owner, bindings), device
-        )
+        self.assertIs(select([device], attached.get, "entry", owner, bindings), device)
         unknown.config_entry_id = "foreign"
         self.assertIsNone(select([device], attached.get, "entry", owner, bindings))
         unknown.config_entry_id = "entry"
