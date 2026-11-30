@@ -3598,6 +3598,9 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(runtime.capture.status, "incomplete")
                 self.assertEqual(runtime.capture.retry_count, 0)
                 self.assertEqual(runtime.capture.error, message)
+                self.assertEqual(
+                    runtime.resume_on_load, runtime.capture.authentication_blocked
+                )
 
     async def test_temporary_telemetry_loss_recovers(self):
         runtime = self.runtime(

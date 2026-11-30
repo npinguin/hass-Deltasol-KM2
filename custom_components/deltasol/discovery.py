@@ -62,6 +62,14 @@ class ConfigurationCapture:
     # Derived during restore only; not a second persisted lifecycle flag.
     extension_pending: bool = False
 
+    @property
+    def authentication_blocked(self):
+        """Await independently recovered access, never retry rejected credentials."""
+        return (
+            self.status == "incomplete"
+            and ERROR_CODES.get(self.error) == "authentication"
+        )
+
     @cached_property
     def sensitive_indices(self):
         return {
@@ -1112,10 +1120,13 @@ async def capture_batches(runtime, checkpoint=None):
             await asyncio.sleep(0)
         capture.status = "paused"
     except VBusError as error:
-        # Authentication rejection, identity/layout changes and explicit hard
-        # failures require intervention. Do not advance or disguise as absence.
+        # Hard errors stop the read loop. Only authentication can resume
+        # after the ordinary coordinator independently verifies access.
         capture.status = "incomplete"
         capture.error = str(error)
+        runtime.resume_on_load = (
+            capture.authentication_blocked and not runtime.stop_capture
+        )
     except asyncio.CancelledError:
         if capture.status in ("running", "recovering"):
             # HA can cancel background tasks before config-entry unload.

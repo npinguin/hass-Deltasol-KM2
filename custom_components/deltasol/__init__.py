@@ -89,7 +89,7 @@ from .parameters import (
     run_parameter_job,
     temperature_binding,
 )
-from .vbus import VBusError, VBusTransientError
+from .vbus import ERROR_CODES, VBusError, VBusTransientError
 
 _LOGGER = logging.getLogger(__name__)
 DISCOVERY_BATCH_GAP_SECONDS = 1
@@ -323,7 +323,19 @@ async def _async_start_parameters(hass, entry, runtime):
                 or runtime.parameter_start_task.done()
             )
         )
-        if restore_pending or retry_due:
+        access_recovered = (
+            runtime.capture is not None
+            and runtime.capture.authentication_blocked
+            and runtime.resume_on_load
+            and runtime.capture.controller == relay.data.controller
+            and runtime.capture.changeset == relay.data.changeset
+            and (runtime.capture_task is None or runtime.capture_task.done())
+            and (
+                runtime.parameter_start_task is None
+                or runtime.parameter_start_task.done()
+            )
+        )
+        if restore_pending or retry_due or access_recovered:
             restore_pending = False
             runtime.discovery_retry_after = None
             runtime.parameter_start_task = entry.async_create_background_task(
@@ -682,10 +694,13 @@ async def _async_save_capture(runtime):
                 if runtime.previous_capture
                 else runtime.rejected_previous,
                 "rejected_capture": runtime.rejected_capture,
-                "resume": runtime.capture.status not in ("complete", "incomplete")
+                "resume": (
+                    capture.status not in ("complete", "incomplete")
+                    or capture.authentication_blocked
+                )
                 and (
                     runtime.resume_on_load
-                    or runtime.capture.status in ("running", "recovering")
+                    or capture.status in ("running", "recovering")
                 ),
             },
         )
@@ -855,12 +870,29 @@ async def _async_restore_and_resume(hass, entry, runtime):
             runtime.capture = runtime.previous_capture = None
             runtime.capture_needs_confirmation = False
         elif runtime.capture is not None:
+            if (
+                runtime.capture.authentication_blocked
+                and runtime.resume_on_load
+                and (runtime.capture_task is None or runtime.capture_task.done())
+            ):
+                try:
+                    controller, source = _catalog_identity(runtime)
+                except (CatalogError, VBusError):
+                    return
+                if (
+                    runtime.capture.controller == controller
+                    and runtime.capture.changeset == source.changeset
+                ):
+                    await _start_capture(hass, entry, runtime)
             return
         if await _async_restore_capture(hass, runtime):
             if (
                 not runtime.closing
                 and runtime.resume_on_load
-                and runtime.capture.status == "paused"
+                and (
+                    runtime.capture.status == "paused"
+                    or runtime.capture.authentication_blocked
+                )
             ):
                 await _start_capture(hass, entry, runtime)
             runtime.notify_capture()
@@ -937,7 +969,10 @@ async def _async_start_initial_capture(hass, entry, runtime):
             if (
                 await _async_restore_capture(hass, runtime, catalog=catalog)
                 and runtime.resume_on_load
-                and runtime.capture.status == "paused"
+                and (
+                    runtime.capture.status == "paused"
+                    or runtime.capture.authentication_blocked
+                )
             ):
                 await _start_capture(hass, entry, runtime)
             runtime.notify_capture()
@@ -959,6 +994,17 @@ async def _async_toggle_capture_locked(hass, entry, runtime):
     if runtime.capture_task and not runtime.capture_task.done():
         runtime.stop_capture = True
         runtime.capture_wakeup.set()
+        runtime.notify_capture()
+        return
+    if (
+        runtime.capture
+        and runtime.capture.authentication_blocked
+        and runtime.resume_on_load
+    ):
+        # A user can cancel pending automatic recovery even while offline.
+        runtime.resume_on_load = False
+        runtime.capture.status = "paused"
+        await _async_save_capture(runtime)
         runtime.notify_capture()
         return
     telemetry = runtime.coordinator
@@ -1851,19 +1897,26 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                 raise VBusTransientError(
                     "Controller telemetry is unavailable", "telemetry"
                 )
-            return await run_parameter_job(
-                self.hass,
-                self.api.read_configuration_batch,
-                self.telemetry.data,
-                capture.controller,
-                names,
-                capture.changeset,
-                {
-                    name: capture.packed_days[name]
-                    for name in names
-                    if name in capture.packed_days
-                },
-            )
+            try:
+                return await run_parameter_job(
+                    self.hass,
+                    self.api.read_configuration_batch,
+                    self.telemetry.data,
+                    capture.controller,
+                    names,
+                    capture.changeset,
+                    {
+                        name: capture.packed_days[name]
+                        for name in names
+                        if name in capture.packed_days
+                    },
+                )
+            except VBusError as error:
+                if ERROR_CODES.get(str(error)) == "authentication":
+                    # Withdraw live authority immediately, even when discovery
+                    # detects the loss before the ordinary refresh does.
+                    self.async_set_update_error(error)
+                raise
 
     async def _async_action_failed(self, error):
         """Refresh capabilities, not the failed command; preserve real errors."""

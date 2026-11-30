@@ -2569,23 +2569,28 @@ async def qualify(directory, phase):
                 assert float(hass.states.get(percent).state) == 0
                 assert hass.states.get(select).state == "unavailable"
                 assert Peer.writes == 0
+                runtime = entry.runtime_data
+                blocked_capture = runtime.capture
+                assert runtime.resume_on_load
+                assert blocked_capture.authentication_blocked
             finally:
                 Peer.deny = False
+            # Recovery of access is independently verified by the normal
+            # coordinator; Discovery never replays rejected credentials.
+            Peer.drop_discovery_response = True
             await relay.async_refresh()
             assert relay.last_update_success
             assert hass.states.get(select).state == "On"
-            capture = (await async_get_config_entry_diagnostics(hass, entry))[
-                "configuration_discovery"
-            ]
-            assert capture["status"] == capture["capture_status"] == "incomplete"
+            async with asyncio.timeout(60):
+                while blocked_capture.status != "complete":
+                    await asyncio.sleep(0.1)
+                await runtime.capture_task
+            assert runtime.capture is blocked_capture
+            assert not runtime.resume_on_load
             # Baseline and rollback have already returned above.
-            resilient = hasattr(entry.runtime_data.capture, "retry_count")
+            resilient = hasattr(runtime.capture, "retry_count")
             assert resilient, "Candidate must implement automatic Discovery recovery"
-            Peer.drop_discovery_response = True
-            await hass.services.async_call(
-                "button", "press", {"entity_id": button}, blocking=True
-            )
-            await entry.runtime_data.capture_task
+            print("ISOLATED_HA authentication auto-recovery PASS", flush=True)
             capture = (await async_get_config_entry_diagnostics(hass, entry))[
                 "configuration_discovery"
             ]
@@ -5711,7 +5716,9 @@ async def developer_smoke(directory, phase):
                         "custom_components.deltasol.download_catalog",
                         side_effect=acquire_catalog,
                     ),
-                    patch("custom_components.deltasol.DISCOVERY_START_RETRY_SECONDS", 1),
+                    patch(
+                        "custom_components.deltasol.DISCOVERY_START_RETRY_SECONDS", 1
+                    ),
                 ):
                     async with asyncio.timeout(60):
                         flow = hass.config_entries.options
@@ -5734,7 +5741,10 @@ async def developer_smoke(directory, phase):
                             await runtime.auto_start_task
                         assert len(attempts) == 1
                         assert runtime.capture is None
-                        assert runtime.checkpoint_error == "discovery_catalogue_unavailable"
+                        assert (
+                            runtime.checkpoint_error
+                            == "discovery_catalogue_unavailable"
+                        )
                         # Recovery comes from ordinary HA polling, not a
                         # button, reload or explicitly triggered refresh.
                         while runtime.capture is None:
@@ -5746,7 +5756,10 @@ async def developer_smoke(directory, phase):
                         assert runtime.capture.offset == 3
                         assert runtime.checkpoint_error is None
                         assert Peer.writes == Peer.saves == 0
-                    print("DEVELOPER_VBUS initial catalogue auto-recovery PASS", flush=True)
+                    print(
+                        "DEVELOPER_VBUS initial catalogue auto-recovery PASS",
+                        flush=True,
+                    )
                     started_at = runtime.capture.started_at
                     print("DEVELOPER_VBUS capture PASS; reload start", flush=True)
                     async with asyncio.timeout(60):
