@@ -113,7 +113,7 @@ def load_sensor_properties():
             "disabled_temperature_routes",
             "native_monitoring_disabled",
             "disabled_static_setting_names",
-            "select_module_temperature_routes",
+            "select_equivalent_sensor_routes",
             "packet_observation_order",
             "current_telemetry",
             "stale_packet_keys",
@@ -141,7 +141,11 @@ def load_sensor_properties():
             and node.name
             in (
                 "http_field_identity",
+                "http_route_alias",
                 "http_property_identity",
+                "same_http_route_metadata",
+                "equivalent_packet_groups",
+                "telemetry_equivalence_groups",
                 "bx_plus_telemetry_binding",
                 "module_temperature_groups",
                 "device_inventory",
@@ -934,20 +938,20 @@ class DeltasolSensorRegressionTests(unittest.TestCase):
         sensor.data_key = "vbus-field-1"
         sensor.name = "test_sensor"
         sensor._attr_name = attr_name
-        select_routes = self.reconcile.__globals__["select_module_temperature_routes"]
+        select_routes = self.reconcile.__globals__["select_equivalent_sensor_routes"]
 
         class Telemetry(SimpleNamespace):
             @property
-            def module_temperature_routes(self):
+            def equivalent_sensor_routes(self):
                 return select_routes(
-                    self.data or {},
-                    getattr(self, "module_temperature_groups", {}),
+                    self.data or {} if self.last_update_success else {},
+                    getattr(self, "equivalent_sensor_groups", {}),
                     getattr(self, "stale_http_keys", ()),
                     getattr(self, "fallback_keys", ()),
                 )
 
             @property
-            def module_temperature_history_routes(self):
+            def equivalent_sensor_history_routes(self):
                 history = {
                     key: endpoint
                     for key, (endpoint, _) in self.telemetry_observations.items()
@@ -1029,7 +1033,7 @@ class DeltasolSensorRegressionTests(unittest.TestCase):
         )
         sensor._endpoint = SimpleNamespace(**{**vars(live), "bus_src": "Module1"})
         coordinator = sensor.coordinator
-        coordinator.module_temperature_groups = {
+        coordinator.equivalent_sensor_groups = {
             original: (original, alternate),
             alternate: (original, alternate),
         }
@@ -1090,9 +1094,9 @@ class DeltasolSensorRegressionTests(unittest.TestCase):
         coordinator.fallback_keys.clear()
         coordinator.data[alternate] = live
         coordinator.telemetry_observations.pop(original)
-        coordinator.history_groups = dict(coordinator.module_temperature_groups)
-        coordinator.module_temperature_groups.clear()
-        coordinator.module_temperature_identity_groups = coordinator.history_groups
+        coordinator.history_groups = dict(coordinator.equivalent_sensor_groups)
+        coordinator.equivalent_sensor_groups.clear()
+        coordinator.equivalent_sensor_identity_groups = coordinator.history_groups
         # An aggregate packet alone cannot make a retained module live.
         self.assertFalse(sensor.available)
         self.assertFalse(other.available)
@@ -1107,6 +1111,69 @@ class DeltasolSensorRegressionTests(unittest.TestCase):
         self.assertEqual(attrs["freshness"], "stale_last_known")
         self.assertAlmostEqual(other._last_observed_value, 103.28)
         self.assertEqual(other._last_updated, sensor._last_updated)
+
+    def test_exact_packet_spellings_share_observation_not_destination(self):
+        ns = self.reconcile.__globals__
+        short = "00_6651_7112_0200__000_1_0"
+        full = "00_6651_7112_10_0200__000_1_0"
+        distinct = "00_6654_7112_0200__000_1_0"
+        endpoint = SimpleNamespace(
+            name="Pump speed",
+            unit="%",
+            value=40,
+            product_details={"serial": "gateway"},
+            bus_src="Controller",
+            bus_dest="EM1",
+            packet_at=INITIAL_TIME,
+        )
+        other = SimpleNamespace(**{**vars(endpoint), "bus_dest": "EM4"})
+        current = {short: endpoint, full: endpoint, distinct: other}
+        identity, live = ns["telemetry_equivalence_groups"](current, {})
+        self.assertEqual(set(identity[short]), {short, full})
+        self.assertNotIn(distinct, identity)
+        select = ns["select_equivalent_sensor_routes"]
+        selected = select(current, live, ())
+        self.assertEqual(selected[short], selected[full])
+        current[full] = SimpleNamespace(**{**vars(endpoint), "value": 55})
+        self.assertIsNone(select(current, live, ())[short])
+        current[full].packet_at = UPDATE_TIME
+        self.assertEqual(select(current, live, ())[short], full)
+        self.assertEqual(select(current, live, {full})[short], short)
+        current[full].unit = "W"
+        self.assertNotIn(
+            short, ns["telemetry_equivalence_groups"](current, {})[0]
+        )
+
+    def test_exact_temperature_spellings_request_one_fallback(self):
+        ns = self.reconcile.__globals__
+        short = "00_0010_7112_0100__000_2_0"
+        full = "00_0010_7112_10_0100__000_2_0"
+        endpoint = SimpleNamespace(
+            name="Temperature S1",
+            unit="°C",
+            value=42,
+            product_details={"serial": "gateway"},
+            bus_src="Controller",
+            bus_dest="Broadcast",
+        )
+        controller = ns["http_field_identity"](short, endpoint)[0]
+        previous = dict.fromkeys((short, full), (endpoint, INITIAL_TIME))
+        plan = ns["temperature_fallback_candidates"]
+        self.assertEqual(plan(previous, {full: endpoint}, set(), controller), ())
+        self.assertEqual(plan(previous, {}, set(), controller), (short,))
+        self.assertEqual(plan(previous, {full: endpoint}, {full}, controller), (short,))
+        conflict = SimpleNamespace(**{**vars(endpoint), "unit": "W"})
+        self.assertEqual(plan(previous, {full: conflict}, set(), controller), ())
+        # Both preserved identities see the same VBus observation even if
+        # the HTTP service is down.
+        identity, live = ns["telemetry_equivalence_groups"]({}, dict.fromkeys(
+            (short, full), endpoint
+        ))
+        self.assertEqual(
+            ns["select_equivalent_sensor_routes"]({}, live, (), (short,)),
+            {short: short, full: short},
+        )
+        self.assertEqual(identity[short], identity[full])
 
     def test_verified_fallback_uses_original_sensor_and_source_mapping(self):
         sensor = self.make_sensor({}, unit="°C")

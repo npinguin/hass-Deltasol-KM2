@@ -776,6 +776,46 @@ def module_temperature_groups(current, historical, *, historical_bindings=False)
     return aliases
 
 
+def same_http_route_metadata(old, new):
+    """Require the same reported native metadata for a spelling-only alias."""
+    return (
+        old.name == new.name
+        and old.unit == new.unit
+        and old.bus_src == new.bus_src
+        and old.bus_dest == new.bus_dest
+    )
+
+
+def equivalent_packet_groups(known):
+    """Exact protocol-10 spellings, not similar display names or values."""
+    groups = {}
+    for key, endpoint in known.items():
+        alternate = http_route_alias(key, endpoint)
+        if (
+            alternate is None
+            or alternate not in known
+            or http_field_identity(key, endpoint)
+            != http_field_identity(alternate, known[alternate])
+            or not same_http_route_metadata(endpoint, known[alternate])
+        ):
+            continue
+        group = tuple(sorted((key, alternate)))
+        groups.update(dict.fromkeys(group, group))
+    return groups
+
+
+def telemetry_equivalence_groups(current, historical):
+    """Separate retained identity bindings from current physical authority."""
+    known = {**historical, **current}
+    exact = equivalent_packet_groups(known)
+    module_identity = module_temperature_groups(known, {})
+    # A retained module's aggregate packet must not establish live presence.
+    # Exact spellings of its routes use the same physical-presence requirement.
+    live = {key: group for key, group in exact.items() if key not in module_identity}
+    live.update(module_temperature_groups(current, historical))
+    return {**exact, **module_identity}, live
+
+
 def reconcile_http_routes(previous, current):
     """Keep registered data keys when the gateway changes only packet-ID spelling.
 
@@ -798,12 +838,7 @@ def reconcile_http_routes(previous, current):
         if new_key == old_key or old_key in current:
             continue
         old, new = previous[old_key], current[new_key]
-        if (
-            old.name != new.name
-            or old.unit != new.unit
-            or old.bus_src != new.bus_src
-            or old.bus_dest != new.bus_dest
-        ):
+        if not same_http_route_metadata(old, new):
             continue
         normalized[old_key] = normalized.pop(new_key)
         bindings[old_key] = bindings.pop(new_key)

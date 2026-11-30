@@ -82,6 +82,7 @@ from .parameters import (
     RefreshScope,
     RelayDiscovery,
     device_inventory,
+    equivalent_packet_groups,
     find_device,
     find_profile,
     http_field_identity,
@@ -91,6 +92,7 @@ from .parameters import (
     refresh_relay_modes,
     run_parameter_job,
     telemetry_capability_identities,
+    telemetry_equivalence_groups,
     temperature_read_observation,
     temperature_read_plan,
 )
@@ -1199,21 +1201,25 @@ def measurement_value(endpoint, target_unit):
     return None
 
 
-def select_module_temperature_routes(current, groups, stale, fallback=()):
-    """Choose one observation per proven equivalent route group.
+def select_equivalent_sensor_routes(current, groups, stale, fallback=()):
+    """Choose one observation per proven equivalent native property.
 
-    Compare in a common unit, not in the native unit of each HA alias.
-    Unknown packet timing cannot resolve conflicting observations.
+    Temperature routes compare in Celsius; spelling-only aliases keep their
+    exact reported unit. Unknown packet timing cannot resolve conflicting values.
     """
     selected = {}
     for group in dict.fromkeys(groups.values()):
-        candidates = [
-            key
-            for key in group
-            if key in current
-            and key not in stale
-            and measurement_value(current[key], UnitOfTemperature.CELSIUS) is not None
-        ]
+        candidates = [key for key in group if key in current and key not in stale]
+        if candidates:
+            unit = current[candidates[0]].unit
+            if unit in ("°C", "°F"):
+                unit = UnitOfTemperature.CELSIUS
+            values = {
+                key: value
+                for key in candidates
+                if (value := measurement_value(current[key], unit)) is not None
+            }
+            candidates = list(values)
         if candidates:
             stamps = [getattr(current[key], "packet_at", None) for key in candidates]
             if all(stamp is not None for stamp in stamps):
@@ -1221,12 +1227,15 @@ def select_module_temperature_routes(current, groups, stale, fallback=()):
                 candidates = [
                     key for key in candidates if current[key].packet_at == latest
                 ]
-            values = [
-                measurement_value(current[key], UnitOfTemperature.CELSIUS)
-                for key in candidates
-            ]
-            # Allow only numerical conversion round-off, not a sensor tolerance.
-            chosen = candidates[0] if max(values) - min(values) <= 1e-9 else None
+            comparable = [values[key] for key in candidates]
+            if all(type(value) in (int, float) for value in comparable):
+                agrees = max(comparable) - min(comparable) <= 1e-9
+            else:
+                agrees = all(
+                    type(value) is type(comparable[0]) and value == comparable[0]
+                    for value in comparable
+                )
+            chosen = candidates[0] if agrees else None
         else:
             alternatives = [key for key in group if key in fallback]
             chosen = alternatives[0] if len(alternatives) == 1 else None
@@ -1266,25 +1275,48 @@ def temperature_fallback_candidates(previous, current, stale, controller):
         live_routes.setdefault(http_field_identity(key, endpoint), []).append(key)
     for key, endpoint in historical.items():
         route = http_field_identity(key, endpoint)
-        known_routes[route] = known_routes.get(route, 0) + 1
+        known_routes.setdefault(route, []).append(key)
+    exact = equivalent_packet_groups({**historical, **current})
 
     def missing(key):
         if key not in historical or historical[key].unit not in ("°C", "°F"):
             return False
         endpoint = historical[key]
         route = http_field_identity(key, endpoint)
-        return (
-            route is not None
-            and known_routes[route] == 1
-            and temperature_route_needs_fallback(
-                key, endpoint, current, stale, live_routes
+        if route is None:
+            return False
+        if group := exact.get(key):
+            # All known spellings must represent the exact same route, and
+            # every live spelling must be absent, invalid or stale.
+            return (
+                set(known_routes[route]).issubset(group)
+                and set(live_routes.get(route, ())).issubset(group)
+                and all(
+                    alias not in current
+                    or (
+                        http_field_identity(alias, current[alias]) == route
+                        and current[alias].bus_dest == endpoint.bus_dest
+                        and current[alias].unit in ("°C", "°F")
+                        and (
+                            alias in stale
+                            or measurement_value(current[alias], endpoint.unit) is None
+                        )
+                    )
+                    for alias in group
+                )
             )
+        return len(known_routes[route]) == 1 and temperature_route_needs_fallback(
+            key, endpoint, current, stale, live_routes
         )
 
     candidates = [
         key
         for key, endpoint in historical.items()
-        if missing(key) and http_field_identity(key, endpoint)[0] == controller
+        if missing(key)
+        and http_field_identity(key, endpoint)[0] == controller
+        and (
+            key not in exact or key == next(alias for alias in exact[key] if alias in historical)
+        )
     ]
     fresh_inventory = device_inventory(
         {key: endpoint for key, endpoint in current.items() if key not in stale}
@@ -1528,10 +1560,10 @@ class DeltasolCoordinator(DataUpdateCoordinator):
         self._inventory = {}
         self._module_groups_data = None
         self._module_groups_observations = None
-        self._module_groups = {}
-        self._module_identity_groups = {}
-        self._module_routes = {}
-        self._module_history_routes = {}
+        self._equivalent_groups = {}
+        self._equivalent_identity_groups = {}
+        self._equivalent_routes = {}
+        self._equivalent_history_routes = {}
         self._capability_identities = {}
         self._projection_success = None
         self._projection_fallback = frozenset()
@@ -1607,22 +1639,16 @@ class DeltasolCoordinator(DataUpdateCoordinator):
             return
         current = self.data or {} if self.last_update_success else {}
         historical = self.historical_data
-        self._module_groups = module_temperature_groups(current, historical)
-        self._module_routes = select_module_temperature_routes(
-            current, self._module_groups, self.stale_http_keys, fallback
+        self._equivalent_identity_groups, self._equivalent_groups = (
+            telemetry_equivalence_groups(current, historical)
         )
-        # Historical inventory can explain previous equivalent observations;
-        # it must never participate in the live route or control authority.
-        history_groups = module_temperature_groups(historical, {})
-        # Identity can survive source loss, but current conflicting metadata
-        # must take precedence over a historical binding. Never use these
-        # groups for live availability or parameter access.
-        self._module_identity_groups = (
-            module_temperature_groups({**historical, **current}, {})
-            if current
-            else history_groups
+        self._equivalent_routes = select_equivalent_sensor_routes(
+            current, self._equivalent_groups, self.stale_http_keys, fallback
         )
-        self._module_history_routes = select_module_temperature_routes(
+        # Historical identity can explain previous observations but never
+        # authorize a live source or a command.
+        _, history_groups = telemetry_equivalence_groups(historical, {})
+        self._equivalent_history_routes = select_equivalent_sensor_routes(
             historical, history_groups, ()
         )
         self._capability_identities = telemetry_capability_identities(
@@ -1634,25 +1660,25 @@ class DeltasolCoordinator(DataUpdateCoordinator):
         self._projection_fallback = fallback
 
     @property
-    def module_temperature_groups(self):
+    def equivalent_sensor_groups(self):
         self._refresh_telemetry_projection()
-        return self._module_groups
+        return self._equivalent_groups
 
     @property
-    def module_temperature_identity_groups(self):
+    def equivalent_sensor_identity_groups(self):
         """Retained verified identities, not current observation authority."""
         self._refresh_telemetry_projection()
-        return self._module_identity_groups
+        return self._equivalent_identity_groups
 
     @property
-    def module_temperature_routes(self):
+    def equivalent_sensor_routes(self):
         self._refresh_telemetry_projection()
-        return self._module_routes
+        return self._equivalent_routes
 
     @property
-    def module_temperature_history_routes(self):
+    def equivalent_sensor_history_routes(self):
         self._refresh_telemetry_projection()
-        return self._module_history_routes
+        return self._equivalent_history_routes
 
     @property
     def capability_identities(self):
@@ -2040,7 +2066,7 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                 telemetry.entry_id,
                 identity.serial,
                 candidates,
-                telemetry.module_temperature_groups,
+                telemetry.equivalent_sensor_groups,
             )
             if candidates
             else set()

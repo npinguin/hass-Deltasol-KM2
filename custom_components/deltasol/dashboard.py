@@ -382,7 +382,7 @@ def dashboard_objects(hass, user):
             (row for row, _ in visible_rows),
             entry.entry_id,
             {**telemetry.historical_data, **current},
-            telemetry.module_temperature_identity_groups,
+            telemetry.equivalent_sensor_identity_groups,
         ):
             primary = canonical_sensor_primary(group)
             duplicates.update(row.entity_id for row in group if row != primary)

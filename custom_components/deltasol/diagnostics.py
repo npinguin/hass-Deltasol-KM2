@@ -111,7 +111,7 @@ def telemetry_field_inventory(telemetry, discovery, capture, catalogue_identity)
     )
     if catalog is None and matching_capture:
         catalog = capture.catalog
-    selected_routes = telemetry.module_temperature_routes
+    selected_routes = telemetry.equivalent_sensor_routes
     for key in sorted(known.keys() | live.keys()):
         previous, stamp = known.get(key, (None, None))
         endpoint = live.get(key, previous)

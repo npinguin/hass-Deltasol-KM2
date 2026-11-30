@@ -243,7 +243,7 @@ async def async_setup_entry(
                 er.async_entries_for_config_entry(registry, config.entry_id),
                 config.entry_id,
                 known,
-                coordinator.module_temperature_identity_groups,
+                coordinator.equivalent_sensor_identity_groups,
             ),
         )
         known_inventory = device_inventory(known)
@@ -353,7 +353,7 @@ async def async_setup_entry(
             if device == controller:
                 controller_device = existing
         new = []
-        groups = coordinator.module_temperature_identity_groups
+        groups = coordinator.equivalent_sensor_identity_groups
         existing_keys = set(registered.values()) | {
             key for key, ids in owned_ids.items() if ids
         }
@@ -645,16 +645,15 @@ class DeltasolSensor(CoordinatorEntity, SensorEntity):
     @property
     def _live_key(self):
         """Select current equivalent HTTP evidence without changing entity ID."""
-        if self.coordinator.last_update_success:
-            routes = self.coordinator.module_temperature_routes
-            if self.data_key in routes:
-                return routes[self.data_key]
-            # A retained identity alone is not evidence that the physical
-            # module is still observed. Do not select aggregate-only data.
-            if self.data_key in getattr(
-                self.coordinator, "module_temperature_identity_groups", {}
-            ):
-                return None
+        routes = self.coordinator.equivalent_sensor_routes
+        if self.data_key in routes:
+            return routes[self.data_key]
+        # A retained identity alone is not evidence that the physical
+        # module is still observed. Do not select aggregate-only data.
+        if self.data_key in getattr(
+            self.coordinator, "equivalent_sensor_identity_groups", {}
+        ):
+            return None
         if self.data_key in getattr(self.coordinator, "fallback_keys", ()):
             return self.data_key
         if not self.coordinator.last_update_success:
@@ -675,7 +674,7 @@ class DeltasolSensor(CoordinatorEntity, SensorEntity):
         return (
             (
                 self.coordinator.last_update_success
-                or self.data_key in getattr(self.coordinator, "fallback_keys", ())
+                or self._live_key in getattr(self.coordinator, "fallback_keys", ())
             )
             and (endpoint := self._live_endpoint) is not None
             and endpoint.product_details["serial"]
@@ -688,7 +687,7 @@ class DeltasolSensor(CoordinatorEntity, SensorEntity):
                 or (
                     self._live_key != self.data_key
                     and self._live_key
-                    in getattr(self.coordinator, "module_temperature_groups", {}).get(
+                    in getattr(self.coordinator, "equivalent_sensor_groups", {}).get(
                         self.data_key, ()
                     )
                 )
@@ -702,7 +701,7 @@ class DeltasolSensor(CoordinatorEntity, SensorEntity):
         if self.available:
             return self._live_key
         return (
-            self.coordinator.module_temperature_history_routes.get(self.data_key)
+            self.coordinator.equivalent_sensor_history_routes.get(self.data_key)
             or self.data_key
         )
 
@@ -841,8 +840,8 @@ class DeltasolSensor(CoordinatorEntity, SensorEntity):
             if not self.coordinator.last_update_success:
                 attr["Measurement status"] = "telemetry_unavailable"
             elif (
-                self.data_key in self.coordinator.module_temperature_routes
-                and self.coordinator.module_temperature_routes[self.data_key] is None
+                self.data_key in self.coordinator.equivalent_sensor_routes
+                and self.coordinator.equivalent_sensor_routes[self.data_key] is None
             ):
                 attr["Measurement status"] = "equivalent_source_unavailable"
             elif self.data_key in getattr(self.coordinator, "stale_http_keys", ()):

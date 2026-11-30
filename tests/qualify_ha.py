@@ -5838,8 +5838,8 @@ async def native_temperature_fallback(hass, entry, registry):
         assert Peer.module_temperature_reads == before + 1
         assert float(hass.states.get(entity).state) == 38.1
         assert hass.states.get(entity).attributes["source"] == "vbus"
-        assert telemetry.module_temperature_routes[direct] == direct
-        assert telemetry.module_temperature_routes[aggregate] == direct
+        assert telemetry.equivalent_sensor_routes[direct] == direct
+        assert telemetry.equivalent_sensor_routes[aggregate] == direct
         assert float(hass.states.get(alias.entity_id).state) == 38.1
         assert hass.states.get(alias.entity_id).attributes["source"] == "vbus"
         Peer.module_temperature_packets = {"7113": (40.0, "°C")}
