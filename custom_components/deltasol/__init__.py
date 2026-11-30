@@ -729,6 +729,8 @@ async def _async_restore_capture(hass, runtime, *, catalog=None, historical=Fals
                 runtime.rejected_previous = previous
         runtime.capture = capture
         runtime.capture_needs_confirmation = historical
+        if not historical:
+            runtime.relay_coordinator.invalidate_inventory_refresh()
         runtime.resume_on_load = (
             stored.get("resume") is True or capture.extension_pending
         )
@@ -927,7 +929,7 @@ async def _start_capture(hass, entry, runtime):
         if capture.status == "complete" and runtime.capture is capture:
             # A completed inventory may reveal properties absent from the
             # previous live snapshot. Due-only polling cannot discover them.
-            runtime.relay_coordinator._last_full_attempt = None
+            runtime.relay_coordinator.invalidate_inventory_refresh()
 
     runtime.capture_task = entry.async_create_background_task(
         hass, capture_and_replan(), "deltasol_configuration_capture"
@@ -1086,6 +1088,7 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
         self._pending_relay_recovery = set()
         self._pending_weekly_owners = set()
         self._last_full_attempt = None
+        self._inventory_revision = 0
         super().__init__(
             hass,
             _LOGGER,
@@ -1096,6 +1099,11 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
     def _check_open(self):
         if self.closing:
             raise VBusError("Parameter owner is unloading")
+
+    def invalidate_inventory_refresh(self):
+        """New selector evidence requires a fresh inventory plan."""
+        self._inventory_revision += 1
+        self._last_full_attempt = None
 
     def _full_refresh_interval(self):
         return max(self.telemetry.update_interval, timedelta(seconds=60))
@@ -1202,6 +1210,7 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                 # intact; normal telemetry and relay refresh remain independent.
                 pass
         previous = self.data
+        inventory_revision = self._inventory_revision
         names = self._pending_names.copy()
         owners = self._pending_weekly_owners.copy()
         self._pending_names.clear()
@@ -1303,7 +1312,14 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                 # Initial readiness is bounded; it is not a full discovery.
                 # On restart, the next ordinary refresh must revalidate the
                 # retained inventory before switching to due-only polling.
-                self._last_full_attempt = None if self.initial_refresh else monotonic()
+                # A capture restored or completed during the grant sequence
+                # must not have its pending inventory scan consumed by it.
+                self._last_full_attempt = (
+                    None
+                    if self.initial_refresh
+                    or inventory_revision != self._inventory_revision
+                    else monotonic()
+                )
             if scope and scope.recovery_relays:
                 # A targeted success does not renew the full-scan deadline.
                 # Revalidate remaining historical capabilities on the next

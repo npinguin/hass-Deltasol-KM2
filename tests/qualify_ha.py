@@ -5113,7 +5113,8 @@ async def developer_smoke(directory, phase):
                 await relay.async_refresh()
                 assert relay.last_update_success
             await hass.async_block_till_done()
-            assert set(marker["controls"]) <= relay.data.configuration.keys()
+            missing = set(marker["controls"]) - relay.data.configuration.keys()
+            assert not missing, sorted(missing)
             await keep_connected_lifecycle(hass, entry, registry)
             assert await hass.config_entries.async_remove(entry.entry_id)
             assert "resol" not in hass.data.get(DATA_PANELS, {})
