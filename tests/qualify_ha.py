@@ -5721,20 +5721,44 @@ async def developer_smoke(directory, phase):
                         assert entry.runtime_data is runtime
                         Peer.offer_waiting.clear()
                         Peer.offer_release.clear()
-                        Peer.hold_next_offer = True
-                        try:
-                            await hass.services.async_call(
-                                "button", "press", {"entity_id": button}, blocking=True
-                            )
-                            assert await asyncio.to_thread(Peer.offer_waiting.wait, 10)
-                            capture = runtime.capture
-                            await hass.services.async_call(
-                                "button", "press", {"entity_id": button}, blocking=True
-                            )
-                        finally:
-                            Peer.offer_release.set()
-                        await runtime.capture_task
-                        assert capture.status == "paused" and capture.offset == 1
+                        # Arm the peer only inside the actual capture's locked
+                        # executor call. A scheduled operational refresh must
+                        # not consume the hold intended for this read batch.
+                        api = runtime.relay_coordinator.api
+                        read_capture_batch = api.read_configuration_batch
+
+                        def hold_capture_batch(*args, **kwargs):
+                            Peer.hold_next_offer = True
+                            return read_capture_batch(*args, **kwargs)
+
+                        with patch.object(
+                            api, "read_configuration_batch", new=hold_capture_batch
+                        ):
+                            try:
+                                await hass.services.async_call(
+                                    "button",
+                                    "press",
+                                    {"entity_id": button},
+                                    blocking=True,
+                                )
+                                assert await asyncio.to_thread(
+                                    Peer.offer_waiting.wait, 10
+                                )
+                                capture = runtime.capture
+                                await hass.services.async_call(
+                                    "button",
+                                    "press",
+                                    {"entity_id": button},
+                                    blocking=True,
+                                )
+                            finally:
+                                Peer.offer_release.set()
+                            await runtime.capture_task
+                        assert capture.status == "paused" and capture.offset == 1, (
+                            capture.status,
+                            capture.offset,
+                            capture.error,
+                        )
                         assert await hass.config_entries.async_reload(entry.entry_id), (
                             entry.state,
                             entry.reason,

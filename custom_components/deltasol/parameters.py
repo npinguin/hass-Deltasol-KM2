@@ -654,8 +654,8 @@ class RelayDiscovery:
                 continue
         return snapshot
 
-    def operational_deadline(self, now, interval):
-        """Seconds until the oldest live operational observation becomes due."""
+    def operational_deadline(self, now, interval, *, lead=timedelta(0)):
+        """Seconds until the oldest live operational read should start."""
         uids = (
             *self.capabilities,
             *(
@@ -669,10 +669,10 @@ class RelayDiscovery:
             stamp = self.observation_times.get(uid, self.observed_at)
             if stamp is None:
                 return 0
-            remaining = min(remaining, (stamp + interval - now).total_seconds())
+            remaining = min(remaining, (stamp + interval - lead - now).total_seconds())
         return max(0, remaining)
 
-    def due_scope(self, now, interval, static_interval):
+    def due_scope(self, now, interval, static_interval, *, lead=timedelta(0)):
         """Schedule observed properties by age, reserving capacity for static reads."""
         operational = {}
         static = {}
@@ -680,7 +680,7 @@ class RelayDiscovery:
             setting = capability.setting
             stamp = self.observation_times.get(uid, self.observed_at)
             urgent = is_operating_control(setting)
-            deadline = interval if urgent else static_interval
+            deadline = interval - lead if urgent else static_interval
             if stamp is None or now - stamp >= deadline:
                 age_key = stamp.timestamp() if stamp else float("-inf")
                 candidates = operational if urgent else static
@@ -698,7 +698,7 @@ class RelayDiscovery:
             names.add(min(static, key=lambda name: (static[name], name)))
         relays = any(
             (stamp := self.observation_times.get(uid, self.observed_at)) is None
-            or now - stamp >= interval
+            or now - stamp >= interval - lead
             for uid in self.capabilities
         )
         return RefreshScope(names=frozenset(names), relays=relays)

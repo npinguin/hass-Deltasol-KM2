@@ -93,6 +93,9 @@ from .vbus import VBusError, VBusTransientError
 _LOGGER = logging.getLogger(__name__)
 DISCOVERY_BATCH_GAP_SECONDS = 1
 OBSERVATION_SAVE_INTERVAL = 60
+# Start operational reads before the observation deadline: the serialized
+# grant cooldown alone is 1.5s, before request and scheduler overhead.
+OPERATIONAL_REFRESH_LEAD = timedelta(seconds=2)
 
 PLATFORMS: list[Platform] = [
     Platform.SENSOR,
@@ -1344,7 +1347,9 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
         interval = max(
             1,
             result.operational_deadline(
-                datetime.now(UTC), timedelta(seconds=MIN_SCAN_INTERVAL)
+                datetime.now(UTC),
+                timedelta(seconds=MIN_SCAN_INTERVAL),
+                lead=OPERATIONAL_REFRESH_LEAD,
             ),
         )
         if self._last_full_attempt is not None:
@@ -1646,6 +1651,7 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                     datetime.now(UTC),
                     timedelta(seconds=MIN_SCAN_INTERVAL),
                     self._full_refresh_interval(),
+                    lead=OPERATIONAL_REFRESH_LEAD,
                 )
                 # Recover failed objects alongside ordinary due observations.
                 # A persistent object failure must not starve healthy relays.

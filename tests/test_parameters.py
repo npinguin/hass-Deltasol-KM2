@@ -298,6 +298,15 @@ class ParameterTests(unittest.TestCase):
         self.assertEqual(
             snapshot.operational_deadline(now + timedelta(seconds=3), interval), 0
         )
+        lead = timedelta(seconds=2)
+        self.assertEqual(snapshot.operational_deadline(now, interval, lead=lead), 0)
+        early = snapshot.due_scope(now, interval, timedelta(minutes=1), lead=lead)
+        self.assertTrue(early.relays)
+        self.assertEqual(early.names, frozenset({"Display"}))
+        later = snapshot.due_scope(
+            now + timedelta(seconds=1), interval, timedelta(minutes=1), lead=lead
+        )
+        self.assertIn("HC1_Betriebsart", later.names)
         snapshot.observation_times["relay"] = None
         self.assertEqual(snapshot.operational_deadline(now, interval), 0)
         self.assertEqual(
