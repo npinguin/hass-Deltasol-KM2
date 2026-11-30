@@ -269,7 +269,9 @@ class TelemetryContinuityTests(unittest.TestCase):
         ]
         ns = {"monotonic": lambda: 100}
         exec(  # noqa: S102
-            compile(ast.Module(body=methods, type_ignores=[]), str(SENSOR_SOURCE), "exec"),
+            compile(
+                ast.Module(body=methods, type_ignores=[]), str(SENSOR_SOURCE), "exec"
+            ),
             ns,
         )
         coordinator = SimpleNamespace(
