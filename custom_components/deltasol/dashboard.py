@@ -39,7 +39,7 @@ from .configuration_entity import configuration_name
 from .const import CONF_DASHBOARD, CONF_ENGINEERING, DOMAIN
 from .diagnostics import async_get_config_entry_diagnostics, menu_parameter_reason
 from .parameters import http_field_identity
-from .sensor import sensor_identity
+from .sensor import registered_sensor_ids
 
 _PANEL = "resol"
 _READY = "deltasol_dashboard_registered"
@@ -349,8 +349,8 @@ def dashboard_objects(hass, user):
         observations = {}
         for key, (endpoint, timestamp) in telemetry.telemetry_observations.items():
             serial = endpoint.product_details["serial"]
-            uid = sensor_identity(registry, entry.entry_id, serial, key)
-            observations.setdefault(uid, []).append((key, endpoint, timestamp))
+            for uid in registered_sensor_ids(registry, entry.entry_id, serial, key):
+                observations.setdefault(uid, []).append((key, endpoint, timestamp))
         for row in er.async_entries_for_config_entry(registry, entry.entry_id):
             if (
                 row.platform != DOMAIN
@@ -389,6 +389,11 @@ def dashboard_objects(hass, user):
                         or (
                             (route := http_field_identity(key, endpoint)) is not None
                             and (DOMAIN, f"vbus:{route[0].native_key}")
+                            in device.identifiers
+                        )
+                        or (
+                            (logical := telemetry.capability_identities.get(key))
+                            and (DOMAIN, f"vbus:{'/'.join(logical.split('/')[:3])}")
                             in device.identifiers
                         )
                     )

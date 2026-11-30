@@ -4762,6 +4762,47 @@ class ParameterTests(unittest.TestCase):
         row.metadata["storeFactor"] = "1"
         self.assertIsNone(binding(key, endpoint, controller, 0x2734DABC, catalog))
 
+    def test_telemetry_device_owner_uses_only_observed_exact_native_owner(self):
+        controller = parameters.DeviceIdentity(0, 0x7112, "Controller", "gateway")
+        module_owner = parameters.DeviceIdentity(0, 0x6651, "EM #1", "gateway")
+        profile = parameters.PROFILES[0]
+        direct = "00_0010_7E61_0100__000_2_0"
+        endpoint = SimpleNamespace(
+            product_details={"serial": "gateway"}, bus_src="Module data", unit="°C"
+        )
+        source = parameters.http_field_identity(direct, endpoint)[0]
+        resolve = parameters.telemetry_device_owner
+        inventory = {controller: [], module_owner: [], source: []}
+        self.assertEqual(
+            resolve(direct, endpoint, inventory, profile, controller), module_owner
+        )
+        self.assertEqual(
+            resolve(direct, endpoint, {controller: [], source: []}, profile, controller),
+            source,
+        )
+        self.assertEqual(
+            resolve(
+                direct,
+                endpoint,
+                {
+                    **inventory,
+                    parameters.DeviceIdentity(0, 0x6651, "Other", "gateway"): [],
+                },
+                profile,
+                controller,
+            ),
+            source,
+        )
+        endpoint.unit = "%"
+        self.assertEqual(
+            resolve(direct, endpoint, inventory, profile, controller), source
+        )
+        endpoint.bus_src = "Controller"
+        command = "00_6654_7112_0200__000_1_0"
+        self.assertEqual(
+            resolve(command, endpoint, inventory, profile, controller), controller
+        )
+
     def test_exact_module_temperature_binding_requires_live_physical_owner(self):
         controller = parameters.DeviceIdentity(0, 0x7112, "Controller", "gateway")
         bind = parameters.temperature_binding

@@ -42,6 +42,7 @@ from .parameters import (
     find_profile,
     http_field_identity,
     http_property_identity,
+    telemetry_device_owner,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -77,16 +78,65 @@ async def async_setup_platform(
     return True
 
 
+def registered_sensor_ids(registry, entry_id, serial, field):
+    """Restore all existing same-entry identities of this exact packet field."""
+    return tuple(
+        uid
+        for uid in (f"{serial}_{field}", field)
+        if (entity_id := registry.async_get_entity_id("sensor", DOMAIN, uid))
+        and (row := registry.async_get(entity_id))
+        and row.config_entry_id == entry_id
+    )
+
+
 def sensor_identity(registry, entry_id, serial, field):
     """Keep legacy registry identities; namespace newly discovered fields."""
+    existing = registered_sensor_ids(registry, entry_id, serial, field)
+    if existing:
+        return existing[0]
     scoped = f"{serial}_{field}"
-    legacy = registry.async_get_entity_id("sensor", DOMAIN, field)
-    current = registry.async_get_entity_id("sensor", DOMAIN, scoped)
-    if current and registry.async_get(current).config_entry_id == entry_id:
-        return scoped
-    if legacy and registry.async_get(legacy).config_entry_id == entry_id:
-        return field
-    return None if current else scoped
+    return None if registry.async_get_entity_id("sensor", DOMAIN, scoped) else scoped
+
+
+def sensor_device_binding(
+    hass, registry, devices, entry_devices, entry_id, uid, source, owner
+):
+    """Preserve the exact registry device link; use logical ownership for new IDs."""
+    entity_id = registry.async_get_entity_id("sensor", DOMAIN, uid)
+    row = registry.async_get(entity_id) if entity_id else None
+    existing = (
+        entry_devices.get(row.device_id)
+        if row and row.config_entry_id == entry_id
+        else None
+    )
+    if existing:
+        identifiers = sorted(
+            identifier
+            for identifier in existing.identifiers
+            if identifier[0] == DOMAIN
+        )
+        if identifiers:
+            # This is preservation of a registered association, not proof
+            # that an older transport device is the canonical physical owner.
+            preferred = [
+                (DOMAIN, f"vbus:{device.native_key}")
+                for device in (owner, source)
+                if device is not None
+            ]
+            if source:
+                preferred.append((DOMAIN, f"{source.serial}_{source.source}"))
+            identifier = next(
+                (item for item in preferred if item in identifiers), identifiers[0]
+            )
+            return identifier, existing.name
+    if owner is not None:
+        native = (DOMAIN, f"vbus:{owner.native_key}")
+        device = devices.async_get_device(identifiers={native})
+        if device and device.id in entry_devices:
+            return native, device.name or owner.source
+    if source is not None:
+        return physical_identifier(hass, source, "sensor", uid), source.source
+    return None, None
 
 
 async def async_setup_entry(
@@ -110,7 +160,7 @@ async def async_setup_entry(
         sw_version=product["version"],
         hw_version=product["build"],
     )
-    registered = set()
+    registered = {}
     discovery_registered = set()
 
     @callback
@@ -119,8 +169,19 @@ async def async_setup_entry(
         # Preserve existing hardware device IDs. Only live observations
         # can change the device hierarchy.
         inventory = coordinator.observed_inventory if current else {}
-        known_inventory = device_inventory({**coordinator.historical_data, **current})
+        known = {**coordinator.historical_data, **current}
+        known_inventory = device_inventory(known)
         profile, controller = find_profile(inventory)
+        owned_ids = {
+            key: registered_sensor_ids(
+                registry, config.entry_id, endpoint.product_details["serial"], key
+            )
+            for key, endpoint in known.items()
+        }
+        owners = {
+            key: telemetry_device_owner(key, endpoint, inventory, profile, controller)
+            for key, endpoint in current.items()
+        }
         related = (
             {group.address for group in profile.groups}
             | {setting.owner_address for setting in profile.settings}
@@ -143,6 +204,18 @@ async def async_setup_entry(
             }
             unique_label = known_addresses == {device.native_key}
             existing = devices.async_get_device(identifiers={native})
+            legacy_device = devices.async_get_device(identifiers={legacy})
+            if (
+                existing is None
+                and legacy_device is None
+                and all(
+                    owners.get(key) is not None and owners[key] != device
+                    for key in inventory[device]
+                )
+            ):
+                # All current fields already have another observed physical
+                # owner. Do not create a device solely for their packet source.
+                continue
             if existing is None and unique_label:
                 matches = [
                     registered
@@ -153,14 +226,9 @@ async def async_setup_entry(
                 # device must already own an exact observed packet field.
                 existing_field_devices = set()
                 for key in inventory[device]:
-                    uid = sensor_identity(registry, config.entry_id, device.serial, key)
-                    entity_id = (
-                        registry.async_get_entity_id("sensor", DOMAIN, uid)
-                        if uid is not None
-                        else None
-                    )
-                    if entity_id:
-                        row = registry.async_get(entity_id)
+                    for uid in owned_ids[key]:
+                        entity_id = registry.async_get_entity_id("sensor", DOMAIN, uid)
+                        row = registry.async_get(entity_id) if entity_id else None
                         if row and row.device_id:
                             existing_field_devices.add(row.device_id)
                 if (
@@ -202,38 +270,44 @@ async def async_setup_entry(
             if device == controller:
                 controller_device = existing
         new = []
-        known = {**coordinator.historical_data, **current}
         groups = coordinator.module_temperature_groups
-        existing_keys = set(registered)
-        for key in groups:
-            endpoint = known[key]
-            uid = sensor_identity(
-                registry, config.entry_id, endpoint.product_details["serial"], key
-            )
-            if uid and registry.async_get_entity_id("sensor", DOMAIN, uid):
-                existing_keys.add(key)
+        existing_keys = set(registered.values()) | {
+            key for key, ids in owned_ids.items() if ids
+        }
+        entry_devices = {
+            device.id: device
+            for device in dr.async_entries_for_config_entry(devices, config.entry_id)
+        }
         for key, endpoint in known.items():
-            if key in registered:
-                continue
-            if (group := groups.get(key)) and key not in existing_keys:
-                # Restore every historical registry identity, but never
-                # create another entity merely for an equivalent source.
-                if existing_keys.intersection(group):
+            ids = owned_ids[key]
+            if not ids:
+                if key not in current or key in existing_keys:
                     continue
-                preferred = next((route for route in group if route in current), None)
-                if key != preferred:
+                if (group := groups.get(key)) and (
+                    existing_keys.intersection(group)
+                    or key != next((route for route in group if route in current), None)
+                ):
                     continue
-            uid = sensor_identity(
-                registry, config.entry_id, endpoint.product_details["serial"], key
-            )
-            if uid is None:
-                continue
-            if key in current or registry.async_get_entity_id("sensor", DOMAIN, uid):
-                identity = http_field_identity(key, endpoint)
-                identifier = (
-                    physical_identifier(hass, identity[0], "sensor", uid)
-                    if identity is not None
-                    else None
+                uid = sensor_identity(
+                    registry, config.entry_id, endpoint.product_details["serial"], key
+                )
+                if uid is None:
+                    continue
+                ids = (uid,)
+            identity = http_field_identity(key, endpoint)
+            source = identity[0] if identity is not None else None
+            for uid in ids:
+                if uid in registered:
+                    continue
+                identifier, device_name = sensor_device_binding(
+                    hass,
+                    registry,
+                    devices,
+                    entry_devices,
+                    config.entry_id,
+                    uid,
+                    source,
+                    owners.get(key),
                 )
                 new.append(
                     DeltasolSensor(
@@ -242,9 +316,11 @@ async def async_setup_entry(
                         endpoint,
                         data_key=key,
                         device_identifier=identifier,
+                        device_name=device_name,
                     )
                 )
-        registered.update(entity.data_key for entity in new)
+                registered[uid] = key
+                existing_keys.add(key)
         if not current:
             _, controller = find_profile(device_inventory(coordinator.historical_data))
         if (
@@ -455,6 +531,7 @@ class DeltasolSensor(CoordinatorEntity, SensorEntity):
         *,
         data_key: str | None = None,
         device_identifier: tuple[str, str] | None = None,
+        device_name: str | None = None,
     ) -> None:
         """Initialize the sensor."""
         super().__init__(coordinator)
@@ -466,6 +543,7 @@ class DeltasolSensor(CoordinatorEntity, SensorEntity):
         self.data_key = data_key if data_key is not None else unique_id
         self._endpoint = endpoint
         self._device_identifier = device_identifier
+        self._device_name = device_name
 
         key, placeholders = telemetry_name_translation(endpoint.name, endpoint.unit)
         if key:
@@ -618,7 +696,7 @@ class DeltasolSensor(CoordinatorEntity, SensorEntity):
                 self._device_identifier
                 or (DOMAIN, product_details["serial"] + "_" + self._endpoint.bus_src)
             },
-            name=self._endpoint.bus_src,
+            name=self._device_name or self._endpoint.bus_src,
             manufacturer=product_details["vendor"],
             model=product_details["name"],
             sw_version=product_details["version"],

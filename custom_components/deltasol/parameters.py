@@ -385,6 +385,25 @@ def http_property_identity(key, endpoint):
     )
 
 
+def telemetry_device_owner(key, endpoint, inventory, profile, controller):
+    """Choose the observed logical physical owner, or retain the packet source."""
+    identity = http_field_identity(key, endpoint)
+    if identity is None:
+        return None
+    source = identity[0]
+    if profile and profile.telemetry_binding:
+        binding = profile.telemetry_binding(key, endpoint, controller)
+        if binding:
+            owner = find_device(inventory, binding[0])
+            if (
+                owner is not None
+                and owner.serial == source.serial
+                and owner.channel == source.channel
+            ):
+                return owner
+    return source
+
+
 def telemetry_capability_identities(current, historical):
     """Describe verified packet semantics independently of HA entity identity.
 

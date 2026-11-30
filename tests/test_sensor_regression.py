@@ -171,15 +171,16 @@ def load_sensor_properties():
 class TelemetryContinuityTests(unittest.TestCase):
     def test_sensor_identity_preserves_entry_ownership(self):
         tree = ast.parse(SENSOR_SOURCE.read_text(encoding="utf-8"))
-        function = next(
+        functions = [
             node
             for node in tree.body
-            if isinstance(node, ast.FunctionDef) and node.name == "sensor_identity"
-        )
+            if isinstance(node, ast.FunctionDef)
+            and node.name in ("sensor_identity", "registered_sensor_ids")
+        ]
         ns = {"DOMAIN": "deltasol"}
         exec(  # noqa: S102
             compile(
-                ast.Module(body=[function], type_ignores=[]), str(SENSOR_SOURCE), "exec"
+                ast.Module(body=functions, type_ignores=[]), str(SENSOR_SOURCE), "exec"
             ),
             ns,
         )
@@ -200,6 +201,61 @@ class TelemetryContinuityTests(unittest.TestCase):
             identity(registry, "second", "serial", "field"), "serial_field"
         )
         self.assertIsNone(identity(registry, "third", "serial", "field"))
+        entries["serial_field"] = "first"
+        self.assertEqual(
+            ns["registered_sensor_ids"](registry, "first", "serial", "field"),
+            ("serial_field", "field"),
+        )
+        self.assertEqual(
+            ns["registered_sensor_ids"](registry, "other", "serial", "field"), ()
+        )
+
+    def test_sensor_device_binding_preserves_historical_owner_and_name(self):
+        tree = ast.parse(SENSOR_SOURCE.read_text(encoding="utf-8"))
+        function = next(
+            node
+            for node in tree.body
+            if isinstance(node, ast.FunctionDef) and node.name == "sensor_device_binding"
+        )
+        ns = {"DOMAIN": "deltasol", "physical_identifier": Mock()}
+        exec(  # noqa: S102
+            compile(
+                ast.Module(body=[function], type_ignores=[]), str(SENSOR_SOURCE), "exec"
+            ),
+            ns,
+        )
+        source = SimpleNamespace(
+            native_key="gateway/00/7E61", serial="gateway", source="Packet"
+        )
+        owner = SimpleNamespace(
+            native_key="gateway/00/6651", serial="gateway", source="Module"
+        )
+        old = SimpleNamespace(
+            id="old", identifiers={("deltasol", "gateway_Packet")}, name="Old device"
+        )
+        native = SimpleNamespace(
+            id="native", identifiers={("deltasol", "vbus:gateway/00/6651")}, name="Module"
+        )
+        registry = SimpleNamespace(
+            async_get_entity_id=lambda platform, domain, uid: (
+                uid if uid == "old" else None
+            ),
+            async_get=lambda uid: SimpleNamespace(
+                config_entry_id="entry", device_id="old"
+            ),
+        )
+        devices = SimpleNamespace(async_get_device=lambda **kwargs: native)
+        resolve = ns["sensor_device_binding"]
+        inventory = {"old": old, "native": native}
+        self.assertEqual(
+            resolve(None, registry, devices, inventory, "entry", "old", source, owner),
+            (("deltasol", "gateway_Packet"), "Old device"),
+        )
+        self.assertEqual(
+            resolve(None, registry, devices, inventory, "entry", "new", source, owner),
+            (("deltasol", "vbus:gateway/00/6651"), "Module"),
+        )
+        ns["physical_identifier"].assert_not_called()
 
     def test_registered_route_alias_reuses_only_exact_native_owner(self):
         tree = ast.parse(SENSOR_SOURCE.with_name("__init__.py").read_text())
