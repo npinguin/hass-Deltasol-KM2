@@ -1609,16 +1609,11 @@ def _read_weekly_settings(
     return result
 
 
-def _read_group(
-    session, profile, changeset, group, controller, device, numbers, module_flags=None
-):
-    """Read presence and registration before any module relay parameters."""
+def _group_registration(profile, changeset, group, controller, device, observed):
+    """Evaluate the same registration contract for one positively observed group."""
     registration_source = "controller"
+    evidence = {}
     if group.flags:
-        observed = session.read_parameter_observations(
-            profile.address, dict(group.flags), changeset, expected=dict(group.flags)
-        )
-        evidence = {}
         flags = {}
         for name, expected_index in group.flags:
             result = observed[name]
@@ -1630,10 +1625,8 @@ def _read_group(
                 else:
                     result = replace(result, value=None, status="invalid_value")
             evidence[name] = result
-        if module_flags is not None:
-            module_flags[group.key] = evidence
         if any(v == 0 for v in flags.values()):
-            return "not_registered_or_present", {}
+            return "not_registered_or_present", None, evidence
         if len(flags) == len(group.flags):
             registration_source = "controller_flags"
         else:
@@ -1649,15 +1642,22 @@ def _read_group(
                 or device.channel != controller.channel
                 or device.serial != controller.serial
             ):
-                return "registration_unknown", {}
+                return "registration_unknown", None, evidence
             registration_source = "activation_and_observed_module"
+    return "supported", registration_source, evidence
 
+
+def _relay_parameters(group, numbers):
     expected = {}
     for number in numbers:
         index = group.indices[number - 1]
         expected[group.parameter(number, "Handbetrieb")] = index
         expected[group.parameter(number, "ODrehzahl")] = index - 4
-    values = _checked_parameters(session, profile, changeset, expected)
+    return expected
+
+
+def _group_capabilities(group, controller, device, numbers, changeset, values, source):
+    expected = _relay_parameters(group, numbers)
     capabilities = {}
     for number in numbers:
         name = group.parameter(number, "Handbetrieb")
@@ -1674,10 +1674,37 @@ def _read_group(
             device,
             bool(speed),
             value,
-            registration_source,
+            source,
         )
         capabilities[cap.unique_id] = cap
     return ("supported" if capabilities else "no_supported_relays"), capabilities
+
+
+def _read_group(
+    session, profile, changeset, group, controller, device, numbers, module_flags=None
+):
+    """Read presence and registration before any module relay parameters."""
+    flags = dict(group.flags)
+    observed = (
+        session.read_parameter_observations(
+            profile.address, flags, changeset, expected=flags
+        )
+        if flags
+        else {}
+    )
+    status, source, evidence = _group_registration(
+        profile, changeset, group, controller, device, observed
+    )
+    if module_flags is not None and flags:
+        module_flags[group.key] = evidence
+    if source is None:
+        return status, {}
+    values = _checked_parameters(
+        session, profile, changeset, _relay_parameters(group, numbers)
+    )
+    return _group_capabilities(
+        group, controller, device, numbers, changeset, values, source
+    )
 
 
 async def run_parameter_job(hass, function, *args):
@@ -2086,20 +2113,45 @@ class RelayParameters:
             capabilities = {}
             status = {}
             module_flags = {}
+            observed_groups = []
+            flags = {}
             for group in profile.groups:
                 device = find_device(inventory, group.address)
                 if device is None or device.serial != controller.serial:
                     status[group.key] = "not_observed_or_ambiguous"
                     continue
-                status[group.key], relays = _read_group(
-                    session,
-                    profile,
-                    changeset,
-                    group,
-                    controller,
-                    device,
-                    range(1, len(group.indices) + 1),
-                    module_flags,
+                observed_groups.append((group, device))
+                flags.update(group.flags)
+            observations = (
+                session.read_parameter_observations(
+                    profile.address, flags, changeset, expected=flags
+                )
+                if flags
+                else {}
+            )
+            confirmed = []
+            expected = {}
+            for group, device in observed_groups:
+                status[group.key], source, evidence = _group_registration(
+                    profile, changeset, group, controller, device, observations
+                )
+                if group.flags:
+                    module_flags[group.key] = evidence
+                if source is None:
+                    continue
+                numbers = range(1, len(group.indices) + 1)
+                confirmed.append((group, device, numbers, source))
+                expected.update(_relay_parameters(group, numbers))
+            # All groups share this same read-only grant and controller layout.
+            # Group registration and every exact mode/role still read live.
+            values = (
+                _checked_parameters(session, profile, changeset, expected)
+                if expected
+                else {}
+            )
+            for group, device, numbers, source in confirmed:
+                status[group.key], relays = _group_capabilities(
+                    group, controller, device, numbers, changeset, values, source
                 )
                 capabilities.update(relays)
             return capabilities, status, module_flags
