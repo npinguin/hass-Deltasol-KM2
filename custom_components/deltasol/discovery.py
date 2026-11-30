@@ -1068,14 +1068,22 @@ async def capture_batches(runtime, checkpoint=None):
                 }
                 if runtime.stop_capture:
                     break
-                if capture.consecutive_failures > len(RETRY_DELAYS):
-                    capture.status = "incomplete"
-                    return
-                delay = RETRY_DELAYS[capture.consecutive_failures - 1]
+                # A temporary outage is not a terminal capture failure. Keep
+                # the same read-only batch pending at the capped retry interval.
+                delay = RETRY_DELAYS[
+                    min(capture.consecutive_failures, len(RETRY_DELAYS)) - 1
+                ]
                 capture.retry_count += 1
                 capture.retry_in_seconds = delay
                 capture.status = "recovering"
                 runtime.notify_capture()
+                # Persist the committed prefix and resume intent before a long
+                # outage; do not rewrite the checkpoint on every capped retry.
+                if checkpoint and capture.consecutive_failures in (
+                    1,
+                    len(RETRY_DELAYS),
+                ):
+                    await checkpoint()
                 try:
                     await asyncio.wait_for(runtime.capture_wakeup.wait(), timeout=delay)
                 except TimeoutError:

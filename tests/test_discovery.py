@@ -3499,19 +3499,47 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(runtime.capture.consecutive_failures, 0)
         self.assertIsNone(runtime.capture.error)
 
-    async def test_exhausted_retries_keep_offset_and_failure(self):
-        def operation(*args):
-            raise vbus.VBusTransientError("VBus gateway connection failed", "connect")
+    async def test_prolonged_outage_recovers_beyond_backoff_schedule(self):
+        attempts = []
+        checkpoints = []
+        delays = []
+
+        def operation(data, controller, names, changeset):
+            attempts.append(tuple(names))
+            # Commit the first batch, then exceed the entire retry schedule.
+            if 2 <= len(attempts) <= 6:
+                raise vbus.VBusTransientError(
+                    "VBus gateway connection failed", "connect"
+                )
+            return self.observations_for(names)
 
         runtime = self.runtime(operation)
-        with patch.object(discovery, "RETRY_DELAYS", (0, 0)):
-            await discovery.capture_batches(runtime)
         capture = runtime.capture
-        self.assertEqual(capture.status, "incomplete")
-        self.assertEqual(capture.offset, 0)
-        self.assertEqual(capture.retry_count, 2)
-        self.assertEqual(capture.consecutive_failures, 3)
+        started = capture.started_at
+
+        async def checkpoint():
+            checkpoints.append((capture.status, capture.offset))
+
+        async def wait_for(awaitable, timeout):
+            awaitable.close()
+            delays.append(timeout)
+            raise TimeoutError
+
+        with (
+            patch.object(discovery, "RETRY_DELAYS", (2, 5)),
+            patch.object(discovery.asyncio, "wait_for", side_effect=wait_for),
+        ):
+            await discovery.capture_batches(runtime, checkpoint)
+        self.assertEqual(delays, [2, 5, 5, 5, 5])
+        self.assertEqual(capture.status, "complete")
+        self.assertEqual(capture.offset, 35)
+        self.assertEqual(capture.started_at, started)
+        self.assertEqual(capture.retry_count, 5)
+        self.assertEqual(capture.consecutive_failures, 0)
         self.assertEqual(capture.last_failure["phase"], "connect")
+        self.assertEqual(attempts[1:7], [attempts[1]] * 6)
+        self.assertIn(("recovering", 16), checkpoints)
+        self.assertEqual(checkpoints[-1], ("complete", 35))
 
     async def test_pause_interrupts_backoff(self):
         def operation(*args):

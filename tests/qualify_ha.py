@@ -2534,21 +2534,50 @@ async def qualify(directory, phase):
                     )
                 )
                 return
-            # A real transport failure is resumable and never becomes a write.
-            Peer.deny = True
-            await hass.services.async_call(
-                "button", "press", {"entity_id": button}, blocking=True
-            )
-            await entry.runtime_data.capture_task
+            # Start with verified identity, then reject credentials inside
+            # the actual capture grant, not a racing background refresh.
+            relay = entry.runtime_data.relay_coordinator
+            api = relay.api
+            read_capture_batch = api.read_configuration_batch
+
+            def deny_capture_batch(*args, **kwargs):
+                Peer.deny = True
+                return read_capture_batch(*args, **kwargs)
+
+            try:
+                with patch.object(
+                    api, "read_configuration_batch", new=deny_capture_batch
+                ):
+                    await hass.services.async_call(
+                        "button", "press", {"entity_id": button}, blocking=True
+                    )
+                    await entry.runtime_data.capture_task
+                # Prove both lifecycle and stale data semantics after a real
+                # failed operational refresh. Never restore write authority.
+                make_relay_observations_due(relay)
+                await relay.async_refresh()
+                assert not relay.last_update_success
+                diagnostic = await async_get_config_entry_diagnostics(hass, entry)
+                capture = diagnostic["configuration_discovery"]
+                assert capture["status"] == "stale", capture
+                assert capture["capture_status"] == "incomplete", capture
+                assert capture["error"] == "authentication"
+                assert capture["retry_count"] == 0
+                assert diagnostic["parameter_access"]["status"] == "unavailable"
+                assert hass.states.get(progress).state == "incomplete"
+                assert capture["scanned_count"] == 0
+                assert float(hass.states.get(percent).state) == 0
+                assert hass.states.get(select).state == "unavailable"
+                assert Peer.writes == 0
+            finally:
+                Peer.deny = False
+            await relay.async_refresh()
+            assert relay.last_update_success
+            assert hass.states.get(select).state == "On"
             capture = (await async_get_config_entry_diagnostics(hass, entry))[
                 "configuration_discovery"
             ]
-            assert capture["status"] == "incomplete", capture
-            assert hass.states.get(progress).state == "incomplete"
-            assert capture["scanned_count"] == 0
-            assert float(hass.states.get(percent).state) == 0
-            assert Peer.writes == 0
-            Peer.deny = False
+            assert capture["status"] == capture["capture_status"] == "incomplete"
             # Baseline and rollback have already returned above.
             resilient = hasattr(entry.runtime_data.capture, "retry_count")
             assert resilient, "Candidate must implement automatic Discovery recovery"
