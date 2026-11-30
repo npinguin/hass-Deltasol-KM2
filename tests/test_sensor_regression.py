@@ -876,7 +876,7 @@ class DeltasolSensorRegressionTests(unittest.TestCase):
         coordinator.data.clear()
         fallback = SimpleNamespace(
             **{
-                **vars(live),
+                **vars(sensor._endpoint),
                 "parameter_mapping": "7112/2734DABC/Sensor_Modul1_S1_Wert_C/920",
             }
         )

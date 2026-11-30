@@ -537,7 +537,7 @@ class Peer:
     snapshot_timestamp = None
     temperature_reads = 0
     temperature_vbus = 437
-    module_temperature_packets = {}
+    module_temperature_packets: ClassVar[dict[str, tuple[float, str]]] = {}
     module_temperature_reads = 0
     thermal_power = (1000.0, "W")
     mode = 4
