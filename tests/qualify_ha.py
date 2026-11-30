@@ -5225,9 +5225,8 @@ async def keep_connected_lifecycle(hass, entry, registry):
                 assert_parity(relay.data, live=True)
                 assert api._parameters._connection_session is not None
                 await asyncio.sleep(2.2)
-                assert api.parameter_transport_health()["sessions"] == recovered[
-                    "sessions"
-                ]
+                idle_health = api.parameter_transport_health()
+                assert idle_health["sessions"] == recovered["sessions"]
                 assert api._parameters._connection_session is None
                 assert not Peer.owner.locked()
 
@@ -5237,9 +5236,8 @@ async def keep_connected_lifecycle(hass, entry, registry):
             async with asyncio.timeout(90):
                 await relay.async_refresh()
                 assert relay.last_update_success
-            assert api.parameter_transport_health()["tcp_connections"] > recovered[
-                "tcp_connections"
-            ]
+            reconnected = api.parameter_transport_health()
+            assert reconnected["tcp_connections"] > recovered["tcp_connections"]
             assert_parity(relay.data, live=True)
 
             # Actual native persistent write and restoration, one save each.
