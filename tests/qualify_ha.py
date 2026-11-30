@@ -6005,6 +6005,7 @@ async def sustained_discovery_recovery(hass, entry, button):
 async def native_naming_continuity(hass, entry, registry, sensor, power):
     """DS-UX-05: native names follow HA locale; user settings and IDs survive."""
     from homeassistant.helpers import device_registry as dr
+    from homeassistant.helpers import entity_registry as er
 
     devices = dr.async_get(hass)
     sensor_row = registry.async_get(sensor)
@@ -6034,9 +6035,14 @@ async def native_naming_continuity(hass, entry, registry, sensor, power):
         assert registry.async_get(sensor).name == "Owner temperature"
         assert registry.async_get(power).name is None
         assert devices.async_get(device_id).name_by_user == "Owner controller"
-        assert (
-            hass.states.get(sensor).attributes["friendly_name"] == "Owner temperature"
+        # HA 2026.11 composes device and custom entity name; HA 2025.5
+        # uses the custom entity name directly. Keep each native contract.
+        friendly_name = (
+            "Owner controller Owner temperature"
+            if hasattr(er, "async_get_legacy_friendly_name")
+            else "Owner temperature"
         )
+        assert hass.states.get(sensor).attributes["friendly_name"] == friendly_name
         assert float(hass.states.get(sensor).state) == 42
         assert float(hass.states.get(power).state) == 1000
 
