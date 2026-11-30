@@ -326,6 +326,25 @@ def device_belongs_to_entry(device, entry_id):
     return entry_id in device.config_entries
 
 
+def canonical_dashboard_device(row, device, observations, identities, visible_targets):
+    """Project a permitted sensor under its unique visible physical owner.
+
+    Registry identity and command scope remain the original native entity.
+    Never use a hidden/inaccessible target or a label as ownership evidence.
+    """
+    if not row.entity_id.startswith("sensor."):
+        return device
+    owners = {
+        "/".join(identities[key].split("/")[:3])
+        for key, _, _ in observations.get(row.unique_id, ())
+        if key in identities
+    }
+    if len(owners) != 1:
+        return device
+    targets = visible_targets.get((DOMAIN, f"vbus:{next(iter(owners))}"), {})
+    return next(iter(targets.values())) if len(targets) == 1 else device
+
+
 def dashboard_objects(hass, user):
     """One scoped projection of existing device and entity registry objects."""
     registry = er.async_get(hass)
@@ -386,6 +405,13 @@ def dashboard_objects(hass, user):
         ):
             primary = canonical_sensor_primary(group)
             duplicates.update(row.entity_id for row in group if row != primary)
+        visible_targets = {}
+        for row, device in visible_rows:
+            if row.entity_id in duplicates:
+                continue
+            for identifier in device.identifiers:
+                if identifier[0] == DOMAIN:
+                    visible_targets.setdefault(identifier, {})[device.id] = device
         for row, device in visible_rows:
             if row.entity_id in duplicates:
                 continue
@@ -472,6 +498,9 @@ def dashboard_objects(hass, user):
                 setting, state, confirmed=bool(cap and availability == "available")
             )
             role, priority = capability_role(setting, state, depth)
+            device = canonical_dashboard_device(
+                row, device, observations, telemetry.capability_identities, visible_targets
+            )
             asset = objects.setdefault(
                 device.id,
                 {

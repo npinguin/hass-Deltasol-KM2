@@ -45,6 +45,7 @@ class DashboardTests(unittest.TestCase):
             "service_request",
             "telemetry_evidence",
             "device_belongs_to_entry",
+            "canonical_dashboard_device",
         }
         cls.ns = {
             "ConfigEntryState": SimpleNamespace(LOADED="loaded"),
@@ -72,6 +73,41 @@ class DashboardTests(unittest.TestCase):
             if isinstance(node, ast.FunctionDef) and node.name == "is_operating_control"
         )
         exec(compile(tree, str(PATH), "exec"), cls.ns)  # noqa: S102
+
+    def test_historical_sensor_projects_only_to_unique_visible_physical_owner(self):
+        project = self.ns["canonical_dashboard_device"]
+        row = SimpleNamespace(entity_id="sensor.old", unique_id="old")
+        old = SimpleNamespace(id="old")
+        native = SimpleNamespace(id="native")
+        duplicate = SimpleNamespace(id="duplicate")
+        identity = "gateway/00/6651/input/S1/temperature"
+        observations = {"old": [("route", None, None)]}
+        identities = {"route": identity}
+        key = ("deltasol", "vbus:gateway/00/6651")
+        self.assertIs(
+            project(row, old, observations, identities, {key: {"native": native}}),
+            native,
+        )
+        self.assertIs(project(row, old, observations, identities, {}), old)
+        self.assertIs(
+            project(
+                row, old, observations, identities,
+                {key: {"native": native, "duplicate": duplicate}},
+            ),
+            old,
+        )
+        self.assertIs(project(row, old, observations, {}, {key: {"native": native}}), old)
+        observations["old"].append(("other", None, None))
+        identities["other"] = "gateway/00/6652/input/S1/temperature"
+        self.assertIs(
+            project(row, old, observations, identities, {key: {"native": native}}),
+            old,
+        )
+        row.entity_id = "select.old"
+        self.assertIs(
+            project(row, old, observations, identities, {key: {"native": native}}),
+            old,
+        )
 
     def test_opt_in_and_admin_are_independent(self):
         entry = SimpleNamespace(

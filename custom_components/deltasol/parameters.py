@@ -687,6 +687,21 @@ def telemetry_device_owner(key, endpoint, inventory, profile, controller):
     return source
 
 
+def telemetry_structure_signature(endpoints):
+    """Only fields that can change the native physical/semantic structure."""
+    return frozenset(
+        (
+            key,
+            (endpoint.product_details or {}).get("serial"),
+            endpoint.bus_src,
+            endpoint.bus_dest,
+            endpoint.name,
+            endpoint.unit,
+        )
+        for key, endpoint in endpoints.items()
+    )
+
+
 def telemetry_capability_identities(current, historical):
     """Describe verified packet semantics independently of HA entity identity.
 

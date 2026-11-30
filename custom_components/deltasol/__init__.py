@@ -96,6 +96,7 @@ from .parameters import (
     telemetry_read_guards,
     telemetry_read_observation,
     telemetry_read_plan,
+    telemetry_structure_signature,
 )
 from .vbus import ERROR_CODES, VBusError, VBusTransientError
 
@@ -1631,6 +1632,10 @@ class DeltasolCoordinator(DataUpdateCoordinator):
         self._capability_identities = {}
         self._projection_success = None
         self._projection_fallback = frozenset()
+        self._projection_stale = frozenset()
+        self._projection_structure = None
+        self._structure_revision = 0
+        self._history_groups = {}
         self.telemetry_observations = {}
         self.source_routes = {}
         # Live alternative-route authority is never restored from checkpoint.
@@ -1694,34 +1699,49 @@ class DeltasolCoordinator(DataUpdateCoordinator):
     def _refresh_telemetry_projection(self):
         """Derive source selection and identities once per existing snapshot."""
         fallback = frozenset(self.fallback_keys)
+        stale = frozenset(self.stale_http_keys)
         if (
             self._module_groups_data is self.data
             and self._module_groups_observations is self.telemetry_observations
             and self._projection_success == self.last_update_success
             and self._projection_fallback == fallback
+            and self._projection_stale == stale
         ):
             return
         current = self.data or {} if self.last_update_success else {}
         historical = self.historical_data
-        self._equivalent_identity_groups, self._equivalent_groups = (
-            telemetry_equivalence_groups(current, historical)
+        structure = (
+            telemetry_structure_signature(current),
+            telemetry_structure_signature(historical),
         )
+        if self._projection_structure != structure:
+            self._equivalent_identity_groups, self._equivalent_groups = (
+                telemetry_equivalence_groups(current, historical)
+            )
+            # Historical identity is not live observation or command authority.
+            _, self._history_groups = telemetry_equivalence_groups(historical, {})
+            self._capability_identities = telemetry_capability_identities(
+                current, historical
+            )
+            self._projection_structure = structure
+            self._structure_revision += 1
         self._equivalent_routes = select_equivalent_sensor_routes(
-            current, self._equivalent_groups, self.stale_http_keys, fallback
+            current, self._equivalent_groups, stale, fallback
         )
-        # Historical identity can explain previous observations but never
-        # authorize a live source or a command.
-        _, history_groups = telemetry_equivalence_groups(historical, {})
         self._equivalent_history_routes = select_equivalent_sensor_routes(
-            historical, history_groups, ()
-        )
-        self._capability_identities = telemetry_capability_identities(
-            current, historical
+            historical, self._history_groups, ()
         )
         self._module_groups_data = self.data
         self._module_groups_observations = self.telemetry_observations
         self._projection_success = self.last_update_success
         self._projection_fallback = fallback
+        self._projection_stale = stale
+
+    @property
+    def structure_revision(self):
+        """Revision of packet identity and metadata, not of measurement values."""
+        self._refresh_telemetry_projection()
+        return self._structure_revision
 
     @property
     def equivalent_sensor_groups(self):

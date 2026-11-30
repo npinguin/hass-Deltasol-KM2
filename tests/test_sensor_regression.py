@@ -147,6 +147,7 @@ def load_sensor_properties():
                 "same_http_route_metadata",
                 "equivalent_packet_groups",
                 "telemetry_equivalence_groups",
+                "telemetry_structure_signature",
                 "bx_plus_telemetry_binding",
                 "module_temperature_groups",
                 "device_inventory",
@@ -193,6 +194,37 @@ def load_sensor_properties():
 
 
 class TelemetryContinuityTests(unittest.TestCase):
+    def test_structure_signature_ignores_measurements_and_source_quality(self):
+        _, reconcile = load_sensor_properties()
+        signature = reconcile.__globals__["telemetry_structure_signature"]
+        endpoint = SimpleNamespace(
+            product_details={"serial": "serial"},
+            bus_src="Controller",
+            bus_dest="Broadcast",
+            name="Temperature",
+            unit="°C",
+            value=40,
+            packet_at=INITIAL_TIME,
+        )
+        original = signature({"route": endpoint})
+        endpoint.value = 42
+        endpoint.packet_at = UPDATE_TIME
+        endpoint.parameter_mapping = "vbus"
+        self.assertEqual(signature({"route": endpoint}), original)
+        self.assertNotEqual(signature({"new": endpoint}), original)
+        self.assertNotEqual(signature({}), original)
+        for attribute, changed in (
+            ("unit", "°F"),
+            ("name", "Other"),
+            ("bus_src", "Module"),
+            ("bus_dest", "Controller"),
+            ("product_details", {"serial": "other"}),
+        ):
+            previous = getattr(endpoint, attribute)
+            setattr(endpoint, attribute, changed)
+            self.assertNotEqual(signature({"route": endpoint}), original)
+            setattr(endpoint, attribute, previous)
+
     def test_sensor_identity_preserves_entry_ownership(self):
         tree = ast.parse(SENSOR_SOURCE.read_text(encoding="utf-8"))
         functions = [

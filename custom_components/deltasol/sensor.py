@@ -229,10 +229,31 @@ async def async_setup_entry(
     )
     registered = {}
     discovery_registered = set()
+    last_structure = None
+    registry_dirty = True
+
+    @callback
+    def entity_registry_changed(event):
+        nonlocal registry_dirty
+        row = registry.async_get(event.data["entity_id"])
+        if row is None or row.config_entry_id == config.entry_id:
+            registry_dirty = True
+
+    @callback
+    def device_registry_changed(event):
+        nonlocal registry_dirty
+        device = devices.async_get(event.data["device_id"])
+        if device is None or config.entry_id in device.config_entries:
+            registry_dirty = True
 
     @callback
     def discover_entities():
+        nonlocal last_structure, registry_dirty
+        structure = coordinator.structure_revision
+        if structure == last_structure and not registry_dirty:
+            return
         current = coordinator.data or {} if coordinator.last_update_success else {}
+        registry_dirty = False
         # Preserve existing hardware device IDs. Only live observations
         # can change the device hierarchy.
         inventory = coordinator.observed_inventory if current else {}
@@ -294,7 +315,6 @@ async def async_setup_entry(
             ]
             if (
                 existing is None
-                and not legacy_matches
                 and all(
                     owners.get(key) is not None and owners[key] != device
                     for key in inventory[device]
@@ -419,7 +439,14 @@ async def async_setup_entry(
             )
         if new:
             async_add_entities(new)
+        last_structure = structure
 
+    config.async_on_unload(
+        hass.bus.async_listen(er.EVENT_ENTITY_REGISTRY_UPDATED, entity_registry_changed)
+    )
+    config.async_on_unload(
+        hass.bus.async_listen(dr.EVENT_DEVICE_REGISTRY_UPDATED, device_registry_changed)
+    )
     config.async_on_unload(coordinator.async_add_listener(discover_entities))
     discover_entities()
 
