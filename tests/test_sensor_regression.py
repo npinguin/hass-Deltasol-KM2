@@ -389,6 +389,70 @@ class TelemetryContinuityTests(unittest.TestCase):
         self.assertEqual(user_hidden.hidden_by, "user")
         self.assertIsNone(distinct.hidden_by)
 
+    def test_device_reuse_requires_all_attached_entities_and_unique_owner(self):
+        tree = ast.parse(SENSOR_SOURCE.read_text(encoding="utf-8"))
+        function = next(
+            node
+            for node in tree.body
+            if isinstance(node, ast.FunctionDef)
+            and node.name == "legacy_device_candidate"
+        )
+        ns = {"DOMAIN": "deltasol"}
+        exec(  # noqa: S102
+            compile(
+                ast.Module(body=[function], type_ignores=[]), str(SENSOR_SOURCE), "exec"
+            ),
+            ns,
+        )
+        select = ns["legacy_device_candidate"]
+        owner = "physical"
+        other = "other"
+        device = SimpleNamespace(
+            id="old",
+            config_entries={"entry"},
+            connections=set(),
+            identifiers={("deltasol", "historical_transport")},
+        )
+        row = SimpleNamespace(
+            entity_id="sensor.temperature",
+            unique_id="exact",
+            config_entry_id="entry",
+            platform="deltasol",
+            disabled_by="user",
+        )
+        attached = {"old": [row]}
+        bindings = {("sensor", "exact"): {owner}}
+        self.assertIs(
+            select([device], attached.get, "entry", owner, bindings), device
+        )
+        unknown = SimpleNamespace(
+            entity_id="sensor.unknown",
+            unique_id="unknown",
+            config_entry_id="entry",
+            platform="deltasol",
+        )
+        attached["old"].append(unknown)
+        self.assertIsNone(select([device], attached.get, "entry", owner, bindings))
+        bindings[("sensor", "unknown")] = {other}
+        self.assertIsNone(select([device], attached.get, "entry", owner, bindings))
+        bindings[("sensor", "unknown")] = {owner}
+        self.assertIs(
+            select([device], attached.get, "entry", owner, bindings), device
+        )
+        unknown.config_entry_id = "foreign"
+        self.assertIsNone(select([device], attached.get, "entry", owner, bindings))
+        unknown.config_entry_id = "entry"
+        duplicate = SimpleNamespace(**{**vars(device), "id": "second"})
+        attached["second"] = [row]
+        self.assertIsNone(
+            select([device, duplicate], attached.get, "entry", owner, bindings)
+        )
+        device.config_entries.add("foreign")
+        self.assertIsNone(select([device], attached.get, "entry", owner, bindings))
+        device.config_entries.remove("foreign")
+        device.identifiers.add(("deltasol", "vbus:another"))
+        self.assertIsNone(select([device], attached.get, "entry", owner, bindings))
+
     def test_sensor_device_binding_preserves_historical_owner_and_name(self):
         tree = ast.parse(SENSOR_SOURCE.read_text(encoding="utf-8"))
         function = next(

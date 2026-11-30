@@ -39,6 +39,7 @@ from .deltasolapi import DeltasolEndpoint
 from .diagnostics import ERROR_CODES
 from .parameters import (
     device_inventory,
+    find_device,
     find_profile,
     http_field_identity,
     http_property_identity,
@@ -167,6 +168,85 @@ def reconcile_sensor_presentation(registry, groups):
                 )
 
 
+def legacy_device_candidate(devices, rows_for_device, entry_id, owner, bindings):
+    """Reuse only an exclusive, fully proven historical physical device."""
+    matches = []
+    for device in devices:
+        if (
+            device.config_entries != {entry_id}
+            or device.connections
+            or not device.identifiers
+            or any(
+                domain != DOMAIN or identifier.startswith(("vbus:", "gateway:"))
+                for domain, identifier in device.identifiers
+            )
+        ):
+            continue
+        rows = rows_for_device(device.id)
+        if rows and all(
+            row.config_entry_id == entry_id
+            and row.platform == DOMAIN
+            and bindings.get((row.entity_id.split(".", 1)[0], row.unique_id))
+            == {owner}
+            for row in rows
+        ):
+            matches.append(device)
+    return matches[0] if len(matches) == 1 else None
+
+
+def physical_registry_bindings(entry_id, current, owners, owned_ids, inventory, profile, controller):
+    """Exact entity ownership for additive registry migration, never write authority."""
+    bindings = {}
+
+    def add(kind, uid, owner):
+        if owner is not None:
+            bindings.setdefault((kind, uid), set()).add(owner)
+
+    for key, endpoint in current.items():
+        owner = owners.get(key)
+        if owner is None:
+            continue
+        if profile and profile.telemetry_binding:
+            semantic = profile.telemetry_binding(key, endpoint, controller)
+            if semantic is not None and semantic[0] != owner.address:
+                continue
+        route = http_field_identity(key, endpoint)
+        if route is None or sum(
+            other.native_key == owner.native_key for other in inventory
+        ) != 1:
+            continue
+        # Unclassified addressed commands are not physical ownership proof.
+        if route[1][2] != 0x0100 and not (
+            profile and profile.telemetry_binding
+            and profile.telemetry_binding(key, endpoint, controller)
+        ):
+            continue
+        for uid in owned_ids[key]:
+            add("sensor", uid, owner)
+    if controller is None or profile is None:
+        return bindings
+    prefix = f"{controller.serial}_{controller.address:04X}"
+    for group in profile.groups:
+        owner = find_device(inventory, group.address)
+        if owner is None or owner.serial != controller.serial:
+            continue
+        for number in range(1, len(group.indices) + 1):
+            key = f"R{number}" if group.key == "controller" else f"{group.key}_R{number}"
+            add("select", f"{prefix}_{key}_mode", owner)
+    for setting in profile.settings:
+        kind, address = setting.object_key(controller.address)
+        if kind != "device":
+            continue
+        owner = find_device(inventory, address)
+        if owner is not None and owner.serial == controller.serial:
+            add(setting.kind, f"{prefix}_{setting.name}_configuration", owner)
+    discovery = f"{entry_id}_configuration_discovery"
+    add("button", discovery, controller)
+    for suffix in ("status", "progress"):
+        add("sensor", f"{discovery}_{suffix}", controller)
+    return bindings
+
+
 def sensor_device_binding(hass, registry, entry_devices, entry_id, uid, source, owner):
     """Preserve the exact registry device link; use logical ownership for new IDs."""
     entity_id = registry.async_get_entity_id("sensor", DOMAIN, uid)
@@ -285,6 +365,9 @@ async def async_setup_entry(
             if profile
             else set()
         )
+        bindings = physical_registry_bindings(
+            config.entry_id, current, owners, owned_ids, inventory, profile, controller
+        )
         controller_device = None
         entry_devices = dr.async_entries_for_config_entry(devices, config.entry_id)
         ordered = sorted(inventory, key=lambda device: device != controller)
@@ -320,30 +403,21 @@ async def async_setup_entry(
                 # All current fields already have another observed physical
                 # owner. Do not create a device solely for their packet source.
                 continue
-            if existing is None and unique_label:
-                matches = legacy_matches
-                # A label alone is not migration evidence: the original
-                # device must already own an exact observed packet field.
-                existing_field_devices = set()
-                for key in inventory[device]:
-                    for uid in owned_ids[key]:
-                        entity_id = registry.async_get_entity_id("sensor", DOMAIN, uid)
-                        row = registry.async_get(entity_id) if entity_id else None
-                        if row and row.device_id:
-                            existing_field_devices.add(row.device_id)
-                if (
-                    len(matches) == 1
-                    and existing_field_devices == {matches[0].id}
-                    and not any(
-                        domain == DOMAIN and identifier.startswith("vbus:")
-                        for domain, identifier in matches[0].identifiers
-                    )
-                ):
-                    # Add the native alias to the original device, not a new
-                    # device. Keep all existing identifiers and entity links.
+            if existing is None:
+                candidate = legacy_device_candidate(
+                    entry_devices,
+                    lambda device_id: er.async_entries_for_device(
+                        registry, device_id, include_disabled_entities=True
+                    ),
+                    config.entry_id,
+                    device,
+                    bindings,
+                )
+                if candidate is not None:
+                    # Add only the proven identifier; preserve all registry links.
                     existing = devices.async_update_device(
-                        matches[0].id,
-                        new_identifiers=matches[0].identifiers | {native},
+                        candidate.id,
+                        new_identifiers=candidate.identifiers | {native},
                     )
             identifiers = {native}
             if unique_label and not legacy_matches:
