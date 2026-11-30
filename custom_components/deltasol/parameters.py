@@ -535,7 +535,7 @@ class RelayDiscovery:
 
     def due_scope(self, now, interval, static_interval):
         """Schedule observed properties by age, reserving capacity for static reads."""
-        operational = []
+        operational = {}
         static = {}
         for uid, capability in self.configuration.items():
             setting = capability.setting
@@ -544,13 +544,17 @@ class RelayDiscovery:
             deadline = interval if urgent else static_interval
             if stamp is None or now - stamp >= deadline:
                 age_key = stamp.timestamp() if stamp else float("-inf")
-                if urgent:
-                    operational.append((age_key, setting.name))
-                else:
-                    static[setting.name] = min(
-                        age_key, static.get(setting.name, float("inf"))
-                    )
-        names = {name for _, name in operational}
+                candidates = operational if urgent else static
+                candidates[setting.name] = min(
+                    age_key, candidates.get(setting.name, float("inf"))
+                )
+        # Select the oldest distinct operating names first. An overdue
+        # backlog must not grow the routine refresh without bound.
+        names = set(
+            sorted(operational, key=lambda name: (operational[name], name))[
+                :OPERATING_NAMES_PER_REFRESH
+            ]
+        )
         if static:
             names.add(min(static, key=lambda name: (static[name], name)))
         relays = any(
@@ -680,6 +684,7 @@ class RelayDiscovery:
 SELECTORS_PER_REFRESH = 4
 INITIAL_SELECTORS_PER_REFRESH = 16
 SETTINGS_PER_GRANT = 32
+OPERATING_NAMES_PER_REFRESH = 8
 
 
 def scheduled_setting_names(contracts, hints):
@@ -1654,7 +1659,7 @@ class RelayParameters:
             session.read_resync_attempts = 0
             session.read_resync_successes = 0
             try:
-                with session.bus(address):
+                with session.bus(address), session.read_only_lookup_cache():
                     result = operation(session)
             except VBusTransientError as error:
                 if (
@@ -1667,7 +1672,7 @@ class RelayParameters:
                 session.read_resync_attempts += 1
                 # The earlier bus grant has ended. Await a new offer, then
                 # restart the entire read-only operation, not just one value.
-                with session.bus(address):
+                with session.bus(address), session.read_only_lookup_cache():
                     result = operation(session)
                 session.read_resync_successes += 1
             return result

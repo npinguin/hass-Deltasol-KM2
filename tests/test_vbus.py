@@ -26,6 +26,46 @@ def live_packet():
 
 
 class VBusTests(unittest.TestCase):
+    def test_read_only_mapping_reuse_does_not_cache_values_or_cross_grants(self):
+        session = vbus.VBusSession(Mock())
+        session.resolve = Mock(return_value=10)
+        session.read = Mock(side_effect=lambda address, index: 123 if index == 0 else 7)
+        names = {"Value": 10}
+
+        def observe():
+            return session.read_parameter_observations(
+                ADDRESS, names, 123, expected=names
+            )["Value"]
+
+        with session.read_only_lookup_cache():
+            self.assertEqual(observe().value, 7)
+            session.read.side_effect = lambda address, index: 123 if index == 0 else 8
+            self.assertEqual(observe().value, 8)
+            self.assertEqual(session.resolve.call_count, 1)
+        with session.read_only_lookup_cache():
+            self.assertEqual(observe().value, 8)
+            self.assertEqual(session.resolve.call_count, 2)
+        self.assertEqual(observe().value, 8)
+        self.assertEqual(session.resolve.call_count, 3)
+
+    def test_read_only_mapping_cache_rejects_unverified_index(self):
+        session = vbus.VBusSession(Mock())
+        session.resolve = Mock(side_effect=[11, 10, 12])
+        session.read = Mock(side_effect=lambda address, index: 123 if index == 0 else 7)
+        names = {"Value": 10}
+
+        def observe(changeset=123):
+            return session.read_parameter_observations(
+                ADDRESS, names, changeset, expected=names
+            )["Value"]
+
+        with session.read_only_lookup_cache():
+            self.assertEqual(observe().status, "layout_mismatch")
+            self.assertEqual(observe().value, 7)
+            session.read.side_effect = lambda address, index: 124 if index == 0 else 7
+            self.assertEqual(observe(124).status, "layout_mismatch")
+        self.assertEqual(session.resolve.call_count, 3)
+
     def test_reference_datagram(self):
         packet = vbus.Datagram(0x2336, 0x3335, 0x4334, 0x5333, 0x63328330)
         raw = bytes.fromhex("aa362335332034433353300332630851")

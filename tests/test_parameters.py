@@ -274,6 +274,32 @@ class ParameterTests(unittest.TestCase):
         self.assertEqual(recent.names, frozenset({"Logging"}))
         self.assertFalse(recent.relays)
 
+    def test_due_scope_bounds_operating_backlog_and_rotates_oldest(self):
+        now = datetime.now(UTC)
+        interval = timedelta(seconds=5)
+        static_interval = timedelta(minutes=1)
+        names = [f"HC{i:02}_Betriebsart" for i in range(12)]
+        snapshot = parameters.RelayDiscovery(
+            None,
+            {},
+            {},
+            observed_at=now,
+            configuration={
+                name: SimpleNamespace(
+                    setting=SimpleNamespace(name=name, save=True, kind="select")
+                )
+                for name in (*names, "Display")
+            },
+            observation_times={
+                name: now - static_interval for name in (*names, "Display")
+            },
+        )
+        first = snapshot.due_scope(now, interval, static_interval)
+        self.assertEqual(first.names, frozenset((*names[:8], "Display")))
+        snapshot.observation_times.update(dict.fromkeys(first.names, now))
+        second = snapshot.due_scope(now + interval, interval, static_interval)
+        self.assertEqual(second.names, frozenset((*names[8:], *names[:4])))
+
     def test_due_scope_does_not_renew_unread_properties(self):
         now = datetime.now(UTC)
         interval = timedelta(seconds=5)

@@ -156,6 +156,7 @@ class VBusSession:
     def __init__(self, connection):
         self.connection = connection
         self.buffer = bytearray()
+        self._read_lookup_cache = None
         self.reset_operation_metrics()
 
     def reset_operation_metrics(self):
@@ -322,6 +323,32 @@ class VBusSession:
             address, 0x1100, value=parameter_hash(name), replies=(0x0100, 0x1101)
         )
         return result.index or None
+
+    @contextmanager
+    def read_only_lookup_cache(self):
+        """Reuse verified index mappings only within this read-only grant."""
+        self._read_lookup_cache = {}
+        try:
+            yield
+        finally:
+            self._read_lookup_cache = None
+
+    def _resolve_observation(self, address, name, changeset, expected):
+        # Do not cache the schema anchor, unknown mappings or mismatches.
+        # A mapping is not a value: every dependency is still read live.
+        cache = self._read_lookup_cache
+        key = (address, changeset, name, expected)
+        if cache is not None and expected and name != "Schema" and key in cache:
+            return cache[key]
+        index = self.resolve(address, name)
+        if (
+            cache is not None
+            and name != "Schema"
+            and index is not None
+            and index == expected
+        ):
+            cache[key] = index
+        return index
 
     def read_capabilities(self, address):
         """Read controller capability flags (MIT getCaps1, RESOL RPT 2.02)."""
@@ -530,7 +557,9 @@ class VBusSession:
             if name in indices:
                 continue
             try:
-                indices[name] = self.resolve(address, name)
+                indices[name] = self._resolve_observation(
+                    address, name, changeset, expected.get(name) if expected else None
+                )
             except VBusTransientError as error:
                 # The wire lookup uses a hash; retain only the safe catalogue index.
                 error.index = expected.get(name) if expected is not None else None
