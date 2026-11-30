@@ -330,7 +330,14 @@ class DashboardTests(unittest.TestCase):
             queued.append(callback)
             return SimpleNamespace(cancel=lambda: queued.remove(callback))
 
-        coordinator = SimpleNamespace(async_add_listener=listen)
+        # A subscription may listen, never request refresh or start I/O.
+        # Explicit mocks make the no-poll contract independent of unrelated
+        # scheduled VBus grants in the native HA integration test.
+        coordinator = SimpleNamespace(
+            async_add_listener=listen,
+            async_refresh=MagicMock(),
+            async_request_refresh=MagicMock(),
+        )
         runtime = SimpleNamespace(
             coordinator=coordinator,
             relay_coordinator=coordinator,
@@ -392,6 +399,8 @@ class DashboardTests(unittest.TestCase):
         connection.subscriptions[1]()
         self.assertFalse(callbacks)
         self.assertFalse(queued)
+        coordinator.async_refresh.assert_not_called()
+        coordinator.async_request_refresh.assert_not_called()
 
     def test_room_setpoint_is_a_daily_control_but_hysteresis_is_not(self):
         access = self.ns["capability_access"]

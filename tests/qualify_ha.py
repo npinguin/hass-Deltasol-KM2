@@ -3325,8 +3325,9 @@ async def qualify(directory, phase):
             finally:
                 hass.auth.async_remove_refresh_token(token)
 
-        # A resident subscription receives native coordinator updates without
-        # another VBus session or registry mutation.
+        # A resident subscription receives real native observations. Normal
+        # parameter inventory continues independently; the global bus-session
+        # counter cannot attribute traffic to the websocket subscription.
         token = await hass.auth.async_create_refresh_token(
             resident, client_id=qualification_origin(hass) + "/"
         )
@@ -3338,24 +3339,50 @@ async def qualify(directory, phase):
             assert (await ws.receive_json())["type"] == "auth_required"
             await ws.send_json({"type": "auth", "access_token": access_token})
             assert (await ws.receive_json())["type"] == "auth_ok"
-            sessions_before = Peer.sessions
             await ws.send_json({"id": 1, "type": "deltasol/dashboard/subscribe"})
             assert (await ws.receive_json())["success"]
             initial = (await ws.receive_json())["event"][0]
             assert not initial["engineering"]
             assert initial["health"]["parameter_current"]
-            relay = entry.runtime_data.relay_coordinator
-            relay.async_set_update_error(HomeAssistantError("qualification outage"))
-            changed = (await ws.receive_json(timeout=5))["event"][0]
-            assert not changed["health"]["parameter_current"]
-            relay.async_set_updated_data(relay.data)
-            recovered = (await ws.receive_json(timeout=5))["event"][0]
-            assert recovered["health"]["parameter_current"]
-            assert Peer.sessions == sessions_before
+
+            async def observe_temperature(value):
+                async with asyncio.timeout(10):
+                    while True:
+                        message = await ws.receive_json()
+                        if message.get("type") != "event":
+                            continue
+                        for installation in message["event"]:
+                            for asset in installation["objects"]:
+                                for row in asset["capabilities"]:
+                                    if (
+                                        row["entity_id"] == sensor
+                                        and row["last_observed_value"] == value
+                                    ):
+                                        return
+
+            temperature = Peer.temperature
+            counters = (Peer.writes, Peer.saves)
+            coordinator = entry.runtime_data.coordinator
+            try:
+                Peer.temperature = (43.0, "°C")
+                await coordinator.async_refresh()
+                assert float(hass.states.get(sensor).state) == 43
+                await observe_temperature(43)
+            finally:
+                Peer.temperature = temperature
+                await coordinator.async_refresh()
+            await observe_temperature(42)
+            assert float(hass.states.get(sensor).state) == 42
+            assert (Peer.writes, Peer.saves) == counters
             await ws.send_json(
                 {"id": 2, "type": "unsubscribe_events", "subscription": 1}
             )
-            assert (await ws.receive_json())["success"]
+            async with asyncio.timeout(5):
+                while True:
+                    response = await ws.receive_json()
+                    if response.get("id") == 2:
+                        assert response["success"]
+                        break
         hass.auth.async_remove_refresh_token(token)
 
         # Authenticate against the real HA websocket and exercise registration,
