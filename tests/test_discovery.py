@@ -3600,12 +3600,14 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
     async def test_native_observations_restore_without_capture(self):
         path = Path(package.__path__[0]) / "__init__.py"
         tree = ast.parse(path.read_text(encoding="utf-8"))
-        function = next(
+        functions = [
             node
             for node in tree.body
-            if isinstance(node, ast.AsyncFunctionDef)
-            and node.name == "_async_restore_observations"
-        )
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+            and node.name in (
+                "_async_restore_observations", "_async_catalog", "_remember_catalogue"
+            )
+        ]
         parameters = importlib.import_module(f"{PACKAGE}.parameters")
         profile = parameters.PROFILES[0]
         controller = parameters.DeviceIdentity(0, profile.address, "BX Plus", "gateway")
@@ -3647,29 +3649,47 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
                 data=None,
                 last_update_success=True,
                 async_update_listeners=MagicMock(),
+                invalidate_inventory_refresh=MagicMock(),
             ),
             capture_store=SimpleNamespace(async_load=AsyncMock(return_value=stored)),
+            catalogue_identity=None,
             closing=False,
         )
         ns = {
             "find_profile": lambda _: (profile, controller),
             "RelayDiscovery": parameters.RelayDiscovery,
-            "_async_catalog": AsyncMock(side_effect=catalog.CatalogError("missing")),
             "source_for": catalog.source_for,
             "CatalogError": catalog.CatalogError,
             "HomeAssistantError": RuntimeError,
             "_LOGGER": logging.getLogger(__name__),
         }
         exec(  # noqa: S102
-            compile(ast.Module(body=[function], type_ignores=[]), str(path), "exec"),
+            compile(ast.Module(body=functions, type_ignores=[]), str(path), "exec"),
             ns,
         )
+        real_catalog = ns["_async_catalog"]
+        ns["_async_catalog"] = AsyncMock(side_effect=catalog.CatalogError("missing"))
         await ns["_async_restore_observations"](None, runtime)
         relay = runtime.relay_coordinator
         self.assertFalse(relay.last_update_success)
         self.assertFalse(relay.data.capabilities)
         self.assertEqual(relay.data.known_relays, {cap.unique_id: cap})
         relay.async_update_listeners.assert_called_once()
+        # A successfully loaded exact catalogue survives into the next live
+        # refresh without a second parse; restored values remain historical.
+        relay.data = None
+        source = catalog.source_for(controller.address, profile.configuration_changeset)
+        vendor = catalog.Catalog(source.digest, (), source)
+        ns["_async_catalog"] = AsyncMock(return_value=vendor)
+        await ns["_async_restore_observations"](None, runtime)
+        self.assertEqual(runtime.catalogue_identity, (controller, source.changeset, vendor))
+        self.assertFalse(relay.last_update_success)
+        self.assertFalse(relay.data.capabilities)
+        relay.invalidate_inventory_refresh.assert_called_once()
+        ns["_async_catalog"].assert_awaited_once()
+        # No HA config/path or executor is supplied: only the verified fast
+        # path can succeed for the same archive identity.
+        self.assertIs(await real_catalog(None, source, runtime=runtime), vendor)
         relay.data = None
         stored["native_observations"]["controller"][-1] = "different"
         await ns["_async_restore_observations"](None, runtime)

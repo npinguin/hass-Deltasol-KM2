@@ -104,6 +104,7 @@ _LOGGER = logging.getLogger(__name__)
 DISCOVERY_BATCH_GAP_SECONDS = 1
 DISCOVERY_START_RETRY_SECONDS = 60
 OBSERVATION_SAVE_INTERVAL = 60
+UNRESOLVED_MEASUREMENT_RETRY_SECONDS = 30
 # Relay and operating-setting reads can need separate serialized grants.
 # Reserve two 1.5s cooldowns plus a small scheduling/wire margin, without
 # changing the physical grant cooldown or the five-second target.
@@ -686,6 +687,14 @@ async def _async_restore_observations(hass, runtime, *, telemetry_only=False):
             # Restoration runs before the first parameter refresh. Never
             # replace evidence already published by a concurrent live update.
             return
+        if (
+            catalog is not None
+            and telemetry.last_update_success
+            and find_profile(telemetry.observed_inventory)[1] == controller
+        ):
+            # The pinned static catalogue has already been parsed and bound.
+            # Retain it once; the next grant still verifies the live layout.
+            _remember_catalogue(runtime, controller, source, catalog)
         relay.async_update_listeners()
     except (CatalogError, OSError, ValueError, TypeError, KeyError, HomeAssistantError):
         _LOGGER.warning("Could not restore RESOL observation checkpoint")
@@ -1401,6 +1410,30 @@ def telemetry_fallback_candidates(previous, current, stale, controller):
     return tuple(sorted(set(candidates)))
 
 
+def measurement_read_due(plans, retries, context, observations, now):
+    """Retry only still-identical unresolved measurement demand after its deadline."""
+    for key, (prior_context, plan, stamp, deadline) in tuple(retries.items()):
+        if (
+            key not in plans
+            or prior_context != context
+            or plan != plans[key]
+            or stamp != observations[key][1]
+            or now >= deadline
+        ):
+            retries.pop(key)
+    return {key: plan for key, plan in plans.items() if key not in retries}
+
+
+def measurement_lookup_unresolved(plan, observed):
+    """Only a correlated unresolved semantic lookup warrants slower retry."""
+    return any(
+        (row := observed.get(name)) is not None
+        and row.status == "not_resolved"
+        and row.index is None
+        for name, _ in plan[1]
+    )
+
+
 def native_monitoring_disabled(row, devices):
     """Native registry state, not a second monitoring preference."""
     device = devices.async_get(row.device_id) if row.device_id else None
@@ -1848,6 +1881,7 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
         self._pending_weekly_owners = set()
         self._last_full_attempt = None
         self._inventory_revision = 0
+        self._measurement_retries = {}
         super().__init__(
             hass,
             _LOGGER,
@@ -1863,6 +1897,7 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
         """New selector evidence requires a fresh inventory plan."""
         self._inventory_revision += 1
         self._last_full_attempt = None
+        self._measurement_retries.clear()
 
     def _full_refresh_interval(self):
         return max(self.telemetry.update_interval, timedelta(seconds=60))
@@ -1896,6 +1931,7 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
         # clock. HA's async_set_updated_data cancels/restarts that clock.
         # Keep an already scheduled poll and any queued native refresh.
         self.data = snapshot
+        self._measurement_retries.clear()
         self.update_interval = self._next_refresh_interval(snapshot)
         self.async_update_listeners()
 
@@ -2175,6 +2211,19 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
         if obsolete:
             telemetry.fallback_keys.difference_update(obsolete)
             telemetry.async_update_listeners()
+        context = (
+            identity,
+            self.data.changeset,
+            http_failed,
+            getattr(catalog, "digest", None),
+        )
+        missing = measurement_read_due(
+            missing,
+            self._measurement_retries,
+            context,
+            telemetry.telemetry_observations,
+            monotonic(),
+        )
         if not missing:
             return
         # One bounded read grant for missing verified properties, no extra owner.
@@ -2248,6 +2297,13 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
             prior = telemetry.telemetry_observations[key][0]
             decoded = telemetry_read_observation(plan, observed, prior.unit, catalog)
             if decoded is None:
+                if measurement_lookup_unresolved(plan, observed):
+                    self._measurement_retries[key] = (
+                        context,
+                        plan,
+                        observations[key][1],
+                        monotonic() + UNRESOLVED_MEASUREMENT_RETRY_SECONDS,
+                    )
                 continue
             name, index, value, unit = decoded
             value = measurement_value(

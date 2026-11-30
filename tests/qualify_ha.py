@@ -546,6 +546,7 @@ class Peer:
     hqm_fields: ClassVar[dict[str, tuple[str, str, float]]] = {}
     hqm_power_missing = False
     hqm_reads = 0
+    hqm_power_lookups = 0
     mode = 4
     em_mode = 2
     em_present = True
@@ -842,6 +843,8 @@ class VBusHandler(socketserver.StreamRequestHandler):
             index, value = struct.unpack("<Hi", payload)
             if command == 0x1100:
                 Peer.lookups += 1
+                if value == semantic_hash("Wmz1_Leistung_W"):
+                    Peer.hqm_power_lookups += 1
                 if value == 613666522:
                     Peer.events.append("missing")
                 if value == 463603356 and Peer.silence_relay_response:
@@ -5640,7 +5643,23 @@ async def native_hqm_fallback(hass, entry, registry):
             Peer.hqm_fields["016_4_0"] = fields["016_4_0"]
             Peer.hqm_power_missing = True
             await telemetry.async_refresh()
+            power_hash = semantic_hash("Wmz1_Leistung_W")
+            Peer.extra_lookups.pop(power_hash)
             await relay.async_refresh()
+            assert hass.states.get(power).state == "unavailable"
+            assert HQM_SENSOR_UID in relay._measurement_retries
+            lookup_count = Peer.hqm_power_lookups
+            Peer.extra_lookups[power_hash] = names["Wmz1_Leistung_W"]
+            await relay.async_refresh()
+            assert Peer.hqm_power_lookups == lookup_count
+            assert hass.states.get(power).state == "unavailable"
+            # Advance only the retry deadline, without changing production
+            # timeouts or the operational cadence in this native test.
+            retry = relay._measurement_retries[HQM_SENSOR_UID]
+            relay._measurement_retries[HQM_SENSOR_UID] = (*retry[:-1], 0)
+            await relay.async_refresh()
+            assert Peer.hqm_power_lookups == lookup_count + 1
+            assert HQM_SENSOR_UID not in relay._measurement_retries
             assert float(hass.states.get(power).state) == 2345
             assert hass.states.get(power).attributes["source"] == "vbus"
             for field, expected in (

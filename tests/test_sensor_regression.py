@@ -111,6 +111,8 @@ def load_sensor_properties():
             "temperature_route_needs_fallback",
             "temperature_fallback_candidates",
             "telemetry_fallback_candidates",
+            "measurement_read_due",
+            "measurement_lookup_unresolved",
             "disabled_temperature_routes",
             "native_monitoring_disabled",
             "disabled_static_setting_names",
@@ -194,6 +196,49 @@ def load_sensor_properties():
 
 
 class TelemetryContinuityTests(unittest.TestCase):
+    def test_unresolved_measurement_retry_is_bounded_and_exact(self):
+        _, reconcile = load_sensor_properties()
+        ns = reconcile.__globals__
+        due = ns["measurement_read_due"]
+        unresolved = ns["measurement_lookup_unresolved"]
+        plan = ("power_scalar", (("Type", 1), ("Power", 2)))
+        sibling = ("temperature_scalar", (("Temperature", 3),))
+        context = ("controller", 123, False, "catalogue")
+        plans = {"power": plan, "temperature": sibling}
+        observations = {"power": (None, INITIAL_TIME), "temperature": (None, INITIAL_TIME)}
+        retries = {"power": (context, plan, INITIAL_TIME, 30)}
+        self.assertEqual(
+            due(plans, retries, context, observations, 29), {"temperature": sibling}
+        )
+        self.assertEqual(due(plans, retries, context, observations, 30), plans)
+        self.assertFalse(retries)
+        for changed_context, changed_plan, changed_stamp in (
+            (("other", 123, False, "catalogue"), plan, INITIAL_TIME),
+            (("controller", 124, False, "catalogue"), plan, INITIAL_TIME),
+            (("controller", 123, True, "catalogue"), plan, INITIAL_TIME),
+            (("controller", 123, False, "new"), plan, INITIAL_TIME),
+            (context, sibling, INITIAL_TIME),
+            (context, plan, UPDATE_TIME),
+        ):
+            retry = {"power": (context, plan, INITIAL_TIME, 30)}
+            self.assertEqual(
+                due({"power": changed_plan}, retry, changed_context,
+                    {"power": (None, changed_stamp)}, 1),
+                {"power": changed_plan},
+            )
+            self.assertFalse(retry)
+        retry = {"power": (context, plan, INITIAL_TIME, 30)}
+        self.assertEqual(due({}, retry, context, observations, 1), {})
+        self.assertFalse(retry)
+        self.assertTrue(unresolved(plan, {"Power": SimpleNamespace(
+            status="not_resolved", index=None
+        )}))
+        for status, index in (("read_refused", 2), ("layout_mismatch", 99), ("read", 2)):
+            self.assertFalse(unresolved(plan, {"Power": SimpleNamespace(
+                status=status, index=index
+            )}))
+        self.assertFalse(unresolved(plan, {}))
+
     def test_structure_signature_ignores_measurements_and_source_quality(self):
         _, reconcile = load_sensor_properties()
         signature = reconcile.__globals__["telemetry_structure_signature"]
