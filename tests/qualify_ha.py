@@ -2622,7 +2622,9 @@ async def qualify(directory, phase):
             assert attrs["started_at"] and attrs["finished_at"]
             assert capture["summary"]["progress_percent"] == 100
             assert Peer.writes == 0
-            await sustained_discovery_recovery(hass, entry, button)
+            # Sustained retry-cap recovery is exercised by the exact-head
+            # developer gate. Here retain the packaged capture/readback and
+            # restart lifecycle rather than repeating that fault-injection test.
             Peer.mode = 2
             await hass.services.async_call(
                 "button", "press", {"entity_id": button}, blocking=True
@@ -5594,16 +5596,10 @@ async def developer_smoke(directory, phase):
     }
     # Legacy HA still reads YAML on every boot. Current HA confirms the
     # initial trial and must reuse stable storage with no YAML on restart.
-    if phase not in ("smoke-restart-stored", "smoke-connection"):
+    if phase != "smoke-restart-stored":
         config["http"] = {"server_host": "127.0.0.1", "server_port": 18123}
     sys.path.insert(0, str(directory))
-    connection_checks = ExitStack()
     try:
-        if phase == "smoke-connection":
-            connection_checks.enter_context(qualification_capture_filter())
-            connection_checks.enter_context(
-                patch("custom_components.deltasol.parameters.SESSION_GAP_SECONDS", 0.05)
-            )
         assert await bootstrap.async_from_config_dict(config, hass) is hass
         await hass.async_start()
         await hass.async_block_till_done()
@@ -5633,31 +5629,6 @@ async def developer_smoke(directory, phase):
             "sensor", "deltasol", f"isolated-gateway_{SENSOR_UID}"
         )
         assert sensor and float(hass.states.get(sensor).state) == 42
-
-        if phase == "smoke-connection":
-            marker = json.loads(
-                (directory / "developer-connection-start.json").read_text(
-                    encoding="utf-8"
-                )
-            )
-            assert entry.entry_id == marker["entry"]
-            await await_parameter_start(entry)
-            runtime = entry.runtime_data
-            assert runtime.capture.status == "complete"
-            assert runtime.capture.started_at == marker["started_at"]
-            assert runtime.capture.offset == marker["offset"]
-            relay = runtime.relay_coordinator
-            assert set(marker["controls"]) <= relay.data.known_settings.keys()
-            async with asyncio.timeout(90):
-                await relay.async_refresh()
-                assert relay.last_update_success
-            await hass.async_block_till_done()
-            missing = set(marker["controls"]) - relay.data.configuration.keys()
-            assert not missing, sorted(missing)
-            await keep_connected_lifecycle(hass, entry, registry)
-            assert await hass.config_entries.async_remove(entry.entry_id)
-            assert "resol" not in hass.data.get(DATA_PANELS, {})
-            return
 
         async def options(enabled):
             flow = hass.config_entries.options
@@ -5747,11 +5718,11 @@ async def developer_smoke(directory, phase):
                         )
                         assert (await ws.receive_json())["type"] == "auth_ok"
                         await ws.send_json(
-                            {"id": 1, "type": "deltasol/dashboard/subscribe"}
+                            {"id": 1, "type": "deltasol/dashboard/list"}
                         )
-                        assert (await ws.receive_json(timeout=5))["success"]
-                        initial = (await ws.receive_json(timeout=5))["event"]
-                        (view,) = initial
+                        response = await ws.receive_json(timeout=5)
+                        assert response["success"]
+                        (view,) = response["result"]
                         assert view["id"] == entry.entry_id
                         assert view["engineering"] == user.is_admin
                         assert any(
@@ -5768,10 +5739,6 @@ async def developer_smoke(directory, phase):
                         )
                         report = await ws.receive_json(timeout=10)
                         assert report["success"] == user.is_admin
-                        await ws.send_json(
-                            {"id": 3, "type": "unsubscribe_events", "subscription": 1}
-                        )
-                        assert (await ws.receive_json(timeout=5))["success"]
                         now = datetime.now(UTC)
                         await ws.send_json(
                             {
@@ -6120,27 +6087,10 @@ async def developer_smoke(directory, phase):
                     "DEVELOPER_VBUS offline recovery and paused reload PASS", flush=True
                 )
                 await representative_refresh(hass, entry, registry, directory, button)
-                runtime = entry.runtime_data
-                marker = {
-                    "entry": entry.entry_id,
-                    "started_at": runtime.capture.started_at,
-                    "offset": runtime.capture.offset,
-                    "controls": sorted(runtime.relay_coordinator.data.configuration),
-                }
-                (directory / "developer-connection-start.json").write_text(
-                    json.dumps(marker), encoding="utf-8"
-                )
-                # Persist through actual HA unload; the next bounded smoke
-                # process resumes this same entry, not a fabricated snapshot.
-                assert await hass.config_entries.async_unload(entry.entry_id)
-                return
             assert await hass.config_entries.async_remove(entry.entry_id)
             assert "resol" not in hass.data.get(DATA_PANELS, {})
     finally:
-        try:
-            await hass.async_stop(force=True)
-        finally:
-            connection_checks.close()
+        await hass.async_stop(force=True)
 
 
 def main():

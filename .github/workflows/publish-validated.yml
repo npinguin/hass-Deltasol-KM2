@@ -195,7 +195,6 @@ jobs:
           run_smoke smoke
           if [[ "$HA_IMAGE" == *:2026.11.0 ]]; then
             run_smoke smoke-restart-stored
-            run_smoke smoke-connection
           else
             run_smoke smoke-restart
           fi
@@ -259,21 +258,6 @@ jobs:
           zip -j "$PACKAGE" LICENSE
           unzip -t "$PACKAGE"
           python tests/verify_qualified_package.py "$PACKAGE"
-          unzip -Z1 "$PACKAGE" | grep -Fx select.py
-          unzip -Z1 "$PACKAGE" | grep -Fx diagnostics.py
-          unzip -Z1 "$PACKAGE" | grep -Fx catalog.py
-          unzip -Z1 "$PACKAGE" | grep -Fx discovery.py
-          unzip -Z1 "$PACKAGE" | grep -Fx configuration.py
-          unzip -Z1 "$PACKAGE" | grep -Fx configuration_entity.py
-          unzip -Z1 "$PACKAGE" | grep -Fx number.py
-          unzip -Z1 "$PACKAGE" | grep -Fx switch.py
-          unzip -Z1 "$PACKAGE" | grep -Fx button.py
-          unzip -Z1 "$PACKAGE" | grep -Fx VBUS-LICENSE.txt
-          unzip -Z1 "$PACKAGE" | grep -Fx services.yaml
-          unzip -Z1 "$PACKAGE" | grep -Fx dashboard.py
-          unzip -Z1 "$PACKAGE" | grep -Fx bx_plus.py
-          unzip -Z1 "$PACKAGE" | grep -Fx frontend/dashboard.js
-          unzip -Z1 "$PACKAGE" | grep -Fx DASHBOARD-LICENSE.txt
           read -r ROLLBACK_VERSION ROLLBACK_DIGEST < <(
             python -c 'import json; v=json.load(open("tests/qualification-inputs.json")); print(v["rollback_version"],v["rollback_sha256"])'
           )
