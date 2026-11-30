@@ -4943,6 +4943,68 @@ class ParameterTests(unittest.TestCase):
             self.assertFalse(result.incomplete)
             self.assertEqual(partial.configuration[other_uid].raw, 0)
 
+    def test_refused_known_property_recovers_without_invalidating_sibling(self):
+        setting = parameters_configuration.Setting
+        first = setting("Test_A", 100, "A", "switch", True)
+        sibling = replace(first, name="Test_B", index=200)
+        profile = replace(parameters.PROFILES[0], settings=(first, sibling))
+        self.session.read.return_value = profile.configuration_changeset
+        self.values.update({first.name: (100, 0), sibling.name: (200, 0)})
+
+        def refuse(address, names, changeset, **kwargs):
+            result = self.observe_parameters(address, names, changeset, **kwargs)
+            if first.name in result:
+                result[first.name] = parameters.ParameterObservation(
+                    first.index, None, "read_refused"
+                )
+            return result
+
+        with patch.object(parameters, "PROFILES", (profile,)):
+            initial = self.api.discover(telemetry())
+            first_uid, sibling_uid = (
+                next(
+                    uid
+                    for uid, cap in initial.configuration.items()
+                    if cap.setting.name == selected.name
+                )
+                for selected in (first, sibling)
+            )
+            self.session.read_parameter_observations.side_effect = refuse
+            failed = self.api.discover(
+                telemetry(),
+                previous=initial,
+                scope=parameters.RefreshScope(names=frozenset({first.name})),
+            ).reconcile(initial)
+            self.assertNotIn(first_uid, failed.configuration)
+            self.assertEqual(failed.property_quality(first_uid), "read_refused")
+            self.assertEqual(
+                failed.last_observation(first_uid), initial.last_observation(first_uid)
+            )
+            self.assertEqual(
+                failed.last_observation(sibling_uid),
+                initial.last_observation(sibling_uid),
+            )
+            self.assertEqual(
+                failed.failed_objects, (first.object_key(profile.address),)
+            )
+            scope = parameters.RefreshScope(objects=frozenset(failed.failed_objects))
+            again = self.api.discover(
+                telemetry(), previous=failed, scope=scope
+            ).reconcile(failed)
+            self.assertEqual(again.failed_objects, failed.failed_objects)
+            self.assertIn(sibling_uid, again.configuration)
+            self.session.read_parameter_observations.side_effect = (
+                self.observe_parameters
+            )
+            self.values[first.name] = (100, 1)
+            recovered = self.api.discover(
+                telemetry(), previous=again, scope=scope
+            ).reconcile(again)
+            self.assertEqual(recovered.configuration[first_uid].raw, 1)
+            self.assertFalse(recovered.failed_objects)
+            self.assertEqual(recovered.property_quality(first_uid), "available")
+            self.session.write_verified.assert_not_called()
+
     def test_scoped_refresh_preserves_other_object_and_timestamp(self):
         setting = parameters_configuration.Setting
         dependency = parameters_configuration.Dependency

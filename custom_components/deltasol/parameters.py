@@ -513,9 +513,11 @@ class RelayDiscovery:
         setting = getattr(known, "setting", None)
         if setting is None:
             return "requirements_not_confirmed"
+        if setting.name in self.property_reasons:
+            return self.property_reasons[setting.name]
         if setting.object_key(self.controller.address) in self.failed_objects:
             return "parameter_unavailable"
-        return self.property_reasons.get(setting.name, "requirements_not_confirmed")
+        return "requirements_not_confirmed"
 
     def inventory_checkpoint(self):
         """Persist observations, not authorization or serialized contracts."""
@@ -2422,6 +2424,11 @@ class RelayParameters:
                 not any(is_operating_control(setting) for setting in grant[0]),
             )
         )
+        known_names = (
+            {cap.setting.name for cap in previous.known_settings.values()}
+            if previous is not None
+            else set()
+        )
         selected = {setting.object_key(profile.address) for setting in settings}
         failed = dict.fromkeys(
             key
@@ -2533,6 +2540,17 @@ class RelayParameters:
                 configuration.update(observed)
                 reasons.update(quality)
                 times.update(dict.fromkeys(observed, datetime.now(UTC)))
+                # A correlated refusal of a previously confirmed property is
+                # a local failure, not proof of absence. Reuse the bounded
+                # object recovery queue, without discarding healthy siblings.
+                # An unknown catalogue property or a known inactive property
+                # must not generate an endless retry workload.
+                for setting in batch:
+                    if (
+                        setting.name in known_names
+                        and quality.get(setting.name) == "read_refused"
+                    ):
+                        failed.setdefault(setting.object_key(profile.address), None)
             if progressive and index + 1 < len(grants):
                 yield checkpoint()
         return replace(

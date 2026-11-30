@@ -2149,10 +2149,25 @@ async def qualify(directory, phase):
             )
             metrics_path = directory / "qualification-performance.json"
             if phase == "baseline":
-                metrics_path.write_text(json.dumps(metrics), encoding="utf-8")
+                comparison_ids = operational_ids(relay.data)
+                assert comparison_ids
             else:
                 prior = json.loads(metrics_path.read_text(encoding="utf-8"))
                 assert metrics["relays"] == prior["relays"]
+                comparison_ids = set(prior["cadence"]["ids"])
+                assert comparison_ids <= operational_ids(relay.data)
+            # Same initial fixture, same native property IDs, same window,
+            # real production cooldown and normal HA scheduling on both.
+            metrics["cadence"] = await scheduled_cadence(relay, comparison_ids, 65)
+            print(
+                f"QUALIFICATION_PERFORMANCE {phase} cadence "
+                + json.dumps(metrics["cadence"], sort_keys=True),
+                flush=True,
+            )
+            if phase == "baseline":
+                metrics_path.write_text(json.dumps(metrics), encoding="utf-8")
+            else:
+                assert not metrics["cadence"]["unrenewed"], metrics["cadence"]
                 print(
                     "QUALIFICATION_PERFORMANCE comparison "
                     + json.dumps(
@@ -5176,6 +5191,84 @@ async def native_partial_dependency_readback(hass, registry):
     print("NATIVE_CONTRACT DS-PAR partial readback and recovery PASS", flush=True)
 
 
+def operational_ids(snapshot):
+    """Use the same native property contracts in both published artifacts."""
+    from custom_components.deltasol.configuration import is_operating_control
+
+    return set(snapshot.capabilities) | {
+        uid
+        for uid, cap in snapshot.configuration.items()
+        if is_operating_control(cap.setting)
+    }
+
+
+async def scheduled_cadence(relay, ids, seconds):
+    """Measure ordinary native scheduling, without synthetic timestamps or reads."""
+    from datetime import UTC, datetime
+
+    stamps = {uid: relay.data.last_observation(uid)[1] for uid in ids}
+    gaps = {uid: [] for uid in sorted(ids)}
+    peak_ages = {}
+    unavailable = set()
+    before = (Peer.grants, Peer.sessions, Peer.reads, Peer.lookups)
+    mutations = (Peer.writes, Peer.saves, Peer.bulk_saves)
+
+    def sample():
+        snapshot = relay.data
+        live = snapshot.capabilities.keys() | snapshot.configuration.keys()
+        now = datetime.now(UTC)
+        for uid in ids:
+            stamp = snapshot.last_observation(uid)[1]
+            old = stamps[uid]
+            if stamp is not None and old is not None and stamp > old:
+                gaps[uid].append((stamp - old).total_seconds())
+            stamps[uid] = stamp
+            if uid not in live or not relay.last_update_success or stamp is None:
+                unavailable.add(uid)
+            if stamp is not None:
+                age = (now - stamp).total_seconds()
+                peak_ages[uid] = max(age, peak_ages.get(uid, 0))
+
+    unsubscribe = relay.async_add_listener(sample)
+    started = time.monotonic()
+    try:
+        sample()
+        while (remaining := seconds - (time.monotonic() - started)) > 0:
+            await asyncio.sleep(min(0.25, remaining))
+            sample()
+    finally:
+        unsubscribe()
+    assert (Peer.writes, Peer.saves, Peer.bulk_saves) == mutations
+    intervals = [gap for values in gaps.values() for gap in values]
+    after = (Peer.grants, Peer.sessions, Peer.reads, Peer.lookups)
+    now = datetime.now(UTC)
+    return {
+        "seconds": time.monotonic() - started,
+        "ids": sorted(ids),
+        "renewed": sorted(uid for uid, values in gaps.items() if values),
+        "unrenewed": sorted(uid for uid, values in gaps.items() if not values),
+        "unavailable": sorted(unavailable),
+        "intervals": len(intervals),
+        "within_5s": sum(gap <= 5 for gap in intervals),
+        "max_gap": max(intervals, default=None),
+        "max_gap_by_uid": {
+            uid: max(values, default=None) for uid, values in gaps.items()
+        },
+        "peak_age_by_uid": peak_ages,
+        "end_age_by_uid": {
+            uid: (now - stamp).total_seconds() if stamp is not None else None
+            for uid, stamp in stamps.items()
+        },
+        "traffic": dict(
+            zip(
+                ("grants", "connections", "reads", "lookups"),
+                (end - start for start, end in zip(before, after, strict=True)),
+                strict=True,
+            )
+        ),
+    }
+
+
 async def representative_refresh(hass, entry, registry, directory, button):
     """Fail early on real archive refresh amplification, before the release gate."""
     from homeassistant.exceptions import HomeAssistantError
@@ -5377,73 +5470,20 @@ async def representative_refresh(hass, entry, registry, directory, button):
                 flush=True,
             )
 
-            # Measure normal scheduled observation cadence, not manual
-            # refresh timing or fabricated aged fixture timestamps.
-            from datetime import UTC, datetime
-
-            from custom_components.deltasol.configuration import is_operating_control
-
-            observed_ids = set(relay.data.capabilities) | {
-                uid
-                for uid, cap in relay.data.configuration.items()
-                if is_operating_control(cap.setting)
-            }
+            # Observe every live operational property on normal HA scheduling.
+            # Report unrenewed/unknown values and peak age, not just good gaps.
+            observed_ids = operational_ids(relay.data)
             assert observed_ids and relay.data.capabilities
-            previous_stamps = {
-                uid: relay.data.last_observation(uid)[1] for uid in observed_ids
-            }
-            intervals = []
-            gaps_by_uid = {}
-            renewed = set()
-            cadence_before = relay.api.parameter_transport_health()
-
-            def sample():
-                for uid in observed_ids:
-                    stamp = relay.data.last_observation(uid)[1]
-                    old = previous_stamps[uid]
-                    if stamp and old and stamp > old:
-                        gap = (stamp - old).total_seconds()
-                        intervals.append(gap)
-                        gaps_by_uid[uid] = max(gap, gaps_by_uid.get(uid, 0))
-                        renewed.add(uid)
-                    previous_stamps[uid] = stamp
-
-            unsub = relay.async_add_listener(sample)
-            writes = Peer.writes
-            try:
-                with patch(
-                    "custom_components.deltasol.parameters.SESSION_GAP_SECONDS",
-                    1.5,
-                ):
-                    await asyncio.sleep(16)
-                    sample()
-            finally:
-                unsub()
-            assert relay.last_update_success and Peer.writes == writes
+            with patch(
+                "custom_components.deltasol.parameters.SESSION_GAP_SECONDS", 1.5
+            ):
+                cadence = await scheduled_cadence(relay, observed_ids, 16)
+            assert relay.last_update_success
             assert known_controls <= relay.data.configuration.keys()
-            assert renewed.intersection(relay.data.capabilities), renewed
-            assert intervals
-            ages = [
-                (datetime.now(UTC) - stamp).total_seconds()
-                for stamp in previous_stamps.values()
-                if stamp is not None
-            ]
+            assert not cadence["unrenewed"], cadence
             print(
-                f"DEVELOPER_PERFORMANCE scheduled cadence "
-                f"renewed={len(renewed)}/{len(observed_ids)} "
-                f"intervals={len(intervals)} "
-                f"within_5s={sum(value <= 5 for value in intervals)} "
-                f"max_gap={max(intervals):.2f}s max_age={max(ages):.2f}s "
-                "(production cooldown, 16s ordinary native scheduling)",
-                flush=True,
-            )
-
-            cadence_after = relay.api.parameter_transport_health()
-            print(
-                "DEVELOPER_PERFORMANCE cadence detail "
-                f"grants={cadence_after['sessions'] - cadence_before['sessions']} "
-                f"reads={cadence_after['read_requests'] - cadence_before['read_requests']} "
-                f"max_gap_by_uid={dict(sorted(gaps_by_uid.items()))}",
+                "DEVELOPER_PERFORMANCE scheduled cadence "
+                + json.dumps(cadence, sort_keys=True),
                 flush=True,
             )
 

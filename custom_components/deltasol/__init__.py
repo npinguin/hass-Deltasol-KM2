@@ -1526,9 +1526,7 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
         if failed:
             self._pending_names.update(names | failed)
             self._pending_weekly_owners.update(owners)
-            raise HomeAssistantError(
-                f"{outcome}; dependent reconciliation incomplete"
-            )
+            raise HomeAssistantError(f"{outcome}; dependent reconciliation incomplete")
         try:
             await self._async_wait_action_entities(
                 snapshot, snapshot.configuration.keys() - previous.configuration.keys()
