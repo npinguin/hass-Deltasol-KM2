@@ -78,6 +78,8 @@ async def validate_input(hass: HomeAssistant, data: dict[str, Any]) -> dict[str,
         await hass.async_add_executor_job(api.detect_product)
     except IntegrationError as err:
         raise CannotConnect from err
+    finally:
+        await hass.async_add_executor_job(api.close_http_connection)
 
     return {
         "title": f"{api.product_details['name']}@{data.get(CONF_HOST)}:{data.get(CONF_PORT)}",
@@ -99,6 +101,8 @@ async def validate_auth(hass: HomeAssistant, data: dict[str, Any]) -> bool:
         await hass.async_add_executor_job(api.fetch_data)
     except IntegrationError as err:
         raise InvalidAuth from err
+    finally:
+        await hass.async_add_executor_job(api.close_http_connection)
 
     return True
 
@@ -375,7 +379,7 @@ class ResolOptionsFlow(OptionsFlow):
                     CONF_VBUS_PASSWORD: user_input.get(CONF_VBUS_PASSWORD, ""),
                     CONF_KEEP_CONNECTED: user_input.get(
                         CONF_KEEP_CONNECTED,
-                        self.config_entry.options.get(CONF_KEEP_CONNECTED, False),
+                        self.config_entry.options.get(CONF_KEEP_CONNECTED, True),
                     ),
                     CONF_DASHBOARD: user_input.get(CONF_DASHBOARD, False),
                     CONF_ENGINEERING: user_input.get(CONF_ENGINEERING, False),
@@ -391,7 +395,7 @@ class ResolOptionsFlow(OptionsFlow):
                 ),
                 vol.Optional(
                     CONF_KEEP_CONNECTED,
-                    default=self.config_entry.options.get(CONF_KEEP_CONNECTED, False),
+                    default=self.config_entry.options.get(CONF_KEEP_CONNECTED, True),
                 ): bool,
                 vol.Optional(
                     CONF_DASHBOARD,

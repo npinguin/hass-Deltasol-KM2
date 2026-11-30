@@ -10,9 +10,10 @@ import logging
 import re
 import unittest
 from collections import namedtuple
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from math import isfinite
 from pathlib import Path
+from threading import RLock
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -46,6 +47,7 @@ def load_sensor_properties():
     )
     methods = {
         "available",
+        "_live_endpoint",
         "native_value",
         "_value_from_endpoint",
         "device_class",
@@ -87,6 +89,8 @@ def load_sensor_properties():
         "Mapping": dict,
         "Any": object,
         "isfinite": isfinite,
+        "timedelta": timedelta,
+        "MIN_SCAN_INTERVAL": 5,
         "UnitOfVolumeFlowRate": SimpleNamespace(LITERS_PER_HOUR="L/h"),
     }
     coordinator_tree = ast.parse(
@@ -96,11 +100,41 @@ def load_sensor_properties():
         node
         for node in coordinator_tree.body
         if isinstance(node, ast.FunctionDef)
-        and node.name in ("normalized_unit", "measurement_value", "reconcile_telemetry")
+        and node.name
+        in (
+            "normalized_unit",
+            "measurement_value",
+            "temperature_route_needs_fallback",
+            "packet_observation_order",
+            "current_telemetry",
+            "stale_packet_keys",
+            "reconcile_telemetry",
+        )
     ]
     exec(  # noqa: S102
         compile(
             ast.Module(body=functions, type_ignores=[]), str(SENSOR_SOURCE), "exec"
+        ),
+        namespace,
+    )
+    parameter_tree = ast.parse(
+        SENSOR_SOURCE.with_name("parameters.py").read_text(encoding="utf-8")
+    )
+    from dataclasses import dataclass
+
+    namespace["dataclass"] = dataclass
+    native_nodes = [
+        node
+        for node in parameter_tree.body
+        if (isinstance(node, ast.ClassDef) and node.name == "DeviceIdentity")
+        or (
+            isinstance(node, ast.FunctionDef)
+            and node.name in ("http_field_identity", "http_property_identity")
+        )
+    ]
+    exec(  # noqa: S102
+        compile(
+            ast.Module(body=native_nodes, type_ignores=[]), str(SENSOR_SOURCE), "exec"
         ),
         namespace,
     )
@@ -117,6 +151,72 @@ def load_sensor_properties():
 
 
 class TelemetryContinuityTests(unittest.TestCase):
+    def test_sensor_identity_preserves_entry_ownership(self):
+        tree = ast.parse(SENSOR_SOURCE.read_text(encoding="utf-8"))
+        function = next(
+            node
+            for node in tree.body
+            if isinstance(node, ast.FunctionDef) and node.name == "sensor_identity"
+        )
+        ns = {"DOMAIN": "deltasol"}
+        exec(  # noqa: S102
+            compile(
+                ast.Module(body=[function], type_ignores=[]), str(SENSOR_SOURCE), "exec"
+            ),
+            ns,
+        )
+        identity = ns["sensor_identity"]
+        entries = {}
+        registry = SimpleNamespace(
+            async_get_entity_id=lambda platform, domain, uid: (
+                uid if uid in entries else None
+            ),
+            async_get=lambda uid: SimpleNamespace(config_entry_id=entries[uid]),
+        )
+        self.assertEqual(identity(registry, "first", "serial", "field"), "serial_field")
+        entries["field"] = "first"
+        self.assertEqual(identity(registry, "first", "serial", "field"), "field")
+        entries["serial_field"] = "second"
+        self.assertEqual(identity(registry, "first", "serial", "field"), "field")
+        self.assertEqual(
+            identity(registry, "second", "serial", "field"), "serial_field"
+        )
+        self.assertIsNone(identity(registry, "third", "serial", "field"))
+
+    def test_physical_identifier_preserves_existing_legacy_device(self):
+        path = SENSOR_SOURCE.with_name("__init__.py")
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        function = next(
+            node
+            for node in tree.body
+            if isinstance(node, ast.FunctionDef) and node.name == "physical_identifier"
+        )
+        legacy = ("deltasol", "gateway_EM #1")
+        native = ("deltasol", "vbus:gateway/00/6651")
+        devices = SimpleNamespace(
+            async_get=lambda _id: SimpleNamespace(identifiers={legacy}),
+            async_get_device=lambda **_kwargs: SimpleNamespace(identifiers={native}),
+        )
+        entities = SimpleNamespace(
+            async_get_entity_id=lambda *_args: "sensor.old",
+            async_get=lambda _id: SimpleNamespace(device_id="old"),
+        )
+        namespace = {
+            "DOMAIN": "deltasol",
+            "dr": SimpleNamespace(async_get=lambda _hass: devices),
+            "er": SimpleNamespace(async_get=lambda _hass: entities),
+        }
+        exec(  # noqa: S102
+            compile(ast.Module(body=[function], type_ignores=[]), str(path), "exec"),
+            namespace,
+        )
+        resolve = namespace["physical_identifier"]
+        device = SimpleNamespace(
+            serial="gateway", source="EM #1", native_key="gateway/00/6651"
+        )
+        self.assertEqual(resolve(None, device), native)
+        self.assertEqual(resolve(None, device, "sensor", "existing"), legacy)
+
     def test_offline_gateway_identity_requires_live_redetection(self):
         path = SENSOR_SOURCE.with_name("deltasolapi.py")
         tree = ast.parse(path.read_text(encoding="utf-8"))
@@ -126,6 +226,11 @@ class TelemetryContinuityTests(unittest.TestCase):
             if isinstance(node, ast.ClassDef) and node.name == "DeltasolApi"
         )
         methods = {
+            "__init__",
+            "_http_request",
+            "_reset_http_connection",
+            "_detect_product",
+            "_fetch_data",
             "gateway_checkpoint",
             "restore_gateway",
             "detect_product",
@@ -140,7 +245,12 @@ class TelemetryContinuityTests(unittest.TestCase):
         request = Mock()
         ns = {
             "re": re,
-            "requests": SimpleNamespace(request=request),
+            "requests": SimpleNamespace(
+                Session=Mock(
+                    return_value=SimpleNamespace(request=request, close=Mock())
+                )
+            ),
+            "RLock": RLock,
             "HTTP_TIMEOUT": (5, 15),
             "IntegrationError": ValueError,
             "RequestException": OSError,
@@ -151,10 +261,7 @@ class TelemetryContinuityTests(unittest.TestCase):
             compile(ast.Module(body=[api_class], type_ignores=[]), str(path), "exec"),
             ns,
         )
-        api = ns["DeltasolApi"]()
-        api.host = "gateway"
-        api.port = 80
-        api.product = api.product_details = None
+        api = ns["DeltasolApi"]("gateway", 80)
         api._parameters = object()
         details = {
             "vendor": "RESOL",
@@ -227,7 +334,9 @@ class TelemetryContinuityTests(unittest.TestCase):
             and node.name in ("telemetry_checkpoint", "restore_telemetry")
         ]
         endpoint = namedtuple(
-            "Endpoint", "name value unit description bus_dest bus_src product_details"
+            "Endpoint",
+            "name value unit description bus_dest bus_src product_details packet_at",
+            defaults=(None,),
         )
         ns = {"datetime": datetime, "isfinite": isfinite, "DeltasolEndpoint": endpoint}
         exec(  # noqa: S102
@@ -238,7 +347,14 @@ class TelemetryContinuityTests(unittest.TestCase):
         observations = {
             "packet__field": (
                 endpoint(
-                    "temperature", 0, "°C", "source", "dest", "controller", product
+                    "temperature",
+                    0,
+                    "°C",
+                    "source",
+                    "dest",
+                    "controller",
+                    product,
+                    INITIAL_TIME,
                 ),
                 INITIAL_TIME,
             ),
@@ -257,10 +373,114 @@ class TelemetryContinuityTests(unittest.TestCase):
             set(ns["restore_telemetry"](stored, product)), {"packet__date"}
         )
 
+    def test_same_gateway_packet_does_not_renew_observation_or_accept_older(self):
+        _, reconcile = load_sensor_properties()
+        current = reconcile.__globals__["current_telemetry"]
+        endpoint = namedtuple(
+            "Endpoint", "product_details value unit bus_src bus_dest packet_at"
+        )
+        first = endpoint(
+            {"serial": "gateway"}, 20, "°C", "controller", "gateway", INITIAL_TIME
+        )
+        previous = reconcile({}, {"a": first}, "gateway", INITIAL_TIME)
+        self.assertEqual(
+            reconcile(previous, {"a": first}, "gateway", UPDATE_TIME), previous
+        )
+        self.assertEqual(current(previous, {"a": first}), {"a": first})
+        conflict = first._replace(value=21)
+        self.assertEqual(current(previous, {"a": conflict}), {})
+        older = conflict._replace(packet_at=datetime(2025, 1, 1, tzinfo=UTC))
+        self.assertEqual(current(previous, {"a": older}), {})
+        newer = conflict._replace(packet_at=UPDATE_TIME)
+        self.assertEqual(current(previous, {"a": newer}), {"a": newer})
+        self.assertEqual(
+            reconcile(previous, {"a": newer}, "gateway", UPDATE_TIME),
+            {"a": (newer, UPDATE_TIME)},
+        )
+        unknown = conflict._replace(packet_at=None)
+        self.assertEqual(current(previous, {"a": unknown}), {"a": unknown})
+
+    def test_cached_packet_age_uses_gateway_delta_or_original_receipt(self):
+        _, reconcile = load_sensor_properties()
+        stale = reconcile.__globals__["stale_packet_keys"]
+        endpoint = namedtuple(
+            "Endpoint",
+            "product_details value unit bus_src bus_dest packet_at snapshot_at",
+        )
+        first = endpoint(
+            {"serial": "gateway"},
+            20,
+            "°C",
+            "controller",
+            "gateway",
+            INITIAL_TIME,
+            INITIAL_TIME,
+        )
+        prior = {"a": (first, UPDATE_TIME)}
+        received = UPDATE_TIME + timedelta(seconds=11)
+        self.assertEqual(stale(prior, {"a": first}, received), {"a"})
+        self.assertFalse(stale(prior, {"a": first}, UPDATE_TIME))
+        delayed = first._replace(snapshot_at=INITIAL_TIME + timedelta(seconds=11))
+        self.assertEqual(stale({}, {"a": delayed}, UPDATE_TIME), {"a"})
+        advanced = first._replace(
+            packet_at=INITIAL_TIME + timedelta(seconds=1),
+            snapshot_at=INITIAL_TIME + timedelta(seconds=1),
+        )
+        self.assertFalse(stale(prior, {"a": advanced}, received))
+        self.assertFalse(stale(prior, {"a": first._replace(packet_at=None)}, received))
+
+    def test_lower_packet_epoch_recovers_only_after_consecutive_progress(self):
+        _, reconcile = load_sensor_properties()
+        current = reconcile.__globals__["current_telemetry"]
+        endpoint = namedtuple(
+            "Endpoint",
+            "product_details value unit bus_src bus_dest packet_at snapshot_at",
+        )
+        first = endpoint(
+            {"serial": "gateway"},
+            20,
+            "°C",
+            "controller",
+            "gateway",
+            UPDATE_TIME,
+            UPDATE_TIME,
+        )
+        previous = {"a": (first, UPDATE_TIME)}
+        candidates = {}
+        rebased = set()
+
+        def poll(data):
+            rebased.clear()
+            return current(previous, data, clock_candidates=candidates, rebased=rebased)
+
+        old_time = datetime(2025, 1, 1, tzinfo=UTC)
+        lower = first._replace(packet_at=old_time, snapshot_at=old_time, value=21)
+        advanced = lower._replace(
+            packet_at=INITIAL_TIME, snapshot_at=INITIAL_TIME, value=22
+        )
+        self.assertEqual(poll({"a": lower._replace(snapshot_at=UPDATE_TIME)}), {})
+        self.assertFalse(candidates)
+        self.assertEqual(poll({"a": lower._replace(snapshot_at=None)}), {})
+        self.assertFalse(candidates)
+        self.assertEqual(poll({"a": lower}), {})
+        self.assertEqual(poll({"a": lower}), {})
+        self.assertEqual(poll({}), {})
+        self.assertEqual(poll({"a": advanced}), {})
+        self.assertEqual(poll({"a": lower}), {})
+        self.assertEqual(poll({"a": advanced}), {"a": advanced})
+        self.assertEqual(rebased, {"a"})
+        self.assertEqual(
+            reconcile(
+                previous, {"a": advanced}, "gateway", UPDATE_TIME, rebased=rebased
+            ),
+            {"a": (advanced, UPDATE_TIME)},
+        )
+        self.assertFalse(candidates)
+
     def test_partial_empty_and_recovered_snapshots_preserve_evidence(self):
         _, reconcile = load_sensor_properties()
-        endpoint = namedtuple("Endpoint", "product_details value unit bus_src")
-        first = endpoint({"serial": "first"}, 0, "°C", "controller")
+        endpoint = namedtuple("Endpoint", "product_details value unit bus_src bus_dest")
+        first = endpoint({"serial": "first"}, 0, "°C", "controller", "gateway")
         second = first._replace(value=42)
         initial = reconcile({}, {"a": first, "b": second}, "first", INITIAL_TIME)
         current = {"b": second}
@@ -273,6 +493,10 @@ class TelemetryContinuityTests(unittest.TestCase):
         recovered = reconcile(partial, {"a": first}, "first", UPDATE_TIME)
         self.assertEqual(recovered["a"], (first, UPDATE_TIME))
         self.assertEqual(reconcile(recovered, {}, "replacement", UPDATE_TIME), {})
+        wrong_destination = second._replace(bus_dest="other")
+        self.assertEqual(
+            reconcile(initial, {"b": wrong_destination}, "first", UPDATE_TIME), initial
+        )
         bad = second._replace(unit="bar")
         self.assertEqual(reconcile(initial, {"b": bad}, "first", UPDATE_TIME), initial)
         self.assertEqual(
@@ -310,6 +534,12 @@ class TelemetryNamingTests(unittest.TestCase):
         self.assertEqual(
             translate("Temperatur_12", "°F"), ("temperature_channel", {"number": "12"})
         )
+        for label in ("Temperature S1", "Temperatur_S1", "Température S1"):
+            self.assertEqual(
+                translate(label, "°C"), ("temperature_channel", {"number": "1"})
+            )
+            self.assertEqual(translate(label, "bar"), (None, {}))
+        self.assertEqual(translate("Temperature S1 return", "°C"), (None, {}))
         self.assertEqual(translate("Relais_3", "%"), ("relay_output", {"number": "3"}))
         self.assertEqual(translate("Relais_3", "°C"), (None, {}))
         self.assertEqual(translate("CV-haard temperatuur", "°C"), (None, {}))
@@ -435,9 +665,13 @@ class DeltasolSensorRegressionTests(unittest.TestCase):
             last_update_success=success,
             data=data,
         )
-        endpoint_type = namedtuple("Endpoint", "value unit product_details bus_src")
+        endpoint_type = namedtuple(
+            "Endpoint", "value unit product_details bus_src bus_dest"
+        )
         product = {"serial": "gateway"}
-        sensor._endpoint = endpoint_type(initial_value, unit, product, "controller")
+        sensor._endpoint = endpoint_type(
+            initial_value, unit, product, "controller", "gateway"
+        )
         sensor._unit = unit
         sensor.coordinator.telemetry_observations = {
             sensor.data_key: (sensor._endpoint, INITIAL_TIME)
@@ -461,7 +695,11 @@ class DeltasolSensorRegressionTests(unittest.TestCase):
                 return values
             return {
                 key: endpoint_type(
-                    item.value, getattr(item, "unit", unit), product, "controller"
+                    item.value,
+                    getattr(item, "unit", unit),
+                    product,
+                    "controller",
+                    getattr(item, "bus_dest", "gateway"),
                 )
                 for key, item in values.items()
             }
@@ -474,6 +712,101 @@ class DeltasolSensorRegressionTests(unittest.TestCase):
 
         sensor._handle_coordinator_update = notify
         return sensor
+
+    def test_wrong_packet_destination_is_unavailable(self):
+        sensor = self.make_sensor(
+            {"vbus-field-1": SimpleNamespace(value=42, bus_dest="other")}
+        )
+        self.assertFalse(sensor.available)
+        self.assertIsNone(sensor.native_value)
+
+    def test_verified_fallback_uses_original_sensor_and_source_mapping(self):
+        sensor = self.make_sensor({}, unit="°C")
+        endpoint = SimpleNamespace(
+            value=23.4,
+            unit="°C",
+            product_details={"serial": "gateway"},
+            bus_src="controller",
+            bus_dest="gateway",
+            parameter_mapping="7112/2734DABC/Sensor_Regler_S1_Wert_C/225",
+        )
+        sensor.coordinator.telemetry_observations[sensor.data_key] = (
+            endpoint,
+            UPDATE_TIME,
+        )
+        sensor.coordinator.fallback_keys = {sensor.data_key}
+        sensor.coordinator.data = {sensor.data_key: sensor._endpoint}
+        sensor.coordinator.stale_http_keys = {sensor.data_key}
+        self.assertTrue(sensor.available)
+        self.assertEqual(sensor.native_value, 23.4)
+        self.assertEqual(sensor.extra_state_attributes["source"], "vbus")
+        self.assertEqual(
+            sensor.extra_state_attributes["source_mapping"], endpoint.parameter_mapping
+        )
+        sensor.coordinator.last_update_success = False
+        self.assertTrue(sensor.available)
+        self.assertEqual(sensor.native_value, 23.4)
+        sensor.coordinator.last_update_success = True
+        sensor.coordinator.fallback_keys.clear()
+        self.assertFalse(sensor.available)
+        self.assertEqual(sensor._last_observed_value, 23.4)
+        self.assertEqual(
+            sensor.extra_state_attributes["Measurement status"], "packet_stale"
+        )
+
+    def test_alternative_route_requires_missing_or_invalid_exact_temperature(self):
+        namespace = self.reconcile.__globals__
+        needs_fallback = namespace["temperature_route_needs_fallback"]
+        route_of = namespace["http_field_identity"]
+        key = "00_0010_7112_0100__000_2_0"
+        endpoint = SimpleNamespace(
+            value=42,
+            unit="°C",
+            product_details={"serial": "gateway"},
+            bus_src="controller",
+            bus_dest="gateway",
+        )
+        route = route_of(key, endpoint)
+        self.assertTrue(needs_fallback(key, endpoint, {}, set(), {}))
+        self.assertFalse(
+            needs_fallback(key, endpoint, {key: endpoint}, set(), {route: [key]})
+        )
+        self.assertTrue(
+            needs_fallback(key, endpoint, {key: endpoint}, {key}, {route: [key]})
+        )
+        for value in (None, "", "42", False, float("inf")):
+            invalid = SimpleNamespace(**{**vars(endpoint), "value": value})
+            self.assertTrue(
+                needs_fallback(key, endpoint, {key: invalid}, set(), {route: [key]})
+            )
+        wrong_unit = SimpleNamespace(**{**vars(endpoint), "unit": "bar"})
+        self.assertFalse(
+            needs_fallback(key, endpoint, {key: wrong_unit}, {key}, {route: [key]})
+        )
+        wrong_destination = SimpleNamespace(
+            **{**vars(endpoint), "bus_dest": "different"}
+        )
+        self.assertFalse(
+            needs_fallback(
+                key, endpoint, {key: wrong_destination}, {key}, {route: [key]}
+            )
+        )
+        other = SimpleNamespace(**{**vars(endpoint), "bus_src": "different"})
+        self.assertFalse(
+            needs_fallback(
+                key, endpoint, {key: other}, {key}, {route_of(key, other): [key]}
+            )
+        )
+        self.assertFalse(
+            needs_fallback(
+                key, endpoint, {key: endpoint}, {key}, {route: [key, "alias"]}
+            )
+        )
+        self.assertFalse(
+            needs_fallback(
+                key, endpoint, {"alias": endpoint}, set(), {route: ["alias"]}
+            )
+        )
 
     def test_missing_field_is_unavailable_without_exception(self):
         sensor = self.make_sensor({})
@@ -559,6 +892,32 @@ class DeltasolSensorRegressionTests(unittest.TestCase):
         self.assertNotIn("last_observed_value", sensor.extra_state_attributes)
         self.assertEqual(sensor.unique_id, "gateway_vbus-field-1")
 
+    def test_http_source_provenance_does_not_claim_controller_capture(self):
+        sensor = self.make_sensor(
+            {"vbus-field-1": SimpleNamespace(value=0, unit="°C")}, unit="°C"
+        )
+        sensor._handle_coordinator_update()
+        attrs = sensor.extra_state_attributes
+        self.assertEqual(attrs["source"], "http")
+        self.assertEqual(attrs["source_mapping"], sensor.data_key)
+        self.assertEqual(attrs["observed_at"], UPDATE_TIME.isoformat())
+        self.assertIsNone(attrs["captured_at"])
+        self.assertNotIn("observation_age_seconds", attrs)
+        self.assertEqual(attrs["freshness"], "unknown")
+        self.assertEqual(sensor.native_value, 0)
+        sensor.coordinator.data = {}
+        sensor._handle_coordinator_update()
+        attrs = sensor.extra_state_attributes
+        self.assertEqual(attrs["freshness"], "stale_last_known")
+        self.assertEqual(attrs["observed_at"], UPDATE_TIME.isoformat())
+        self.assertIsNone(attrs["captured_at"])
+        self.assertIsNone(sensor.native_value)
+        sensor.coordinator.telemetry_observations.clear()
+        attrs = sensor.extra_state_attributes
+        self.assertEqual(attrs["freshness"], "unavailable")
+        self.assertIsNone(attrs["observed_at"])
+        self.assertNotIn("observation_age_seconds", attrs)
+
     def test_failed_poll_does_not_expose_cached_value(self):
         sensor = self.make_sensor(
             {"vbus-field-1": SimpleNamespace(value=7)}, success=False
@@ -613,7 +972,14 @@ class DeltasolSensorRegressionTests(unittest.TestCase):
 
     def test_incompatible_or_invalid_measurement_is_unavailable_and_recovers(self):
         sensor = self.make_sensor({}, unit="°C")
-        for value, unit in ((3, "bar"), (122, ""), ("122", "°F"), (float("inf"), "°F")):
+        for value, unit in (
+            (3, "bar"),
+            (122, ""),
+            ("122", "°F"),
+            ("42", "°C"),
+            (False, "°C"),
+            (float("inf"), "°F"),
+        ):
             with self.subTest(value=value, unit=unit):
                 sensor.coordinator.data = {
                     "vbus-field-1": SimpleNamespace(value=value, unit=unit)

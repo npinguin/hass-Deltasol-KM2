@@ -32,11 +32,17 @@ from . import (
     DeltasolCoordinator,
     measurement_value,
     normalized_unit,
+    physical_identifier,
 )
 from .const import DOMAIN
 from .deltasolapi import DeltasolEndpoint
 from .diagnostics import ERROR_CODES
-from .parameters import device_inventory, find_profile
+from .parameters import (
+    device_inventory,
+    find_profile,
+    http_field_identity,
+    http_property_identity,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -76,11 +82,11 @@ def sensor_identity(registry, entry_id, serial, field):
     scoped = f"{serial}_{field}"
     legacy = registry.async_get_entity_id("sensor", DOMAIN, field)
     current = registry.async_get_entity_id("sensor", DOMAIN, scoped)
-    if current:
+    if current and registry.async_get(current).config_entry_id == entry_id:
         return scoped
     if legacy and registry.async_get(legacy).config_entry_id == entry_id:
         return field
-    return scoped
+    return None if current else scoped
 
 
 async def async_setup_entry(
@@ -113,6 +119,7 @@ async def async_setup_entry(
         # Preserve existing hardware device IDs. Only live observations
         # can change the device hierarchy.
         inventory = coordinator.observed_inventory if current else {}
+        known_inventory = device_inventory({**coordinator.historical_data, **current})
         profile, controller = find_profile(inventory)
         related = (
             {group.address for group in profile.groups}
@@ -124,18 +131,55 @@ async def async_setup_entry(
         entry_devices = dr.async_entries_for_config_entry(devices, config.entry_id)
         ordered = sorted(inventory, key=lambda device: device != controller)
         for device in ordered:
-            identifiers = {(DOMAIN, f"{device.serial}_{device.source}")}
-            if sum(other.source == device.source for other in inventory) != 1:
+            native = (DOMAIN, f"vbus:{device.native_key}")
+            legacy = (DOMAIN, f"{device.serial}_{device.source}")
+            # An ambiguous native address must not gain a shared registry alias.
+            if sum(other.native_key == device.native_key for other in inventory) != 1:
                 continue
-            matches = [
-                registered
-                for registered in entry_devices
-                if identifiers <= registered.identifiers
-            ]
-            if len(matches) > 1:
-                # Do not attach an ambiguous device to an inferred parent.
-                continue
-            existing = matches[0] if matches else None
+            known_addresses = {
+                other.native_key
+                for other in known_inventory
+                if other.serial == device.serial and other.source == device.source
+            }
+            unique_label = known_addresses == {device.native_key}
+            existing = devices.async_get_device(identifiers={native})
+            if existing is None and unique_label:
+                matches = [
+                    registered
+                    for registered in entry_devices
+                    if legacy in registered.identifiers
+                ]
+                # A label alone is not migration evidence: the original
+                # device must already own an exact observed packet field.
+                existing_field_devices = set()
+                for key in inventory[device]:
+                    uid = sensor_identity(registry, config.entry_id, device.serial, key)
+                    entity_id = (
+                        registry.async_get_entity_id("sensor", DOMAIN, uid)
+                        if uid is not None
+                        else None
+                    )
+                    if entity_id:
+                        row = registry.async_get(entity_id)
+                        if row and row.device_id:
+                            existing_field_devices.add(row.device_id)
+                if (
+                    len(matches) == 1
+                    and existing_field_devices == {matches[0].id}
+                    and not any(
+                        domain == DOMAIN and identifier.startswith("vbus:")
+                        for domain, identifier in matches[0].identifiers
+                    )
+                ):
+                    # Add the native alias to the original device, not a new
+                    # device. Keep all existing identifiers and entity links.
+                    existing = devices.async_update_device(
+                        matches[0].id,
+                        new_identifiers=matches[0].identifiers | {native},
+                    )
+            identifiers = {native}
+            if unique_label and devices.async_get_device(identifiers={legacy}) is None:
+                identifiers.add(legacy)
             parent = (
                 controller_device
                 if controller_device
@@ -157,29 +201,31 @@ async def async_setup_entry(
                 )
             if device == controller:
                 controller_device = existing
-        new = [
-            DeltasolSensor(
-                coordinator,
-                sensor_identity(
-                    registry,
-                    config.entry_id,
-                    endpoint.product_details["serial"],
-                    key,
-                ),
-                endpoint,
-                data_key=key,
+        new = []
+        for key, endpoint in {**coordinator.historical_data, **current}.items():
+            if key in registered:
+                continue
+            uid = sensor_identity(
+                registry, config.entry_id, endpoint.product_details["serial"], key
             )
-            for key, endpoint in {**current, **coordinator.historical_data}.items()
-            if key not in registered
-            and (
-                key in current
-                or registry.async_get_entity_id(
-                    "sensor",
-                    DOMAIN,
-                    sensor_identity(registry, config.entry_id, product["serial"], key),
+            if uid is None:
+                continue
+            if key in current or registry.async_get_entity_id("sensor", DOMAIN, uid):
+                identity = http_field_identity(key, endpoint)
+                identifier = (
+                    physical_identifier(hass, identity[0], "sensor", uid)
+                    if identity is not None
+                    else None
                 )
-            )
-        ]
+                new.append(
+                    DeltasolSensor(
+                        coordinator,
+                        uid,
+                        endpoint,
+                        data_key=key,
+                        device_identifier=identifier,
+                    )
+                )
         registered.update(entity.data_key for entity in new)
         if not current:
             _, controller = find_profile(device_inventory(coordinator.historical_data))
@@ -212,7 +258,14 @@ class DiscoverySensor(SensorEntity):
         self.runtime = entry.runtime_data
         self._attr_unique_id = f"{entry.entry_id}_configuration_discovery_{suffix}"
         self._attr_device_info = DeviceInfo(
-            identifiers={(DOMAIN, f"{controller.serial}_{controller.source}")}
+            identifiers={
+                physical_identifier(
+                    self.runtime.coordinator.hass,
+                    controller,
+                    "sensor",
+                    self._attr_unique_id,
+                )
+            }
         )
 
     async def async_added_to_hass(self):
@@ -323,6 +376,10 @@ def telemetry_name_translation(name, unit):
             r"(?:temperatur|temperature|température|sensor|fühler|fuehler|sonde)_?([1-9][0-9]*)",
             name,
         )
+        if not match:
+            match = re.fullmatch(
+                r"(?:temperatur|temperature|température)_s([1-9][0-9]*)", name
+            )
         if match:
             return "temperature_channel", {"number": match[1]}
     if unit == "%":
@@ -379,6 +436,7 @@ class DeltasolSensor(CoordinatorEntity, SensorEntity):
         endpoint: DeltasolEndpoint,
         *,
         data_key: str | None = None,
+        device_identifier: tuple[str, str] | None = None,
     ) -> None:
         """Initialize the sensor."""
         super().__init__(coordinator)
@@ -389,6 +447,7 @@ class DeltasolSensor(CoordinatorEntity, SensorEntity):
         self._attr_unique_id = unique_id
         self.data_key = data_key if data_key is not None else unique_id
         self._endpoint = endpoint
+        self._device_identifier = device_identifier
 
         key, placeholders = telemetry_name_translation(endpoint.name, endpoint.unit)
         if key:
@@ -406,15 +465,30 @@ class DeltasolSensor(CoordinatorEntity, SensorEntity):
             self._attr_entity_registry_enabled_default = False
 
     @property
+    def _live_endpoint(self):
+        if self.data_key in getattr(self.coordinator, "fallback_keys", ()):
+            return self.coordinator.telemetry_observations.get(
+                self.data_key, (None, None)
+            )[0]
+        if not self.coordinator.last_update_success or self.data_key in getattr(
+            self.coordinator, "stale_http_keys", ()
+        ):
+            return None
+        return (self.coordinator.data or {}).get(self.data_key)
+
+    @property
     def available(self):
-        """Only a valid current field is a live measurement."""
+        """Only a valid current field or verified alternative is live."""
         return (
-            self.coordinator.last_update_success
-            and self.coordinator.data is not None
-            and (endpoint := self.coordinator.data.get(self.data_key)) is not None
+            (
+                self.coordinator.last_update_success
+                or self.data_key in getattr(self.coordinator, "fallback_keys", ())
+            )
+            and (endpoint := self._live_endpoint) is not None
             and endpoint.product_details["serial"]
             == self._endpoint.product_details["serial"]
             and endpoint.bus_src == self._endpoint.bus_src
+            and endpoint.bus_dest == self._endpoint.bus_dest
             and measurement_value(endpoint, self._unit) is not None
         )
 
@@ -433,7 +507,7 @@ class DeltasolSensor(CoordinatorEntity, SensorEntity):
         """Return the current measurement, never substitute a saved value."""
         if not self.available:
             return None
-        return self._value_from_endpoint(self.coordinator.data[self.data_key])
+        return self._value_from_endpoint(self._live_endpoint)
 
     def _value_from_endpoint(self, endpoint):
         value = measurement_value(endpoint, self._unit)
@@ -493,7 +567,8 @@ class DeltasolSensor(CoordinatorEntity, SensorEntity):
         product_details = self._endpoint.product_details
         return DeviceInfo(
             identifiers={
-                (DOMAIN, product_details["serial"] + "_" + self._endpoint.bus_src)
+                self._device_identifier
+                or (DOMAIN, product_details["serial"] + "_" + self._endpoint.bus_src)
             },
             name=self._endpoint.bus_src,
             manufacturer=product_details["vendor"],
@@ -507,19 +582,59 @@ class DeltasolSensor(CoordinatorEntity, SensorEntity):
     @property
     def extra_state_attributes(self) -> Mapping[str, Any] | None:
         """Return the state attributes of this device."""
-        attr = {}
-        if self._last_updated is not None:
-            attr["Last Updated"] = self._last_updated
-        if not self.available:
+        stamp = self._last_updated
+        available = self.available
+        # The HTTP adapter already owns the native packet/field identity.
+        # Receipt of a gateway snapshot does not prove the controller's
+        # capture time. Keep this evidence distinct from measurement age.
+        observed = self.coordinator.telemetry_observations.get(
+            self.data_key, (None, None)
+        )[0]
+        mapping = getattr(observed, "parameter_mapping", None)
+        attr = {
+            "source": "vbus" if mapping else "http",
+            "source_mapping": mapping
+            or getattr(self.coordinator, "source_routes", {}).get(
+                self.data_key, self.data_key
+            ),
+            "property_identity": http_property_identity(self.data_key, self._endpoint),
+            "observed_at": stamp.isoformat() if stamp else None,
+            "captured_at": None,
+            "packet_at": (
+                packet_at.isoformat()
+                if (
+                    packet_at := getattr(
+                        self.coordinator.telemetry_observations.get(
+                            self.data_key, (None, None)
+                        )[0],
+                        "packet_at",
+                        None,
+                    )
+                )
+                else None
+            ),
+            "freshness": (
+                "unknown"
+                if available
+                else "stale_last_known"
+                if stamp
+                else "unavailable"
+            ),
+        }
+        if stamp is not None:
+            attr["Last Updated"] = stamp
+        if not available:
             if not self.coordinator.last_update_success:
                 attr["Measurement status"] = "telemetry_unavailable"
+            elif self.data_key in getattr(self.coordinator, "stale_http_keys", ()):
+                attr["Measurement status"] = "packet_stale"
             elif not (self.coordinator.data or {}).get(self.data_key):
                 attr["Measurement status"] = "field_missing"
             else:
                 attr["Measurement status"] = "unit_mismatch"
-            if self._last_updated is not None:
+            if stamp is not None:
                 attr["last_observed_value"] = self._last_observed_value
-                attr["last_observed_at"] = self._last_updated.isoformat()
+                attr["last_observed_at"] = stamp.isoformat()
         if self.coordinator.last_update_success and self.coordinator.data:
             endpoint = self.coordinator.data.get(self.data_key)
             if endpoint and endpoint.unit != self._unit:

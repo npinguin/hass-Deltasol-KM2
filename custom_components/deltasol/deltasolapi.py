@@ -8,12 +8,13 @@ import datetime
 import logging
 import re
 from collections import namedtuple
+from threading import RLock
 
 import requests
 from homeassistant.exceptions import IntegrationError
 from requests.exceptions import RequestException
 
-from .parameters import RelayDiscovery, RelayParameters
+from .parameters import RelayDiscovery, RelayParameters, temperature_binding
 from .vbus import VBusError
 
 _LOGGER = logging.getLogger(__name__)
@@ -21,7 +22,9 @@ HTTP_TIMEOUT = (5, 15)
 
 DeltasolEndpoint = namedtuple(
     "DeltasolEndpoint",
-    "name, value, unit, description, bus_dest, bus_src, product_details",
+    "name, value, unit, description, bus_dest, bus_src, product_details, "
+    "packet_at, snapshot_at, parameter_mapping, http_packet_at",
+    defaults=(None, None, None, None),
 )
 
 
@@ -47,6 +50,9 @@ class DeltasolApi:
         self.api_key = api_key
         self.product = None
         self.product_details = None
+        self._http_lock = RLock()
+        self._http_session = None
+        self._http_closed = False
         self._parameters = (
             RelayParameters(host, vbus_password, keep_connected=keep_connected)
             if vbus_password
@@ -56,12 +62,59 @@ class DeltasolApi:
     def __parse_data(self, response) -> dict[str, DeltasolEndpoint]:
         data = {}
 
-        for iHeader, header in enumerate(response["headers"]):
-            _LOGGER.debug(f"Found header[{iHeader}] now parsing it ...")
-            for iField, field in enumerate(response["headers"][iHeader]["fields"]):
-                value = response["headersets"][0]["packets"][iHeader]["field_values"][
-                    iField
-                ]["raw_value"]
+        def indexed(rows, count, key):
+            """Resolve explicit DLx indices; legacy positional rows must be complete."""
+            if not isinstance(rows, list):
+                raise TypeError("Invalid RESOL telemetry rows")
+            if any(key in row for row in rows):
+                result = {}
+                for row in rows:
+                    index = row.get(key)
+                    if (
+                        type(index) is not int
+                        or not 0 <= index < count
+                        or index in result
+                    ):
+                        raise ValueError("Ambiguous RESOL telemetry index")
+                    result[index] = row
+                return result
+            if len(rows) != count:
+                raise ValueError("Incomplete positional RESOL telemetry")
+            return dict(enumerate(rows))
+
+        def gateway_time(timestamp):
+            if type(timestamp) in (int, float) and timestamp > 0:
+                try:
+                    return datetime.datetime.fromtimestamp(timestamp, tz=datetime.UTC)
+                except (OverflowError, OSError, ValueError):
+                    pass
+            return None
+
+        headers = response["headers"]
+        headerset = response["headersets"][0]
+        snapshot_at = gateway_time(headerset.get("timestamp"))
+        packets = indexed(headerset["packets"], len(headers), "header_index")
+        seen_headers = set()
+        for iHeader, header in enumerate(headers):
+            if header["id"] in seen_headers:
+                raise ValueError("Duplicate RESOL telemetry header")
+            seen_headers.add(header["id"])
+            if iHeader not in packets:
+                continue
+            packet = packets[iHeader]
+            fields = header["fields"]
+            values = indexed(packet["field_values"], len(fields), "field_index")
+            # DLx packet timestamps are gateway packet times (Unix seconds),
+            # not evidence of when the controller sampled a physical input.
+            packet_at = gateway_time(packet.get("timestamp"))
+            seen_fields = set()
+            for iField, field in enumerate(fields):
+                if field["id"] in seen_fields:
+                    raise ValueError("Duplicate RESOL telemetry field")
+                seen_fields.add(field["id"])
+                if iField not in values:
+                    continue
+                value = values[iField]["raw_value"]
                 if isinstance(value, float):
                     value = round(value, 2)
                 if "date" in field["name"]:
@@ -78,6 +131,8 @@ class DeltasolApi:
                     bus_dest=header["destination_name"],
                     bus_src=header["source_name"],
                     product_details=self.product_details,
+                    packet_at=packet_at,
+                    snapshot_at=snapshot_at,
                 )
 
         return data
@@ -128,14 +183,44 @@ class DeltasolApi:
         self.product = None
         return True
 
+    def _http_request(self, method, url, **kwargs):
+        """Reuse the existing HTTP transport for this gateway only."""
+        with self._http_lock:
+            if self._http_closed:
+                raise IntegrationError("RESOL HTTP client is closed")
+            if self._http_session is None:
+                self._http_session = requests.Session()
+            return self._http_session.request(method, url, **kwargs)
+
+    def _reset_http_connection(self):
+        if self._http_session is not None:
+            self._http_session.close()
+            self._http_session = None
+
+    def close_http_connection(self):
+        """Drain the active HTTP operation and prevent late reconnect on unload."""
+        with self._http_lock:
+            self._http_closed = True
+            self._reset_http_connection()
+
     def detect_product(self):
+        with self._http_lock:
+            try:
+                return self._detect_product()
+            except IntegrationError:
+                self._reset_http_connection()
+                raise
+
+    def _detect_product(self):
+        if self._http_closed:
+            raise IntegrationError("RESOL HTTP client is closed")
         if self.product is not None:
             return self.product
 
         try:
             url = f"http://{self.host}:{self.port}/cgi-bin/get_resol_device_information"
             _LOGGER.info(f"Auto detecting Resol product from {url}")
-            response = requests.request("GET", url, timeout=HTTP_TIMEOUT)
+            response = self._http_request("GET", url, timeout=HTTP_TIMEOUT)
             if response.status_code == 200:
                 _LOGGER.debug(f"response: {response.text}")
                 matches = re.search(r'product\s=\s["](.*?)["]', response.text)
@@ -185,8 +270,15 @@ class DeltasolApi:
         return self.product
 
     def fetch_data(self) -> dict[str, DeltasolEndpoint] | None:
-        """Use api to get data"""
+        """Serialize the original bulk read including per-poll login."""
+        with self._http_lock:
+            try:
+                return self._fetch_data()
+            except IntegrationError:
+                self._reset_http_connection()
+                raise
 
+    def _fetch_data(self):
         try:
             product = self.detect_product()
             if product in ("km2", "dl2plus"):
@@ -240,13 +332,25 @@ class DeltasolApi:
         )
 
     def relay_discovery_batches(
-        self, telemetry, configuration_hints, catalog, previous, scope=None
+        self,
+        telemetry,
+        configuration_hints,
+        catalog,
+        previous,
+        scope=None,
+        *,
+        progressive=False,
     ):
         """Expose the existing owner's read-only grant sequence to HA."""
         if not self.supports_parameter_access:
             return RelayDiscovery(None, {}, {})
         result = yield from self._parameters.discovery_batches(
-            telemetry, configuration_hints, catalog, previous, scope
+            telemetry,
+            configuration_hints,
+            catalog,
+            previous,
+            scope,
+            progressive=progressive,
         )
         return result
 
@@ -258,6 +362,41 @@ class DeltasolApi:
             raise VBusError("VBus parameter access is not configured")
         return self._parameters.read_configuration_batch(
             telemetry, controller, names, changeset, packed
+        )
+
+    def read_temperatures_during_http_failure(
+        self, historical, controller, names, changeset, catalog
+    ):
+        """Re-identify the gateway independently of its bulk data service.
+
+        Historical routes are expected identities only. This read-only method
+        must positively identify the same gateway and live parameter layout.
+        Never pass the historical map to a write operation.
+        """
+        with self._http_lock:
+            self.product = None
+            try:
+                self.detect_product()
+            except (IntegrationError, AttributeError, KeyError, ValueError) as error:
+                self.product = None
+                self._reset_http_connection()
+                raise VBusError("Gateway identity is unavailable") from error
+            if (
+                not self.supports_parameter_access
+                or self.product_details["serial"] != controller.serial
+            ):
+                raise VBusError("Gateway identity changed")
+        expected = {}
+        for key, endpoint in historical.items():
+            binding = temperature_binding(key, endpoint, controller, changeset, catalog)
+            if binding is not None:
+                name, index = binding
+                if names.get(name) == index:
+                    expected[name] = index
+        if not expected or names != expected:
+            raise VBusError("Unverified temperature binding")
+        return self._parameters.read_configuration_batch(
+            historical, controller, expected, changeset
         )
 
     def set_configuration(self, telemetry, capability, value, catalog=None):
@@ -293,7 +432,7 @@ class DeltasolApi:
                 + self.password
                 + "'}}]"
             )
-            response = requests.request(
+            response = self._http_request(
                 "POST", url, headers=headers, data=payload, timeout=HTTP_TIMEOUT
             ).json()
             authId = response[0]["result"]["authId"]
@@ -303,10 +442,9 @@ class DeltasolApi:
                 + authId
                 + "'}}]"
             )
-            response = requests.request(
+            response = self._http_request(
                 "POST", url, headers=headers, data=payload, timeout=HTTP_TIMEOUT
             ).json()
-            _LOGGER.debug(f"KM2 response: {response}")
             response = response[0]["result"]
 
         except KeyError:
@@ -334,7 +472,7 @@ class DeltasolApi:
 
         _LOGGER.debug(debugMessage)
 
-        response = requests.request("GET", url, timeout=HTTP_TIMEOUT)
+        response = self._http_request("GET", url, timeout=HTTP_TIMEOUT)
 
         if response.status_code == 200:
             response = response.json()
@@ -343,5 +481,4 @@ class DeltasolApi:
             _LOGGER.error(error)
             raise IntegrationError(error)
 
-        _LOGGER.debug(f"DLX response: {response}")
         return response

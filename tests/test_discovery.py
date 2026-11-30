@@ -2067,6 +2067,59 @@ class DiscoveryTests(unittest.TestCase):
         definitions = {d.name: d for d in parsed.definitions}
         self.assertGreater(len(definitions), 7000)
         self.assertEqual(definitions["Schema"].index, 86)
+        # Extract exact catalogue metadata for physical input/output candidates.
+        # This is research evidence only, not a declared HTTP equivalence.
+        candidates = [
+            (
+                row.name,
+                row.index,
+                row.metadata.get("rpt_storage"),
+                row.type_id,
+                row.metadata.get("storeFactor"),
+            )
+            for row in definitions.values()
+            if re.fullmatch(
+                r"Sensor_(?:Regler|Modul[12])_S[1-9X][0-9]?_Wert"
+                r"|Relais_(?:Regler|Modul[12])_R[1-9]_"
+                r"(?:Drehzahl|Status|Handbetrieb|ODrehzahl)",
+                row.name,
+            )
+        ]
+        print("RPT physical read candidates:", candidates, flush=True)
+        # Examine the children of exact native input-value proxies rather than
+        # guessing a temperature scalar from a sensor number. Report storage,
+        # parent reference, type chain, bounds and scaling for review.
+        input_parents = {row[0] for row in candidates if row[0].startswith("Sensor_")}
+        input_children = [
+            (
+                row.name,
+                row.index,
+                row.metadata.get("rpt_storage"),
+                row.excluded,
+                row.metadata.get("compound_ref"),
+                row.metadata.get("type_chain"),
+                row.metadata.get("minimum"),
+                row.metadata.get("maximum"),
+                row.metadata.get("storeFactor"),
+            )
+            for row in definitions.values()
+            if row.metadata.get("compound_ref") in input_parents
+            or any(row.name.startswith(parent + "_") for parent in input_parents)
+        ]
+        print("RPT physical input children:", input_children, flush=True)
+        for number in range(1, 10):
+            for offset, suffix, kind in (
+                (0, "C", "TemperatureCelsiusSensor"),
+                (1, "F", "TemperatureFahrenheitSensor"),
+            ):
+                parent = f"Sensor_Regler_S{number}_Wert"
+                row = definitions[f"{parent}_{suffix}"]
+                self.assertEqual(row.index, 225 + 17 * (number - 1) + offset)
+                self.assertIsNone(row.excluded)
+                self.assertEqual(row.metadata["compound_ref"], parent)
+                self.assertEqual(row.metadata["rpt_storage"], "volatile")
+                self.assertEqual(row.metadata["storeFactor"], "0.1")
+                self.assertIn(kind, row.metadata["type_chain"])
         self.assertEqual(
             Counter(row.metadata["rpt_storage"] for row in definitions.values()),
             {
@@ -3302,6 +3355,7 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
             coordinator=SimpleNamespace(
                 api=SimpleNamespace(supports_parameter_access=True)
             ),
+            relay_coordinator=SimpleNamespace(invalidate_inventory_refresh=MagicMock()),
             capture_store=SimpleNamespace(
                 async_load=AsyncMock(return_value={"capture": {"identity": "old"}}),
                 async_save=AsyncMock(),
@@ -3320,6 +3374,7 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
             "ConfigurationCapture": discovery.ConfigurationCapture,
             "CheckpointError": discovery.CheckpointError,
             "CatalogMissing": catalog.CatalogMissing,
+            "CatalogUnavailable": catalog.CatalogUnavailable,
             "CatalogError": catalog.CatalogError,
             "VBusError": vbus.VBusError,
             "HomeAssistantError": RuntimeError,
@@ -3336,6 +3391,7 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(runtime.capture)
         self.assertEqual(runtime.rejected_capture, {"identity": "old"})
         runtime.capture_store.async_save.assert_not_called()
+        runtime.relay_coordinator.invalidate_inventory_refresh.assert_called_once()
         runtime.capture_store.async_load.return_value = {
             "capture": {"changeset": source.changeset + 1}
         }
@@ -3343,6 +3399,8 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(runtime.checkpoint_rejection_reason, "changeset")
         self.assertEqual(runtime.rejected_capture, {"changeset": source.changeset + 1})
         runtime.capture_store.async_save.assert_not_called()
+        # Identical verified catalogue must not restart the inventory plan.
+        runtime.relay_coordinator.invalidate_inventory_refresh.assert_called_once()
         coordinator = SimpleNamespace(
             runtime=runtime,
             telemetry=SimpleNamespace(observed_inventory={}),
@@ -3364,6 +3422,7 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
             "resume": False,
         }
         runtime.catalogue_identity = None
+        runtime.relay_coordinator.invalidate_inventory_refresh.reset_mock()
         runtime.coordinator.last_update_success = True
         runtime.coordinator.data = {}
         self.assertTrue(
@@ -3372,11 +3431,13 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(runtime.capture_needs_confirmation)
         self.assertEqual(runtime.checkpoint_error, "checkpoint_waiting_for_controller")
         self.assertIsNone(runtime.catalogue_identity)
+        runtime.relay_coordinator.invalidate_inventory_refresh.assert_not_called()
         self.assertEqual(runtime.capture.started_at, historical.started_at)
         await ns["_async_save_capture"](runtime)
         runtime.capture_store.async_save.assert_not_called()
         self.assertTrue(await ns["_async_restore_capture"](None, runtime))
         self.assertFalse(runtime.capture_needs_confirmation)
+        runtime.relay_coordinator.invalidate_inventory_refresh.assert_called_once()
         self.assertIsNone(runtime.checkpoint_error)
         self.assertEqual(runtime.capture.started_at, historical.started_at)
 
@@ -3443,19 +3504,47 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(runtime.capture.consecutive_failures, 0)
         self.assertIsNone(runtime.capture.error)
 
-    async def test_exhausted_retries_keep_offset_and_failure(self):
-        def operation(*args):
-            raise vbus.VBusTransientError("VBus gateway connection failed", "connect")
+    async def test_prolonged_outage_recovers_beyond_backoff_schedule(self):
+        attempts = []
+        checkpoints = []
+        delays = []
+
+        def operation(data, controller, names, changeset):
+            attempts.append(tuple(names))
+            # Commit the first batch, then exceed the entire retry schedule.
+            if 2 <= len(attempts) <= 6:
+                raise vbus.VBusTransientError(
+                    "VBus gateway connection failed", "connect"
+                )
+            return self.observations_for(names)
 
         runtime = self.runtime(operation)
-        with patch.object(discovery, "RETRY_DELAYS", (0, 0)):
-            await discovery.capture_batches(runtime)
         capture = runtime.capture
-        self.assertEqual(capture.status, "incomplete")
-        self.assertEqual(capture.offset, 0)
-        self.assertEqual(capture.retry_count, 2)
-        self.assertEqual(capture.consecutive_failures, 3)
+        started = capture.started_at
+
+        async def checkpoint():
+            checkpoints.append((capture.status, capture.offset))
+
+        async def wait_for(awaitable, timeout):
+            awaitable.close()
+            delays.append(timeout)
+            raise TimeoutError
+
+        with (
+            patch.object(discovery, "RETRY_DELAYS", (2, 5)),
+            patch.object(discovery.asyncio, "wait_for", side_effect=wait_for),
+        ):
+            await discovery.capture_batches(runtime, checkpoint)
+        self.assertEqual(delays, [2, 5, 5, 5, 5])
+        self.assertEqual(capture.status, "complete")
+        self.assertEqual(capture.offset, 35)
+        self.assertEqual(capture.started_at, started)
+        self.assertEqual(capture.retry_count, 5)
+        self.assertEqual(capture.consecutive_failures, 0)
         self.assertEqual(capture.last_failure["phase"], "connect")
+        self.assertEqual(attempts[1:7], [attempts[1]] * 6)
+        self.assertIn(("recovering", 16), checkpoints)
+        self.assertEqual(checkpoints[-1], ("complete", 35))
 
     async def test_pause_interrupts_backoff(self):
         def operation(*args):
@@ -3513,6 +3602,9 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(runtime.capture.status, "incomplete")
                 self.assertEqual(runtime.capture.retry_count, 0)
                 self.assertEqual(runtime.capture.error, message)
+                self.assertEqual(
+                    runtime.resume_on_load, runtime.capture.authentication_blocked
+                )
 
     async def test_temporary_telemetry_loss_recovers(self):
         runtime = self.runtime(

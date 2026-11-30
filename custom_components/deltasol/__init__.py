@@ -35,6 +35,8 @@ from homeassistant.exceptions import (
     IntegrationError,
 )
 from homeassistant.helpers import config_validation as cv
+from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.storage import Store
 from homeassistant.helpers.update_coordinator import (
     DataUpdateCoordinator,
@@ -51,6 +53,7 @@ from .catalog import (
     Catalog,
     CatalogError,
     CatalogMissing,
+    CatalogUnavailable,
     download_catalog,
     load_catalog,
     source_for,
@@ -74,19 +77,28 @@ from .discovery import (
     capture_identity,
 )
 from .parameters import (
+    FAILED_OBJECTS_PER_REFRESH,
     ConfigurationConstraintRejected,
     RefreshScope,
     RelayDiscovery,
     device_inventory,
     find_profile,
+    http_field_identity,
+    reconcile_http_routes,
     refresh_relay_modes,
     run_parameter_job,
+    temperature_binding,
 )
-from .vbus import VBusError, VBusTransientError
+from .vbus import ERROR_CODES, VBusError, VBusTransientError
 
 _LOGGER = logging.getLogger(__name__)
 DISCOVERY_BATCH_GAP_SECONDS = 1
+DISCOVERY_START_RETRY_SECONDS = 60
 OBSERVATION_SAVE_INTERVAL = 60
+# Relay and operating-setting reads can need separate serialized grants.
+# Reserve two 1.5s cooldowns plus a small scheduling/wire margin, without
+# changing the physical grant cooldown or the five-second target.
+OPERATIONAL_REFRESH_LEAD = timedelta(seconds=3.5)
 
 PLATFORMS: list[Platform] = [
     Platform.SENSOR,
@@ -140,6 +152,7 @@ class RuntimeData:
     checkpoint_rejection_reason: str | None = None
     resume_on_load: bool = False
     auto_start_task: asyncio.Task | None = None
+    discovery_retry_after: float | None = None
     parameter_start_task: asyncio.Task | None = None
     closing: bool = False
     dashboard_registered: bool = False
@@ -164,7 +177,14 @@ async def async_setup_entry(
     # Initialise the coordinator that manages data updates from your api.
     # This is defined in below
     coordinator = DeltasolCoordinator(hass, config_entry)
+    try:
+        return await _async_setup_coordinator(hass, config_entry, coordinator)
+    except BaseException:
+        await run_parameter_job(hass, coordinator.api.close_http_connection)
+        raise
 
+
+async def _async_setup_coordinator(hass, config_entry, coordinator):
     store = Store(hass, 1, f"deltasol.{config_entry.entry_id}.discovery", private=True)
     try:
         await coordinator.async_config_entry_first_refresh()
@@ -255,27 +275,28 @@ async def _async_start_parameters(hass, entry, runtime):
     await relay.async_refresh()
     if runtime.closing:
         return
-    if relay.last_update_success and relay.data and relay.data.controller:
+    restore_pending = not (
+        relay.last_update_success and relay.data and relay.data.controller
+    )
+    if not restore_pending:
         await _async_restore_and_resume(hass, entry, runtime)
-        _listen_for_observation_saves(hass, entry, runtime)
-        return
-
-    # A compatible persisted capture can be displayed as historical evidence
-    # even when live parameter communication is down.
-    async with runtime.capture_lock:
-        if (
-            not runtime.closing
-            and runtime.capture is None
-            and await _async_restore_capture(hass, runtime, historical=True)
-        ):
-            runtime.notify_capture()
+    else:
+        # A compatible persisted capture can be displayed as historical
+        # evidence even when live parameter communication is down.
+        async with runtime.capture_lock:
+            if (
+                not runtime.closing
+                and runtime.capture is None
+                and await _async_restore_capture(hass, runtime, historical=True)
+            ):
+                runtime.notify_capture()
     if runtime.closing:
         return
 
     @callback
     def remove_recovery_listener():
-        # HA's coordinator unsubscribe is not idempotent. Recovery and entry
-        # unload share this one callback, so remove the listener exactly once.
+        # HA's coordinator unsubscribe is not idempotent. Remove the one
+        # existing recovery listener exactly once on entry unload.
         nonlocal unsubscribe
         if unsubscribe is not None:
             remove = unsubscribe
@@ -284,13 +305,39 @@ async def _async_start_parameters(hass, entry, runtime):
 
     @callback
     def restore_when_ready():
+        nonlocal restore_pending
         if (
-            not runtime.closing
-            and relay.last_update_success
-            and relay.data
-            and relay.data.controller
+            runtime.closing
+            or not relay.last_update_success
+            or not relay.data
+            or not relay.data.controller
         ):
-            remove_recovery_listener()
+            return
+        retry_due = (
+            runtime.discovery_retry_after is not None
+            and monotonic() >= runtime.discovery_retry_after
+            and (runtime.capture is None or runtime.capture_needs_confirmation)
+            and (runtime.auto_start_task is None or runtime.auto_start_task.done())
+            and (
+                runtime.parameter_start_task is None
+                or runtime.parameter_start_task.done()
+            )
+        )
+        access_recovered = (
+            runtime.capture is not None
+            and runtime.capture.authentication_blocked
+            and runtime.resume_on_load
+            and runtime.capture.controller == relay.data.controller
+            and runtime.capture.changeset == relay.data.changeset
+            and (runtime.capture_task is None or runtime.capture_task.done())
+            and (
+                runtime.parameter_start_task is None
+                or runtime.parameter_start_task.done()
+            )
+        )
+        if restore_pending or retry_due or access_recovered:
+            restore_pending = False
+            runtime.discovery_retry_after = None
             runtime.parameter_start_task = entry.async_create_background_task(
                 hass,
                 _async_restore_and_resume(hass, entry, runtime),
@@ -341,10 +388,12 @@ async def async_unload_entry(
         runtime.closing = False
         if runtime.relay_coordinator:
             runtime.relay_coordinator.closing = False
-    elif runtime.dashboard_registered:
-        from .dashboard import async_remove_dashboard
+    else:
+        await run_parameter_job(hass, runtime.coordinator.api.close_http_connection)
+        if runtime.dashboard_registered:
+            from .dashboard import async_remove_dashboard
 
-        await async_remove_dashboard(hass, config_entry.entry_id)
+            await async_remove_dashboard(hass, config_entry.entry_id)
     return unloaded
 
 
@@ -381,6 +430,12 @@ def telemetry_checkpoint(observations, serial):
             "date": date_value,
             "observed_at": stamp.isoformat(),
         }
+        if packet_at := getattr(endpoint, "packet_at", None):
+            rows[key]["packet_at"] = packet_at.isoformat()
+        if mapping := getattr(endpoint, "parameter_mapping", None):
+            rows[key]["parameter_mapping"] = mapping
+        if http_packet_at := getattr(endpoint, "http_packet_at", None):
+            rows[key]["http_packet_at"] = http_packet_at.isoformat()
     return {"serial": serial, "fields": rows}
 
 
@@ -417,12 +472,24 @@ def restore_telemetry(stored, product):
             ):
                 continue
             name, unit, description, destination, source = fields
-            observations[key] = (
-                DeltasolEndpoint(
-                    name, value, unit, description, destination, source, product
-                ),
-                stamp,
+            endpoint = DeltasolEndpoint(
+                name, value, unit, description, destination, source, product
             )
+            if row.get("packet_at"):
+                packet_at = datetime.fromisoformat(row["packet_at"])
+                if packet_at.tzinfo is None:
+                    continue
+                endpoint = endpoint._replace(packet_at=packet_at)
+            if mapping := row.get("parameter_mapping"):
+                if not isinstance(mapping, str):
+                    continue
+                endpoint = endpoint._replace(parameter_mapping=mapping)
+            if row.get("http_packet_at"):
+                http_packet_at = datetime.fromisoformat(row["http_packet_at"])
+                if http_packet_at.tzinfo is None:
+                    continue
+                endpoint = endpoint._replace(http_packet_at=http_packet_at)
+            observations[key] = (endpoint, stamp)
         except (KeyError, TypeError, ValueError):
             continue
     return observations
@@ -522,11 +589,35 @@ async def _async_restore_observations(hass, runtime, *, telemetry_only=False):
             current = telemetry.telemetry_observations
             if current:
                 stamp = next(iter(current.values()))[1]
+                # The first HTTP fetch precedes loading the checkpoint. Bind
+                # exact spelling aliases to saved keys before HA registers entities.
+                live, routes = reconcile_http_routes(
+                    {key: endpoint for key, (endpoint, _) in historical.items()},
+                    telemetry.data or {},
+                )
+                rebased = set()
+                live = current_telemetry(
+                    historical,
+                    live,
+                    clock_candidates=telemetry.packet_clock_candidates,
+                    rebased=rebased,
+                )
+                telemetry.stale_http_keys = stale_packet_keys(historical, live, stamp)
+                telemetry.data = live
+                telemetry.source_routes = {
+                    key: telemetry.source_routes.get(route, route)
+                    for key, route in routes.items()
+                }
                 historical = reconcile_telemetry(
                     historical,
-                    telemetry.data or {},
+                    {
+                        key: endpoint
+                        for key, endpoint in live.items()
+                        if key not in telemetry.stale_http_keys
+                    },
                     telemetry.api.product_details["serial"],
                     stamp,
+                    rebased=rebased,
                 )
             telemetry.telemetry_observations = historical
             return
@@ -603,10 +694,13 @@ async def _async_save_capture(runtime):
                 if runtime.previous_capture
                 else runtime.rejected_previous,
                 "rejected_capture": runtime.rejected_capture,
-                "resume": runtime.capture.status not in ("complete", "incomplete")
+                "resume": (
+                    capture.status not in ("complete", "incomplete")
+                    or capture.authentication_blocked
+                )
                 and (
                     runtime.resume_on_load
-                    or runtime.capture.status in ("running", "recovering")
+                    or capture.status in ("running", "recovering")
                 ),
             },
         )
@@ -663,7 +757,12 @@ async def _async_catalog(hass, source, *, acquire=False, runtime=None):
 def _remember_catalogue(runtime, controller, source, catalog):
     """Keep the exact catalogue independently of snapshot restore success."""
     if catalog.matches(controller.address, source.changeset):
-        runtime.catalogue_identity = (controller, source.changeset, catalog)
+        identity = (controller, source.changeset, catalog)
+        if runtime.catalogue_identity != identity:
+            runtime.catalogue_identity = identity
+            runtime.relay_coordinator.invalidate_inventory_refresh()
+            return True
+    return False
 
 
 async def _async_restore_capture(hass, runtime, *, catalog=None, historical=False):
@@ -698,11 +797,18 @@ async def _async_restore_capture(hass, runtime, *, catalog=None, historical=Fals
                 catalog = await _async_catalog(hass, source, runtime=runtime)
             except CatalogMissing:
                 raise
+            except CatalogUnavailable:
+                runtime.checkpoint_error = "checkpoint_catalogue_unavailable"
+                runtime.discovery_retry_after = (
+                    monotonic() + DISCOVERY_START_RETRY_SECONDS
+                )
+                return False
             except (CatalogError, OSError, ValueError):
                 runtime.checkpoint_error = "checkpoint_catalogue_unavailable"
                 return False
-        if not historical:
-            _remember_catalogue(runtime, controller, source, catalog)
+        catalogue_changed = not historical and _remember_catalogue(
+            runtime, controller, source, catalog
+        )
         capture = ConfigurationCapture.restore(
             stored["capture"], catalog, controller, source.changeset
         )
@@ -720,6 +826,8 @@ async def _async_restore_capture(hass, runtime, *, catalog=None, historical=Fals
                 runtime.rejected_previous = previous
         runtime.capture = capture
         runtime.capture_needs_confirmation = historical
+        if not historical and not catalogue_changed:
+            runtime.relay_coordinator.invalidate_inventory_refresh()
         runtime.resume_on_load = (
             stored.get("resume") is True or capture.extension_pending
         )
@@ -761,18 +869,36 @@ async def _async_restore_and_resume(hass, entry, runtime):
     async with runtime.capture_lock:
         if runtime.closing:
             return
+        runtime.discovery_retry_after = None
         if runtime.capture_needs_confirmation:
             # Revalidate the original stored evidence against the live layout;
             # never promote an unconfirmed snapshot by changing its status.
             runtime.capture = runtime.previous_capture = None
             runtime.capture_needs_confirmation = False
         elif runtime.capture is not None:
+            if (
+                runtime.capture.authentication_blocked
+                and runtime.resume_on_load
+                and (runtime.capture_task is None or runtime.capture_task.done())
+            ):
+                try:
+                    controller, source = _catalog_identity(runtime)
+                except (CatalogError, VBusError):
+                    return
+                if (
+                    runtime.capture.controller == controller
+                    and runtime.capture.changeset == source.changeset
+                ):
+                    await _start_capture(hass, entry, runtime)
             return
         if await _async_restore_capture(hass, runtime):
             if (
                 not runtime.closing
                 and runtime.resume_on_load
-                and runtime.capture.status == "paused"
+                and (
+                    runtime.capture.status == "paused"
+                    or runtime.capture.authentication_blocked
+                )
             ):
                 await _start_capture(hass, entry, runtime)
             runtime.notify_capture()
@@ -780,7 +906,7 @@ async def _async_restore_and_resume(hass, entry, runtime):
             not runtime.closing
             and runtime.checkpoint_error
             in (None, "checkpoint_catalogue_missing", "checkpoint_incompatible")
-            and runtime.auto_start_task is None
+            and (runtime.auto_start_task is None or runtime.auto_start_task.done())
             and not (
                 runtime.checkpoint_error == "checkpoint_incompatible"
                 and runtime.catalogue_identity is not None
@@ -796,7 +922,7 @@ async def _async_restore_and_resume(hass, entry, runtime):
 
 
 async def _async_start_initial_capture(hass, entry, runtime):
-    """Acquire the pinned catalogue once outside setup; never replace a checkpoint."""
+    """Acquire the pinned catalogue outside setup; never replace a checkpoint."""
     async with runtime.capture_lock:
         if runtime.closing or runtime.capture is not None:
             return
@@ -806,10 +932,19 @@ async def _async_start_initial_capture(hass, entry, runtime):
             controller, source = _catalog_identity(runtime)
         except (CatalogError, VBusError):
             runtime.checkpoint_error = "discovery_controller_unverified"
+            if not runtime.relay_coordinator.last_update_success:
+                runtime.discovery_retry_after = (
+                    monotonic() + DISCOVERY_START_RETRY_SECONDS
+                )
             runtime.notify_capture()
             return
         try:
             catalog = await _async_catalog(hass, source, acquire=True, runtime=runtime)
+        except CatalogUnavailable:
+            runtime.checkpoint_error = "discovery_catalogue_unavailable"
+            runtime.discovery_retry_after = monotonic() + DISCOVERY_START_RETRY_SECONDS
+            runtime.notify_capture()
+            return
         except (CatalogError, OSError, ValueError):
             runtime.checkpoint_error = "discovery_catalogue_unavailable"
             runtime.notify_capture()
@@ -822,10 +957,12 @@ async def _async_start_initial_capture(hass, entry, runtime):
             current_controller, current_source = _catalog_identity(runtime)
         except (CatalogError, VBusError):
             runtime.checkpoint_error = "discovery_controller_unverified"
+            runtime.discovery_retry_after = monotonic() + DISCOVERY_START_RETRY_SECONDS
             runtime.notify_capture()
             return
         if (current_controller, current_source) != (controller, source):
             runtime.checkpoint_error = "discovery_controller_unverified"
+            runtime.discovery_retry_after = monotonic() + DISCOVERY_START_RETRY_SECONDS
             runtime.notify_capture()
             return
         _remember_catalogue(runtime, controller, source, catalog)
@@ -838,7 +975,10 @@ async def _async_start_initial_capture(hass, entry, runtime):
             if (
                 await _async_restore_capture(hass, runtime, catalog=catalog)
                 and runtime.resume_on_load
-                and runtime.capture.status == "paused"
+                and (
+                    runtime.capture.status == "paused"
+                    or runtime.capture.authentication_blocked
+                )
             ):
                 await _start_capture(hass, entry, runtime)
             runtime.notify_capture()
@@ -860,6 +1000,17 @@ async def _async_toggle_capture_locked(hass, entry, runtime):
     if runtime.capture_task and not runtime.capture_task.done():
         runtime.stop_capture = True
         runtime.capture_wakeup.set()
+        runtime.notify_capture()
+        return
+    if (
+        runtime.capture
+        and runtime.capture.authentication_blocked
+        and runtime.resume_on_load
+    ):
+        # A user can cancel pending automatic recovery even while offline.
+        runtime.resume_on_load = False
+        runtime.capture.status = "paused"
+        await _async_save_capture(runtime)
         runtime.notify_capture()
         return
     telemetry = runtime.coordinator
@@ -901,6 +1052,7 @@ async def _async_toggle_capture_locked(hass, entry, runtime):
 
 async def _start_capture(hass, entry, runtime):
     capture = runtime.capture
+    runtime.discovery_retry_after = None
     capture.status = "running"
     capture.error = None
     runtime.resume_on_load = False
@@ -913,9 +1065,36 @@ async def _start_capture(hass, entry, runtime):
     async def save():
         await _async_save_capture(runtime)
 
+    async def capture_and_replan():
+        await capture_batches(runtime, save)
+        if capture.status == "complete" and runtime.capture is capture:
+            # A completed inventory may reveal properties absent from the
+            # previous live snapshot. Due-only polling cannot discover them.
+            runtime.relay_coordinator.invalidate_inventory_refresh()
+
     runtime.capture_task = entry.async_create_background_task(
-        hass, capture_batches(runtime, save), "deltasol_configuration_capture"
+        hass, capture_and_replan(), "deltasol_configuration_capture"
     )
+
+
+def physical_identifier(hass, device, platform=None, unique_id=None):
+    """Use the native physical alias without moving an existing legacy entity."""
+    native = (DOMAIN, f"vbus:{device.native_key}")
+    legacy = (DOMAIN, f"{device.serial}_{device.source}")
+    devices = dr.async_get(hass)
+    if platform and unique_id:
+        entities = er.async_get(hass)
+        entity_id = entities.async_get_entity_id(platform, DOMAIN, unique_id)
+        row = entities.async_get(entity_id) if entity_id else None
+        existing = devices.async_get(row.device_id) if row and row.device_id else None
+        if existing:
+            if native in existing.identifiers:
+                return native
+            if legacy in existing.identifiers:
+                return legacy
+    if devices.async_get_device(identifiers={native}):
+        return native
+    return legacy
 
 
 def normalized_unit(unit):
@@ -932,11 +1111,13 @@ def measurement_value(endpoint, target_unit):
         return None
     source = normalized_unit(endpoint.unit)
     target = normalized_unit(target_unit)
+    temperatures = (UnitOfTemperature.CELSIUS, UnitOfTemperature.FAHRENHEIT)
+    if target in temperatures and type(value) not in (int, float):
+        return None
     if source == target:
         return value
     if type(value) not in (int, float) or not source or not target:
         return None
-    temperatures = (UnitOfTemperature.CELSIUS, UnitOfTemperature.FAHRENHEIT)
     if source in temperatures and target in temperatures:
         return TemperatureConverter.convert(value, source, target)
     for converter in (EnergyConverter, PowerConverter, VolumeFlowRateConverter):
@@ -945,7 +1126,120 @@ def measurement_value(endpoint, target_unit):
     return None
 
 
-def reconcile_telemetry(previous, current, serial, observed_at):
+def temperature_route_needs_fallback(key, previous, current, stale, routes):
+    """Only a missing, stale or invalid value on an unambiguous exact route."""
+    route = http_field_identity(key, previous)
+    if route is None or previous.unit not in ("°C", "°F"):
+        return False
+    if key not in current:
+        return route not in routes
+    if routes.get(route) != [key]:
+        return False
+    endpoint = current[key]
+    # An incompatible current unit is conflicting evidence, not absence.
+    if endpoint.unit not in ("°C", "°F") or endpoint.bus_dest != previous.bus_dest:
+        return False
+    return key in stale or measurement_value(endpoint, previous.unit) is None
+
+
+def packet_observation_order(previous, current):
+    """Compare only known packet times on the same verified gateway route."""
+    old = getattr(previous, "packet_at", None) or getattr(
+        previous, "http_packet_at", None
+    )
+    new = getattr(current, "packet_at", None)
+    if old is None or new is None:
+        return None
+    return (new > old) - (new < old)
+
+
+def current_telemetry(previous, current, *, clock_candidates=None, rebased=None):
+    """Reject stale packets; recover an advancing lower gateway packet epoch.
+
+    A lower packet alone is insufficient: require two consecutive advancing
+    packet and gateway snapshot times in the lower epoch. This establishes
+    progress in the returned stream, not proof of physical capture time.
+    """
+    valid = {}
+    next_candidates = {}
+    for key, endpoint in current.items():
+        if key in previous:
+            prior = previous[key][0]
+            if (
+                prior.product_details["serial"] == endpoint.product_details["serial"]
+                and prior.bus_src == endpoint.bus_src
+                and prior.bus_dest == endpoint.bus_dest
+            ):
+                order = packet_observation_order(prior, endpoint)
+                if order == -1:
+                    # A single delayed packet must not replace newer evidence.
+                    # Recover only after the next poll advances the lower epoch.
+                    if clock_candidates is None or rebased is None:
+                        continue
+                    if measurement_value(endpoint, prior.unit) is None:
+                        continue
+                    stamp = endpoint.packet_at
+                    snapshot = getattr(endpoint, "snapshot_at", None)
+                    watermark = prior.packet_at or getattr(
+                        prior, "http_packet_at", None
+                    )
+                    if snapshot is None or not stamp <= snapshot < watermark:
+                        # Delayed packet in a current snapshot, or no usable
+                        # gateway-clock evidence: never infer a reset.
+                        continue
+                    candidate = clock_candidates.get(key)
+                    if (
+                        candidate is not None
+                        and candidate[0] < stamp
+                        and candidate[1] < snapshot
+                    ):
+                        rebased.add(key)
+                    else:
+                        next_candidates[key] = (stamp, snapshot)
+                        continue
+                elif order == 0 and (
+                    getattr(prior, "parameter_mapping", None)
+                    or measurement_value(endpoint, prior.unit) != prior.value
+                ):
+                    continue
+        valid[key] = endpoint
+    if clock_candidates is not None:
+        clock_candidates.clear()
+        clock_candidates.update(next_candidates)
+    return valid
+
+
+def stale_packet_keys(previous, current, received_at):
+    """Detect cached gateway packets, not the age of physical measurements.
+
+    The gateway snapshot and packet timestamps share one clock. A repeated
+    packet may also be timed from its original local receipt. Do not compare
+    the gateway clock directly with Home Assistant's wall clock.
+    """
+    maximum_age = timedelta(seconds=2 * MIN_SCAN_INTERVAL)
+    stale = set()
+    for key, endpoint in current.items():
+        packet = getattr(endpoint, "packet_at", None)
+        snapshot = getattr(endpoint, "snapshot_at", None)
+        if packet is None:
+            continue
+        if snapshot is not None and snapshot - packet > maximum_age:
+            stale.add(key)
+            continue
+        prior = previous.get(key)
+        if (
+            prior
+            and prior[0].product_details["serial"] == endpoint.product_details["serial"]
+            and prior[0].bus_src == endpoint.bus_src
+            and prior[0].bus_dest == endpoint.bus_dest
+            and packet_observation_order(prior[0], endpoint) == 0
+            and received_at - prior[1] > maximum_age
+        ):
+            stale.add(key)
+    return stale
+
+
+def reconcile_telemetry(previous, current, serial, observed_at, *, rebased=()):
     """Keep prior observations only within the same verified gateway identity.
 
     This is historical evidence, not a replacement for the live HTTP snapshot.
@@ -960,10 +1254,21 @@ def reconcile_telemetry(previous, current, serial, observed_at):
         if endpoint.product_details["serial"] != serial:
             continue
         prior = observations.get(key)
-        if prior and prior[0].bus_src != endpoint.bus_src:
+        if prior and (
+            prior[0].bus_src != endpoint.bus_src
+            or prior[0].bus_dest != endpoint.bus_dest
+        ):
             continue
         unit = prior[0].unit if prior else endpoint.unit
         value = measurement_value(endpoint, unit)
+        if (
+            prior
+            and key not in rebased
+            and packet_observation_order(prior[0], endpoint) in (-1, 0)
+        ):
+            # A repeated packet is not a new observation, even when HTTP
+            # successfully returned it again.
+            continue
         if value is not None:
             observations[key] = (
                 endpoint._replace(value=value, unit=unit),
@@ -983,6 +1288,13 @@ class DeltasolCoordinator(DataUpdateCoordinator):
         self._inventory_source = None
         self._inventory = {}
         self.telemetry_observations = {}
+        self.source_routes = {}
+        # Live alternative-route authority is never restored from checkpoint.
+        self.fallback_keys = set()
+        self.stale_http_keys = set()
+        self.http_revision = 0
+        # Ephemeral evidence only; never restore a pending lower clock epoch.
+        self.packet_clock_candidates = {}
         self.api = DeltasolApi(
             host=config.data.get(CONF_HOST),
             port=config.data.get(CONF_PORT),
@@ -990,7 +1302,7 @@ class DeltasolCoordinator(DataUpdateCoordinator):
             password=config.data.get(CONF_PASSWORD),
             api_key=config.data.get(CONF_API_KEY),
             vbus_password=config.options.get(CONF_VBUS_PASSWORD),
-            keep_connected=config.options.get(CONF_KEEP_CONNECTED, False),
+            keep_connected=config.options.get(CONF_KEEP_CONNECTED, True),
         )
         super().__init__(
             hass,
@@ -1005,6 +1317,15 @@ class DeltasolCoordinator(DataUpdateCoordinator):
                 )
             ),
         )
+
+    @property
+    def action_telemetry(self):
+        """Never use demonstrably stale gateway packets for write authority."""
+        return {
+            key: endpoint
+            for key, endpoint in (self.data or {}).items()
+            if key not in self.stale_http_keys
+        }
 
     @property
     def historical_data(self):
@@ -1028,19 +1349,71 @@ class DeltasolCoordinator(DataUpdateCoordinator):
 
     async def async_update_data(self):
         """Fetch data from the Resol KM1/KM2, DL2/DL2Plus/DL3, VBus/LAN, VBus/USB."""
+        self.http_revision += 1
         async with asyncio.timeout(DEFAULT_TIMEOUT):
             try:
                 data = await self.hass.async_add_executor_job(self.api.fetch_data)
             except IntegrationError as error:
+                self.packet_clock_candidates.clear()
+                self.fallback_keys.clear()
+                self.stale_http_keys.clear()
                 raise UpdateFailed(str(error)) from error
             else:
                 if data is not None and self.api.product_details:
-                    self.telemetry_observations = reconcile_telemetry(
+                    data, routes = reconcile_http_routes(self.historical_data, data)
+                    rebased = set()
+                    data = current_telemetry(
                         self.telemetry_observations,
                         data,
-                        self.api.product_details["serial"],
-                        datetime.now(UTC),
+                        clock_candidates=self.packet_clock_candidates,
+                        rebased=rebased,
                     )
+                    received_at = datetime.now(UTC)
+                    self.stale_http_keys = stale_packet_keys(
+                        self.telemetry_observations, data, received_at
+                    )
+                    _, controller = find_profile(device_inventory(data))
+                    if self.fallback_keys:
+                        live_routes = {}
+                        for key, endpoint in data.items():
+                            route = http_field_identity(key, endpoint)
+                            live_routes.setdefault(route, []).append(key)
+                        self.fallback_keys = {
+                            key
+                            for key in self.fallback_keys
+                            if key in self.telemetry_observations
+                            and (
+                                route := http_field_identity(
+                                    key, self.telemetry_observations[key][0]
+                                )
+                            )
+                            and route[0] == controller
+                            and temperature_route_needs_fallback(
+                                key,
+                                self.telemetry_observations[key][0],
+                                data,
+                                self.stale_http_keys,
+                                live_routes,
+                            )
+                        }
+                    self.source_routes.update(
+                        {key: route for key, route in routes.items() if key in data}
+                    )
+                    self.telemetry_observations = reconcile_telemetry(
+                        self.telemetry_observations,
+                        {
+                            key: endpoint
+                            for key, endpoint in data.items()
+                            if key not in self.stale_http_keys
+                        },
+                        self.api.product_details["serial"],
+                        received_at,
+                        rebased=rebased,
+                    )
+                else:
+                    self.packet_clock_candidates.clear()
+                    self.fallback_keys.clear()
+                    self.stale_http_keys.clear()
                 return data
 
 
@@ -1063,26 +1436,45 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
         self.closing = False
         self.initial_refresh = True
         self._pending_names = set()
+        self._pending_relay_recovery = set()
         self._pending_weekly_owners = set()
         self._last_full_attempt = None
+        self._inventory_revision = 0
         super().__init__(
             hass,
             _LOGGER,
             name="deltasol_relay_modes",
-            update_interval=max(telemetry.update_interval, timedelta(seconds=60)),
+            update_interval=timedelta(seconds=MIN_SCAN_INTERVAL),
         )
 
     def _check_open(self):
         if self.closing:
             raise VBusError("Parameter owner is unloading")
 
+    def invalidate_inventory_refresh(self):
+        """New selector evidence requires a fresh inventory plan."""
+        self._inventory_revision += 1
+        self._last_full_attempt = None
+
     def _full_refresh_interval(self):
         return max(self.telemetry.update_interval, timedelta(seconds=60))
 
     def _next_refresh_interval(self, result):
-        interval = self._full_refresh_interval().total_seconds()
-        if result.incomplete or result.selector_coverage["pending"]:
-            interval = min(interval, 30)
+        # HA schedules after refresh completion, not after its first grant.
+        # Use actual observation deadlines so early grants do not incur
+        # another full five-second sleep behind later background grants.
+        interval = max(
+            1,
+            result.operational_deadline(
+                datetime.now(UTC),
+                timedelta(seconds=MIN_SCAN_INTERVAL),
+                lead=OPERATIONAL_REFRESH_LEAD,
+            ),
+        )
+        if result.selector_coverage["pending"] > 0:
+            # Bootstrap bounded selector batches on ordinary polling. A
+            # completed property grant does not complete selector discovery.
+            return timedelta(seconds=1)
         if self._last_full_attempt is not None:
             # A scoped read must not reset the full-scan deadline.
             remaining = self._full_refresh_interval().total_seconds() - (
@@ -1096,7 +1488,128 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
         # clock. HA's async_set_updated_data cancels/restarts that clock.
         # Keep an already scheduled poll and any queued native refresh.
         self.data = snapshot
+        self.update_interval = self._next_refresh_interval(snapshot)
         self.async_update_listeners()
+
+    async def _async_confirm_action_dependencies(
+        self, names, owners, *, mutation_verified=True
+    ):
+        """Reconcile the exact affected observations, without another mutation."""
+        if not names and not owners:
+            return
+        outcome = "Mutation verified" if mutation_verified else "Request rejected"
+        # The caller already owns the same coordinator lock as polling and
+        # discovery. Do not send a debounced refresh request and return before
+        # its dependent controls are ready, or start a competing bus owner.
+        previous = self.data
+        identity = previous.controller
+
+        def guard():
+            self._check_open()
+            if (
+                self.runtime.closing
+                or not self.last_update_success
+                or not self.telemetry.last_update_success
+                or find_profile(self.telemetry.observed_inventory)[1] != identity
+                or self.data is not previous
+            ):
+                raise VBusError("Action dependency observations superseded")
+
+        try:
+            result = await refresh_relay_modes(
+                self.telemetry,
+                guard=guard,
+                configuration_hints=self._configuration_hints(),
+                catalog=self._configuration_catalog(),
+                previous=previous,
+                scope=RefreshScope(names=frozenset(names), owners=frozenset(owners)),
+            )
+            guard()
+            if result.controller != identity or result.changeset != previous.changeset:
+                raise VBusError("Controller identity changed during dependency refresh")
+        except VBusError as error:
+            # The write already has independent readback. Do not replay it
+            # or report an uncertain write solely because a dependent read
+            # failed. Withdraw authority and retain the ordinary recovery path.
+            if find_profile(self.telemetry.observed_inventory)[1] == identity:
+                self._pending_names.update(names)
+                self._pending_weekly_owners.update(owners)
+            self.async_set_update_error(error)
+            raise HomeAssistantError(
+                f"{outcome}; dependent reconciliation incomplete"
+            ) from error
+        snapshot = result.reconcile(previous)
+        self._publish_action(snapshot)
+        known_names = {cap.setting.name for cap in previous.known_settings.values()}
+        failed = {
+            name
+            for name, reason in snapshot.property_reasons.items()
+            if (
+                reason == "parameter_unavailable"
+                or (
+                    name in known_names
+                    and reason in ("read_refused", "layout_mismatch")
+                )
+            )
+            and (name in names or previous.property_reasons.get(name) != reason)
+        }
+        if failed:
+            self._pending_names.update(names | failed)
+            self._pending_weekly_owners.update(owners)
+            raise HomeAssistantError(f"{outcome}; dependent reconciliation incomplete")
+        try:
+            await self._async_wait_action_entities(
+                snapshot, snapshot.configuration.keys() - previous.configuration.keys()
+            )
+        except (TimeoutError, VBusError) as error:
+            self._pending_names.update(names)
+            self._pending_weekly_owners.update(owners)
+            raise HomeAssistantError(
+                f"{outcome}; dependent native entities not ready"
+            ) from error
+
+    async def _async_wait_action_entities(self, snapshot, uids):
+        """Wait for native platform registration, not a second refresh or write."""
+        if not uids:
+            return
+        registry = er.async_get(self.hass)
+        changed = asyncio.Event()
+
+        @callback
+        def wake(_event):
+            changed.set()
+
+        def ready():
+            self._check_open()
+            if self.data is not snapshot or not self.telemetry.last_update_success:
+                raise VBusError("Dependent entity projection superseded")
+            for uid in uids:
+                capability = snapshot.configuration[uid]
+                entity_id = registry.async_get_entity_id(
+                    capability.setting.kind, DOMAIN, uid
+                )
+                if entity_id is None:
+                    return False
+                row = registry.async_get(entity_id)
+                if row is not None and row.disabled_by is not None:
+                    continue
+                state = self.hass.states.get(entity_id)
+                if state is None or state.state in ("unknown", "unavailable"):
+                    return False
+            return True
+
+        if ready():
+            return
+        remove_state = self.hass.bus.async_listen("state_changed", wake)
+        remove_registry = self.hass.bus.async_listen("entity_registry_updated", wake)
+        try:
+            async with asyncio.timeout(10):
+                while not ready():
+                    await changed.wait()
+                    changed.clear()
+        finally:
+            remove_state()
+            remove_registry()
 
     async def async_close(self):
         self.closing = True
@@ -1154,9 +1667,169 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                 )
         return hints
 
+    async def _async_refresh_missing_temperatures(self, identity, *, http_failed=False):
+        """Use one read-only grant for missing or stale mapped HTTP fields."""
+        telemetry = self.telemetry
+        if (
+            identity is None
+            or telemetry.last_update_success == http_failed
+            or not self.data
+            or self.data.controller != identity
+            or (
+                not http_failed
+                and (
+                    self._pending_names
+                    or self._pending_weekly_owners
+                    or self._pending_relay_recovery
+                )
+            )
+        ):
+            return
+        revision = telemetry.http_revision
+        if http_failed:
+            owner, layout, catalog = self.runtime.catalogue_identity or (
+                None,
+                None,
+                None,
+            )
+            if owner != identity or layout != self.data.changeset:
+                return
+            live = {}
+        else:
+            catalog = self._configuration_catalog()
+            live = telemetry.data or {}
+        # A spelling alias that could not be reconciled (e.g. conflicting
+        # metadata) is not evidence of a missing property. Never substitute
+        # an alternative over an ambiguous or incompatible current route.
+        live_routes = {}
+        for key, endpoint in live.items():
+            route = http_field_identity(key, endpoint)
+            live_routes.setdefault(route, []).append(key)
+        known_routes = {}
+        for key, (endpoint, _) in telemetry.telemetry_observations.items():
+            route = http_field_identity(key, endpoint)
+            known_routes[route] = known_routes.get(route, 0) + 1
+        missing = {}
+        for key, (endpoint, _) in telemetry.telemetry_observations.items():
+            route = http_field_identity(key, endpoint)
+            if (
+                temperature_route_needs_fallback(
+                    key, endpoint, live, telemetry.stale_http_keys, live_routes
+                )
+                and known_routes[route] == 1
+                and (
+                    binding := temperature_binding(
+                        key, endpoint, identity, self.data.changeset, catalog
+                    )
+                )
+            ):
+                missing[key] = binding
+        obsolete = telemetry.fallback_keys.difference(missing)
+        if obsolete:
+            telemetry.fallback_keys.difference_update(obsolete)
+            telemetry.async_update_listeners()
+        if not missing:
+            return
+        # All nine scalar channels fit a single bounded grant. Never
+        # acquire a second bus owner or read when HTTP evidence is current.
+        names = dict(missing.values())
+        changeset = self.data.changeset
+        try:
+            async with self._lock:
+                self._check_open()
+                if (
+                    telemetry.last_update_success == http_failed
+                    or telemetry.http_revision != revision
+                    or (
+                        not http_failed
+                        and (
+                            telemetry.data is not live
+                            or self._pending_names
+                            or self._pending_weekly_owners
+                            or self._pending_relay_recovery
+                        )
+                    )
+                ):
+                    return
+                if http_failed:
+                    observed = await run_parameter_job(
+                        self.hass,
+                        self.api.read_temperatures_during_http_failure,
+                        telemetry.historical_data,
+                        identity,
+                        names,
+                        changeset,
+                        catalog,
+                    )
+                else:
+                    observed = await run_parameter_job(
+                        self.hass,
+                        self.api.read_configuration_batch,
+                        live,
+                        identity,
+                        names,
+                        changeset,
+                    )
+        except VBusError:
+            observed = {}
+        # Discard results superseded by a new HTTP snapshot or controller.
+        if (
+            self.runtime.closing
+            or telemetry.last_update_success == http_failed
+            or telemetry.http_revision != revision
+            or (
+                not http_failed
+                and (
+                    telemetry.data is not live
+                    or find_profile(telemetry.observed_inventory)[1] != identity
+                )
+            )
+            or not self.data
+            or self.data.controller != identity
+            or self.data.changeset != changeset
+        ):
+            return
+        telemetry.fallback_keys.difference_update(missing)
+        stamp = datetime.now(UTC)
+        for key, (name, index) in missing.items():
+            row = observed.get(name)
+            if (
+                row is None
+                or row.status != "read"
+                or row.index != index
+                or type(row.value) is not int
+                or not -9999 < row.value < 9999
+            ):
+                continue
+            prior = telemetry.telemetry_observations[key][0]
+            endpoint = prior._replace(
+                value=row.value / 10,
+                packet_at=None,
+                snapshot_at=None,
+                parameter_mapping=(
+                    f"{identity.address:04X}/{changeset & 0xFFFFFFFF:08X}/{name}/{index}"
+                ),
+                http_packet_at=prior.packet_at or prior.http_packet_at,
+            )
+            telemetry.telemetry_observations[key] = (endpoint, stamp)
+            telemetry.fallback_keys.add(key)
+        telemetry.async_update_listeners()
+
     async def _async_update_data(self):
         if self.runtime.closing:
             raise UpdateFailed("Parameter owner is unloading")
+        if not self.telemetry.last_update_success:
+            # The bulk HTTP service can fail independently of the identity
+            # endpoint and VBus. Keep controls unavailable; only positively
+            # re-identified read-only temperatures can remain live.
+            if self.data and self.data.controller:
+                await self._async_refresh_missing_temperatures(
+                    self.data.controller, http_failed=True
+                )
+            self.update_interval = timedelta(
+                seconds=MIN_SCAN_INTERVAL if self.telemetry.fallback_keys else 30
+            )
+            raise UpdateFailed("Controller telemetry is unavailable")
         # A replaced controller or temporarily missing local archive can
         # recover on normal polling. No additional VBus session is opened.
         if self.data and self._configuration_catalog() is None:
@@ -1169,6 +1842,7 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                 # intact; normal telemetry and relay refresh remain independent.
                 pass
         previous = self.data
+        inventory_revision = self._inventory_revision
         names = self._pending_names.copy()
         owners = self._pending_weekly_owners.copy()
         self._pending_names.clear()
@@ -1179,18 +1853,59 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
         # retains its outstanding objects for targeted recovery.
         full_due = (
             self._last_full_attempt is None
+            or (previous is not None and previous.selector_coverage["pending"] > 0)
             or monotonic() - self._last_full_attempt
             >= self._full_refresh_interval().total_seconds()
         )
         identity = find_profile(self.telemetry.observed_inventory)[1]
         scope = None
-        if previous and was_current and previous.controller == identity:
+        recovery = self._pending_relay_recovery.copy()
+        self._pending_relay_recovery.clear()
+        if previous and previous.controller == identity and recovery:
+            # An uncertain action is recovered before any broad scan. Do not
+            # restore unrelated stale capabilities from the old snapshot.
+            scope = RefreshScope(recovery_relays=frozenset(recovery))
+            self._pending_names.update(names)
+            self._pending_weekly_owners.update(owners)
+            names = set()
+            owners = set()
+        elif previous and was_current and previous.controller == identity:
             # An explicit action demand is not replaced by an overdue scan.
             # Keep failed-object recovery separate from the action's properties.
             if names or owners:
                 scope = RefreshScope(owners=frozenset(owners), names=frozenset(names))
-            elif previous.failed_objects and not full_due:
-                scope = RefreshScope(objects=frozenset(previous.failed_objects))
+            elif self._last_full_attempt is not None:
+                # Once startup/invalidation has been fully revalidated, periodic
+                # discovery rotates one background grant alongside due work.
+                due = previous.due_scope(
+                    datetime.now(UTC),
+                    timedelta(seconds=MIN_SCAN_INTERVAL),
+                    self._full_refresh_interval(),
+                    lead=OPERATIONAL_REFRESH_LEAD,
+                )
+                # Recover failed objects alongside ordinary due observations.
+                # A persistent object failure must not starve healthy relays.
+                scope = RefreshScope(
+                    objects=frozenset(
+                        previous.failed_objects[:FAILED_OBJECTS_PER_REFRESH]
+                    ),
+                    names=due.names,
+                    relays=due.relays
+                    or (full_due and previous.inventory_cursor is None),
+                    rotate_inventory=full_due,
+                )
+                if (
+                    not scope.names
+                    and not scope.relays
+                    and not scope.objects
+                    and not scope.rotate_inventory
+                ):
+                    await self._async_refresh_missing_temperatures(identity)
+                    result = self.data
+                    self.update_interval = self._next_refresh_interval(result)
+                    return result
+
+        expected_snapshot = previous
 
         def guard():
             self._check_open()
@@ -1198,10 +1913,17 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                 raise VBusError("Parameter owner is unloading")
             if find_profile(self.telemetry.observed_inventory)[1] != identity:
                 raise VBusError("Controller identity changed during discovery")
-            if self.data is not previous or (
+            if self.data is not expected_snapshot or (
                 was_current and not self.last_update_success
             ):
                 raise RefreshSuperseded("Parameter refresh superseded by action")
+
+        def publish_progress(snapshot):
+            nonlocal expected_snapshot
+            guard()
+            self.data = snapshot.reconcile(expected_snapshot)
+            expected_snapshot = self.data
+            self.async_update_listeners()
 
         try:
             result = await refresh_relay_modes(
@@ -1213,6 +1935,11 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                 catalog=self._configuration_catalog(),
                 previous=previous,
                 scope=scope,
+                progress=(
+                    publish_progress
+                    if was_current and not self.initial_refresh
+                    else None
+                ),
             )
             guard()
             if result.controller is None and self.data and self.data.controller:
@@ -1226,19 +1953,62 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
             if find_profile(self.telemetry.observed_inventory)[1] == identity:
                 self._pending_names.update(names)
                 self._pending_weekly_owners.update(owners)
+                if (
+                    scope
+                    and scope.recovery_relays
+                    and isinstance(error, (VBusTransientError, RefreshSuperseded))
+                ):
+                    self._pending_relay_recovery.update(recovery)
+            if isinstance(error, RefreshSuperseded):
+                if self.last_update_success and self.data is not expected_snapshot:
+                    # A successful newer action is not a transport failure.
+                    self.update_interval = self._next_refresh_interval(self.data)
+                    return self.data
+                if not self.last_update_success and self.last_exception is not None:
+                    # A newer failed action already withdrew live authority.
+                    # Never replace its actual transport error with the
+                    # internal supersession marker from an older read plan.
+                    error = self.last_exception
+            if self.telemetry.fallback_keys:
+                self.telemetry.fallback_keys.clear()
+                self.telemetry.async_update_listeners()
             self.update_interval = timedelta(seconds=30)
-            if (
-                isinstance(error, RefreshSuperseded)
-                and self.data is not previous
-                and self.last_update_success
-            ):
-                return self.data
             # Retry ordinary polling, never replay the command.
             raise UpdateFailed(str(error)) from error
         else:
             if scope is None:
+                # Initial readiness is bounded; it is not a full discovery.
+                # On restart, the next ordinary refresh must revalidate the
+                # retained inventory before switching to due-only polling.
+                # A capture restored or completed during the grant sequence
+                # must not have its pending inventory scan consumed by it.
+                self._last_full_attempt = (
+                    None
+                    if self.initial_refresh
+                    or inventory_revision != self._inventory_revision
+                    else monotonic()
+                )
+            if (
+                scope
+                and scope.rotate_inventory
+                and result.inventory_cursor is None
+                and result.selector_coverage["pending"] == 0
+                and inventory_revision == self._inventory_revision
+            ):
                 self._last_full_attempt = monotonic()
-            self.update_interval = self._next_refresh_interval(result)
+            if scope and scope.recovery_relays:
+                # A targeted success does not renew the full-scan deadline.
+                # Revalidate remaining historical capabilities on the next
+                # ordinary coordinator cycle.
+                self._last_full_attempt = None
+                self.update_interval = timedelta(seconds=1)
+            else:
+                if not names and not owners and not recovery:
+                    await self._async_refresh_missing_temperatures(identity)
+                    # Foreground actions may run during the extra read grant.
+                    if self.data is not expected_snapshot:
+                        return self.data
+                self.update_interval = self._next_refresh_interval(result)
             return result
         finally:
             self.initial_refresh = False
@@ -1274,22 +2044,33 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                 raise VBusTransientError(
                     "Controller telemetry is unavailable", "telemetry"
                 )
-            return await run_parameter_job(
-                self.hass,
-                self.api.read_configuration_batch,
-                self.telemetry.data,
-                capture.controller,
-                names,
-                capture.changeset,
-                {
-                    name: capture.packed_days[name]
-                    for name in names
-                    if name in capture.packed_days
-                },
-            )
+            try:
+                return await run_parameter_job(
+                    self.hass,
+                    self.api.read_configuration_batch,
+                    self.telemetry.data,
+                    capture.controller,
+                    names,
+                    capture.changeset,
+                    {
+                        name: capture.packed_days[name]
+                        for name in names
+                        if name in capture.packed_days
+                    },
+                )
+            except VBusError as error:
+                if ERROR_CODES.get(str(error)) == "authentication":
+                    # Withdraw live authority immediately, even when discovery
+                    # detects the loss before the ordinary refresh does.
+                    self.async_set_update_error(error)
+                raise
 
     async def _async_action_failed(self, error):
         """Refresh capabilities, not the failed command; preserve real errors."""
+        if isinstance(error, ConfigurationConstraintRejected):
+            # The rejected action already reconciles its affected scope under
+            # the owner lock. Do not follow it with a redundant broad refresh.
+            return
         if (
             str(error).startswith("VBus write outcome uncertain")
             or isinstance(error, VBusTransientError)
@@ -1308,14 +2089,10 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
     async def async_set_configuration(self, unique_id, value, *, review=None):
         """Native entities and reviewed actions use one validated owner."""
         try:
-            refresh_dependents = await self._async_set_configuration(
-                unique_id, value, review=review
-            )
+            await self._async_set_configuration(unique_id, value, review=review)
         except VBusError as error:
             await self._async_action_failed(error)
             raise HomeAssistantError(str(error)) from error
-        if refresh_dependents:
-            await self.async_refresh()
 
     async def _async_set_configuration(self, unique_id, value, *, review=None):
         async with self._lock:
@@ -1344,7 +2121,7 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                 verified = await run_parameter_job(
                     self.hass,
                     self.api.set_configuration,
-                    self.telemetry.data,
+                    self.telemetry.action_telemetry,
                     capability,
                     value,
                     self._configuration_catalog(),
@@ -1357,9 +2134,10 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                     capability.setting.name
                 )
                 names = dependents | set(capability.setting.expected)
-                self._pending_names.update(names)
-                self._pending_weekly_owners.update(owners)
                 self._publish_action(self.data.invalidate_configuration(names))
+                await self._async_confirm_action_dependencies(
+                    names, owners, mutation_verified=False
+                )
                 raise
             except VBusError as error:
                 self.async_set_update_error(error)
@@ -1378,22 +2156,15 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                 else (set(), set(), set())
             )
             self._publish_action(self.data.after_action(verified, dependents))
-            if dependents or owners:
-                self._pending_names.update(dependents)
-                self._pending_names.add(verified.setting.name)
-                self._pending_weekly_owners.update(owners)
-                return True
-            return False
+            await self._async_confirm_action_dependencies(dependents, owners)
 
     async def async_set_mode(self, unique_id, option):
         """Do not accept calls that bypass entity availability."""
         try:
-            refresh_dependents = await self._async_set_mode(unique_id, option)
+            await self._async_set_mode(unique_id, option)
         except VBusError as error:
             await self._async_action_failed(error)
             raise HomeAssistantError(str(error)) from error
-        if refresh_dependents:
-            await self.async_refresh()
 
     async def _async_set_mode(self, unique_id, option):
         async with self._lock:
@@ -1405,7 +2176,7 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                 or unique_id not in self.data.capabilities
             ):
                 raise HomeAssistantError("Relay capability is unavailable")
-            capability = self.data.capabilities[unique_id]
+            prior = capability = self.data.capabilities[unique_id]
             if capability.registration_source == "activation_and_observed_module":
                 # The controller cannot resolve the presence flag on this exact
                 # profile. Obtain a fresh gateway observation before each action.
@@ -1416,24 +2187,27 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                 capability = await run_parameter_job(
                     self.hass,
                     self.api.set_relay_mode,
-                    self.telemetry.data,
+                    self.telemetry.action_telemetry,
                     capability,
                     option,
                 )
             except VBusError as error:
+                if ERROR_CODES.get(str(error)) == "authentication":
+                    # Rejected credentials apply to the entire channel, not
+                    # an uncertain write to one relay. Revalidate inventory
+                    # after authentication recovers, never replay the action.
+                    self.invalidate_inventory_refresh()
+                else:
+                    self._pending_relay_recovery.add(unique_id)
                 self.async_set_update_error(error)
                 raise
             # Manual mode is a prerequisite of pump settings. Invalidate
             # dependent controls immediately rather than leave writable stale
             # projections until the next scheduled parameter refresh.
-            dependents, _, owners = self.data.affected_configuration(capability.name)
-            removed = any(
-                cap.setting.name in dependents
-                for cap in self.data.configuration.values()
+            dependents, _, owners = (
+                self.data.affected_configuration(capability.name)
+                if capability != prior
+                else (set(), set(), set())
             )
             self._publish_action(self.data.after_action(capability, dependents))
-            if removed or (option == "Auto" and (dependents or owners)):
-                self._pending_names.update(dependents)
-                self._pending_weekly_owners.update(owners)
-                return True
-            return False
+            await self._async_confirm_action_dependencies(dependents, owners)

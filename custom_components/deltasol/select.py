@@ -6,6 +6,7 @@ from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
+from . import physical_identifier
 from .configuration_entity import ConfigurationEntity, register_configuration_entities
 from .const import DOMAIN
 from .parameters import OBSERVED_MODES, device_inventory
@@ -78,7 +79,9 @@ class DeltasolRelaySelect(CoordinatorEntity, SelectEntity):
             self._attr_translation_key = "relay_mode"
         self._attr_device_info = DeviceInfo(
             identifiers={
-                (DOMAIN, f"{capability.device.serial}_{capability.device.source}")
+                physical_identifier(
+                    coordinator.hass, capability.device, "select", capability.unique_id
+                )
             },
         )
 
@@ -119,6 +122,10 @@ class DeltasolRelaySelect(CoordinatorEntity, SelectEntity):
             "last_observed_mode": OBSERVED_MODES.get(known.value) if known else None,
             "last_observed_at": stamp.isoformat() if stamp else None,
         }
+        if snapshot:
+            evidence.update(
+                snapshot.source_attributes(self.unique_id, available=cap is not None)
+            )
         if cap is None:
             return evidence
         return {

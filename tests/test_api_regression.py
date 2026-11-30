@@ -6,6 +6,9 @@ import logging
 import unittest
 from collections import namedtuple
 from pathlib import Path
+from threading import RLock
+from types import SimpleNamespace
+from unittest.mock import Mock
 
 API_SOURCE = (
     Path(__file__).resolve().parents[1]
@@ -16,7 +19,9 @@ API_SOURCE = (
 
 DeltasolEndpoint = namedtuple(
     "DeltasolEndpoint",
-    "name, value, unit, description, bus_dest, bus_src, product_details",
+    "name, value, unit, description, bus_dest, bus_src, product_details, "
+    "packet_at, snapshot_at",
+    defaults=(None, None),
 )
 
 
@@ -103,6 +108,61 @@ class DeltasolDateParsingTests(unittest.TestCase):
     def setUpClass(cls):
         cls.parser = load_api_parser()
 
+    def test_explicit_indices_allow_reordered_and_partial_packets(self):
+        payload = make_payload(0)
+        header = payload["headers"][0]
+        second = {**header, "id": "00_0010_6651_0100"}
+        payload["headers"].append(second)
+        payload["headersets"][0]["packets"] = [
+            {
+                "header_index": 1,
+                "field_values": [{"field_index": 1, "raw_value": 31.5}],
+            },
+            {
+                "header_index": 0,
+                "field_values": [
+                    {"field_index": 2, "raw_value": 0},
+                    {"field_index": 1, "raw_value": 21.5},
+                ],
+            },
+        ]
+        parsed = self.parser._DeltasolApi__parse_data(payload)
+        self.assertEqual(parsed["00_0010_6651_0100__004_2_0"].value, 31.5)
+        self.assertEqual(parsed["00_6653_7112_10_0200__004_2_0"].value, 21.5)
+        self.assertEqual(len(parsed), 3)
+
+    def test_ambiguous_indices_and_truncated_positional_rows_are_rejected(self):
+        for fields in (
+            [{"field_index": 1, "raw_value": 5}] * 2,
+            [{"field_index": 1, "raw_value": 5}, {"raw_value": 6}],
+            [{"raw_value": 5}],
+            [{"field_index": 3, "raw_value": 5}],
+        ):
+            with self.subTest(fields=fields):
+                payload = make_payload(0)
+                payload["headersets"][0]["packets"][0]["field_values"] = fields
+                with self.assertRaises(ValueError):
+                    self.parser._DeltasolApi__parse_data(payload)
+
+    def test_packet_time_is_optional_and_not_a_physical_capture_time(self):
+        payload = make_payload(0)
+        packet = payload["headersets"][0]["packets"][0]
+        for value in (None, 0, -1, True, "1767225600", float("inf")):
+            packet["timestamp"] = value
+            data = self.parser._DeltasolApi__parse_data(payload)
+            self.assertTrue(all(row.packet_at is None for row in data.values()))
+        packet["timestamp"] = 1767225600
+        payload["headersets"][0]["timestamp"] = 1767225601
+        data = self.parser._DeltasolApi__parse_data(payload)
+        self.assertEqual(
+            {row.snapshot_at for row in data.values()},
+            {datetime.datetime(2026, 1, 1, 0, 0, 1, tzinfo=datetime.UTC)},
+        )
+        self.assertEqual(
+            {row.packet_at for row in data.values()},
+            {datetime.datetime(2026, 1, 1, tzinfo=datetime.UTC)},
+        )
+
     def test_date_epoch_uses_real_utc_timezone(self):
         data = self.parser._DeltasolApi__parse_data(make_payload(0))
         value = data["00_6653_7112_10_0200__001_3_0"].value
@@ -127,10 +187,58 @@ if __name__ == "__main__":
     unittest.main()
 
 
+class HttpConnectionReuseTests(unittest.TestCase):
+    def test_pool_reused_and_close_prevents_reconnect(self):
+        tree = ast.parse(API_SOURCE.read_text(encoding="utf-8"))
+        api = next(
+            node
+            for node in tree.body
+            if isinstance(node, ast.ClassDef) and node.name == "DeltasolApi"
+        )
+        api.body = [
+            node
+            for node in api.body
+            if isinstance(node, ast.FunctionDef)
+            and node.name
+            in (
+                "__init__",
+                "_http_request",
+                "_reset_http_connection",
+                "close_http_connection",
+                "fetch_data",
+            )
+        ]
+        session_factory = Mock()
+        namespace = {
+            "RLock": RLock,
+            "requests": SimpleNamespace(Session=session_factory),
+            "IntegrationError": RuntimeError,
+            "DeltasolEndpoint": DeltasolEndpoint,
+        }
+        exec(  # noqa: S102
+            compile(ast.Module(body=[api], type_ignores=[]), str(API_SOURCE), "exec"),
+            namespace,
+        )
+        client = namespace["DeltasolApi"]("test", 80)
+        client._http_request("GET", "http://test")
+        client._http_request("POST", "http://test")
+        session_factory.assert_called_once_with()
+        session_factory.return_value.request.assert_called()
+        self.assertEqual(session_factory.return_value.request.call_count, 2)
+        client._fetch_data = Mock(side_effect=RuntimeError("offline"))
+        with self.assertRaisesRegex(RuntimeError, "offline"):
+            client.fetch_data()
+        session_factory.return_value.close.assert_called_once_with()
+        client._http_request("GET", "http://test")
+        self.assertEqual(session_factory.call_count, 2)
+        client.close_http_connection()
+        with self.assertRaisesRegex(RuntimeError, "closed"):
+            client._http_request("GET", "http://test")
+        self.assertEqual(session_factory.call_count, 2)
+
+
 class SensorIdentityTests(unittest.TestCase):
     def test_existing_identity_and_new_gateway_are_separate(self):
-        from types import SimpleNamespace
-
         path = API_SOURCE.with_name("sensor.py")
         tree = ast.parse(path.read_text(encoding="utf-8"))
         function = next(
@@ -155,6 +263,9 @@ class SensorIdentityTests(unittest.TestCase):
             identity(registry, "new", "gateway2", "field"), "gateway2_field"
         )
         ids["gateway2_field"] = "sensor.second"
+        owners["sensor.second"] = SimpleNamespace(config_entry_id="new")
+        self.assertEqual(identity(registry, "old", "gateway2", "field"), "field")
+        self.assertIsNone(identity(registry, "duplicate", "gateway2", "field"))
         del ids["field"]
         self.assertEqual(
             identity(registry, "new", "gateway2", "field"), "gateway2_field"

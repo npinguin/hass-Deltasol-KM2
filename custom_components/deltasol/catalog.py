@@ -66,6 +66,10 @@ class CatalogMissing(CatalogError):
     """The exact catalogue is not yet cached."""
 
 
+class CatalogUnavailable(CatalogError):
+    """Temporary catalogue I/O failure, distinct from rejected content."""
+
+
 def source_for(address, changeset):
     """Never select a catalogue by gateway firmware or changeset alone."""
     matches = [
@@ -387,7 +391,7 @@ def load_catalog(path, source=CATALOG_SOURCES[0]):
     except FileNotFoundError as err:
         raise CatalogMissing("RPT catalogue not cached") from err
     except OSError as err:
-        raise CatalogError("RPT archive unavailable") from err
+        raise CatalogUnavailable("RPT archive unavailable") from err
     return _parse_archive(data, source)
 
 
@@ -422,7 +426,7 @@ def download_catalog(path, source):
             temporary.unlink(missing_ok=True)
         return catalog
     except (OSError, URLError, TimeoutError) as err:
-        raise CatalogError("RPT catalogue download failed") from err
+        raise CatalogUnavailable("RPT catalogue download failed") from err
 
 
 def explicit_options(definition):

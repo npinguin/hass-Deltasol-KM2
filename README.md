@@ -52,7 +52,13 @@ names use Home Assistant's language where available.
 ## Features
 
 <details>
-<summary>Development scope and acceptance contracts (1.2.19 TEST)</summary>
+<summary>Development scope and acceptance contracts (1.2.20 TEST)</summary>
+
+### Canonical source integration and prioritized refresh 1.2.20 TEST (development, issue #19)
+
+Owner-approved follow-up to the published 1.2.19 TEST. The [architecture and acceptance contract](docs/RESOL_BX_PLUS_RESEARCH.md#5-architecture-a-single-native-home-assistant-integration) is the authoritative detailed direction: canonical device/object/attribute identity at the existing HTTP/VBus adapter exit, uniform native HA projection and multilingual naming, discovery that reuses existing read-only observations, connection pooling by default, one source reconciliation with absolute timestamps, priority-based bulk/targeted refresh, verified per-object controls and continuity. Keep original HTTP improvements separable for upstream review. No new store, polling owner, protocol rewrite or speculative source mapping.
+
+Complete the agreed scope before qualification. Demonstrate reduced redundant VBus traffic, actual five-second operational observation cadence under representative healthy conditions, control latency, recovery, native identity/history parity, upgrade and exact 1.2.19 rollback. Current PR #22 is development, not a qualified release; physical site acceptance remains separate.
 
 ### Robustness & Performance Hotfix 1.2.19 TEST (issue #19; DS-REL-01–07, DS-PAR-01–05, DS-UX-05)
 

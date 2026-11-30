@@ -156,11 +156,15 @@ class VBusSession:
     def __init__(self, connection):
         self.connection = connection
         self.buffer = bytearray()
+        self._read_lookup_cache = None
         self.reset_operation_metrics()
 
     def reset_operation_metrics(self):
         """Reset per-grant evidence, never carry release proof forward."""
         self.phase_seconds = {}
+        self.lookup_requests = 0
+        self.read_requests = 0
+        self.lookup_cache_hits = 0
         self.release_attempts = 0
         self.read_resync_attempts = 0
         self.read_resync_successes = 0
@@ -275,6 +279,10 @@ class VBusSession:
 
     def request(self, address, command, index=0, value=0, *, replies=(0x0100,)):
         """Send exactly once and correlate the response to its address and ID."""
+        if command == 0x1100:
+            self.lookup_requests += 1
+        elif command & 0xFF80 == 0x0300:
+            self.read_requests += 1
         mutating = command & 0xFF80 in (0x0200, 0x0400, 0x1500) or command in (
             0x1400,
             0x1402,
@@ -322,6 +330,33 @@ class VBusSession:
             address, 0x1100, value=parameter_hash(name), replies=(0x0100, 0x1101)
         )
         return result.index or None
+
+    @contextmanager
+    def read_only_lookup_cache(self):
+        """Reuse verified index mappings only within this read-only grant."""
+        self._read_lookup_cache = {}
+        try:
+            yield
+        finally:
+            self._read_lookup_cache = None
+
+    def _resolve_observation(self, address, name, changeset, expected):
+        # Do not cache the schema anchor, unknown mappings or mismatches.
+        # A mapping is not a value: every dependency is still read live.
+        cache = self._read_lookup_cache
+        key = (address, changeset, name, expected)
+        if cache is not None and expected and name != "Schema" and key in cache:
+            self.lookup_cache_hits += 1
+            return cache[key]
+        index = self.resolve(address, name)
+        if (
+            cache is not None
+            and name != "Schema"
+            and index is not None
+            and index == expected
+        ):
+            cache[key] = index
+        return index
 
     def read_capabilities(self, address):
         """Read controller capability flags (MIT getCaps1, RESOL RPT 2.02)."""
@@ -530,7 +565,9 @@ class VBusSession:
             if name in indices:
                 continue
             try:
-                indices[name] = self.resolve(address, name)
+                indices[name] = self._resolve_observation(
+                    address, name, changeset, expected.get(name) if expected else None
+                )
             except VBusTransientError as error:
                 # The wire lookup uses a hash; retain only the safe catalogue index.
                 error.index = expected.get(name) if expected is not None else None

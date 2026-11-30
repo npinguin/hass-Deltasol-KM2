@@ -9,7 +9,7 @@ import sys
 import types
 import unittest
 from dataclasses import replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, Mock, patch
@@ -243,6 +243,166 @@ class QualificationFixtureTests(unittest.TestCase):
 
 
 class ParameterTests(unittest.TestCase):
+    def test_verified_selector_supersedes_stale_scheduling_hint(self):
+        setting = parameters_configuration.Setting(
+            "selector", 100, "Selector", "switch", True
+        )
+        identity = parameters.DeviceIdentity(0, 0x7112, "controller", "gateway")
+        capability = parameters_configuration.ConfigurationCapability(
+            setting, identity, identity, 123, 1
+        )
+        uid = capability.unique_id
+        previous = parameters.RelayDiscovery(
+            None,
+            {},
+            {},
+            controller=identity,
+            changeset=123,
+            configuration={uid: replace(capability, raw=0)},
+            selector_hints={
+                "selector": parameters.ParameterObservation(100, 0, "read")
+            },
+            selector_total=1,
+        )
+        current = previous.after_action(capability, set())
+        self.assertEqual(current.selector_hints["selector"].value, 1)
+        self.assertEqual(previous.selector_hints["selector"].value, 0)
+        self.assertEqual(current.selector_coverage, previous.selector_coverage)
+        self.assertEqual(current.configuration[uid].raw, 1)
+
+    def test_due_scope_preserves_fairness_and_recent_observations(self):
+        now = datetime.now(UTC)
+        interval = timedelta(seconds=5)
+        static_interval = timedelta(minutes=1)
+        names = [f"HC{i}_Betriebsart" for i in range(6)] + ["Display", "Logging"]
+        snapshot = parameters.RelayDiscovery(
+            None,
+            {"relay": None},
+            {},
+            observed_at=now,
+            configuration={
+                n: SimpleNamespace(
+                    setting=SimpleNamespace(name=n, save=True, kind="select")
+                )
+                for n in names
+            },
+            observation_times={n: now - static_interval for n in names},
+        )
+        first = snapshot.due_scope(now, interval, static_interval)
+        self.assertFalse(first.relays)
+        self.assertEqual(first.names, frozenset(names[:6] + ["Display"]))
+        snapshot.observation_times.update(dict.fromkeys(first.names, now))
+        second = snapshot.due_scope(now + interval, interval, static_interval)
+        self.assertTrue(second.relays)
+        self.assertEqual(second.names, frozenset(names[:6] + ["Logging"]))
+        recent = snapshot.due_scope(
+            now + timedelta(seconds=1), interval, static_interval
+        )
+        self.assertEqual(recent.names, frozenset({"Logging"}))
+        self.assertFalse(recent.relays)
+
+    def test_operational_deadline_uses_oldest_actual_read_not_scan_completion(self):
+        now = datetime.now(UTC)
+        interval = timedelta(seconds=5)
+        snapshot = parameters.RelayDiscovery(
+            None,
+            {"relay": None},
+            {},
+            observed_at=now,
+            configuration={
+                name: SimpleNamespace(
+                    setting=SimpleNamespace(name=name, save=True, kind="select")
+                )
+                for name in ("HC1_Betriebsart", "Display")
+            },
+            observation_times={
+                "relay": now - timedelta(seconds=3),
+                "HC1_Betriebsart": now - timedelta(seconds=2),
+                "Display": now - timedelta(minutes=20),
+            },
+        )
+        self.assertEqual(snapshot.operational_deadline(now, interval), 2)
+        self.assertEqual(
+            snapshot.operational_deadline(now + timedelta(seconds=3), interval), 0
+        )
+        lead = timedelta(seconds=2)
+        self.assertEqual(snapshot.operational_deadline(now, interval, lead=lead), 0)
+        early = snapshot.due_scope(now, interval, timedelta(minutes=1), lead=lead)
+        self.assertTrue(early.relays)
+        self.assertEqual(early.names, frozenset({"Display"}))
+        later = snapshot.due_scope(
+            now + timedelta(seconds=1), interval, timedelta(minutes=1), lead=lead
+        )
+        self.assertIn("HC1_Betriebsart", later.names)
+        # The two-grant lead coalesces staggered operational observations.
+        # It does not advance the deadline of a recent static setting.
+        snapshot.observation_times["Display"] = now - timedelta(seconds=3)
+        combined = snapshot.due_scope(
+            now, interval, timedelta(minutes=1), lead=timedelta(seconds=3.5)
+        )
+        self.assertTrue(combined.relays)
+        self.assertEqual(combined.names, frozenset({"HC1_Betriebsart"}))
+        snapshot.observation_times["relay"] = None
+        self.assertEqual(snapshot.operational_deadline(now, interval), 0)
+        self.assertEqual(
+            parameters.RelayDiscovery(None, {}, {}).operational_deadline(now, interval),
+            5,
+        )
+
+    def test_due_scope_bounds_operating_backlog_and_rotates_oldest(self):
+        now = datetime.now(UTC)
+        interval = timedelta(seconds=5)
+        static_interval = timedelta(minutes=1)
+        names = [f"HC{i:02}_Betriebsart" for i in range(12)]
+        snapshot = parameters.RelayDiscovery(
+            None,
+            {},
+            {},
+            observed_at=now,
+            configuration={
+                name: SimpleNamespace(
+                    setting=SimpleNamespace(name=name, save=True, kind="select")
+                )
+                for name in (*names, "Display")
+            },
+            observation_times={
+                name: now - static_interval for name in (*names, "Display")
+            },
+        )
+        first = snapshot.due_scope(now, interval, static_interval)
+        self.assertEqual(first.names, frozenset((*names[:8], "Display")))
+        snapshot.observation_times.update(dict.fromkeys(first.names, now))
+        second = snapshot.due_scope(now + interval, interval, static_interval)
+        self.assertEqual(second.names, frozenset((*names[8:], *names[:4])))
+
+    def test_due_scope_does_not_renew_unread_properties(self):
+        now = datetime.now(UTC)
+        interval = timedelta(seconds=5)
+        static_interval = timedelta(minutes=1)
+        snapshot = parameters.RelayDiscovery(
+            None,
+            {"relay": None},
+            {},
+            observed_at=now,
+            configuration={
+                name: SimpleNamespace(
+                    setting=SimpleNamespace(name=name, save=True, kind="select")
+                )
+                for name in ("HC1_Betriebsart", "Display")
+            },
+            observation_times={
+                "relay": None,
+                "HC1_Betriebsart": None,
+                "Display": now - static_interval,
+            },
+        )
+        first = snapshot.due_scope(now, interval, static_interval)
+        self.assertTrue(first.relays)
+        self.assertEqual(first.names, frozenset({"HC1_Betriebsart", "Display"}))
+        self.assertEqual(snapshot.due_scope(now, interval, static_interval), first)
+        self.assertIsNone(snapshot.observation_times["relay"])
+        self.assertIsNone(snapshot.observation_times["HC1_Betriebsart"])
+
     def setUp(self):
         self.api = parameters.RelayParameters("gateway", "secret")
         self.session = MagicMock()
@@ -1632,6 +1792,46 @@ class ParameterTests(unittest.TestCase):
         self.assertEqual(cap.value, "08:00-10:00, 18:00-20:00")
         self.assertEqual(cap.owners, (owner.name,))
         prior = self.api.discover(telemetry(), hints, catalogue)
+        scope = parameters.RefreshScope(objects=frozenset({("weekly", 1)}))
+
+        def refused_reference(address, names, changeset, **kwargs):
+            result = observe(address, names, changeset, **kwargs)
+            if owner.name in result:
+                result[owner.name] = parameters.ParameterObservation(
+                    owner.index, None, "read_refused"
+                )
+            return result
+
+        self.session.read_parameter_observations.side_effect = refused_reference
+        refused = self.api.discover(
+            telemetry(), hints, catalogue, prior, scope=scope
+        ).reconcile(prior)
+        self.assertNotIn(cap.unique_id, refused.configuration)
+        self.assertEqual(
+            refused.property_quality(cap.unique_id), "parameter_unavailable"
+        )
+        self.assertEqual(
+            refused.last_observation(cap.unique_id),
+            prior.last_observation(cap.unique_id),
+        )
+        self.assertIn(("weekly", 1), refused.failed_objects)
+        self.session.read_parameter_observations.side_effect = observe
+        # Even with a negative scheduling hint, recover the last known
+        # reference through a real read of the existing owner, not a save.
+        negative_hint = parameters.ParameterObservation(
+            owner.index, None, "read_refused"
+        )
+        refused = replace(
+            refused,
+            selector_hints={**refused.selector_hints, owner.name: negative_hint},
+        )
+        recovered = self.api.discover(
+            telemetry(), hints, catalogue, refused, scope=scope
+        ).reconcile(refused)
+        self.assertEqual(recovered.configuration[cap.unique_id].value, cap.value)
+        self.assertNotIn(("weekly", 1), recovered.failed_objects)
+        self.session.write_packed_verified.assert_not_called()
+        self.session.write_verified.assert_not_called()
         self.values["Wsu1_Belegt"] = (18414, 0)
         unavailable = self.api.discover(
             telemetry(),
@@ -1917,8 +2117,19 @@ class ParameterTests(unittest.TestCase):
             return value
 
         self.session.write_verified.side_effect = write
-        self.api.set_configuration(data, controls()[switch.name], True)
-        caps = controls()
+        initial = self.api.discover(data, hints)
+        verified = self.api.set_configuration(data, controls()[switch.name], True)
+        dependents, _, owners = initial.affected_configuration(switch.name)
+        self.assertEqual(dependents, {unit.name, factor.name})
+        self.assertFalse(owners)
+        current = initial.after_action(verified, dependents)
+        refreshed = self.api.discover(
+            data,
+            hints,
+            previous=current,
+            scope=parameters.RefreshScope(names=frozenset(dependents)),
+        ).reconcile(current)
+        caps = {cap.setting.name: cap for cap in refreshed.configuration.values()}
         self.assertEqual(set(caps), {switch.name, unit.name, factor.name})
         self.api.set_configuration(data, caps[unit.name], "Gas")
         self.api.set_configuration(data, caps[factor.name], 0.5000001)
@@ -2079,6 +2290,53 @@ class ParameterTests(unittest.TestCase):
         with self.assertRaises(parameters.VBusError):
             self.api.set_configuration(telemetry(), cap, 1.6)
         self.session.write_verified.assert_called_once()
+
+    def test_read_only_pump_group_registration_is_shared_between_relays(self):
+        self.session.read.return_value = 0x2734DABC
+        self.activate_modules()
+        settings = bx_plus.BX_PLUS_PUMP_SETTINGS[10:14]
+        self.assertEqual({setting.owner_relay for setting in settings}, {1, 2})
+        for setting in settings:
+            role = setting.optional_role
+            self.values[role.name] = (role.index, 2)
+            self.values[setting.name] = (
+                setting.index,
+                30 if "MinDrehzahl" in setting.name else 80,
+            )
+        self.values.update(
+            {
+                "Relais_Modul1_R2_Handbetrieb": (2187, 2),
+                "Relais_Modul1_R2_ODrehzahl": (2183, 1),
+            }
+        )
+        inventory = parameters.device_inventory({**telemetry(), **module(1)})
+        profile, controller = parameters.find_profile(inventory)
+        with patch.object(
+            parameters, "_read_group", wraps=parameters._read_group
+        ) as read:
+            observed = parameters._read_settings(
+                self.session,
+                profile,
+                0x2734DABC,
+                settings,
+                controller,
+                inventory,
+                reasons={},
+            )
+            self.assertEqual(len(observed), 4)
+            self.assertEqual(read.call_count, 1)
+            self.assertEqual(read.call_args.args[6], (1, 2))
+        self.values["Relais_Modul1_R2_Handbetrieb"] = (2187, 1)
+        observed = parameters._read_settings(
+            self.session,
+            profile,
+            0x2734DABC,
+            settings,
+            controller,
+            inventory,
+            reasons={},
+        )
+        self.assertEqual({cap.setting.owner_relay for cap in observed.values()}, {1})
 
     def test_pump_speed_requires_registered_speed_controlled_pump_and_pair(self):
         self.session.read.return_value = 0x2734DABC
@@ -4272,6 +4530,244 @@ class ParameterTests(unittest.TestCase):
             batches = list(parameters.setting_batches((first, second, variant), 0x7112))
         self.assertEqual(batches, [(first, variant), (second,)])
 
+    def test_relay_scope_uses_one_grant_and_preserves_configuration(self):
+        setting = parameters_configuration.Setting("Test_A", 100, "A", "switch", True)
+        profile = replace(parameters.PROFILES[0], settings=(setting,))
+        self.session.read.return_value = profile.configuration_changeset
+        self.values[setting.name] = (100, 0)
+        with patch.object(parameters, "PROFILES", (profile,)):
+            initial = self.api.discover(telemetry())
+            (setting_uid,) = initial.configuration
+            self.assertIn(UID, initial.capabilities)
+            self.values[setting.name] = (100, 1)
+            self.session.read_parameter_observations.reset_mock()
+            before = self.api.transport_health()["sessions"]
+            refreshed = self.api.discover(
+                telemetry(),
+                previous=initial,
+                scope=parameters.RefreshScope(relays=True),
+            ).reconcile(initial)
+            self.assertEqual(self.api.transport_health()["sessions"], before + 1)
+            self.assertEqual(
+                refreshed.last_observation(setting_uid),
+                initial.last_observation(setting_uid),
+            )
+            self.assertGreaterEqual(
+                refreshed.last_observation(UID)[1], initial.last_observation(UID)[1]
+            )
+            read_names = {
+                name
+                for call in self.session.read_parameter_observations.call_args_list
+                for name in call.args[1]
+            }
+            self.assertIn(NAME, read_names)
+            self.assertNotIn(setting.name, read_names)
+            del self.values[NAME]
+            missing = self.api.discover(
+                telemetry(),
+                previous=refreshed,
+                scope=parameters.RefreshScope(relays=True),
+            ).reconcile(refreshed)
+            self.assertNotIn(UID, missing.capabilities)
+            self.assertEqual(
+                missing.last_observation(UID), refreshed.last_observation(UID)
+            )
+            self.assertEqual(
+                missing.last_observation(setting_uid),
+                refreshed.last_observation(setting_uid),
+            )
+
+    def test_action_recovery_reads_only_target_and_retains_unverified_history(self):
+        setting = parameters_configuration.Setting("Test_A", 100, "A", "switch", True)
+        profile = replace(parameters.PROFILES[0], settings=(setting,))
+        self.session.read.return_value = profile.configuration_changeset
+        self.values[setting.name] = (100, 0)
+        with patch.object(parameters, "PROFILES", (profile,)):
+            initial = self.api.discover(telemetry())
+            (setting_uid,) = initial.configuration
+            self.values[NAME] = (2019, 0)
+            self.session.read_parameter_observations.reset_mock()
+            before = self.api.transport_health()["sessions"]
+            recovered = self.api.discover(
+                telemetry(),
+                previous=initial,
+                scope=parameters.RefreshScope(recovery_relays=frozenset({UID})),
+            ).reconcile(initial)
+            self.assertEqual(self.api.transport_health()["sessions"], before + 1)
+            self.assertEqual(set(recovered.capabilities), {UID})
+            self.assertEqual(recovered.capabilities[UID].current_option, "Off")
+            self.assertFalse(recovered.configuration)
+            self.assertEqual(
+                recovered.last_observation(setting_uid),
+                initial.last_observation(setting_uid),
+            )
+            read_names = {
+                name
+                for call in self.session.read_parameter_observations.call_args_list
+                for name in call.args[1]
+            }
+            self.assertIn(NAME, read_names)
+            self.assertNotIn(setting.name, read_names)
+            self.session.write_verified.assert_not_called()
+
+    def test_discovery_missing_controller_is_transient_not_replacement(self):
+        initial = self.api.discover(telemetry())
+        self.connect.reset_mock()
+        with self.assertRaises(parameters.VBusTransientError) as raised:
+            self.api.read_configuration_batch(
+                module(1), initial.controller, {NAME: 2019}, initial.changeset
+            )
+        self.assertEqual(raised.exception.phase, "telemetry")
+        self.connect.assert_not_called()
+        different = telemetry(source="Different controller")
+        with self.assertRaisesRegex(parameters.VBusError, "identity changed"):
+            self.api.read_configuration_batch(
+                different, initial.controller, {NAME: 2019}, initial.changeset
+            )
+        self.connect.assert_not_called()
+        result = self.api.read_configuration_batch(
+            telemetry(), initial.controller, {NAME: 2019}, initial.changeset
+        )
+        self.assertEqual(result[NAME].status, "read")
+
+    def test_exact_controller_temperature_binding(self):
+        key = "00_0010_7112_0100__000_2_0"
+        endpoint = SimpleNamespace(
+            product_details={"serial": "gateway"}, bus_src="BX Plus", unit="°C"
+        )
+        controller = parameters.http_field_identity(key, endpoint)[0]
+        row = SimpleNamespace(
+            index=225,
+            excluded=None,
+            metadata={
+                "rpt_storage": "volatile",
+                "compound_ref": "Sensor_Regler_S1_Wert",
+                "storeFactor": "0.1",
+                "type_chain": ["TemperatureCelsiusSensor"],
+            },
+        )
+        catalog = SimpleNamespace(
+            matches=lambda address, changeset: (
+                (address, changeset) == (0x7112, 0x2734DABC)
+            ),
+            by_name={"Sensor_Regler_S1_Wert_C": row},
+        )
+        binding = parameters.temperature_binding
+        self.assertEqual(
+            binding(key, endpoint, controller, 0x2734DABC, catalog),
+            ("Sensor_Regler_S1_Wert_C", 225),
+        )
+        for other in (
+            "00_0010_7113_0100__000_2_0",
+            "00_0010_7112_0100__040_1_0",
+            "01_0010_7112_0100__000_2_0",
+        ):
+            self.assertIsNone(binding(other, endpoint, controller, 0x2734DABC, catalog))
+        self.assertIsNone(binding(key, endpoint, controller, 0, catalog))
+        row.metadata["storeFactor"] = "1"
+        self.assertIsNone(binding(key, endpoint, controller, 0x2734DABC, catalog))
+
+    def test_http_native_routes_preserve_keys_without_merging_distinct_devices(self):
+        old = "00_0010_7112_0100__000_2_0"
+        alias = "00_0010_7112_10_0100__000_2_0"
+        em = "00_0010_6651_0100__000_2_0"
+        endpoint = SimpleNamespace(
+            product_details={"serial": "gateway"},
+            bus_src="Controller",
+            bus_dest="Broadcast",
+            name="temperature_s1",
+            unit="°C",
+            value=20,
+        )
+        current = {alias: endpoint, em: endpoint}
+        normalized, bindings = parameters.reconcile_http_routes(
+            {old: endpoint}, current
+        )
+        self.assertEqual(set(normalized), {old, em})
+        self.assertEqual(bindings, {old: alias, em: em})
+        self.assertEqual(
+            parameters.http_property_identity(old, endpoint),
+            parameters.http_property_identity(alias, endpoint),
+        )
+        self.assertNotEqual(
+            parameters.http_property_identity(old, endpoint),
+            parameters.http_property_identity(em, endpoint),
+        )
+        self.assertIsNone(
+            parameters.http_property_identity("00_XXXX_7112_0100__000_2_0", endpoint)
+        )
+        other = SimpleNamespace(**{**vars(endpoint), "unit": "bar"})
+        for previous, incoming in (
+            ({old: endpoint}, {alias: other}),
+            ({old: endpoint, alias: endpoint}, {alias: endpoint}),
+            ({old: endpoint}, {alias: endpoint, old: endpoint}),
+        ):
+            self.assertEqual(
+                parameters.reconcile_http_routes(previous, incoming)[0], incoming
+            )
+
+    def test_vbus_source_metadata_uses_retained_absolute_observation(self):
+        initial = self.api.discover(telemetry())
+        known, stamp = initial.last_observation(UID)
+        expected = {
+            "source": "vbus",
+            "source_mapping": (f"7112/{known.changeset & 0xFFFFFFFF:08X}/{NAME}/2019"),
+            "property_identity": "gateway/00/7112/relay/4/manual_mode",
+            "observed_at": stamp.isoformat(),
+            "captured_at": None,
+            "freshness": "unknown",
+        }
+        self.assertEqual(initial.source_attributes(UID, available=True), expected)
+        historical = replace(initial, capabilities={}).reconcile(initial)
+        self.assertEqual(
+            historical.source_attributes(UID, available=False),
+            {**expected, "freshness": "stale_last_known"},
+        )
+        self.assertEqual(
+            historical.source_attributes("unknown", available=False),
+            {
+                "source": "vbus",
+                "source_mapping": None,
+                "property_identity": None,
+                "observed_at": None,
+                "captured_at": None,
+                "freshness": "unavailable",
+            },
+        )
+
+    def test_relay_scope_revalidates_external_mode_dependencies(self):
+        dependency = parameters_configuration.Dependency(NAME, 2019, (2,))
+        setting = parameters_configuration.Setting(
+            "Test_A", 100, "A", "switch", True, dependencies=(dependency,)
+        )
+        profile = replace(parameters.PROFILES[0], settings=(setting,))
+        self.session.read.return_value = profile.configuration_changeset
+        self.values[setting.name] = (100, 0)
+        with patch.object(parameters, "PROFILES", (profile,)):
+            initial = self.api.discover(telemetry())
+            (setting_uid,) = initial.configuration
+            self.values[NAME] = (2019, 0)
+            changed = self.api.discover(
+                telemetry(),
+                previous=initial,
+                scope=parameters.RefreshScope(relays=True),
+            ).reconcile(initial)
+            self.assertEqual(changed.capabilities[UID].current_option, "Off")
+            self.assertNotIn(setting_uid, changed.configuration)
+            self.assertEqual(
+                changed.last_observation(setting_uid),
+                initial.last_observation(setting_uid),
+            )
+            self.values[NAME] = (2019, 2)
+            self.values[setting.name] = (100, 1)
+            recovered = self.api.discover(
+                telemetry(),
+                previous=changed,
+                scope=parameters.RefreshScope(relays=True),
+            ).reconcile(changed)
+            self.assertEqual(recovered.capabilities[UID].current_option, "Auto")
+            self.assertEqual(recovered.configuration[setting_uid].raw, 1)
+
     def test_named_refresh_preserves_sibling_in_same_object(self):
         setting = parameters_configuration.Setting
         first = setting("Test_A", 100, "A", "switch", True)
@@ -4310,6 +4806,244 @@ class ParameterTests(unittest.TestCase):
             }
             self.assertNotIn(sibling.name, names)
             self.assertIn(first.name, names)
+
+    def test_first_selector_observation_does_not_fan_out_known_properties(self):
+        setting = parameters_configuration.Setting
+        dependency = parameters_configuration.Dependency
+        selector = dependency("Native_Type", 90, (1,))
+        settings = tuple(
+            setting(
+                f"Test_{name}",
+                100 + index,
+                name,
+                "switch",
+                True,
+                installed_by=selector,
+            )
+            for index, name in enumerate(("A", "B", "C"))
+        )
+        profile = replace(parameters.PROFILES[0], settings=settings)
+        self.session.read.return_value = profile.configuration_changeset
+        self.values.update({s.name: (s.index, 0) for s in settings})
+        self.values[selector.name] = (selector.index, 1)
+        hints = {
+            selector.name: parameters.ParameterObservation(selector.index, 1, "read")
+        }
+        with (
+            patch.object(parameters, "PROFILES", (profile,)),
+            patch.object(
+                parameters.ControllerProfile, "settings_for", return_value=settings
+            ),
+            patch.object(parameters, "SETTINGS_PER_GRANT", 2),
+        ):
+            initial = self.api.discover(telemetry(), hints)
+            self.assertEqual(len(initial.configuration), 3)
+            self.assertFalse(initial.selector_hints)
+            self.session.read_parameter_observations.reset_mock()
+            result = self.api.discover(
+                telemetry(),
+                catalog=object(),
+                previous=initial,
+                scope=parameters.RefreshScope(rotate_inventory=True),
+            ).reconcile(initial)
+            self.assertEqual(set(result.configuration), set(initial.configuration))
+            self.assertEqual(result.selector_hints, hints)
+            observed = {
+                name
+                for call in self.session.read_parameter_observations.call_args_list
+                for name in call.args[1]
+            }
+            self.assertEqual(len(observed & {s.name for s in settings}), 1)
+            for uid, cap in initial.configuration.items():
+                if cap.setting.name not in observed:
+                    self.assertEqual(
+                        result.last_observation(uid), initial.last_observation(uid)
+                    )
+
+    def test_periodic_rotation_preserves_live_values_and_visits_every_grant(self):
+        setting = parameters_configuration.Setting
+        settings = tuple(
+            setting(f"Test_{name}", 100 + index, name, "switch", True)
+            for index, name in enumerate(("A", "B", "C"))
+        )
+        profile = replace(parameters.PROFILES[0], settings=settings)
+        self.session.read.return_value = profile.configuration_changeset
+        self.values.update({s.name: (s.index, 0) for s in settings})
+        with (
+            patch.object(parameters, "PROFILES", (profile,)),
+            patch.object(parameters, "SETTINGS_PER_GRANT", 1),
+        ):
+            snapshot = self.api.discover(telemetry())
+            self.values.update({s.name: (s.index, 1) for s in settings})
+            scope = parameters.RefreshScope(rotate_inventory=True)
+            batches = self.api.discovery_batches(
+                telemetry(), previous=snapshot, scope=scope, progressive=True
+            )
+            try:
+                planning = next(batches)
+                preview = batches.send(planning())
+                self.assertIsNone(preview.inventory_cursor)
+            finally:
+                # Cancellation/supersession before the grant must not skip A.
+                batches.close()
+            for index, setting in enumerate(settings):
+                before = snapshot
+                snapshot = self.api.discover(
+                    telemetry(),
+                    previous=before,
+                    scope=scope,
+                ).reconcile(before)
+                self.assertEqual(len(snapshot.configuration), 3)
+                values = {
+                    cap.setting.name: cap.raw for cap in snapshot.configuration.values()
+                }
+                self.assertEqual(
+                    values,
+                    {s.name: int(i <= index) for i, s in enumerate(settings)},
+                )
+                self.assertEqual(
+                    snapshot.inventory_cursor,
+                    setting.name if index < 2 else None,
+                )
+                for uid, cap in snapshot.configuration.items():
+                    if cap.setting.name != setting.name:
+                        self.assertEqual(
+                            snapshot.last_observation(uid), before.last_observation(uid)
+                        )
+
+    def test_operating_grant_precedes_ordinary_static_grant(self):
+        setting = parameters_configuration.Setting
+        static = setting("Display", 100, "A", "switch", True)
+        operating = replace(static, name="HC1_Betriebsart", index=200)
+        profile = replace(parameters.PROFILES[0], settings=(static, operating))
+        self.session.read.return_value = profile.configuration_changeset
+        self.values.update({static.name: (100, 0), operating.name: (200, 0)})
+        with (
+            patch.object(parameters, "PROFILES", (profile,)),
+            patch.object(parameters, "SETTINGS_PER_GRANT", 1),
+        ):
+            initial = self.api.discover(telemetry())
+            self.values.update({static.name: (100, 1), operating.name: (200, 1)})
+            batches = self.api.discovery_batches(
+                telemetry(), previous=initial, progressive=True
+            )
+            try:
+                planning = next(batches)
+                batches.send(planning())
+                operation = batches.send(None)
+                partial = batches.send(operation())
+                values = {
+                    cap.setting.name: cap.raw for cap in partial.configuration.values()
+                }
+                self.assertEqual(values, {static.name: 0, operating.name: 1})
+            finally:
+                batches.close()
+
+    def test_progressive_grants_publish_values_without_renewing_pending(self):
+        setting = parameters_configuration.Setting
+        first = setting("Test_A", 100, "A", "switch", True)
+        other = replace(first, name="Test_B", index=200)
+        profile = replace(parameters.PROFILES[0], settings=(first, other))
+        self.session.read.return_value = profile.configuration_changeset
+        self.values.update({first.name: (100, 0), other.name: (200, 0)})
+        with (
+            patch.object(parameters, "PROFILES", (profile,)),
+            patch.object(parameters, "SETTINGS_PER_GRANT", 1),
+        ):
+            initial = self.api.discover(telemetry())
+            first_uid, other_uid = (
+                next(
+                    uid
+                    for uid, cap in initial.configuration.items()
+                    if cap.setting == s
+                )
+                for s in (first, other)
+            )
+            self.values.update({first.name: (100, 1), other.name: (200, 1)})
+            batches = self.api.discovery_batches(
+                telemetry(), previous=initial, progressive=True
+            )
+            with self.assertRaises(StopIteration) as done:
+                planning = next(batches)
+                preview = batches.send(planning())
+                self.assertEqual(preview.configuration[first_uid].raw, 0)
+                self.assertEqual(preview.configuration[other_uid].raw, 0)
+                operation = batches.send(None)
+                partial = batches.send(operation())
+                self.assertEqual(partial.configuration[first_uid].raw, 1)
+                self.assertEqual(
+                    partial.last_observation(other_uid),
+                    initial.last_observation(other_uid),
+                )
+                self.assertTrue(partial.incomplete)
+                operation = batches.send(None)
+                batches.send(operation())
+            result = done.exception.value
+            self.assertEqual(result.configuration[other_uid].raw, 1)
+            self.assertFalse(result.incomplete)
+            self.assertEqual(partial.configuration[other_uid].raw, 0)
+
+    def test_refused_known_property_recovers_without_invalidating_sibling(self):
+        setting = parameters_configuration.Setting
+        first = setting("Test_A", 100, "A", "switch", True)
+        sibling = replace(first, name="Test_B", index=200)
+        profile = replace(parameters.PROFILES[0], settings=(first, sibling))
+        self.session.read.return_value = profile.configuration_changeset
+        self.values.update({first.name: (100, 0), sibling.name: (200, 0)})
+
+        def refuse(address, names, changeset, **kwargs):
+            result = self.observe_parameters(address, names, changeset, **kwargs)
+            if first.name in result:
+                result[first.name] = parameters.ParameterObservation(
+                    first.index, None, "read_refused"
+                )
+            return result
+
+        with patch.object(parameters, "PROFILES", (profile,)):
+            initial = self.api.discover(telemetry())
+            first_uid, sibling_uid = (
+                next(
+                    uid
+                    for uid, cap in initial.configuration.items()
+                    if cap.setting.name == selected.name
+                )
+                for selected in (first, sibling)
+            )
+            self.session.read_parameter_observations.side_effect = refuse
+            failed = self.api.discover(
+                telemetry(),
+                previous=initial,
+                scope=parameters.RefreshScope(names=frozenset({first.name})),
+            ).reconcile(initial)
+            self.assertNotIn(first_uid, failed.configuration)
+            self.assertEqual(failed.property_quality(first_uid), "read_refused")
+            self.assertEqual(
+                failed.last_observation(first_uid), initial.last_observation(first_uid)
+            )
+            self.assertEqual(
+                failed.last_observation(sibling_uid),
+                initial.last_observation(sibling_uid),
+            )
+            self.assertEqual(
+                failed.failed_objects, (first.object_key(profile.address),)
+            )
+            scope = parameters.RefreshScope(objects=frozenset(failed.failed_objects))
+            again = self.api.discover(
+                telemetry(), previous=failed, scope=scope
+            ).reconcile(failed)
+            self.assertEqual(again.failed_objects, failed.failed_objects)
+            self.assertIn(sibling_uid, again.configuration)
+            self.session.read_parameter_observations.side_effect = (
+                self.observe_parameters
+            )
+            self.values[first.name] = (100, 1)
+            recovered = self.api.discover(
+                telemetry(), previous=again, scope=scope
+            ).reconcile(again)
+            self.assertEqual(recovered.configuration[first_uid].raw, 1)
+            self.assertFalse(recovered.failed_objects)
+            self.assertEqual(recovered.property_quality(first_uid), "available")
+            self.session.write_verified.assert_not_called()
 
     def test_scoped_refresh_preserves_other_object_and_timestamp(self):
         setting = parameters_configuration.Setting
@@ -4824,6 +5558,9 @@ class ParameterTests(unittest.TestCase):
         self.assertEqual(health["read_resync_attempts"], 1)
         self.assertEqual(health["read_resync_successes"], 1)
         self.assertEqual(health["release_attempts"], 2)
+        self.assertEqual(health["read_requests"], 2)
+        self.assertEqual(health["lookup_requests"], 0)
+        self.assertEqual(health["lookup_cache_hits"], 0)
 
     def test_read_only_resync_requires_confirmed_release_and_new_offer(self):
         transport = importlib.import_module(f"{PACKAGE}.vbus")
@@ -5077,6 +5814,57 @@ class WeeklyReviewTests(unittest.IsolatedAsyncioTestCase):
             review.validate(cap)
 
 
+class ActionCompletionTests(unittest.IsolatedAsyncioTestCase):
+    async def test_verified_mutation_reports_failed_dependency_read(self):
+        path = (
+            Path(__file__).resolve().parents[1]
+            / "custom_components/deltasol/__init__.py"
+        )
+        method = next(
+            node
+            for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
+            if isinstance(node, ast.AsyncFunctionDef)
+            and node.name == "_async_confirm_action_dependencies"
+        )
+        identity = object()
+        snapshot = SimpleNamespace(controller=identity, changeset=123)
+        refresh = AsyncMock(side_effect=parameters.VBusError("read failed"))
+        namespace = {
+            "HomeAssistantError": ValueError,
+            "VBusError": parameters.VBusError,
+            "RefreshScope": parameters.RefreshScope,
+            "find_profile": lambda inventory: (None, identity),
+            "refresh_relay_modes": refresh,
+        }
+        exec(  # noqa: S102
+            compile(ast.Module(body=[method], type_ignores=[]), str(path), "exec"),
+            namespace,
+        )
+        coordinator = SimpleNamespace(
+            data=snapshot,
+            telemetry=SimpleNamespace(last_update_success=True, observed_inventory={}),
+            runtime=SimpleNamespace(closing=False),
+            last_update_success=True,
+            _check_open=Mock(),
+            _configuration_hints=Mock(return_value={}),
+            _configuration_catalog=Mock(return_value=None),
+            _pending_names=set(),
+            _pending_weekly_owners=set(),
+            async_set_update_error=Mock(),
+            _publish_action=Mock(),
+        )
+        with self.assertRaisesRegex(ValueError, "Mutation verified"):
+            await namespace["_async_confirm_action_dependencies"](
+                coordinator, {"dependent"}, {"weekly"}
+            )
+        self.assertEqual(coordinator._pending_names, {"dependent"})
+        self.assertEqual(coordinator._pending_weekly_owners, {"weekly"})
+        self.assertIs(coordinator.data, snapshot)
+        coordinator.async_set_update_error.assert_called_once()
+        coordinator._publish_action.assert_not_called()
+        refresh.assert_awaited_once()
+
+
 class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
     def coordinator(self, operation):
         async def execute(function, *args):
@@ -5144,6 +5932,52 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await refresh, "verified")
         await foreground
         self.assertEqual(order, ["first", "action", "second"])
+
+    async def test_progress_respects_guard_before_publishing(self):
+        source = self.coordinator(Mock())
+        snapshot = parameters.RelayDiscovery(None, {}, {})
+        published = Mock()
+        superseded = False
+
+        def first():
+            nonlocal superseded
+            superseded = True
+
+        def batches(*args, **kwargs):
+            self.assertTrue(kwargs["progressive"])
+            yield first
+            yield snapshot
+            return snapshot
+
+        def guard():
+            if superseded:
+                raise parameters.VBusError("superseded")
+
+        source.api.relay_discovery_batches = batches
+        with self.assertRaisesRegex(parameters.VBusError, "superseded"):
+            await parameters.refresh_relay_modes(
+                source, guard=guard, progress=published
+            )
+        published.assert_not_called()
+
+    async def test_progress_is_published_before_next_grant(self):
+        source = self.coordinator(Mock())
+        snapshot = parameters.RelayDiscovery(None, {}, {})
+        order = []
+
+        def batches(*args, **kwargs):
+            self.assertTrue(kwargs["progressive"])
+            yield lambda: order.append("first")
+            yield snapshot
+            yield lambda: order.append("second")
+            return snapshot
+
+        source.api.relay_discovery_batches = batches
+        result = await parameters.refresh_relay_modes(
+            source, progress=lambda data: order.append(data)
+        )
+        self.assertIs(result, snapshot)
+        self.assertEqual(order, ["first", snapshot, "second"])
 
     async def test_stopped_refresh_does_not_retry_failed_grant(self):
         closing = False

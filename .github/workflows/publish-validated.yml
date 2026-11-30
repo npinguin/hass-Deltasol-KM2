@@ -5,14 +5,154 @@ on:
     branches:
       - dev
   pull_request:
-    types: [opened, synchronize, reopened, ready_for_review]
+    branches: [dev]
+    types: [opened, synchronize, reopened, ready_for_review, converted_to_draft]
 
 permissions:
   contents: read
+  actions: read
+  pull-requests: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  reuse:
+    name: Verify exact qualified PR artifact
+    runs-on: ubuntu-latest
+    outputs:
+      verified: ${{ steps.proof.outputs.verified }}
+      source_verified: ${{ steps.source-proof.outputs.verified }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+        if: github.event_name == 'push' || github.event.action == 'ready_for_review'
+        with:
+          fetch-depth: 0
+      - name: Reuse qualified bytes only for the exact merged tree
+        id: proof
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -uo pipefail
+          Q="$RUNNER_TEMP/qualified-deltasol"
+          verify() {
+            local pr head number base tree run id attempt
+            pr=$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/pulls" | jq -ce --arg sha "$GITHUB_SHA" '[.[] | select(.merged_at != null and .merge_commit_sha == $sha and .base.ref == "dev" and .draft == false)] | if length == 1 then .[0] else error("exact merged PR unavailable") end') || return 1
+            head=$(jq -er .head.sha <<<"$pr") || return 1
+            number=$(jq -er .number <<<"$pr") || return 1
+            base=$(git rev-parse "${GITHUB_SHA}^") || return 1
+            tree=$(git rev-parse "${GITHUB_SHA}^{tree}") || return 1
+            git fetch --no-tags origin "refs/pull/$number/head" || return 1
+            test "$(git rev-parse FETCH_HEAD)" = "$head" || return 1
+            test "$(git merge-tree --write-tree "$base" "$head")" = "$tree" || return 1
+            run=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/publish-validated.yml/runs?head_sha=$head&event=pull_request&per_page=100" | jq -ce --arg head "$head" '[.workflow_runs[] | select(.head_sha == $head and .event == "pull_request")] | sort_by(.id) | last | select(.conclusion == "success" and .status == "completed")') || return 1
+            id=$(jq -er .id <<<"$run") || return 1
+            attempt=$(jq -er .run_attempt <<<"$run") || return 1
+            mkdir -p "$Q" || return 1
+            gh run download "$id" --repo "$GITHUB_REPOSITORY" --name "qualified-deltasol-$attempt" --dir "$Q" || return 1
+            jq -e --arg repo "$GITHUB_REPOSITORY" --arg head "$head" --arg base "$base" --arg tree "$tree" --argjson pr "$number" --argjson id "$id" --argjson attempt "$attempt" '.qualification == "full_packaged_lifecycle" and .repository == $repo and .head == $head and .base == $base and .tree == $tree and .pr == $pr and .run_id == $id and .attempt == $attempt' "$Q/proof.json" >/dev/null || return 1
+            (cd "$Q" && sha256sum -c deltasol.zip.sha256) || return 1
+            test "$(jq -er .sha256 "$Q/proof.json")" = "$(sha256sum "$Q/deltasol.zip" | cut -d' ' -f1)" || return 1
+            python tests/verify_qualified_package.py "$Q/deltasol.zip" || return 1
+            echo "PASS: exact PR tree $tree, qualified run $id attempt $attempt" >> "$GITHUB_STEP_SUMMARY"
+          }
+          if verify; then
+            echo "verified=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "verified=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::Exact full PR proof unavailable; run existing complete validation."
+          fi
+      - name: Reuse exact developer checks on the same Ready candidate
+        id: source-proof
+        if: github.event.action == 'ready_for_review'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        shell: bash
+        run: |
+          set -uo pipefail
+          verify_source() {
+            local tree run id attempt jobs
+            tree=$(git rev-parse HEAD^{tree}) || return 1
+            test "$tree" = "$(git merge-tree --write-tree "$PR_BASE" "$PR_HEAD")" || return 1
+            run=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/publish-validated.yml/runs?head_sha=$PR_HEAD&event=pull_request&per_page=100" | jq -ce --arg head "$PR_HEAD" --argjson current "$GITHUB_RUN_ID" '[.workflow_runs[] | select(.head_sha == $head and .event == "pull_request" and .id < $current)] | sort_by(.id) | last | select(.status == "completed" and .conclusion == "success")') || return 1
+            id=$(jq -er .id <<<"$run") || return 1
+            attempt=$(jq -er .run_attempt <<<"$run") || return 1
+            jobs=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$id/attempts/$attempt/jobs?per_page=100") || return 1
+            jq -e '[.jobs[] | select(.name == "Source lint and frontend contracts" or .name == "Regression and native HA (Python 3.13)" or .name == "Regression and native HA (Python 3.14)" or .name == "Hassfest" or .name == "HACS")] | length == 5 and all(.[]; .conclusion == "success")' <<<"$jobs" >/dev/null || return 1
+            mkdir -p "$RUNNER_TEMP/source-proof" || return 1
+            gh run download "$id" --repo "$GITHUB_REPOSITORY" --name "developer-tree-$attempt" --dir "$RUNNER_TEMP/source-proof" || return 1
+            jq -e --arg repo "$GITHUB_REPOSITORY" --arg head "$PR_HEAD" --arg base "$PR_BASE" --arg tree "$tree" --argjson pr "$PR_NUMBER" --argjson id "$id" --argjson attempt "$attempt" '.kind == "developer_source_only" and .repository == $repo and .head == $head and .base == $base and .tree == $tree and .pr == $pr and .run_id == $id and .attempt == $attempt' "$RUNNER_TEMP/source-proof/source.json" >/dev/null || return 1
+            echo "PASS: exact developer checks reused from run $id attempt $attempt; full qualification still mandatory." >> "$GITHUB_STEP_SUMMARY"
+          }
+          if verify_source; then
+            echo "verified=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "verified=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::No exact developer evidence; execute existing source checks."
+          fi
+      - uses: actions/upload-artifact@v4
+        if: steps.proof.outputs.verified == 'true'
+        with:
+          name: qualified-deltasol-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/qualified-deltasol/
+          if-no-files-found: error
+          retention-days: 7
+
+  source-lint:
+    name: Source lint and frontend contracts
+    needs: reuse
+    if: >-
+      needs.reuse.outputs.verified != 'true' &&
+      needs.reuse.outputs.source_verified != 'true' &&
+      github.event.action != 'converted_to_draft'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: ibiqlik/action-yamllint@v3.1.1
+      - uses: astral-sh/ruff-action@v4.1.0
+        with:
+          args: check
+      - uses: astral-sh/ruff-action@v4.1.0
+        with:
+          args: format --check --diff
+      - name: Dashboard frontend and browser regression
+        run: |
+          bash -n tests/qualify_phase.sh
+          node --check custom_components/deltasol/frontend/dashboard.js
+          node --test tests/test_dashboard_ui.mjs
+          node --test tests/test_dashboard_browser.mjs
+      - name: Record developer-only source tree (not qualification)
+        if: github.event_name == 'pull_request' && github.event.pull_request.draft
+        env:
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/developer-tree"
+          jq -n --arg repository "$GITHUB_REPOSITORY" --arg head "$PR_HEAD" --arg base "$PR_BASE" --arg tree "$(git rev-parse HEAD^{tree})" --argjson pr "$PR_NUMBER" --argjson run_id "$GITHUB_RUN_ID" --argjson attempt "$GITHUB_RUN_ATTEMPT" '{kind:"developer_source_only",repository:$repository,head:$head,base:$base,tree:$tree,pr:$pr,run_id:$run_id,attempt:$attempt}' > "$RUNNER_TEMP/developer-tree/source.json"
+      - uses: actions/upload-artifact@v4
+        if: github.event_name == 'pull_request' && github.event.pull_request.draft
+        with:
+          name: developer-tree-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/developer-tree/source.json
+          if-no-files-found: error
+          retention-days: 7
+
   test-and-lint:
-    name: Tests and Ruff (Python ${{ matrix.python-version }})
+    name: Regression and native HA (Python ${{ matrix.python-version }})
+    needs: [reuse, source-lint]
+    if: >-
+      needs.source-lint.result == 'success' &&
+      needs.reuse.outputs.verified != 'true' &&
+      needs.reuse.outputs.source_verified != 'true' &&
+      github.event.action != 'converted_to_draft'
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -23,25 +163,8 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: ${{ matrix.python-version }}
-      - name: Ruff check
-        uses: astral-sh/ruff-action@v4.1.0
-        with:
-          args: check
-      - name: Ruff format check
-        uses: astral-sh/ruff-action@v4.1.0
-        with:
-          args: format --check --diff
       - name: Regression tests
-        run: |
-          bash -n tests/qualify_phase.sh
-          python -m unittest discover -s tests -p "test_*.py" -v
-      - name: Dashboard frontend regression
-        run: |
-          node --check custom_components/deltasol/frontend/dashboard.js
-          node --test tests/test_dashboard_ui.mjs
-      - name: Dashboard browser journeys
-        if: matrix.python-version == '3.14'
-        run: node --test tests/test_dashboard_browser.mjs
+        run: python -m unittest discover -s tests -p "test_*.py" -v
       - name: Verify exact vendor catalogue (no redistribution)
         shell: bash
         run: |
@@ -62,7 +185,11 @@ jobs:
           cp -a custom_components/deltasol "$Q/config/custom_components/"
           docker pull "$HA_IMAGE"
           run_smoke() {
-            timeout 180 docker run --rm --network host --entrypoint python3 \
+            local budget=180
+            if [[ "$1" == smoke-archive-stored ]]; then
+              budget=210
+            fi
+            timeout "$budget" docker run --rm --network host --entrypoint python3 \
               -e PYTHONDONTWRITEBYTECODE=1 \
               -v "$Q/config:/qualification" \
               -v "$GITHUB_WORKSPACE/tests/qualify_ha.py:/qualify.py:ro" \
@@ -72,13 +199,18 @@ jobs:
           run_smoke smoke
           if [[ "$HA_IMAGE" == *:2026.11.0 ]]; then
             run_smoke smoke-restart-stored
-            run_smoke smoke-connection
+            run_smoke smoke-archive-stored
           else
             run_smoke smoke-restart
           fi
 
   validate-hassfest:
     name: Hassfest
+    needs: reuse
+    if: >-
+      needs.reuse.outputs.verified != 'true' &&
+      needs.reuse.outputs.source_verified != 'true' &&
+      github.event.action != 'converted_to_draft'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7.0.1
@@ -86,6 +218,11 @@ jobs:
 
   validate-hacs:
     name: HACS
+    needs: reuse
+    if: >-
+      needs.reuse.outputs.verified != 'true' &&
+      needs.reuse.outputs.source_verified != 'true' &&
+      github.event.action != 'converted_to_draft'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7.0.1
@@ -96,10 +233,15 @@ jobs:
   qualify-ha:
     name: Qualify actual HA lifecycle and packaged bytes
     if: >-
-      (github.event_name == 'pull_request' && !github.event.pull_request.draft) ||
+      !cancelled() && needs.reuse.result == 'success' &&
+      needs.reuse.outputs.verified != 'true' &&
+      (needs.reuse.outputs.source_verified == 'true' ||
+      (needs.source-lint.result == 'success' && needs.test-and-lint.result == 'success' &&
+      needs.validate-hassfest.result == 'success' && needs.validate-hacs.result == 'success')) &&
+      ((github.event_name == 'pull_request' && !github.event.pull_request.draft) ||
       (github.event_name == 'push' && github.ref == 'refs/heads/dev' &&
-      startsWith(github.event.head_commit.message, 'release:'))
-    needs: [test-and-lint, validate-hassfest, validate-hacs]
+      startsWith(github.event.head_commit.message, 'release:')))
+    needs: [reuse, source-lint, test-and-lint, validate-hassfest, validate-hacs]
     runs-on: ubuntu-latest
     # Four phase caps total 54 minutes; retain room for image/artifact setup.
     timeout-minutes: 65
@@ -108,6 +250,8 @@ jobs:
       HA_IMAGE: ghcr.io/home-assistant/home-assistant:2026.11.0
     steps:
       - uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 0
       - name: Assemble and verify candidate and predecessor artifacts
         shell: bash
         run: |
@@ -118,21 +262,7 @@ jobs:
           (cd custom_components/deltasol && zip -qr "$PACKAGE" . -x '*__pycache__*' '*.pyc')
           zip -j "$PACKAGE" LICENSE
           unzip -t "$PACKAGE"
-          unzip -Z1 "$PACKAGE" | grep -Fx select.py
-          unzip -Z1 "$PACKAGE" | grep -Fx diagnostics.py
-          unzip -Z1 "$PACKAGE" | grep -Fx catalog.py
-          unzip -Z1 "$PACKAGE" | grep -Fx discovery.py
-          unzip -Z1 "$PACKAGE" | grep -Fx configuration.py
-          unzip -Z1 "$PACKAGE" | grep -Fx configuration_entity.py
-          unzip -Z1 "$PACKAGE" | grep -Fx number.py
-          unzip -Z1 "$PACKAGE" | grep -Fx switch.py
-          unzip -Z1 "$PACKAGE" | grep -Fx button.py
-          unzip -Z1 "$PACKAGE" | grep -Fx VBUS-LICENSE.txt
-          unzip -Z1 "$PACKAGE" | grep -Fx services.yaml
-          unzip -Z1 "$PACKAGE" | grep -Fx dashboard.py
-          unzip -Z1 "$PACKAGE" | grep -Fx bx_plus.py
-          unzip -Z1 "$PACKAGE" | grep -Fx frontend/dashboard.js
-          unzip -Z1 "$PACKAGE" | grep -Fx DASHBOARD-LICENSE.txt
+          python tests/verify_qualified_package.py "$PACKAGE"
           read -r ROLLBACK_VERSION ROLLBACK_DIGEST < <(
             python -c 'import json; v=json.load(open("tests/qualification-inputs.json")); print(v["rollback_version"],v["rollback_sha256"])'
           )
@@ -186,12 +316,24 @@ jobs:
       - name: Rollback — exact published predecessor
         shell: bash
         run: bash tests/qualify_phase.sh rollback
-      - name: Seal qualified candidate checksum
+      - name: Seal qualified candidate checksum and exact PR provenance
+        env:
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
         shell: bash
         run: |
           set -euo pipefail
-          cd "$RUNNER_TEMP/deltasol-qualification"
-          sha256sum deltasol.zip > deltasol.zip.sha256
+          Q="$RUNNER_TEMP/deltasol-qualification"
+          (cd "$Q" && sha256sum deltasol.zip > deltasol.zip.sha256)
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            git fetch --no-tags origin "$PR_BASE" "$PR_HEAD"
+            tree=$(git rev-parse HEAD^{tree})
+            test "$tree" = "$(git merge-tree --write-tree "$PR_BASE" "$PR_HEAD")"
+            jq -n --arg repository "$GITHUB_REPOSITORY" --arg head "$PR_HEAD" --arg base "$PR_BASE" --arg tree "$tree" --arg sha256 "$(sha256sum "$Q/deltasol.zip" | cut -d' ' -f1)" --argjson pr "$PR_NUMBER" --argjson run_id "$GITHUB_RUN_ID" --argjson attempt "$GITHUB_RUN_ATTEMPT" '{qualification:"full_packaged_lifecycle",repository:$repository,head:$head,base:$base,tree:$tree,pr:$pr,run_id:$run_id,attempt:$attempt,sha256:$sha256}' > "$Q/proof.json"
+          else
+            jq -n --arg tree "$(git rev-parse HEAD^{tree})" --arg sha256 "$(sha256sum "$Q/deltasol.zip" | cut -d' ' -f1)" '{qualification:"full_packaged_lifecycle",tree:$tree,sha256:$sha256}' > "$Q/proof.json"
+          fi
       - name: Stop isolated browser and containers
         if: always()
         shell: bash
@@ -205,23 +347,22 @@ jobs:
           done
       - uses: actions/upload-artifact@v4
         with:
-          name: qualified-deltasol
+          name: qualified-deltasol-${{ github.run_attempt }}
           path: |
             ${{ runner.temp }}/deltasol-qualification/deltasol.zip
             ${{ runner.temp }}/deltasol-qualification/deltasol.zip.sha256
+            ${{ runner.temp }}/deltasol-qualification/proof.json
           if-no-files-found: error
           retention-days: 7
 
   publish:
     name: Publish version and HACS artifact
     if: >-
-      github.event_name == 'push' && github.ref == 'refs/heads/dev' &&
-      startsWith(github.event.head_commit.message, 'release:')
-    needs:
-      - test-and-lint
-      - validate-hassfest
-      - validate-hacs
-      - qualify-ha
+      !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/dev' &&
+      startsWith(github.event.head_commit.message, 'release:') &&
+      needs.reuse.result == 'success' &&
+      (needs.reuse.outputs.verified == 'true' || needs.qualify-ha.result == 'success')
+    needs: [reuse, qualify-ha]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -232,7 +373,7 @@ jobs:
       - uses: actions/checkout@v7.0.1
       - uses: actions/download-artifact@v4
         with:
-          name: qualified-deltasol
+          name: qualified-deltasol-${{ github.run_attempt }}
           path: ${{ runner.temp }}/qualified-deltasol
       - name: Publish only a validated, not-yet-released dev version
         env:
@@ -265,6 +406,9 @@ jobs:
 
           PACKAGE="$RUNNER_TEMP/qualified-deltasol/deltasol.zip"
           (cd "$RUNNER_TEMP/qualified-deltasol" && sha256sum -c deltasol.zip.sha256)
+          test "$(jq -er .tree "$RUNNER_TEMP/qualified-deltasol/proof.json")" = "$(git rev-parse HEAD^{tree})"
+          test "$(jq -er .sha256 "$RUNNER_TEMP/qualified-deltasol/proof.json")" = "$(sha256sum "$PACKAGE" | cut -d' ' -f1)"
+          python tests/verify_qualified_package.py "$PACKAGE"
           unzip -Z1 "$PACKAGE" | grep -Eq '(^|/)manifest.json$'
           unzip -Z1 "$PACKAGE" | grep -Eq '(^|/)sensor.py$'
 

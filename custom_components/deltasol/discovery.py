@@ -62,6 +62,14 @@ class ConfigurationCapture:
     # Derived during restore only; not a second persisted lifecycle flag.
     extension_pending: bool = False
 
+    @property
+    def authentication_blocked(self):
+        """Await independently recovered access, never retry rejected credentials."""
+        return (
+            self.status == "incomplete"
+            and ERROR_CODES.get(self.error) == "authentication"
+        )
+
     @cached_property
     def sensitive_indices(self):
         return {
@@ -1068,14 +1076,22 @@ async def capture_batches(runtime, checkpoint=None):
                 }
                 if runtime.stop_capture:
                     break
-                if capture.consecutive_failures > len(RETRY_DELAYS):
-                    capture.status = "incomplete"
-                    return
-                delay = RETRY_DELAYS[capture.consecutive_failures - 1]
+                # A temporary outage is not a terminal capture failure. Keep
+                # the same read-only batch pending at the capped retry interval.
+                delay = RETRY_DELAYS[
+                    min(capture.consecutive_failures, len(RETRY_DELAYS)) - 1
+                ]
                 capture.retry_count += 1
                 capture.retry_in_seconds = delay
                 capture.status = "recovering"
                 runtime.notify_capture()
+                # Persist the committed prefix and resume intent before a long
+                # outage; do not rewrite the checkpoint on every capped retry.
+                if checkpoint and capture.consecutive_failures in (
+                    1,
+                    len(RETRY_DELAYS),
+                ):
+                    await checkpoint()
                 try:
                     await asyncio.wait_for(runtime.capture_wakeup.wait(), timeout=delay)
                 except TimeoutError:
@@ -1104,10 +1120,13 @@ async def capture_batches(runtime, checkpoint=None):
             await asyncio.sleep(0)
         capture.status = "paused"
     except VBusError as error:
-        # Authentication rejection, identity/layout changes and explicit hard
-        # failures require intervention. Do not advance or disguise as absence.
+        # Hard errors stop the read loop. Only authentication can resume
+        # after the ordinary coordinator independently verifies access.
         capture.status = "incomplete"
         capture.error = str(error)
+        runtime.resume_on_load = (
+            capture.authentication_blocked and not runtime.stop_capture
+        )
     except asyncio.CancelledError:
         if capture.status in ("running", "recovering"):
             # HA can cancel background tasks before config-entry unload.
