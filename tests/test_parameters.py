@@ -4729,6 +4729,59 @@ class ParameterTests(unittest.TestCase):
             self.assertNotIn(sibling.name, names)
             self.assertIn(first.name, names)
 
+    def test_first_selector_observation_does_not_fan_out_known_properties(self):
+        setting = parameters_configuration.Setting
+        dependency = parameters_configuration.Dependency
+        selector = dependency("Native_Type", 90, (1,))
+        settings = tuple(
+            setting(
+                f"Test_{name}",
+                100 + index,
+                name,
+                "switch",
+                True,
+                installed_by=selector,
+            )
+            for index, name in enumerate(("A", "B", "C"))
+        )
+        profile = replace(parameters.PROFILES[0], settings=settings)
+        self.session.read.return_value = profile.configuration_changeset
+        self.values.update({s.name: (s.index, 0) for s in settings})
+        self.values[selector.name] = (selector.index, 1)
+        hints = {
+            selector.name: parameters.ParameterObservation(selector.index, 1, "read")
+        }
+        with (
+            patch.object(parameters, "PROFILES", (profile,)),
+            patch.object(
+                parameters.ControllerProfile, "settings_for", return_value=settings
+            ),
+            patch.object(parameters, "SETTINGS_PER_GRANT", 2),
+        ):
+            initial = self.api.discover(telemetry(), hints)
+            self.assertEqual(len(initial.configuration), 3)
+            self.assertFalse(initial.selector_hints)
+            self.session.read_parameter_observations.reset_mock()
+            result = self.api.discover(
+                telemetry(),
+                catalog=object(),
+                previous=initial,
+                scope=parameters.RefreshScope(rotate_inventory=True),
+            ).reconcile(initial)
+            self.assertEqual(set(result.configuration), set(initial.configuration))
+            self.assertEqual(result.selector_hints, hints)
+            observed = {
+                name
+                for call in self.session.read_parameter_observations.call_args_list
+                for name in call.args[1]
+            }
+            self.assertEqual(len(observed & {s.name for s in settings}), 1)
+            for uid, cap in initial.configuration.items():
+                if cap.setting.name not in observed:
+                    self.assertEqual(
+                        result.last_observation(uid), initial.last_observation(uid)
+                    )
+
     def test_periodic_rotation_preserves_live_values_and_visits_every_grant(self):
         setting = parameters_configuration.Setting
         settings = tuple(

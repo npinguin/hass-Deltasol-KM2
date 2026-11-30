@@ -2083,19 +2083,31 @@ class RelayParameters:
             selector_total = previous.selector_total
             inventory_cursor = previous.inventory_cursor
             invalidated = set()
+            new_names = set()
             if scope.rotate_inventory:
                 selector_hints, fresh, _, selector_cursor, selector_total = (
                     read_selectors(session, changeset, contracts)
                 )
+                live_names = {
+                    cap.setting.name for cap in previous.configuration.values()
+                }
                 for name, row in fresh.items():
-                    if row != hints.get(name):
-                        dependents, _, affected_owners = (
-                            previous.affected_configuration(name)
-                        )
-                        invalidated.update(dependents)
-                        invalidated.add(name)
-                        names.update(dependents)
-                        owner_names.update(affected_owners)
+                    prior = hints.get(name)
+                    if row == prior:
+                        continue
+                    dependents, _, affected_owners = (
+                        previous.affected_configuration(name)
+                    )
+                    if prior is None:
+                        # A first observation is not a change. Do not fan
+                        # out reads for every uninstalled or unresolved slot.
+                        if row.status == "read":
+                            new_names.update(dependents - live_names)
+                        continue
+                    invalidated.update(dependents)
+                    invalidated.add(name)
+                    names.update(dependents)
+                    owner_names.update(affected_owners)
                 hints.update(selector_hints)
             owners = {
                 owner.name: owner.index
@@ -2189,9 +2201,19 @@ class RelayParameters:
                     for key in rotation
                     if inventory_cursor is None or key > inventory_cursor
                 )
-                if remaining:
-                    names.update(rotation[remaining[0]])
-                inventory_cursor = remaining[0] if len(remaining) > 1 else None
+                # Give a newly discovered installed property one bounded
+                # grant without advancing past the normal rotation cursor.
+                # Unchanged known controls retain their original timestamps.
+                priority = next(
+                    (key for key in sorted(rotation) if rotation[key] & new_names),
+                    None,
+                )
+                if priority is not None:
+                    names.update(rotation[priority])
+                else:
+                    if remaining:
+                        names.update(rotation[remaining[0]])
+                    inventory_cursor = remaining[0] if len(remaining) > 1 else None
             selected_names = {
                 setting.name
                 for setting in contracts
@@ -2420,7 +2442,10 @@ class RelayParameters:
                 if old != current:
                     invalidate((current or old).name)
             for name, row in snapshot.selector_hints.items():
-                if row != prior_live.selector_hints.get(name):
+                prior = prior_live.selector_hints.get(
+                    name, (configuration_hints or {}).get(name)
+                )
+                if prior is not None and row != prior:
                     invalidate(name)
 
         def checkpoint():

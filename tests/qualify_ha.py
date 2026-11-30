@@ -4999,7 +4999,8 @@ async def representative_refresh(hass, entry, registry, directory, button):
             await hass.async_block_till_done()
             rotation = relay.api.parameter_transport_health()
             rotation_grants = rotation["sessions"] - before_rotation["sessions"]
-            assert 0 < rotation_grants < full_sessions, rotation_grants
+            assert 0 < rotation_grants <= 6, rotation_grants
+            assert rotation_grants < full_sessions
             assert relay.data.inventory_cursor is not None
             assert known_controls <= relay.data.configuration.keys(), sorted(
                 known_controls - relay.data.configuration.keys()
