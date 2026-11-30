@@ -107,6 +107,7 @@ def load_sensor_properties():
             "normalized_unit",
             "measurement_value",
             "temperature_route_needs_fallback",
+            "temperature_fallback_candidates",
             "select_module_temperature_routes",
             "packet_observation_order",
             "current_telemetry",
@@ -132,7 +133,15 @@ def load_sensor_properties():
         if (isinstance(node, ast.ClassDef) and node.name == "DeviceIdentity")
         or (
             isinstance(node, ast.FunctionDef)
-            and node.name in ("http_field_identity", "http_property_identity")
+            and node.name in (
+                "http_field_identity",
+                "http_property_identity",
+                "bx_plus_telemetry_binding",
+                "module_temperature_groups",
+                "device_inventory",
+                "find_device",
+                "find_profile",
+            )
         )
     ]
     exec(  # noqa: S102
@@ -140,6 +149,11 @@ def load_sensor_properties():
             ast.Module(body=native_nodes, type_ignores=[]), str(SENSOR_SOURCE), "exec"
         ),
         namespace,
+    )
+    namespace["PROFILES"] = (
+        SimpleNamespace(
+            address=0x7112, telemetry_binding=namespace["bx_plus_telemetry_binding"]
+        ),
     )
     # Only our checked-in sensor.py methods are executed in this test harness.
     exec(  # noqa: S102
@@ -728,6 +742,7 @@ class DeltasolSensorRegressionTests(unittest.TestCase):
                     self.data or {},
                     getattr(self, "module_temperature_groups", {}),
                     getattr(self, "stale_http_keys", ()),
+                    getattr(self, "fallback_keys", ()),
                 )
 
             @property
@@ -858,6 +873,22 @@ class DeltasolSensorRegressionTests(unittest.TestCase):
         self.assertFalse(sensor.available)
         self.assertFalse(other.available)
         coordinator.data.pop(original)
+        coordinator.data.clear()
+        fallback = SimpleNamespace(
+            **{
+                **vars(live),
+                "parameter_mapping": "7112/2734DABC/Sensor_Modul1_S1_Wert_C/920",
+            }
+        )
+        coordinator.telemetry_observations[original] = (fallback, UPDATE_TIME)
+        coordinator.fallback_keys = {original}
+        self.assertTrue(sensor.available)
+        self.assertTrue(other.available)
+        self.assertEqual(sensor._live_key, other._live_key)
+        self.assertEqual(other.extra_state_attributes["source"], "vbus")
+        coordinator.fallback_keys.clear()
+        coordinator.data[alternate] = live
+        coordinator.telemetry_observations.pop(original)
         coordinator.history_groups = dict(coordinator.module_temperature_groups)
         coordinator.module_temperature_groups.clear()
         coordinator.last_update_success = False
@@ -958,6 +989,67 @@ class DeltasolSensorRegressionTests(unittest.TestCase):
             needs_fallback(
                 key, endpoint, {"alias": endpoint}, set(), {route: ["alias"]}
             )
+        )
+
+    def test_module_fallback_plan_suppresses_duplicate_reads_and_conflicts(self):
+        ns = self.reconcile.__globals__
+        plan = ns["temperature_fallback_candidates"]
+
+        def endpoint(source, destination="Broadcast", unit="°C", value=40):
+            return SimpleNamespace(
+                product_details={"serial": "gateway"},
+                bus_src=source,
+                bus_dest=destination,
+                unit=unit,
+                value=value,
+            )
+
+        controller_key = "00_0010_7112_0100__040_1_0"
+        module_key = "00_7112_6651_0100__000_4_0"
+        direct = "00_0010_7E61_0100__000_2_0"
+        aggregate = "00_0010_7113_0100__000_2_0"
+        core = {
+            controller_key: endpoint("Controller", unit="%", value=100),
+            module_key: endpoint("Module", "Controller", "Ω", 1200),
+        }
+        prior = {
+            direct: (endpoint("Module local"), INITIAL_TIME),
+            aggregate: (endpoint("Aggregate"), INITIAL_TIME),
+        }
+        controller = ns["http_field_identity"](controller_key, core[controller_key])[0]
+        self.assertEqual(plan(prior, core, set(), controller), (direct,))
+        self.assertEqual(plan(prior, {}, set(), controller), ())
+        self.assertEqual(plan(prior, core, {module_key}, controller), ())
+        self.assertEqual(
+            plan(prior, {**core, aggregate: prior[aggregate][0]}, set(), controller),
+            (),
+        )
+        self.assertEqual(
+            plan(
+                prior,
+                {**core, aggregate: endpoint("Aggregate", unit="bar")},
+                set(),
+                controller,
+            ),
+            (),
+        )
+        self.assertEqual(
+            plan(
+                prior,
+                {**core, aggregate: endpoint("Aggregate", value=None)},
+                set(),
+                controller,
+            ),
+            (direct,),
+        )
+        self.assertEqual(
+            plan(
+                prior,
+                {**core, aggregate: prior[aggregate][0]},
+                {aggregate},
+                controller,
+            ),
+            (direct,),
         )
 
     def test_missing_field_is_unavailable_without_exception(self):

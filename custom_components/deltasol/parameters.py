@@ -84,6 +84,7 @@ class ControllerProfile:
     weekly_factory: Callable | None = None
     menu_review: Callable[[str], str] | None = None
     telemetry_binding: Callable | None = None
+    temperature_parameter_binding: Callable | None = None
 
     @cached_property
     def _dependency_index(self):
@@ -205,7 +206,11 @@ def bx_plus_telemetry_binding(key, endpoint, controller):
             }
             if (binding := fields.get(field_id)) and endpoint.unit in binding[1]:
                 return address, binding[0]
-    elif command == 0x0100 and address in (0x6651, 0x6652):
+    elif (
+        command == 0x0100
+        and address in (0x6651, 0x6652)
+        and destination == controller.address
+    ):
         for number in range(1, 7):
             if field_id == f"{4 * (number - 1):03d}_4_0" and endpoint.unit in (
                 "Ω",
@@ -223,6 +228,53 @@ def bx_plus_telemetry_binding(key, endpoint, controller):
                 if field_id == f"{offset + 1:03d}_3_0" and endpoint.unit == "s":
                     return destination, f"command/R{number}/{channel}/timer"
     return None
+
+
+def bx_plus_temperature_parameter_binding(
+    key, endpoint, controller, catalog, inventory
+):
+    """Pinned BX Plus scalar temperature contract, never a write binding."""
+    identity = http_field_identity(key, endpoint)
+    binding = bx_plus_telemetry_binding(key, endpoint, controller)
+    if identity is None or binding is None or not binding[1].endswith("/temperature"):
+        return None
+    address, capability = binding
+    number = int(capability.split("/")[1][1:])
+    if address == controller.address:
+        if identity[0] != controller:
+            return None
+        owner, base = "Regler", 225
+    elif address in (0x6651, 0x6652):
+        module = find_device(inventory or {}, address)
+        if (
+            module is None
+            or module.serial != controller.serial
+            or module.channel != controller.channel
+        ):
+            return None
+        owner = f"Modul{address - 0x6650}"
+        base = 920 if address == 0x6651 else 1022
+    else:
+        return None
+    suffix = "C" if endpoint.unit == "°C" else "F"
+    parent = f"Sensor_{owner}_S{number}_Wert"
+    name = f"{parent}_{suffix}"
+    index = base + 17 * (number - 1) + (suffix == "F")
+    row = catalog.by_name.get(name)
+    kind = (
+        "TemperatureCelsiusSensor" if suffix == "C" else "TemperatureFahrenheitSensor"
+    )
+    if (
+        row is None
+        or row.index != index
+        or row.excluded is not None
+        or row.metadata.get("rpt_storage") != "volatile"
+        or row.metadata.get("compound_ref") != parent
+        or row.metadata.get("storeFactor") != "0.1"
+        or kind not in row.metadata.get("type_chain", ())
+    ):
+        return None
+    return name, index
 
 
 PROFILES = (
@@ -258,6 +310,7 @@ PROFILES = (
         weekly_factory=weekly_settings_for,
         menu_review=native_menu_review_reason,
         telemetry_binding=bx_plus_telemetry_binding,
+        temperature_parameter_binding=bx_plus_temperature_parameter_binding,
         settings=SETTINGS,
     ),
 )
@@ -354,55 +407,36 @@ def telemetry_capability_identities(current, historical):
     return identities
 
 
-def temperature_binding(key, endpoint, controller, changeset, catalog):
-    """Exact BX Plus controller S1–S9 broadcast and pinned RPT scalar route.
+def temperature_binding(key, endpoint, controller, changeset, catalog, inventory=None):
+    """Dispatch an exact read-only typed binding to the observed profile.
 
-    No EM ownership, alternative sensor type, arbitrary field or write binding
-    is inferred. The caller additionally requires live lookup/read evidence.
+    Module bindings require current physical inventory. Without it, only the
+    existing positively re-identified controller route can be considered.
+    The caller must additionally prove live lookup and read success.
     """
     if (
         controller is None
         or controller.channel != 0
-        or controller.address != 0x7112
-        or changeset != 0x2734DABC
         or catalog is None
-        or not catalog.matches(controller.address, changeset)
         or endpoint.unit not in ("°C", "°F")
+        or not catalog.matches(controller.address, changeset)
     ):
         return None
-    identity = http_field_identity(key, endpoint)
-    if identity is None or identity[0] != controller:
+    matches = [
+        profile
+        for profile in PROFILES
+        if profile.address == controller.address
+        and profile.configuration_changeset == changeset
+        and profile.temperature_parameter_binding is not None
+    ]
+    if len(matches) != 1:
         return None
-    binding = bx_plus_telemetry_binding(key, endpoint, controller)
-    if (
-        binding is None
-        or binding[0] != controller.address
-        or not binding[1].endswith("/temperature")
-    ):
-        return None
-    number = int(binding[1].split("/")[1][1:])
-    suffix = "C" if endpoint.unit == "°C" else "F"
-    parent = f"Sensor_Regler_S{number}_Wert"
-    name = f"{parent}_{suffix}"
-    index = 225 + 17 * (number - 1) + (suffix == "F")
-    row = catalog.by_name.get(name)
-    kind = (
-        "TemperatureCelsiusSensor" if suffix == "C" else "TemperatureFahrenheitSensor"
+    return matches[0].temperature_parameter_binding(
+        key, endpoint, controller, catalog, inventory
     )
-    if (
-        row is None
-        or row.index != index
-        or row.excluded is not None
-        or row.metadata.get("rpt_storage") != "volatile"
-        or row.metadata.get("compound_ref") != parent
-        or row.metadata.get("storeFactor") != "0.1"
-        or kind not in row.metadata.get("type_chain", ())
-    ):
-        return None
-    return name, index
 
 
-def module_temperature_groups(current, historical):
+def module_temperature_groups(current, historical, *, historical_bindings=False):
     """Project exact equivalent HTTP temperature routes for observed modules.
 
     The native controller and physical module must actually be observed.
@@ -413,7 +447,12 @@ def module_temperature_groups(current, historical):
     if not profile or not profile.telemetry_binding:
         return {}
     groups = {}
-    for key, endpoint in {**historical, **current}.items():
+    # A fallback plan must also consider a historically bound route whose
+    # current metadata conflicts. Live selection must use current metadata.
+    routes = (
+        {**current, **historical} if historical_bindings else {**historical, **current}
+    )
+    for key, endpoint in routes.items():
         binding = profile.telemetry_binding(key, endpoint, controller)
         if binding is None:
             continue

@@ -485,13 +485,14 @@ class DeltasolSensor(CoordinatorEntity, SensorEntity):
     @property
     def _live_key(self):
         """Select current equivalent HTTP evidence without changing entity ID."""
+        if self.coordinator.last_update_success:
+            routes = self.coordinator.module_temperature_routes
+            if self.data_key in routes:
+                return routes[self.data_key]
         if self.data_key in getattr(self.coordinator, "fallback_keys", ()):
             return self.data_key
         if not self.coordinator.last_update_success:
             return None
-        routes = self.coordinator.module_temperature_routes
-        if self.data_key in routes:
-            return routes[self.data_key]
         stale = getattr(self.coordinator, "stale_http_keys", ())
         return self.data_key if self.data_key not in stale else None
 

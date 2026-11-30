@@ -4653,6 +4653,7 @@ class ParameterTests(unittest.TestCase):
             bind("00_7112_6651_0100__000_4_0", endpoint, controller),
             (0x6651, "input/S1/resistance"),
         )
+        self.assertIsNone(bind("00_0010_6651_0100__000_4_0", endpoint, controller))
         endpoint.unit = "%"
         self.assertEqual(
             bind("00_6651_7112_0200__000_1_0", endpoint, controller),
@@ -4758,6 +4759,71 @@ class ParameterTests(unittest.TestCase):
         self.assertIsNone(binding(key, endpoint, controller, 0, catalog))
         row.metadata["storeFactor"] = "1"
         self.assertIsNone(binding(key, endpoint, controller, 0x2734DABC, catalog))
+
+    def test_exact_module_temperature_binding_requires_live_physical_owner(self):
+        controller = parameters.DeviceIdentity(0, 0x7112, "Controller", "gateway")
+        bind = parameters.temperature_binding
+        for module_number, base in ((1, 920), (2, 1022)):
+            module_owner = parameters.DeviceIdentity(
+                0, 0x6650 + module_number, "Module", "gateway"
+            )
+            for sensor_number in range(1, 7):
+                for offset, unit, suffix, kind in (
+                    (0, "°C", "C", "TemperatureCelsiusSensor"),
+                    (1, "°F", "F", "TemperatureFahrenheitSensor"),
+                ):
+                    parent = f"Sensor_Modul{module_number}_S{sensor_number}_Wert"
+                    name = f"{parent}_{suffix}"
+                    index = base + 17 * (sensor_number - 1) + offset
+                    row = SimpleNamespace(
+                        index=index,
+                        excluded=None,
+                        metadata={
+                            "rpt_storage": "volatile",
+                            "compound_ref": parent,
+                            "storeFactor": "0.1",
+                            "type_chain": [kind],
+                        },
+                    )
+                    catalog = SimpleNamespace(
+                        matches=lambda address, changeset: (
+                            (address, changeset) == (0x7112, 0x2734DABC)
+                        ),
+                        by_name={name: row},
+                    )
+                    endpoint = SimpleNamespace(
+                        product_details={"serial": "gateway"},
+                        bus_src="Aggregate",
+                        unit=unit,
+                    )
+                    aggregate = (
+                        f"00_0010_7113_0100__"
+                        f"{12 * (module_number - 1) + 2 * (sensor_number - 1):03d}_2_0"
+                    )
+                    direct = (
+                        f"00_0010_7E6{module_number}_0100__"
+                        f"{2 * (sensor_number - 1):03d}_2_0"
+                    )
+                    for key in (aggregate, direct):
+                        self.assertEqual(
+                            bind(
+                                key,
+                                endpoint,
+                                controller,
+                                0x2734DABC,
+                                catalog,
+                                {module_owner: []},
+                            ),
+                            (name, index),
+                        )
+                        self.assertIsNone(
+                            bind(key, endpoint, controller, 0x2734DABC, catalog)
+                        )
+                        self.assertIsNone(
+                            bind(
+                                key, endpoint, controller, 0, catalog, {module_owner: []}
+                            )
+                        )
 
     def test_http_native_routes_preserve_keys_without_merging_distinct_devices(self):
         old = "00_0010_7112_0100__000_2_0"

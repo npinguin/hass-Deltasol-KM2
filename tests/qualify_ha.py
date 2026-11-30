@@ -537,6 +537,8 @@ class Peer:
     snapshot_timestamp = None
     temperature_reads = 0
     temperature_vbus = 437
+    module_temperature_packets = {}
+    module_temperature_reads = 0
     thermal_power = (1000.0, "W")
     mode = 4
     em_mode = 2
@@ -862,6 +864,8 @@ class VBusHandler(socketserver.StreamRequestHandler):
             elif command == 0x0300:
                 if index == 225:
                     Peer.temperature_reads += 1
+                if index == 920:
+                    Peer.module_temperature_reads += 1
                 value = peer_scalar(index)
                 refused = index == 225 and Peer.temperature_refused
                 fault = Peer.refuse_after_save
@@ -1438,6 +1442,25 @@ class HttpHandler(BaseHTTPRequestHandler):
                 )
                 result["headersets"][0]["packets"].append(
                     {"field_values": [{"raw_value": 30.0}]}
+                )
+            for address, temperature in Peer.module_temperature_packets.items():
+                result["headers"].append(
+                    {
+                        "id": f"00_0010_{address}_0100",
+                        "description": "EM #1 temperature",
+                        "destination_name": "Broadcast",
+                        "source_name": f"EM temperature {address}",
+                        "fields": [
+                            {
+                                "id": "000_2_0",
+                                "name": "Temperature S1",
+                                "unit": temperature[1],
+                            }
+                        ],
+                    }
+                )
+                result["headersets"][0]["packets"].append(
+                    {"field_values": [{"raw_value": temperature[0]}]}
                 )
         self.send(json.dumps([{"result": result}]).encode(), "application/json")
 
@@ -5651,6 +5674,57 @@ async def native_temperature_fallback(hass, entry, registry):
         assert float(hass.states.get(sensor).state) == 42
         assert hass.states.get(sensor).attributes["source"] == "http"
         assert (Peer.writes, Peer.saves, Peer.bulk_saves) == mutations
+        # Exact module children use the same existing live read owner.
+        # A second HTTP route for that input must not cause another entity/read.
+        Peer.packet_timestamp = None
+        Peer.snapshot_timestamp = None
+        Peer.extra_lookups[semantic_hash("Sensor_Modul1_S1_Wert_C")] = 920
+        Peer.extra_values[920] = 381
+        Peer.module_temperature_packets = {
+            "7E61": (39.0, "°C"),
+            "7113": (39.0, "°C"),
+        }
+        direct = "00_0010_7E61_0100__000_2_0"
+        aggregate = "00_0010_7113_0100__000_2_0"
+        await telemetry.async_refresh()
+        await hass.async_block_till_done()
+        entity = registry.async_get_entity_id(
+            "sensor", "deltasol", f"isolated-gateway_{direct}"
+        )
+        assert entity and float(hass.states.get(entity).state) == 39
+        assert registry.async_get_entity_id(
+            "sensor", "deltasol", f"isolated-gateway_{aggregate}"
+        ) is None
+        before = Peer.module_temperature_reads
+        await relay.async_refresh()
+        assert Peer.module_temperature_reads == before
+        Peer.module_temperature_packets.pop("7E61")
+        await telemetry.async_refresh()
+        assert float(hass.states.get(entity).state) == 39
+        await relay.async_refresh()
+        assert Peer.module_temperature_reads == before
+        Peer.module_temperature_packets.clear()
+        await telemetry.async_refresh()
+        await relay.async_refresh()
+        assert Peer.module_temperature_reads == before + 1
+        assert float(hass.states.get(entity).state) == 38.1
+        assert hass.states.get(entity).attributes["source"] == "vbus"
+        assert telemetry.module_temperature_routes[direct] == direct
+        assert telemetry.module_temperature_routes[aggregate] == direct
+        Peer.module_temperature_packets = {"7113": (40.0, "°C")}
+        await telemetry.async_refresh()
+        assert float(hass.states.get(entity).state) == 40
+        assert hass.states.get(entity).attributes["source"] == "http"
+        before = Peer.module_temperature_reads
+        await relay.async_refresh()
+        assert Peer.module_temperature_reads == before
+        Peer.module_temperature_packets.clear()
+        Peer.em_present = False
+        await telemetry.async_refresh()
+        await relay.async_refresh()
+        assert Peer.module_temperature_reads == before
+        assert hass.states.get(entity).state == "unavailable"
+        assert (Peer.writes, Peer.saves, Peer.bulk_saves) == mutations
         print("NATIVE_CONTRACT DS-REL/PAR temperature fallback PASS", flush=True)
     finally:
         Peer.temperature = original_temperature
@@ -5661,6 +5735,10 @@ async def native_temperature_fallback(hass, entry, registry):
         Peer.deny_http = False
         Peer.deny_http_data = False
         Peer.extra_lookups.pop(semantic_hash("Sensor_Regler_S1_Wert_C"), None)
+        Peer.extra_lookups.pop(semantic_hash("Sensor_Modul1_S1_Wert_C"), None)
+        Peer.extra_values.pop(920, None)
+        Peer.module_temperature_packets.clear()
+        Peer.em_present = True
 
 
 async def keep_connected_lifecycle(hass, entry, registry):

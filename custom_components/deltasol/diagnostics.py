@@ -47,7 +47,15 @@ def telemetry_field_inventory(telemetry, discovery, capture, catalogue_identity)
     live = telemetry.data or {} if telemetry.last_update_success else {}
     known = telemetry.telemetry_observations
     fields = []
-    profile, observed_controller = find_profile(device_inventory(live))
+    inventory = device_inventory(live)
+    fresh_inventory = device_inventory(
+        {
+            key: endpoint
+            for key, endpoint in live.items()
+            if key not in telemetry.stale_http_keys
+        }
+    )
+    profile, observed_controller = find_profile(inventory)
     controller = discovery.controller if discovery else observed_controller
     if profile is None and discovery:
         profile = discovery.profile
@@ -158,14 +166,28 @@ def telemetry_field_inventory(telemetry, discovery, capture, catalogue_identity)
             row["logical_device_address"] = f"{address:04X}"
             row["capability"] = capability
             row["mapping_status"] = "packet_semantics_verified"
-        binding = temperature_binding(key, endpoint, controller, changeset, catalog)
+        binding = temperature_binding(
+            key, endpoint, controller, changeset, catalog, fresh_inventory
+        )
         if binding:
             name, index = binding
             result = capture.results.get(name) if matching_capture else None
+            mapping = (
+                f"{controller.address:04X}/{changeset & 0xFFFFFFFF:08X}/{name}/{index}"
+            )
+            read_status = (
+                "live_read"
+                if fallback and getattr(observed, "parameter_mapping", None) == mapping
+                else result.status
+                if result
+                else "not_attempted"
+            )
             row["parameter_binding"] = {
                 "name": name,
                 "index": index,
                 "capture_status": result.status if result else "not_attempted",
+                "read_status": read_status,
+                "scale": "0.1",
             }
             row["mapping_status"] = "profile_bound"
         fields.append(row)

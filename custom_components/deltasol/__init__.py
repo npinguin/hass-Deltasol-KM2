@@ -82,6 +82,7 @@ from .parameters import (
     RefreshScope,
     RelayDiscovery,
     device_inventory,
+    find_device,
     find_profile,
     http_field_identity,
     http_route_alias,
@@ -1197,7 +1198,7 @@ def measurement_value(endpoint, target_unit):
     return None
 
 
-def select_module_temperature_routes(current, groups, stale):
+def select_module_temperature_routes(current, groups, stale, fallback=()):
     """Choose one observation per proven equivalent route group.
 
     Compare in a common unit, not in the native unit of each HA alias.
@@ -1226,7 +1227,8 @@ def select_module_temperature_routes(current, groups, stale):
             # Allow only numerical conversion round-off, not a sensor tolerance.
             chosen = candidates[0] if max(values) - min(values) <= 1e-9 else None
         else:
-            chosen = None
+            alternatives = [key for key in group if key in fallback]
+            chosen = alternatives[0] if len(alternatives) == 1 else None
         selected.update(dict.fromkeys(group, chosen))
     return selected
 
@@ -1245,6 +1247,62 @@ def temperature_route_needs_fallback(key, previous, current, stale, routes):
     if endpoint.unit not in ("°C", "°F") or endpoint.bus_dest != previous.bus_dest:
         return False
     return key in stale or measurement_value(endpoint, previous.unit) is None
+
+
+def temperature_fallback_candidates(previous, current, stale, controller):
+    """Plan one verified alternative read per missing temperature capability.
+
+    Current HTTP conflicts must not be hidden by a VBus read. Module presence
+    requires a current non-stale native device packet, not aggregate values or
+    historical topology. No module fallback during total HTTP loss.
+    """
+    if controller is None:
+        return ()
+    historical = {key: endpoint for key, (endpoint, _) in previous.items()}
+    live_routes = {}
+    known_routes = {}
+    for key, endpoint in current.items():
+        live_routes.setdefault(http_field_identity(key, endpoint), []).append(key)
+    for key, endpoint in historical.items():
+        route = http_field_identity(key, endpoint)
+        known_routes[route] = known_routes.get(route, 0) + 1
+
+    def missing(key):
+        if key not in historical:
+            return False
+        endpoint = historical[key]
+        route = http_field_identity(key, endpoint)
+        return (
+            route is not None
+            and known_routes[route] == 1
+            and temperature_route_needs_fallback(
+                key, endpoint, current, stale, live_routes
+            )
+        )
+
+    candidates = [
+        key
+        for key, endpoint in historical.items()
+        if missing(key) and http_field_identity(key, endpoint)[0] == controller
+    ]
+    fresh_inventory = device_inventory(
+        {key: endpoint for key, endpoint in current.items() if key not in stale}
+    )
+    groups = module_temperature_groups(
+        current, historical, historical_bindings=True
+    )
+    profile, actual = find_profile(device_inventory(current))
+    if actual != controller or not profile or not profile.telemetry_binding:
+        return tuple(sorted(candidates))
+    for group in dict.fromkeys(groups.values()):
+        if not all(missing(key) for key in group):
+            continue
+        key = group[0]
+        address, _ = profile.telemetry_binding(key, historical[key], controller)
+        device = find_device(fresh_inventory, address)
+        if device and device.serial == controller.serial:
+            candidates.append(key)
+    return tuple(sorted(candidates))
 
 
 def packet_observation_order(previous, current):
@@ -1399,6 +1457,7 @@ class DeltasolCoordinator(DataUpdateCoordinator):
         self._module_history_routes = {}
         self._capability_identities = {}
         self._projection_success = None
+        self._projection_fallback = frozenset()
         self.telemetry_observations = {}
         self.source_routes = {}
         # Live alternative-route authority is never restored from checkpoint.
@@ -1461,17 +1520,19 @@ class DeltasolCoordinator(DataUpdateCoordinator):
 
     def _refresh_telemetry_projection(self):
         """Derive source selection and identities once per existing snapshot."""
+        fallback = frozenset(self.fallback_keys)
         if (
             self._module_groups_data is self.data
             and self._module_groups_observations is self.telemetry_observations
             and self._projection_success == self.last_update_success
+            and self._projection_fallback == fallback
         ):
             return
         current = self.data or {} if self.last_update_success else {}
         historical = self.historical_data
         self._module_groups = module_temperature_groups(current, historical)
         self._module_routes = select_module_temperature_routes(
-            current, self._module_groups, self.stale_http_keys
+            current, self._module_groups, self.stale_http_keys, fallback
         )
         # Historical inventory can explain previous equivalent observations;
         # it must never participate in the live route or control authority.
@@ -1485,6 +1546,7 @@ class DeltasolCoordinator(DataUpdateCoordinator):
         self._module_groups_data = self.data
         self._module_groups_observations = self.telemetry_observations
         self._projection_success = self.last_update_success
+        self._projection_fallback = fallback
 
     @property
     def module_temperature_groups(self):
@@ -1533,28 +1595,14 @@ class DeltasolCoordinator(DataUpdateCoordinator):
                     )
                     _, controller = find_profile(device_inventory(data))
                     if self.fallback_keys:
-                        live_routes = {}
-                        for key, endpoint in data.items():
-                            route = http_field_identity(key, endpoint)
-                            live_routes.setdefault(route, []).append(key)
-                        self.fallback_keys = {
-                            key
-                            for key in self.fallback_keys
-                            if key in self.telemetry_observations
-                            and (
-                                route := http_field_identity(
-                                    key, self.telemetry_observations[key][0]
-                                )
-                            )
-                            and route[0] == controller
-                            and temperature_route_needs_fallback(
-                                key,
-                                self.telemetry_observations[key][0],
+                        self.fallback_keys.intersection_update(
+                            temperature_fallback_candidates(
+                                self.telemetry_observations,
                                 data,
                                 self.stale_http_keys,
-                                live_routes,
+                                controller,
                             )
-                        }
+                        )
                     self.source_routes.update(
                         {key: route for key, route in routes.items() if key in data}
                     )
@@ -1857,31 +1905,31 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
         else:
             catalog = self._configuration_catalog()
             live = telemetry.data or {}
-        # A spelling alias that could not be reconciled (e.g. conflicting
-        # metadata) is not evidence of a missing property. Never substitute
-        # an alternative over an ambiguous or incompatible current route.
-        live_routes = {}
-        for key, endpoint in live.items():
-            route = http_field_identity(key, endpoint)
-            live_routes.setdefault(route, []).append(key)
-        known_routes = {}
-        for key, (endpoint, _) in telemetry.telemetry_observations.items():
-            route = http_field_identity(key, endpoint)
-            known_routes[route] = known_routes.get(route, 0) + 1
+        # Reuse the same source eligibility plan for reads and HTTP recovery.
+        # The catalogue is a typed contract, not authority to assume a module.
+        inventory = (
+            None
+            if http_failed
+            else device_inventory(
+                {
+                    key: endpoint
+                    for key, endpoint in live.items()
+                    if key not in telemetry.stale_http_keys
+                }
+            )
+        )
         missing = {}
-        for key, (endpoint, _) in telemetry.telemetry_observations.items():
-            route = http_field_identity(key, endpoint)
-            if (
-                temperature_route_needs_fallback(
-                    key, endpoint, live, telemetry.stale_http_keys, live_routes
-                )
-                and known_routes[route] == 1
-                and (
-                    binding := temperature_binding(
-                        key, endpoint, identity, self.data.changeset, catalog
-                    )
-                )
-            ):
+        for key in temperature_fallback_candidates(
+            telemetry.telemetry_observations,
+            live,
+            telemetry.stale_http_keys,
+            identity,
+        ):
+            endpoint = telemetry.telemetry_observations[key][0]
+            binding = temperature_binding(
+                key, endpoint, identity, self.data.changeset, catalog, inventory
+            )
+            if binding:
                 missing[key] = binding
         obsolete = telemetry.fallback_keys.difference(missing)
         if obsolete:
@@ -1889,8 +1937,8 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
             telemetry.async_update_listeners()
         if not missing:
             return
-        # All nine scalar channels fit a single bounded grant. Never
-        # acquire a second bus owner or read when HTTP evidence is current.
+        # At most 21 verified scalar input channels (one per capability),
+        # using the existing bounded read grant and no extra owner.
         names = dict(missing.values())
         changeset = self.data.changeset
         try:
@@ -1950,6 +1998,7 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
             return
         telemetry.fallback_keys.difference_update(missing)
         stamp = datetime.now(UTC)
+        observations = dict(telemetry.telemetry_observations)
         for key, (name, index) in missing.items():
             row = observed.get(name)
             if (
@@ -1970,8 +2019,9 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                 ),
                 http_packet_at=prior.packet_at or prior.http_packet_at,
             )
-            telemetry.telemetry_observations[key] = (endpoint, stamp)
+            observations[key] = (endpoint, stamp)
             telemetry.fallback_keys.add(key)
+        telemetry.telemetry_observations = observations
         telemetry.async_update_listeners()
 
     async def _async_update_data(self):
