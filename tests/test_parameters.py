@@ -4662,7 +4662,9 @@ class ParameterTests(unittest.TestCase):
         with patch.object(parameters, "PROFILES", (profile,)):
             initial = self.api.discover(telemetry())
             uid = next(
-                uid for uid, cap in initial.configuration.items() if cap.setting == first
+                uid
+                for uid, cap in initial.configuration.items()
+                if cap.setting == first
             )
             sibling_uid = next(
                 uid
@@ -4670,9 +4672,7 @@ class ParameterTests(unittest.TestCase):
                 if cap.setting == sibling
             )
             self.values.update({first.name: (100, 1), sibling.name: (200, 1)})
-            scope = parameters.RefreshScope(
-                names=frozenset({first.name}), relays=True
-            )
+            scope = parameters.RefreshScope(names=frozenset({first.name}), relays=True)
             before = self.api.transport_health()["sessions"]
             result = self.api.discover(
                 telemetry(), previous=initial, scope=scope
