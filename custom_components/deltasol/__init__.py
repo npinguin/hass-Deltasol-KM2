@@ -1026,7 +1026,8 @@ def current_telemetry(previous, current):
             ):
                 order = packet_observation_order(prior, endpoint)
                 if order == -1 or (
-                    order == 0 and measurement_value(endpoint, prior.unit) != prior.value
+                    order == 0
+                    and measurement_value(endpoint, prior.unit) != prior.value
                 ):
                     continue
         valid[key] = endpoint
