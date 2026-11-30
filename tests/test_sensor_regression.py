@@ -118,6 +118,40 @@ def load_sensor_properties():
 
 
 class TelemetryContinuityTests(unittest.TestCase):
+    def test_sensor_identity_preserves_entry_ownership(self):
+        tree = ast.parse(SENSOR_SOURCE.read_text(encoding="utf-8"))
+        function = next(
+            node
+            for node in tree.body
+            if isinstance(node, ast.FunctionDef) and node.name == "sensor_identity"
+        )
+        ns = {"DOMAIN": "deltasol"}
+        exec(  # noqa: S102
+            compile(
+                ast.Module(body=[function], type_ignores=[]), str(SENSOR_SOURCE), "exec"
+            ),
+            ns,
+        )
+        identity = ns["sensor_identity"]
+        entries = {}
+        registry = SimpleNamespace(
+            async_get_entity_id=lambda platform, domain, uid: (
+                uid if uid in entries else None
+            ),
+            async_get=lambda uid: SimpleNamespace(config_entry_id=entries[uid]),
+        )
+        self.assertEqual(
+            identity(registry, "first", "serial", "field"), "serial_field"
+        )
+        entries["field"] = "first"
+        self.assertEqual(identity(registry, "first", "serial", "field"), "field")
+        entries["serial_field"] = "second"
+        self.assertEqual(identity(registry, "first", "serial", "field"), "field")
+        self.assertEqual(
+            identity(registry, "second", "serial", "field"), "serial_field"
+        )
+        self.assertIsNone(identity(registry, "third", "serial", "field"))
+
     def test_offline_gateway_identity_requires_live_redetection(self):
         path = SENSOR_SOURCE.with_name("deltasolapi.py")
         tree = ast.parse(path.read_text(encoding="utf-8"))
