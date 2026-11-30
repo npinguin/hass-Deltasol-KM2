@@ -4001,9 +4001,7 @@ async def qualify(directory, phase):
         logging_method = entity("SDKarte_Logging_Methode", "select")
         await set_mode(logging_method, "Cyclic (overwrite oldest)")
         invert = entity("Display_Invertiert", "switch")
-        await native_action(
-            "switch", "turn_on", {"entity_id": invert}, blocking=True
-        )
+        await native_action("switch", "turn_on", {"entity_id": invert}, blocking=True)
         cooling = "Heizung_Heizkreis1_Kuehlung_"
         await number(cooling + "Aussen_TAussen", 86)
         await number(cooling + "Kuehlsystem_TVorlauf", 50)
@@ -4312,9 +4310,7 @@ async def qualify(directory, phase):
         assert Peer.settings[14014] == 4
         holiday = entity("Heizung_Heizkreis1_OUrlaub", "switch")
         assert holiday
-        await native_action(
-            "switch", "turn_on", {"entity_id": holiday}, blocking=True
-        )
+        await native_action("switch", "turn_on", {"entity_id": holiday}, blocking=True)
         assert Peer.settings[14176] == 1
         assert Peer.settings[14014] == 4  # not an implicit operating-mode write
         await reject_mode(heating_mode, "Auto")
@@ -4448,13 +4444,9 @@ async def qualify(directory, phase):
             flag = entity(root + "_" + suffix, "switch")
             assert flag
             before = Peer.saves
-            await native_action(
-                "switch", "turn_on", {"entity_id": flag}, blocking=True
-            )
+            await native_action("switch", "turn_on", {"entity_id": flag}, blocking=True)
             assert Peer.settings[index] == 1 and Peer.saves == before + 1
-            await native_action(
-                "switch", "turn_on", {"entity_id": flag}, blocking=True
-            )
+            await native_action("switch", "turn_on", {"entity_id": flag}, blocking=True)
             assert Peer.saves == before + 1
         logic = entity("Anlage_Wf5_Funktionsblock_Bezugsrelais_Modus", "select")
         assert logic
@@ -4489,9 +4481,7 @@ async def qualify(directory, phase):
         before = Peer.saves
         original_duration = Peer.settings[10799]
         for action, expected in (("turn_off", 0), ("turn_on", 1)):
-            await native_action(
-                "switch", action, {"entity_id": runtime}, blocking=True
-            )
+            await native_action("switch", action, {"entity_id": runtime}, blocking=True)
             assert Peer.settings[10798] == expected
             assert (hass.states.get(duration).state == "unavailable") == (expected == 0)
             assert Peer.settings[10799] == original_duration
@@ -4626,9 +4616,7 @@ async def qualify(directory, phase):
         week_before = {idx: list(Peer.weekly_words[idx]) for idx in range(18432, 18439)}
 
         async def timer_action(action):
-            await native_action(
-                "switch", action, {"entity_id": timer}, blocking=True
-            )
+            await native_action("switch", action, {"entity_id": timer}, blocking=True)
 
         Peer.extra_values[18427] = 0
         try:
