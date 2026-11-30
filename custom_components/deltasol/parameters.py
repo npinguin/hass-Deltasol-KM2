@@ -172,9 +172,9 @@ def bx_plus_telemetry_binding(key, endpoint, controller):
     if command == 0x0100 and destination == 0x0010:
         if address == 0x7112:
             for number in range(1, 10):
-                if (
-                    field_id == f"{2 * (number - 1):03d}_2_0"
-                    and endpoint.unit in ("°C", "°F")
+                if field_id == f"{2 * (number - 1):03d}_2_0" and endpoint.unit in (
+                    "°C",
+                    "°F",
                 ):
                     return address, f"input/S{number}/temperature"
             for number in range(1, 6):
@@ -207,9 +207,9 @@ def bx_plus_telemetry_binding(key, endpoint, controller):
                 return address, binding[0]
     elif command == 0x0100 and address in (0x6651, 0x6652):
         for number in range(1, 7):
-            if (
-                field_id == f"{4 * (number - 1):03d}_4_0"
-                and endpoint.unit in ("Ω", "Ohm")
+            if field_id == f"{4 * (number - 1):03d}_4_0" and endpoint.unit in (
+                "Ω",
+                "Ohm",
             ):
                 return address, f"input/S{number}/resistance"
     elif command == 0x0200 and address == 0x7112 and 0x6651 <= destination <= 0x665F:
@@ -348,6 +348,9 @@ def temperature_binding(key, endpoint, controller, changeset, catalog):
         or endpoint.unit not in ("°C", "°F")
     ):
         return None
+    identity = http_field_identity(key, endpoint)
+    if identity is None or identity[0] != controller:
+        return None
     binding = bx_plus_telemetry_binding(key, endpoint, controller)
     if (
         binding is None
@@ -375,6 +378,48 @@ def temperature_binding(key, endpoint, controller, changeset, catalog):
     ):
         return None
     return name, index
+
+
+def module_temperature_groups(current, historical):
+    """Project exact equivalent HTTP temperature routes for observed modules.
+
+    The native controller and physical module must actually be observed.
+    Aggregate values alone do not establish an installed device.
+    """
+    inventory = device_inventory(current)
+    profile, controller = find_profile(inventory)
+    if not profile or not profile.telemetry_binding:
+        return {}
+    groups = {}
+    for key, endpoint in {**historical, **current}.items():
+        binding = profile.telemetry_binding(key, endpoint, controller)
+        if binding is None:
+            continue
+        address, capability = binding
+        if address not in (0x6651, 0x6652) or not capability.endswith("/temperature"):
+            continue
+        device = find_device(inventory, address)
+        if device is None or device.serial != controller.serial:
+            continue
+        groups.setdefault(binding, []).append(key)
+    aliases = {}
+    for keys in groups.values():
+        # Keep a deterministic order, preferring the module-local broadcast.
+        ordered = tuple(
+            sorted(
+                keys,
+                key=lambda key: (
+                    http_field_identity(key, current.get(key, historical.get(key)))[
+                        0
+                    ].address
+                    == 0x7113,
+                    key,
+                ),
+            )
+        )
+        for key in ordered:
+            aliases[key] = ordered
+    return aliases
 
 
 def reconcile_http_routes(previous, current):

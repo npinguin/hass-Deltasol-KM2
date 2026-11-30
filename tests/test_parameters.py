@@ -4666,16 +4666,31 @@ class ParameterTests(unittest.TestCase):
             bind("00_0010_7E61_0100__012_1_0", endpoint, controller),
             (0x6651, "output/R1/actual_speed"),
         )
-        self.assertIsNone(
-            bind("00_0010_7E61_0100__000_2_0", endpoint, controller)
-        )
-        self.assertIsNone(
-            bind("01_0010_7E61_0100__012_1_0", endpoint, controller)
-        )
+        self.assertIsNone(bind("00_0010_7E61_0100__000_2_0", endpoint, controller))
+        self.assertIsNone(bind("01_0010_7E61_0100__012_1_0", endpoint, controller))
         endpoint.unit = "Wh"
         self.assertEqual(
             bind("00_0010_7131_0100__008_4_0", endpoint, controller),
             (0x7131, "energy/today"),
+        )
+
+    def test_module_temperature_aliases_require_an_observed_physical_module(self):
+        controller = telemetry()
+        physical = module(1)
+        aggregate = "00_0010_7113_0100__000_2_0"
+        direct = "00_0010_7E61_0100__000_2_0"
+        endpoint = SimpleNamespace(
+            product_details={"serial": "gateway"}, bus_src="Module", unit="°C"
+        )
+        current = {**controller, **physical, aggregate: endpoint}
+        group = parameters.module_temperature_groups(current, {direct: endpoint})
+        self.assertEqual(group[aggregate], (direct, aggregate))
+        self.assertEqual(group[direct], (direct, aggregate))
+        self.assertEqual(
+            parameters.module_temperature_groups(
+                {**controller, aggregate: endpoint}, {direct: endpoint}
+            ),
+            {},
         )
 
     def test_exact_controller_temperature_binding(self):

@@ -202,9 +202,27 @@ async def async_setup_entry(
             if device == controller:
                 controller_device = existing
         new = []
-        for key, endpoint in {**coordinator.historical_data, **current}.items():
+        known = {**coordinator.historical_data, **current}
+        groups = coordinator.module_temperature_groups
+        existing_keys = set(registered)
+        for key in groups:
+            endpoint = known[key]
+            uid = sensor_identity(
+                registry, config.entry_id, endpoint.product_details["serial"], key
+            )
+            if uid and registry.async_get_entity_id("sensor", DOMAIN, uid):
+                existing_keys.add(key)
+        for key, endpoint in known.items():
             if key in registered:
                 continue
+            if (group := groups.get(key)) and key not in existing_keys:
+                # Restore every historical registry identity, but never
+                # create another entity merely for an equivalent source.
+                if existing_keys.intersection(group):
+                    continue
+                preferred = next((route for route in group if route in current), None)
+                if key != preferred:
+                    continue
             uid = sensor_identity(
                 registry, config.entry_id, endpoint.product_details["serial"], key
             )
@@ -465,16 +483,51 @@ class DeltasolSensor(CoordinatorEntity, SensorEntity):
             self._attr_entity_registry_enabled_default = False
 
     @property
-    def _live_endpoint(self):
+    def _live_key(self):
+        """Select current equivalent HTTP evidence without changing entity ID."""
         if self.data_key in getattr(self.coordinator, "fallback_keys", ()):
-            return self.coordinator.telemetry_observations.get(
-                self.data_key, (None, None)
-            )[0]
-        if not self.coordinator.last_update_success or self.data_key in getattr(
-            self.coordinator, "stale_http_keys", ()
-        ):
+            return self.data_key
+        if not self.coordinator.last_update_success:
             return None
-        return (self.coordinator.data or {}).get(self.data_key)
+        current = self.coordinator.data or {}
+        stale = getattr(self.coordinator, "stale_http_keys", ())
+        group = getattr(self.coordinator, "module_temperature_groups", {}).get(
+            self.data_key
+        )
+        if not group:
+            return self.data_key if self.data_key not in stale else None
+        candidates = [
+            key
+            for key in group
+            if key in current
+            and key not in stale
+            and measurement_value(current[key], self._unit) is not None
+        ]
+        if not candidates:
+            return None
+        timestamps = [getattr(current[key], "packet_at", None) for key in candidates]
+        if all(stamp is not None for stamp in timestamps):
+            latest = max(timestamps)
+            candidates = [
+                key
+                for key in candidates
+                if current[key].packet_at == latest
+            ]
+        values = {
+            measurement_value(current[key], self._unit) for key in candidates
+        }
+        if len(values) != 1:
+            # Contradictory equally current evidence cannot be a reliable
+            # shared observation, even though the packet semantics match.
+            return None
+        return candidates[0]
+
+    @property
+    def _live_endpoint(self):
+        key = self._live_key
+        if key in getattr(self.coordinator, "fallback_keys", ()):
+            return self.coordinator.telemetry_observations.get(key, (None, None))[0]
+        return (self.coordinator.data or {}).get(key) if key else None
 
     @property
     def available(self):
@@ -487,14 +540,27 @@ class DeltasolSensor(CoordinatorEntity, SensorEntity):
             and (endpoint := self._live_endpoint) is not None
             and endpoint.product_details["serial"]
             == self._endpoint.product_details["serial"]
-            and endpoint.bus_src == self._endpoint.bus_src
-            and endpoint.bus_dest == self._endpoint.bus_dest
+            and (
+                (
+                    endpoint.bus_src == self._endpoint.bus_src
+                    and endpoint.bus_dest == self._endpoint.bus_dest
+                )
+                or (
+                    self._live_key != self.data_key
+                    and self._live_key
+                    in getattr(self.coordinator, "module_temperature_groups", {}).get(
+                        self.data_key, ()
+                    )
+                )
+            )
             and measurement_value(endpoint, self._unit) is not None
         )
 
     @property
     def _last_updated(self):
-        observation = self.coordinator.telemetry_observations.get(self.data_key)
+        observation = self.coordinator.telemetry_observations.get(
+            self._live_key or self.data_key
+        )
         return observation[1] if observation else None
 
     @property
@@ -587,15 +653,14 @@ class DeltasolSensor(CoordinatorEntity, SensorEntity):
         # The HTTP adapter already owns the native packet/field identity.
         # Receipt of a gateway snapshot does not prove the controller's
         # capture time. Keep this evidence distinct from measurement age.
-        observed = self.coordinator.telemetry_observations.get(
-            self.data_key, (None, None)
-        )[0]
+        key = self._live_key or self.data_key
+        observed = self.coordinator.telemetry_observations.get(key, (None, None))[0]
         mapping = getattr(observed, "parameter_mapping", None)
         attr = {
             "source": "vbus" if mapping else "http",
             "source_mapping": mapping
             or getattr(self.coordinator, "source_routes", {}).get(
-                self.data_key, self.data_key
+                key, key
             ),
             "property_identity": http_property_identity(self.data_key, self._endpoint),
             "observed_at": stamp.isoformat() if stamp else None,
@@ -605,7 +670,7 @@ class DeltasolSensor(CoordinatorEntity, SensorEntity):
                 if (
                     packet_at := getattr(
                         self.coordinator.telemetry_observations.get(
-                            self.data_key, (None, None)
+                            key, (None, None)
                         )[0],
                         "packet_at",
                         None,

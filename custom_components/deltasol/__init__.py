@@ -85,6 +85,7 @@ from .parameters import (
     find_profile,
     http_field_identity,
     http_route_alias,
+    module_temperature_groups,
     reconcile_http_routes,
     refresh_relay_modes,
     run_parameter_job,
@@ -1355,6 +1356,9 @@ class DeltasolCoordinator(DataUpdateCoordinator):
         self.hass = hass
         self._inventory_source = None
         self._inventory = {}
+        self._module_groups_data = None
+        self._module_groups_observations = None
+        self._module_groups = {}
         self.telemetry_observations = {}
         self.source_routes = {}
         # Live alternative-route authority is never restored from checkpoint.
@@ -1414,6 +1418,22 @@ class DeltasolCoordinator(DataUpdateCoordinator):
             self._inventory = device_inventory(self.data)
             self._inventory_source = self.data
         return self._inventory
+
+    @property
+    def module_temperature_groups(self):
+        """One derived projection per existing telemetry snapshot, not a store."""
+        if not self.last_update_success:
+            return {}
+        if (
+            self._module_groups_data is not self.data
+            or self._module_groups_observations is not self.telemetry_observations
+        ):
+            self._module_groups = module_temperature_groups(
+                self.data or {}, self.historical_data
+            )
+            self._module_groups_data = self.data
+            self._module_groups_observations = self.telemetry_observations
+        return self._module_groups
 
     async def async_update_data(self):
         """Fetch data from the Resol KM1/KM2, DL2/DL2Plus/DL3, VBus/LAN, VBus/USB."""

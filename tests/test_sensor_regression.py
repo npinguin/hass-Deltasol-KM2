@@ -48,6 +48,7 @@ def load_sensor_properties():
     methods = {
         "available",
         "_live_endpoint",
+        "_live_key",
         "native_value",
         "_value_from_endpoint",
         "device_class",
