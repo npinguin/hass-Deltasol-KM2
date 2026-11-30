@@ -301,9 +301,7 @@ class ParameterTests(unittest.TestCase):
         snapshot.observation_times["relay"] = None
         self.assertEqual(snapshot.operational_deadline(now, interval), 0)
         self.assertEqual(
-            parameters.RelayDiscovery(None, {}, {}).operational_deadline(
-                now, interval
-            ),
+            parameters.RelayDiscovery(None, {}, {}).operational_deadline(now, interval),
             5,
         )
 
