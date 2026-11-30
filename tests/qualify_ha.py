@@ -543,6 +543,9 @@ class Peer:
     module_temperature_reads = 0
     module_temperature_vbus = 381
     thermal_power = (1000.0, "W")
+    hqm_fields: ClassVar[dict[str, tuple[str, str, float]]] = {}
+    hqm_power_missing = False
+    hqm_reads = 0
     mode = 4
     em_mode = 2
     em_present = True
@@ -875,6 +878,8 @@ class VBusHandler(socketserver.StreamRequestHandler):
                     Peer.temperature_parent_reads += 1
                 if index == 920:
                     Peer.module_temperature_reads += 1
+                if index in (17279, 17280, 17283, 17284, 17291, 17292, 17315, 17346):
+                    Peer.hqm_reads += 1
                 value = peer_scalar(index)
                 refused = index == 225 and Peer.temperature_refused
                 fault = Peer.refuse_after_save
@@ -1419,6 +1424,9 @@ class HttpHandler(BaseHTTPRequestHandler):
             if Peer.temperature_missing:
                 result["headers"][0]["fields"].pop(0)
                 result["headersets"][0]["packets"][0]["field_values"].pop(0)
+            hqm = dict(Peer.hqm_fields)
+            if not Peer.hqm_power_missing:
+                hqm["004_4_0"] = ("Power", Peer.thermal_power[1], Peer.thermal_power[0])
             result["headers"].append(
                 {
                     "id": "00_0010_7131_0100",
@@ -1426,16 +1434,13 @@ class HttpHandler(BaseHTTPRequestHandler):
                     "destination_name": "Broadcast",
                     "source_name": "DeltaSol BX Plus [HQM #1]",
                     "fields": [
-                        {
-                            "id": "004_4_0",
-                            "name": "Power",
-                            "unit": Peer.thermal_power[1],
-                        }
+                        {"id": field, "name": name, "unit": unit}
+                        for field, (name, unit, _) in hqm.items()
                     ],
                 }
             )
             result["headersets"][0]["packets"].append(
-                {"field_values": [{"raw_value": Peer.thermal_power[0]}]}
+                {"field_values": [{"raw_value": value} for _, _, value in hqm.values()]}
             )
             if Peer.em_present:
                 result["headers"].append(
@@ -5564,7 +5569,115 @@ async def representative_refresh(hass, entry, registry, directory, button):
             )
 
             await native_temperature_fallback(hass, entry, registry)
+        # Keep the existing archive/actions deadline. Independent lifecycle
+        # and source-reconciliation journeys have their own bounded budget.
+        async with asyncio.timeout(60):
             await native_monitoring_lifecycle(hass, entry, registry)
+            await native_hqm_fallback(hass, entry, registry)
+
+
+async def native_hqm_fallback(hass, entry, registry):
+    """Use one native HQM entity through HTTP, guarded VBus and HTTP recovery."""
+    runtime = entry.runtime_data
+    telemetry = runtime.coordinator
+    relay = runtime.relay_coordinator
+    power = registry.async_get_entity_id(
+        "sensor", "deltasol", f"isolated-gateway_{HQM_SENSOR_UID}"
+    )
+    assert power
+    original = registry.async_get(power)
+    mutations = (Peer.writes, Peer.saves, Peer.bulk_saves)
+    fields = {
+        "000_4_0": ("Energy total", "Wh", 456),
+        "008_4_0": ("Energy today", "Wh", 12),
+        "012_4_0": ("Energy week", "Wh", 34),
+        "016_4_0": ("Volume", "l", 567),
+    }
+    names = {
+        "Wmz1_Wert_Wh": 17279,
+        "Wmz1_Wert_GWh": 17280,
+        "Wmz1_WertHeute_Wh": 17283,
+        "Wmz1_WertHeute_GWh": 17284,
+        "Wmz1_WertWoche_Wh": 17291,
+        "Wmz1_WertWoche_GWh": 17292,
+        "Wmz1_Volumen_L": 17315,
+        "Wmz1_Leistung_W": 17346,
+    }
+    values = {
+        17279: 123,
+        17280: 2,
+        17283: 45,
+        17284: 0,
+        17291: 67,
+        17292: 0,
+        17315: 789,
+        17346: 2345,
+    }
+    with (
+        patch.dict(Peer.extra_lookups, {semantic_hash(n): i for n, i in names.items()}),
+        patch.dict(Peer.extra_values, values),
+        patch.dict(Peer.hqm_fields, fields, clear=True),
+    ):
+        try:
+            await telemetry.async_refresh()
+            await hass.async_block_till_done()
+            entities = {
+                field: registry.async_get_entity_id(
+                    "sensor", "deltasol", f"isolated-gateway_00_0010_7131_0100__{field}"
+                )
+                for field in fields
+            }
+            assert all(entities.values())
+            assert all(
+                registry.async_get(entity).device_id == original.device_id
+                for entity in entities.values()
+            )
+            before = Peer.hqm_reads
+            await relay.async_refresh()
+            assert Peer.hqm_reads == before
+            # Keep one observed field as positive physical meter evidence.
+            Peer.hqm_fields.clear()
+            Peer.hqm_fields["016_4_0"] = fields["016_4_0"]
+            Peer.hqm_power_missing = True
+            await telemetry.async_refresh()
+            await relay.async_refresh()
+            assert float(hass.states.get(power).state) == 2345
+            assert hass.states.get(power).attributes["source"] == "vbus"
+            for field, expected in (
+                ("000_4_0", 2000000123),
+                ("008_4_0", 45),
+                ("012_4_0", 67),
+            ):
+                state = hass.states.get(entities[field])
+                assert float(state.state) == expected
+                assert state.attributes["source"] == "vbus"
+            # Swap the presence anchor and prove the volume alternative too.
+            Peer.hqm_fields.clear()
+            Peer.hqm_fields["000_4_0"] = fields["000_4_0"]
+            await telemetry.async_refresh()
+            await relay.async_refresh()
+            assert float(hass.states.get(entities["016_4_0"]).state) == 789
+            assert hass.states.get(entities["016_4_0"]).attributes["source"] == "vbus"
+            # Controller selector invalidation must withdraw the whole meter.
+            with patch.dict(Peer.settings, {17260: 0}):
+                await relay.async_refresh()
+                assert hass.states.get(power).state == "unavailable"
+            Peer.hqm_power_missing = False
+            Peer.hqm_fields.update(fields)
+            await telemetry.async_refresh()
+            assert float(hass.states.get(power).state) == 1000
+            assert hass.states.get(power).attributes["source"] == "http"
+            before = Peer.hqm_reads
+            await relay.async_refresh()
+            assert Peer.hqm_reads == before
+            assert registry.async_get(power).id == original.id
+            assert registry.async_get(power).device_id == original.device_id
+            assert (Peer.writes, Peer.saves, Peer.bulk_saves) == mutations
+            print("NATIVE_CONTRACT DS-REL/PAR HQM source fallback PASS", flush=True)
+        finally:
+            Peer.hqm_power_missing = False
+            Peer.hqm_fields.clear()
+            await telemetry.async_refresh()
 
 
 async def native_monitoring_lifecycle(hass, entry, registry):

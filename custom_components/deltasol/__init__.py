@@ -1194,7 +1194,7 @@ def measurement_value(endpoint, target_unit):
         value
     ) not in (int, float):
         return None
-    if source == target:
+    if source == target or {source, target} == {"l", "L"}:
         return value
     if type(value) not in (int, float) or not source or not target:
         return None
@@ -1369,8 +1369,14 @@ def telemetry_fallback_candidates(previous, current, stale, controller):
             continue
         # A conflicting current route must not be hidden by an alternative.
         routes = set(keys)
+        native_routes = {
+            http_field_identity(key, historical[key]) for key in keys
+        }
         for key, endpoint in known.items():
-            if profile.telemetry_binding(key, endpoint, controller) == binding:
+            if (
+                http_field_identity(key, endpoint) in native_routes
+                or profile.telemetry_binding(key, endpoint, controller) == binding
+            ):
                 routes.add(key)
         if any(
             key in current
@@ -1392,7 +1398,7 @@ def telemetry_fallback_candidates(previous, current, stale, controller):
             equivalent = equivalent_packet_groups(known)
             if set(equivalent.get(keys[0], ())) != routes:
                 continue
-        candidates.append(sorted(keys)[0])
+        candidates.append(min(keys))
     return tuple(sorted(set(candidates)))
 
 

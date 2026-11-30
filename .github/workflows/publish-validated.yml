@@ -187,7 +187,7 @@ jobs:
           run_smoke() {
             local budget=180
             if [[ "$1" == smoke-archive-stored ]]; then
-              budget=210
+              budget=270
             fi
             timeout "$budget" docker run --rm --network host --entrypoint python3 \
               -e PYTHONDONTWRITEBYTECODE=1 \

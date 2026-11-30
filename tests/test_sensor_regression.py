@@ -1365,6 +1365,10 @@ class DeltasolSensorRegressionTests(unittest.TestCase):
         self.assertEqual(
             plan(previous, {**live, power: conflict}, set(), controller), ()
         )
+        alternate = "00_0010_7131_10_0100__004_4_0"
+        self.assertEqual(
+            plan(previous, {**live, alternate: conflict}, set(), controller), ()
+        )
 
     def test_disabled_temperature_demand_respects_all_native_aliases(self):
         suppress = self.reconcile.__globals__["disabled_temperature_routes"]
