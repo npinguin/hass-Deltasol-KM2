@@ -530,15 +530,27 @@ class DeltasolSensor(CoordinatorEntity, SensorEntity):
         )
 
     @property
+    def _observation_key(self):
+        """Use one source for retained value, timestamp and provenance."""
+        if self.available:
+            return self._live_key
+        return (
+            self.coordinator.module_temperature_history_routes.get(self.data_key)
+            or self.data_key
+        )
+
+    @property
     def _last_updated(self):
         observation = self.coordinator.telemetry_observations.get(
-            self._live_key or self.data_key
+            self._observation_key
         )
         return observation[1] if observation else None
 
     @property
     def _last_observed_value(self):
-        observation = self.coordinator.telemetry_observations.get(self.data_key)
+        observation = self.coordinator.telemetry_observations.get(
+            self._observation_key
+        )
         return self._value_from_endpoint(observation[0]) if observation else None
 
     @property
@@ -626,7 +638,7 @@ class DeltasolSensor(CoordinatorEntity, SensorEntity):
         # The HTTP adapter already owns the native packet/field identity.
         # Receipt of a gateway snapshot does not prove the controller's
         # capture time. Keep this evidence distinct from measurement age.
-        key = self._live_key or self.data_key
+        key = self._observation_key
         observed = self.coordinator.telemetry_observations.get(key, (None, None))[0]
         mapping = getattr(observed, "parameter_mapping", None)
         attr = {
@@ -680,7 +692,7 @@ class DeltasolSensor(CoordinatorEntity, SensorEntity):
                 attr["last_observed_value"] = self._last_observed_value
                 attr["last_observed_at"] = stamp.isoformat()
         if self.coordinator.last_update_success and self.coordinator.data:
-            endpoint = self.coordinator.data.get(self.data_key)
+            endpoint = self._live_endpoint
             if endpoint and endpoint.unit != self._unit:
                 attr["Source unit"] = endpoint.unit
         return attr

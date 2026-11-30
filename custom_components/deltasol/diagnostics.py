@@ -2,9 +2,10 @@
 
 import re
 from collections import Counter
+from hashlib import sha256
 from math import isfinite
 
-from .const import CONF_VBUS_PASSWORD
+from .const import CONF_VBUS_PASSWORD, DOMAIN
 from .discovery import compare_captures
 from .parameters import (
     OBSERVED_MODES,
@@ -171,8 +172,78 @@ def telemetry_field_inventory(telemetry, discovery, capture, catalogue_identity)
     return fields
 
 
+def telemetry_registry_inventory(telemetry, rows, devices, entry_id):
+    """Describe existing packet entities without publishing private identifiers."""
+    serial = (telemetry.api.product_details or {}).get("serial")
+    if not serial:
+        return []
+    known = telemetry.historical_data
+    live = telemetry.data or {} if telemetry.last_update_success else {}
+    identities = telemetry.capability_identities
+
+    def reference(kind, value):
+        # Entry-scoped, stable pseudonyms permit duplicate/device comparison
+        # without exposing custom names, unique IDs, serials or registry IDs.
+        return sha256(f"{entry_id}/{kind}/{value}".encode()).hexdigest()[:16]
+
+    records = []
+    for row in rows:
+        if (
+            row.config_entry_id != entry_id
+            or row.platform != DOMAIN
+            or not row.entity_id.startswith("sensor.")
+        ):
+            continue
+        scoped = row.unique_id.startswith(f"{serial}_")
+        key = row.unique_id.removeprefix(f"{serial}_") if scoped else row.unique_id
+        if not re.fullmatch(
+            r"[0-9A-Fa-f]{2}_[0-9A-Fa-f]{4}_[0-9A-Fa-f]{4}_"
+            r"(?:[0-9A-Fa-f]{2}_)?[0-9A-Fa-f]{4}__[0-9A-Fa-f_]+",
+            key,
+        ):
+            continue
+        endpoint = live.get(key, known.get(key))
+        route = http_field_identity(key, endpoint) if endpoint else None
+        capability = identities.get(key)
+        device = devices.async_get(row.device_id) if row.device_id else None
+        binding = "unverified" if device else "no_device"
+        if device and capability:
+            logical_key = "/".join(capability.split("/")[:3])
+            if (DOMAIN, f"vbus:{logical_key}") in device.identifiers:
+                binding = "native_logical"
+        if device and route and binding == "unverified":
+            source = route[0]
+            if (DOMAIN, f"vbus:{source.native_key}") in device.identifiers:
+                binding = "native_source"
+            elif (DOMAIN, f"{source.serial}_{source.source}") in device.identifiers:
+                binding = "legacy_source"
+        records.append(
+            {
+                "registered_route": key,
+                "identity_form": "scoped" if scoped else "legacy",
+                "entity_ref": reference("entity", row.entity_id),
+                "device_ref": reference("device", row.device_id)
+                if row.device_id
+                else None,
+                "device_binding": binding,
+                "capability": capability.removeprefix(f"{serial}/")
+                if capability
+                else None,
+                "raw_http_present": key in live,
+                "retained_observation": key in known,
+                "renamed": row.name is not None,
+                "disabled": row.disabled_by is not None,
+                "hidden": row.hidden_by is not None,
+            }
+        )
+    return sorted(records, key=lambda row: (row["registered_route"], row["entity_ref"]))
+
+
 async def async_get_config_entry_diagnostics(hass, entry):
     """Return a privacy-safe native diagnostics download for this config entry."""
+    from homeassistant.helpers import device_registry as dr
+    from homeassistant.helpers import entity_registry as er
+
     runtime = entry.runtime_data
     telemetry = runtime.coordinator
     relay = runtime.relay_coordinator
@@ -481,6 +552,12 @@ async def async_get_config_entry_diagnostics(hass, entry):
             "last_error": None if telemetry.last_update_success else "telemetry_error",
             "fields": telemetry_field_inventory(
                 telemetry, discovery, capture, runtime.catalogue_identity
+            ),
+            "registered_fields": telemetry_registry_inventory(
+                telemetry,
+                er.async_entries_for_config_entry(er.async_get(hass), entry.entry_id),
+                dr.async_get(hass),
+                entry.entry_id,
             ),
         },
         "parameter_access": {

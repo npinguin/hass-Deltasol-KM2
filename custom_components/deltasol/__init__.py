@@ -1396,6 +1396,7 @@ class DeltasolCoordinator(DataUpdateCoordinator):
         self._module_groups_observations = None
         self._module_groups = {}
         self._module_routes = {}
+        self._module_history_routes = {}
         self._capability_identities = {}
         self._projection_success = None
         self.telemetry_observations = {}
@@ -1472,6 +1473,12 @@ class DeltasolCoordinator(DataUpdateCoordinator):
         self._module_routes = select_module_temperature_routes(
             current, self._module_groups, self.stale_http_keys
         )
+        # Historical inventory can explain previous equivalent observations;
+        # it must never participate in the live route or control authority.
+        history_groups = module_temperature_groups(historical, {})
+        self._module_history_routes = select_module_temperature_routes(
+            historical, history_groups, ()
+        )
         self._capability_identities = telemetry_capability_identities(
             current, historical
         )
@@ -1488,6 +1495,11 @@ class DeltasolCoordinator(DataUpdateCoordinator):
     def module_temperature_routes(self):
         self._refresh_telemetry_projection()
         return self._module_routes
+
+    @property
+    def module_temperature_history_routes(self):
+        self._refresh_telemetry_projection()
+        return self._module_history_routes
 
     @property
     def capability_identities(self):

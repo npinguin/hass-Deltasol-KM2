@@ -90,6 +90,93 @@ class DiscoveryTests(unittest.TestCase):
         self.assertEqual(fields[0]["capability"], "input/S1/temperature")
         self.assertNotIn("private-", json.dumps(fields))
 
+    def test_registry_inventory_preserves_duplicate_and_registry_only_routes(self):
+        diagnostics = importlib.import_module(f"{PACKAGE}.diagnostics")
+        key = "00_0010_7112_0100__000_2_0"
+        missing = "00_6654_7112_0200__004_1_0"
+        endpoint = SimpleNamespace(
+            product_details={"serial": "private-serial"},
+            bus_src="private-controller",
+        )
+        telemetry = SimpleNamespace(
+            api=SimpleNamespace(product_details=endpoint.product_details),
+            data={key: endpoint},
+            last_update_success=True,
+            historical_data={key: endpoint},
+            capability_identities={
+                key: "private-serial/00/7112/input/S1/temperature"
+            },
+        )
+
+        def row(entity_id, uid, device_id, **kwargs):
+            fields = {
+                "config_entry_id": "private-entry",
+                "platform": "deltasol",
+                "entity_id": entity_id,
+                "unique_id": uid,
+                "device_id": device_id,
+                "name": None,
+                "disabled_by": None,
+                "hidden_by": None,
+            }
+            return SimpleNamespace(**{**fields, **kwargs})
+
+        rows = [
+            row("sensor.private_name", key, "private-old", name="custom"),
+            row(
+                "sensor.private_scoped",
+                f"private-serial_{key}",
+                "private-native",
+                disabled_by="user",
+            ),
+            row("sensor.private_missing", missing, "private-old", hidden_by="user"),
+            row(
+                "sensor.other_entry",
+                key,
+                "private-old",
+                config_entry_id="other",
+            ),
+        ]
+        devices = SimpleNamespace(
+            async_get={
+                "private-old": SimpleNamespace(
+                    identifiers={("deltasol", "private-serial_private-controller")}
+                ),
+                "private-native": SimpleNamespace(
+                    identifiers={("deltasol", "vbus:private-serial/00/7112")}
+                ),
+            }.get
+        )
+        records = diagnostics.telemetry_registry_inventory(
+            telemetry, rows, devices, "private-entry"
+        )
+        self.assertEqual(len(records), 3)
+        same = [item for item in records if item["registered_route"] == key]
+        self.assertEqual(len({item["entity_ref"] for item in same}), 2)
+        self.assertEqual(
+            {item["device_binding"] for item in same},
+            {"native_logical", "legacy_source"},
+        )
+        self.assertEqual(
+            {item["capability"] for item in same}, {"00/7112/input/S1/temperature"}
+        )
+        registry_only = next(
+            item for item in records if item["registered_route"] == missing
+        )
+        self.assertFalse(registry_only["retained_observation"])
+        self.assertFalse(registry_only["raw_http_present"])
+        self.assertTrue(registry_only["hidden"])
+        self.assertEqual(registry_only["device_binding"], "unverified")
+        self.assertTrue(any(item["disabled"] for item in same))
+        self.assertTrue(any(item["renamed"] for item in same))
+        self.assertNotIn("private", json.dumps(records))
+        self.assertEqual(
+            diagnostics.telemetry_registry_inventory(
+                telemetry, rows, devices, "private-entry"
+            ),
+            records,
+        )
+
     def test_metadata_inheritance_and_redaction(self):
         parsed = catalog.parse_menu(menu(), "test")
         definitions = {d.name: d for d in parsed.definitions}

@@ -49,6 +49,7 @@ def load_sensor_properties():
         "available",
         "_live_endpoint",
         "_live_key",
+        "_observation_key",
         "native_value",
         "_value_from_endpoint",
         "device_class",
@@ -729,6 +730,16 @@ class DeltasolSensorRegressionTests(unittest.TestCase):
                     getattr(self, "stale_http_keys", ()),
                 )
 
+            @property
+            def module_temperature_history_routes(self):
+                history = {
+                    key: endpoint
+                    for key, (endpoint, _) in self.telemetry_observations.items()
+                }
+                return select_routes(
+                    history, getattr(self, "history_groups", {}), ()
+                )
+
         sensor.coordinator = Telemetry(
             last_update_success=success,
             data=data,
@@ -849,8 +860,19 @@ class DeltasolSensorRegressionTests(unittest.TestCase):
         self.assertFalse(sensor.available)
         self.assertFalse(other.available)
         coordinator.data.pop(original)
+        coordinator.history_groups = dict(coordinator.module_temperature_groups)
         coordinator.module_temperature_groups.clear()
+        coordinator.last_update_success = False
         self.assertFalse(sensor.available)
+        self.assertIsNone(sensor.native_value)
+        self.assertEqual(sensor._last_updated, UPDATE_TIME)
+        self.assertEqual(sensor._last_observed_value, 39.6)
+        attrs = sensor.extra_state_attributes
+        self.assertEqual(attrs["source_mapping"], alternate)
+        self.assertEqual(attrs["last_observed_at"], UPDATE_TIME.isoformat())
+        self.assertEqual(attrs["freshness"], "stale_last_known")
+        self.assertAlmostEqual(other._last_observed_value, 103.28)
+        self.assertEqual(other._last_updated, sensor._last_updated)
 
     def test_verified_fallback_uses_original_sensor_and_source_mapping(self):
         sensor = self.make_sensor({}, unit="°C")
