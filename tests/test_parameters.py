@@ -4556,6 +4556,47 @@ class ParameterTests(unittest.TestCase):
             self.assertNotIn(sibling.name, names)
             self.assertIn(first.name, names)
 
+    def test_periodic_rotation_preserves_live_values_and_visits_every_grant(self):
+        setting = parameters_configuration.Setting
+        settings = tuple(
+            setting(f"Test_{name}", 100 + index, name, "switch", True)
+            for index, name in enumerate(("A", "B", "C"))
+        )
+        profile = replace(parameters.PROFILES[0], settings=settings)
+        self.session.read.return_value = profile.configuration_changeset
+        self.values.update({s.name: (s.index, 0) for s in settings})
+        with (
+            patch.object(parameters, "PROFILES", (profile,)),
+            patch.object(parameters, "SETTINGS_PER_GRANT", 1),
+        ):
+            snapshot = self.api.discover(telemetry())
+            self.values.update({s.name: (s.index, 1) for s in settings})
+            for index, setting in enumerate(settings):
+                before = snapshot
+                snapshot = self.api.discover(
+                    telemetry(),
+                    previous=before,
+                    scope=parameters.RefreshScope(rotate_inventory=True),
+                ).reconcile(before)
+                self.assertEqual(len(snapshot.configuration), 3)
+                values = {
+                    cap.setting.name: cap.raw
+                    for cap in snapshot.configuration.values()
+                }
+                self.assertEqual(
+                    values,
+                    {s.name: int(i <= index) for i, s in enumerate(settings)},
+                )
+                self.assertEqual(
+                    snapshot.inventory_cursor,
+                    setting.name if index < 2 else None,
+                )
+                for uid, cap in snapshot.configuration.items():
+                    if cap.setting.name != setting.name:
+                        self.assertEqual(
+                            snapshot.last_observation(uid), before.last_observation(uid)
+                        )
+
     def test_operating_grant_precedes_ordinary_static_grant(self):
         setting = parameters_configuration.Setting
         static = setting("Display", 100, "A", "switch", True)

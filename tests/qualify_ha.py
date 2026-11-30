@@ -4993,9 +4993,14 @@ async def keep_connected_lifecycle(hass, entry, registry):
                 after = api.parameter_transport_health()
                 assert after["tcp_connections"] >= before["tcp_connections"] + 2
 
+            # A fresh snapshot can make ordinary polling a no-op. Require
+            # an actual read grant before testing retained-socket lifecycle.
+            make_relay_observations_due(relay)
+            before = api.parameter_transport_health()
             async with asyncio.timeout(90):
                 await relay.async_refresh()
                 assert relay.last_update_success
+            assert api.parameter_transport_health()["sessions"] > before["sessions"]
             assert api._parameters._connection_session is not None
             relay = await set_connection_mode(False)
             assert api._parameters._connection_session is None

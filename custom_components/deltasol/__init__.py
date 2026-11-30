@@ -1242,7 +1242,9 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
             # Keep failed-object recovery separate from the action's properties.
             if names or owners:
                 scope = RefreshScope(owners=frozenset(owners), names=frozenset(names))
-            elif not full_due:
+            elif self._last_full_attempt is not None:
+                # Once startup/invalidation has been fully revalidated, periodic
+                # discovery rotates one background grant alongside due work.
                 due = previous.due_scope(
                     datetime.now(UTC),
                     timedelta(seconds=MIN_SCAN_INTERVAL),
@@ -1255,9 +1257,15 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                         previous.failed_objects[:FAILED_OBJECTS_PER_REFRESH]
                     ),
                     names=due.names,
-                    relays=due.relays,
+                    relays=due.relays or full_due,
+                    rotate_inventory=full_due,
                 )
-                if not scope.names and not scope.relays and not scope.objects:
+                if (
+                    not scope.names
+                    and not scope.relays
+                    and not scope.objects
+                    and not scope.rotate_inventory
+                ):
                     self.update_interval = self._next_refresh_interval(previous)
                     return previous
 
@@ -1337,6 +1345,13 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                     or inventory_revision != self._inventory_revision
                     else monotonic()
                 )
+            if (
+                scope
+                and scope.rotate_inventory
+                and result.inventory_cursor is None
+                and inventory_revision == self._inventory_revision
+            ):
+                self._last_full_attempt = monotonic()
             if scope and scope.recovery_relays:
                 # A targeted success does not renew the full-scan deadline.
                 # Revalidate remaining historical capabilities on the next

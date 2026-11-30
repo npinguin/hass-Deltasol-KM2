@@ -290,6 +290,7 @@ class RefreshScope:
     names: frozenset[str] = frozenset()
     relays: bool = False
     recovery_relays: frozenset[str] = frozenset()
+    rotate_inventory: bool = False
 
 
 @dataclass(frozen=True)
@@ -323,6 +324,8 @@ class RelayDiscovery:
     incomplete: bool = False
     failed_objects: tuple[tuple[str, str | int], ...] = ()
     property_reasons: dict[str, str] = field(default_factory=dict)
+    # Runtime-only cursor; a restart independently revalidates the inventory.
+    inventory_cursor: str | None = None
 
     @property
     def selector_coverage(self):
@@ -1769,6 +1772,71 @@ class RelayParameters:
                 capabilities.update(relays)
             return capabilities, status, module_flags
 
+        def read_selectors(session, changeset, contracts):
+            selector_hints = {}
+            fresh_selectors = {}
+            batch = {}
+            cursor = 0
+            selectors = []
+            # A completed capture is historical. Rotate a small number of
+            # exact, authorized selectors through normal polling so a native
+            # installer change is discovered without a new 12,812-item scan.
+            if catalog is not None:
+                selectors = sorted(
+                    {
+                        (setting.installed_by.name, setting.installed_by.index)
+                        for setting in contracts
+                        if setting.installed_by and setting.weekly_slot is None
+                    },
+                    key=lambda item: item[1],
+                )
+                if (
+                    previous is not None
+                    and previous.controller == controller
+                    and previous.changeset == changeset
+                ):
+                    selector_hints.update(previous.selector_hints)
+                    cursor = previous.selector_cursor
+                if any(setting.weekly_slot is not None for setting in contracts):
+                    # Discover installed functions before the potentially much
+                    # larger weekly-owner reference set. Both remain bounded.
+                    known = set(selectors)
+                    selectors.extend(
+                        sorted(
+                            {
+                                (owner.name, owner.index)
+                                for owner in profile.weekly_owners
+                            }
+                            - known,
+                            key=lambda item: item[1],
+                        )
+                    )
+                if selectors:
+                    missing = [
+                        (name, index)
+                        for name, index in selectors
+                        if name not in selector_hints
+                    ]
+                    if missing:
+                        batch = dict(missing[:INITIAL_SELECTORS_PER_REFRESH])
+                    else:
+                        cursor %= len(selectors)
+                        count = min(SELECTORS_PER_REFRESH, len(selectors))
+                        batch = dict(
+                            selectors[(cursor + i) % len(selectors)]
+                            for i in range(count)
+                        )
+                        cursor = (cursor + count) % len(selectors)
+                    fresh_selectors = session.read_parameter_observations(
+                        profile.address,
+                        batch,
+                        changeset,
+                        expected=batch,
+                        schema=profile.schema_index,
+                    )
+                    selector_hints.update(fresh_selectors)
+            return selector_hints, fresh_selectors, batch, cursor, len(selectors)
+
         def read_scoped(session):
             # The object scope is derived by the coordinator after verified
             # readback. Recheck the controller layout before using it.
@@ -1848,6 +1916,21 @@ class RelayParameters:
                     owner_names.update(affected_owners)
             contracts = profile.settings_for(changeset, catalog)
             hints = {**(configuration_hints or {}), **previous.selector_hints}
+            selector_hints = dict(previous.selector_hints)
+            selector_cursor = previous.selector_cursor
+            selector_total = previous.selector_total
+            inventory_cursor = previous.inventory_cursor
+            invalidated = set()
+            if scope.rotate_inventory:
+                selector_hints, fresh, _, selector_cursor, selector_total = (
+                    read_selectors(session, changeset, contracts)
+                )
+                for name, row in fresh.items():
+                    if row != hints.get(name):
+                        dependents, _, _ = previous.affected_configuration(name)
+                        invalidated.update(dependents)
+                        invalidated.add(name)
+                hints.update(selector_hints)
             owners = {
                 owner.name: owner.index
                 for owner in profile.weekly_owners
@@ -1899,6 +1982,49 @@ class RelayParameters:
             candidates.update(
                 cap.setting.name for cap in previous.known_settings.values()
             )
+            if scope.rotate_inventory:
+                # Select one dependency-complete background grant by stable
+                # semantic key, not by a mutable positional list offset.
+                ordinary = (
+                    setting
+                    for setting in contracts
+                    if setting.name in candidates and setting.weekly_slot is None
+                )
+                rotation = {
+                    min(setting.name for setting in batch): {
+                        setting.name for setting in batch
+                    }
+                    for batch in setting_batches(ordinary, profile.address)
+                }
+                weekly_slots = {
+                    cap.setting.weekly_slot
+                    for cap in previous.known_settings.values()
+                    if cap.setting.weekly_slot is not None
+                }
+                weekly_slots.update(
+                    row.value
+                    for owner in profile.weekly_owners
+                    if (row := hints.get(owner.name)) is not None
+                    and row.status == "read"
+                    and row.index == owner.index
+                    and type(row.value) is int
+                    and 1 <= row.value <= 50
+                )
+                for slot in weekly_slots:
+                    batch_names = {
+                        setting.name
+                        for setting in contracts
+                        if setting.weekly_slot == slot
+                    }
+                    if batch_names:
+                        rotation[min(batch_names)] = batch_names
+                remaining = sorted(
+                    key for key in rotation
+                    if inventory_cursor is None or key > inventory_cursor
+                )
+                if remaining:
+                    names.update(rotation[remaining[0]])
+                inventory_cursor = remaining[0] if len(remaining) > 1 else None
             selected_names = {
                 setting.name
                 for setting in contracts
@@ -1918,6 +2044,7 @@ class RelayParameters:
                 for uid, cap in previous.configuration.items()
                 if cap.setting.object_key(profile.address) not in objects
                 and cap.setting.name not in selected_names
+                and cap.setting.name not in invalidated
             }
             times = {
                 uid: previous.last_observation(uid)[1]
@@ -1925,8 +2052,7 @@ class RelayParameters:
             }
             if relay_stamp is not None:
                 times.update(dict.fromkeys(capabilities, relay_stamp))
-            selector_hints = dict(previous.selector_hints)
-            if catalog is not None and previous.selector_total:
+            if catalog is not None and selector_total:
                 selector_hints.update(observed)
             snapshot = replace(
                 previous,
@@ -1936,10 +2062,13 @@ class RelayParameters:
                 configuration=configuration,
                 observation_times=times,
                 selector_hints=selector_hints,
+                selector_cursor=selector_cursor,
+                selector_total=selector_total,
+                inventory_cursor=inventory_cursor,
                 property_reasons={
                     name: reason
                     for name, reason in previous.property_reasons.items()
-                    if name not in selected_names
+                    if name not in selected_names and name not in invalidated
                 },
             )
             return snapshot, settings, hints
@@ -1954,68 +2083,9 @@ class RelayParameters:
                 raise VBusError("Unrecognized controller parameter layout")
             capabilities, status, module_flags = read_relays(session, changeset)
             contracts = profile.settings_for(changeset, catalog)
-            selector_hints = {}
-            fresh_selectors = {}
-            batch = {}
-            cursor = 0
-            selectors = []
-            # A completed capture is historical. Rotate a small number of
-            # exact, authorized selectors through normal polling so a native
-            # installer change is discovered without a new 12,812-item scan.
-            if catalog is not None:
-                selectors = sorted(
-                    {
-                        (setting.installed_by.name, setting.installed_by.index)
-                        for setting in contracts
-                        if setting.installed_by and setting.weekly_slot is None
-                    },
-                    key=lambda item: item[1],
-                )
-                if (
-                    previous is not None
-                    and previous.controller == controller
-                    and previous.changeset == changeset
-                ):
-                    selector_hints.update(previous.selector_hints)
-                    cursor = previous.selector_cursor
-                if any(setting.weekly_slot is not None for setting in contracts):
-                    # Discover installed functions before the potentially much
-                    # larger weekly-owner reference set. Both remain bounded.
-                    known = set(selectors)
-                    selectors.extend(
-                        sorted(
-                            {
-                                (owner.name, owner.index)
-                                for owner in profile.weekly_owners
-                            }
-                            - known,
-                            key=lambda item: item[1],
-                        )
-                    )
-                if selectors:
-                    missing = [
-                        (name, index)
-                        for name, index in selectors
-                        if name not in selector_hints
-                    ]
-                    if missing:
-                        batch = dict(missing[:INITIAL_SELECTORS_PER_REFRESH])
-                    else:
-                        cursor %= len(selectors)
-                        count = min(SELECTORS_PER_REFRESH, len(selectors))
-                        batch = dict(
-                            selectors[(cursor + i) % len(selectors)]
-                            for i in range(count)
-                        )
-                        cursor = (cursor + count) % len(selectors)
-                    fresh_selectors = session.read_parameter_observations(
-                        profile.address,
-                        batch,
-                        changeset,
-                        expected=batch,
-                        schema=profile.schema_index,
-                    )
-                    selector_hints.update(fresh_selectors)
+            selector_hints, fresh_selectors, batch, cursor, total = read_selectors(
+                session, changeset, contracts
+            )
             effective_hints = {
                 **(configuration_hints or {}),
                 **selector_hints,
@@ -2056,7 +2126,7 @@ class RelayParameters:
                 {},
                 selector_hints,
                 cursor,
-                len(selectors),
+                total,
                 property_reasons=reasons,
             )
             return snapshot, settings, effective_hints
