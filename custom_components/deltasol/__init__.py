@@ -1405,7 +1405,6 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
         self._lock = asyncio.Lock()
         self.closing = False
         self.initial_refresh = True
-        self._dependency_refresh = None
         self._pending_names = set()
         self._pending_relay_recovery = set()
         self._pending_weekly_owners = set()
@@ -1462,19 +1461,52 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
         self.update_interval = self._next_refresh_interval(snapshot)
         self.async_update_listeners()
 
-    def _queue_dependency_refresh(self):
-        """Wake the existing coordinator after publishing verified readback."""
-        if self.runtime.closing or self.closing:
+    async def _async_confirm_action_dependencies(self, names, owners):
+        """Finish a verified action with its exact dependent observations."""
+        if not names and not owners:
             return
-        if self._dependency_refresh is None or self._dependency_refresh.done():
-            self._dependency_refresh = self.hass.async_create_task(
-                self.async_request_refresh(), "deltasol_refresh_dependencies"
+        # The caller already owns the same coordinator lock as polling and
+        # discovery. Do not send a debounced refresh request and return before
+        # its dependent controls are ready, or start a competing bus owner.
+        previous = self.data
+        identity = previous.controller
+
+        def guard():
+            self._check_open()
+            if (
+                self.runtime.closing
+                or not self.last_update_success
+                or not self.telemetry.last_update_success
+                or find_profile(self.telemetry.observed_inventory)[1] != identity
+                or self.data is not previous
+            ):
+                raise VBusError("Action dependency observations superseded")
+
+        try:
+            result = await refresh_relay_modes(
+                self.telemetry,
+                guard=guard,
+                configuration_hints=self._configuration_hints(),
+                catalog=self._configuration_catalog(),
+                previous=previous,
+                scope=RefreshScope(names=frozenset(names), owners=frozenset(owners)),
             )
+            guard()
+            if result.controller != identity or result.changeset != previous.changeset:
+                raise VBusError("Controller identity changed during dependency refresh")
+        except VBusError as error:
+            # The write already has independent readback. Do not replay it
+            # or report an uncertain write solely because a dependent read
+            # failed. Withdraw authority and retain the ordinary recovery path.
+            if find_profile(self.telemetry.observed_inventory)[1] == identity:
+                self._pending_names.update(names)
+                self._pending_weekly_owners.update(owners)
+            self.async_set_update_error(error)
+            return
+        self._publish_action(result.reconcile(previous))
 
     async def async_close(self):
         self.closing = True
-        if self._dependency_refresh is not None:
-            await self._dependency_refresh
         # Drain any already-running command; do not let a replacement owner
         # reconnect before the physical gateway cooldown has elapsed.
         async with self._lock:
@@ -1950,16 +1982,11 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
     async def async_set_configuration(self, unique_id, value, *, review=None):
         """Native entities and reviewed actions use one validated owner."""
         try:
-            refresh_dependents = await self._async_set_configuration(
-                unique_id, value, review=review
-            )
+            await self._async_set_configuration(unique_id, value, review=review)
         except VBusError as error:
             await self._async_action_failed(error)
             raise HomeAssistantError(str(error)) from error
-        if refresh_dependents:
-            self._queue_dependency_refresh()
-
-    async def _async_set_configuration(self, unique_id, value, *, review=None):
+async def _async_set_configuration(self, unique_id, value, *, review=None):
         async with self._lock:
             if (
                 self.closing
@@ -2020,25 +2047,16 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                 else (set(), set(), set())
             )
             self._publish_action(self.data.after_action(verified, dependents))
-            if dependents or owners:
-                self._pending_names.update(dependents)
-                # Independent readback already verified the changed property.
-                # Only its invalidated dependents need another observation.
-                self._pending_weekly_owners.update(owners)
-                return True
-            return False
+            await self._async_confirm_action_dependencies(dependents, owners)
 
     async def async_set_mode(self, unique_id, option):
         """Do not accept calls that bypass entity availability."""
         try:
-            refresh_dependents = await self._async_set_mode(unique_id, option)
+            await self._async_set_mode(unique_id, option)
         except VBusError as error:
             await self._async_action_failed(error)
             raise HomeAssistantError(str(error)) from error
-        if refresh_dependents:
-            self._queue_dependency_refresh()
-
-    async def _async_set_mode(self, unique_id, option):
+async def _async_set_mode(self, unique_id, option):
         async with self._lock:
             if (
                 self.closing
@@ -2048,7 +2066,7 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                 or unique_id not in self.data.capabilities
             ):
                 raise HomeAssistantError("Relay capability is unavailable")
-            capability = self.data.capabilities[unique_id]
+            prior = capability = self.data.capabilities[unique_id]
             if capability.registration_source == "activation_and_observed_module":
                 # The controller cannot resolve the presence flag on this exact
                 # profile. Obtain a fresh gateway observation before each action.
@@ -2076,14 +2094,10 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
             # Manual mode is a prerequisite of pump settings. Invalidate
             # dependent controls immediately rather than leave writable stale
             # projections until the next scheduled parameter refresh.
-            dependents, _, owners = self.data.affected_configuration(capability.name)
-            removed = any(
-                cap.setting.name in dependents
-                for cap in self.data.configuration.values()
+            dependents, _, owners = (
+                self.data.affected_configuration(capability.name)
+                if capability != prior
+                else (set(), set(), set())
             )
             self._publish_action(self.data.after_action(capability, dependents))
-            if removed or (option == "Auto" and (dependents or owners)):
-                self._pending_names.update(dependents)
-                self._pending_weekly_owners.update(owners)
-                return True
-            return False
+            await self._async_confirm_action_dependencies(dependents, owners)

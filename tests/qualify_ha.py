@@ -3598,9 +3598,11 @@ async def qualify(directory, phase):
                         if state and state.state not in ("unknown", "unavailable"):
                             if expected is None or state.state == str(expected):
                                 return state.state
-                            if isinstance(expected, (int, float)):
-                                if float(state.state) == expected:
-                                    return state.state
+                            if (
+                                isinstance(expected, (int, float))
+                                and float(state.state) == expected
+                            ):
+                                return state.state
                         await asyncio.sleep(0.1)
             except TimeoutError as error:
                 raise AssertionError(
@@ -3677,6 +3679,8 @@ async def qualify(directory, phase):
         await set_mode(entity("Wmz1_AlternativAnzeigeEinheit", "select"), "Gas")
         await number("Wmz1_AlternativAnzeigeFaktor", 0.5000001)
         await number("Relais_Modul1_R1_MinDrehzahl", 40)
+        maximum = entity("Relais_Modul1_R1_MaxDrehzahl", "number")
+        assert maximum and hass.states.get(maximum).state != "unavailable"
         await number("Relais_Modul1_R1_MaxDrehzahl", 70)
         assert Peer.saves == 11
         await number("Relais_Modul1_R1_MinDrehzahl", 40)
@@ -3696,7 +3700,7 @@ async def qualify(directory, phase):
         await set_mode(em, "Off")
         assert hass.states.get(pump).state == "unavailable"
         await set_mode(em, "Auto")
-        assert float(await observed_state(pump, 40)) == 40
+        assert float(hass.states.get(pump).state) == 40
         assert Peer.saves == 11
         assert float(await observed_state(sensor, 42)) == 42
 
@@ -4985,6 +4989,53 @@ async def representative_refresh(hass, entry, registry, directory, button):
                 f"controls={len(relay.data.configuration)}",
                 flush=True,
             )
+            # Consecutive native actions must not silently skip an unavailable
+            # dependent target after the previous successful service returns.
+            minimum, maximum = (
+                registry.async_get_entity_id(
+                    "number", "deltasol", f"isolated-gateway_7112_{name}_configuration"
+                )
+                for name in (
+                    "Relais_Modul1_R1_MinDrehzahl",
+                    "Relais_Modul1_R1_MaxDrehzahl",
+                )
+            )
+            em = registry.async_get_entity_id("select", "deltasol", EM_UID)
+            assert minimum and maximum and em
+            original_min, original_max = Peer.settings[2170], Peer.settings[2171]
+            saves = Peer.saves
+            started = time.monotonic()
+            before = relay.api.parameter_transport_health()["sessions"]
+            for target, index, value in (
+                (minimum, 2170, 40),
+                (maximum, 2171, 70),
+                (maximum, 2171, original_max),
+                (minimum, 2170, original_min),
+            ):
+                assert hass.states.get(target).state != "unavailable", target
+                await hass.services.async_call(
+                    "number",
+                    "set_value",
+                    {"entity_id": target, "value": value},
+                    blocking=True,
+                )
+                assert Peer.settings[index] == value
+                assert float(hass.states.get(target).state) == value
+                assert hass.states.get(minimum).state != "unavailable"
+                assert hass.states.get(maximum).state != "unavailable"
+            assert Peer.saves == saves + 4
+            await select_option(em, "Off")
+            assert hass.states.get(minimum).state == "unavailable"
+            await select_option(em, "Auto")
+            assert float(hass.states.get(minimum).state) == original_min
+            assert float(hass.states.get(maximum).state) == original_max
+            assert Peer.saves == saves + 4
+            grants = relay.api.parameter_transport_health()["sessions"] - before
+            print(
+                f"DEVELOPER_VBUS sequential dependency recovery PASS grants={grants} "
+                f"elapsed={time.monotonic() - started:.2f}s (accelerated peer)",
+                flush=True,
+            )
             # A verified no-op must not restart the native polling timer.
             scheduled = relay._unsub_refresh
             assert scheduled is not None
@@ -5044,8 +5095,6 @@ async def representative_refresh(hass, entry, registry, directory, button):
             # An action refresh has higher priority and is not this benchmark.
             from dataclasses import replace
 
-            if relay._dependency_refresh is not None:
-                await relay._dependency_refresh
             await relay.async_refresh()
             await hass.async_block_till_done()
             assert relay.last_update_success
