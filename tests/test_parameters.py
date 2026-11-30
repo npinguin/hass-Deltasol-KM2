@@ -4821,7 +4821,12 @@ class ParameterTests(unittest.TestCase):
                         )
                         self.assertIsNone(
                             bind(
-                                key, endpoint, controller, 0, catalog, {module_owner: []}
+                                key,
+                                endpoint,
+                                controller,
+                                0,
+                                catalog,
+                                {module_owner: []},
                             )
                         )
 

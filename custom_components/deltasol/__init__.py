@@ -1288,9 +1288,7 @@ def temperature_fallback_candidates(previous, current, stale, controller):
     fresh_inventory = device_inventory(
         {key: endpoint for key, endpoint in current.items() if key not in stale}
     )
-    groups = module_temperature_groups(
-        current, historical, historical_bindings=True
-    )
+    groups = module_temperature_groups(current, historical, historical_bindings=True)
     profile, actual = find_profile(device_inventory(current))
     if actual != controller or not profile or not profile.telemetry_binding:
         return tuple(sorted(candidates))

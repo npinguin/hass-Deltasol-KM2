@@ -5692,9 +5692,12 @@ async def native_temperature_fallback(hass, entry, registry):
             "sensor", "deltasol", f"isolated-gateway_{direct}"
         )
         assert entity and float(hass.states.get(entity).state) == 39
-        assert registry.async_get_entity_id(
-            "sensor", "deltasol", f"isolated-gateway_{aggregate}"
-        ) is None
+        assert (
+            registry.async_get_entity_id(
+                "sensor", "deltasol", f"isolated-gateway_{aggregate}"
+            )
+            is None
+        )
         before = Peer.module_temperature_reads
         await relay.async_refresh()
         assert Peer.module_temperature_reads == before

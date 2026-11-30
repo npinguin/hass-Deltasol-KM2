@@ -133,7 +133,8 @@ def load_sensor_properties():
         if (isinstance(node, ast.ClassDef) and node.name == "DeviceIdentity")
         or (
             isinstance(node, ast.FunctionDef)
-            and node.name in (
+            and node.name
+            in (
                 "http_field_identity",
                 "http_property_identity",
                 "bx_plus_telemetry_binding",

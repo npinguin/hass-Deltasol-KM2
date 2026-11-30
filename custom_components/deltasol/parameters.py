@@ -470,8 +470,7 @@ def module_temperature_groups(current, historical, *, historical_bindings=False)
             sorted(
                 keys,
                 key=lambda key: (
-                    http_field_identity(key, routes[key])[0].address
-                    == 0x7113,
+                    http_field_identity(key, routes[key])[0].address == 0x7113,
                     key,
                 ),
             )
