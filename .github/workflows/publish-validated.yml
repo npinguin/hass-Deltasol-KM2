@@ -185,7 +185,11 @@ jobs:
           cp -a custom_components/deltasol "$Q/config/custom_components/"
           docker pull "$HA_IMAGE"
           run_smoke() {
-            timeout 180 docker run --rm --network host --entrypoint python3 \
+            local budget=180
+            if [[ "$1" == smoke-archive-stored ]]; then
+              budget=210
+            fi
+            timeout "$budget" docker run --rm --network host --entrypoint python3 \
               -e PYTHONDONTWRITEBYTECODE=1 \
               -v "$Q/config:/qualification" \
               -v "$GITHUB_WORKSPACE/tests/qualify_ha.py:/qualify.py:ro" \
@@ -195,6 +199,7 @@ jobs:
           run_smoke smoke
           if [[ "$HA_IMAGE" == *:2026.11.0 ]]; then
             run_smoke smoke-restart-stored
+            run_smoke smoke-archive-stored
           else
             run_smoke smoke-restart
           fi

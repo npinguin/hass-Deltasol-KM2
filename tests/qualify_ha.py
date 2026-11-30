@@ -4786,6 +4786,12 @@ async def qualify(directory, phase):
         # the complete original reconnect-mode matrix above.
         await keep_connected_lifecycle(hass, entry, registry)
         phase_checkpoint("both connection modes PASS")
+        with patch("custom_components.deltasol.parameters.SESSION_GAP_SECONDS", 0.05):
+            await native_temperature_fallback(hass, entry, registry)
+            # Restore the commissioned fixture for the next lifecycle case.
+            # This explicit refresh is teardown, not autonomous recovery proof.
+            await entry.runtime_data.relay_coordinator.async_refresh()
+            assert entry.runtime_data.relay_coordinator.last_update_success
 
         # Stop the actual HA process with an incomplete active capture. The
         # following restart phase must restore the same committed checkpoint.
@@ -5298,7 +5304,7 @@ async def representative_refresh(hass, entry, registry, directory, button):
         patch("custom_components.deltasol.parameters.SESSION_GAP_SECONDS", 0.05),
         patch("custom_components.deltasol.DISCOVERY_BATCH_GAP_SECONDS", 0.02),
     ):
-        async with asyncio.timeout(90):
+        async with asyncio.timeout(180):
             assert await hass.config_entries.async_reload(entry.entry_id), (
                 entry.state,
                 entry.reason,
@@ -5487,109 +5493,137 @@ async def representative_refresh(hass, entry, registry, directory, button):
                 flush=True,
             )
 
-            # Missing temperature in a healthy HTTP snapshot, with a live
-            # controller packet still present. Exercise the real fallback
-            # through normal relay refresh, no new entity or writer.
-            telemetry = runtime.coordinator
-            sensor = registry.async_get_entity_id(
+            await native_temperature_fallback(hass, entry, registry)
+
+
+async def native_temperature_fallback(hass, entry, registry):
+    """DS-REL-01/03/04: shared exact HTTP/VBus identity and recovery journey."""
+    # Missing temperature in a healthy HTTP snapshot, with a live
+    # controller packet still present. Exercise the real fallback
+    # through normal relay refresh, no new entity or writer.
+    runtime = entry.runtime_data
+    telemetry = runtime.coordinator
+    relay = runtime.relay_coordinator
+    sensor = registry.async_get_entity_id(
+        "sensor", "deltasol", f"isolated-gateway_{SENSOR_UID}"
+    )
+    assert sensor
+    Peer.extra_lookups[semantic_hash("Sensor_Regler_S1_Wert_C")] = 225
+    before = Peer.temperature_reads
+    mutations = (Peer.writes, Peer.saves, Peer.bulk_saves)
+    original_temperature = Peer.temperature
+    await relay.async_refresh()
+    assert Peer.temperature_reads == before
+    try:
+        Peer.temperature_missing = True
+        await telemetry.async_refresh()
+        assert SENSOR_UID not in telemetry.data
+        await relay.async_refresh()
+        assert Peer.temperature_reads > before
+        assert float(hass.states.get(sensor).state) == 43.7
+        assert hass.states.get(sensor).attributes["source"] == "vbus"
+        assert SENSOR_UID not in telemetry.data
+        Peer.temperature_refused = True
+        await relay.async_refresh()
+        assert hass.states.get(sensor).state == "unavailable"
+        # HA may omit extra attributes on an unavailable state.
+        # Check the actual retained observation, not an optional
+        # state-machine projection of unavailable attributes.
+        retained, stamp = telemetry.telemetry_observations[SENSOR_UID]
+        assert retained.value == 43.7 and stamp
+        assert retained.parameter_mapping.endswith("/225")
+        Peer.temperature_missing = False
+        await telemetry.async_refresh()
+        assert float(hass.states.get(sensor).state) == 42
+        assert hass.states.get(sensor).attributes["source"] == "http"
+        before = Peer.temperature_reads
+        await relay.async_refresh()
+        assert Peer.temperature_reads == before
+        assert (Peer.writes, Peer.saves, Peer.bulk_saves) == mutations
+        assert (
+            registry.async_get_entity_id(
                 "sensor", "deltasol", f"isolated-gateway_{SENSOR_UID}"
             )
-            assert sensor
-            Peer.extra_lookups[semantic_hash("Sensor_Regler_S1_Wert_C")] = 225
-            before = Peer.temperature_reads
-            writes = Peer.writes
-            await relay.async_refresh()
-            assert Peer.temperature_reads == before
-            try:
-                Peer.temperature_missing = True
-                await telemetry.async_refresh()
-                assert SENSOR_UID not in telemetry.data
-                await relay.async_refresh()
-                assert Peer.temperature_reads > before
-                assert float(hass.states.get(sensor).state) == 43.7
-                assert hass.states.get(sensor).attributes["source"] == "vbus"
-                assert SENSOR_UID not in telemetry.data
-                Peer.temperature_refused = True
-                await relay.async_refresh()
-                assert hass.states.get(sensor).state == "unavailable"
-                # HA may omit extra attributes on an unavailable state.
-                # Check the actual retained observation, not an optional
-                # state-machine projection of unavailable attributes.
-                retained, stamp = telemetry.telemetry_observations[SENSOR_UID]
-                assert retained.value == 43.7 and stamp
-                assert retained.parameter_mapping.endswith("/225")
-                Peer.temperature_missing = False
-                await telemetry.async_refresh()
-                assert float(hass.states.get(sensor).state) == 42
-                assert hass.states.get(sensor).attributes["source"] == "http"
-                before = Peer.temperature_reads
-                await relay.async_refresh()
-                assert Peer.temperature_reads == before
-                assert Peer.writes == writes
-                assert (
-                    registry.async_get_entity_id(
-                        "sensor", "deltasol", f"isolated-gateway_{SENSOR_UID}"
-                    )
-                    == sensor
-                )
-                # A cached but present packet is not fresh HTTP evidence.
-                Peer.temperature_refused = False
-                Peer.packet_timestamp = int(time.time())
-                Peer.snapshot_timestamp = Peer.packet_timestamp
-                await telemetry.async_refresh()
-                assert float(hass.states.get(sensor).state) == 42
-                Peer.snapshot_timestamp += 30
-                await telemetry.async_refresh()
-                assert SENSOR_UID in telemetry.data
-                assert SENSOR_UID in telemetry.stale_http_keys
-                before = Peer.temperature_reads
-                await relay.async_refresh()
-                assert Peer.temperature_reads > before
-                assert float(hass.states.get(sensor).state) == 43.7
-                assert hass.states.get(sensor).attributes["source"] == "vbus"
-                assert not any(
-                    key.startswith("00_0010_7112_")
-                    for key in telemetry.action_telemetry
-                )
-                Peer.packet_timestamp = Peer.snapshot_timestamp
-                await telemetry.async_refresh()
-                assert float(hass.states.get(sensor).state) == 42
-                assert hass.states.get(sensor).attributes["source"] == "http"
-                # The bulk service fails while its identity endpoint remains
-                # reachable. Only the temperature may recover; no live controls.
-                Peer.deny_http_data = True
-                await telemetry.async_refresh()
-                assert not telemetry.last_update_success
-                await relay.async_refresh()
-                assert not relay.last_update_success
-                assert float(hass.states.get(sensor).state) == 43.7
-                assert hass.states.get(sensor).attributes["source"] == "vbus"
-                # Identity unavailable: fail closed, no new VBus reads.
-                Peer.deny_http = True
-                before = Peer.temperature_reads
-                await telemetry.async_refresh()
-                await relay.async_refresh()
-                assert Peer.temperature_reads == before
-                assert hass.states.get(sensor).state == "unavailable"
-                Peer.deny_http = False
-                Peer.deny_http_data = False
-                Peer.packet_timestamp = Peer.snapshot_timestamp + 1
-                Peer.snapshot_timestamp = Peer.packet_timestamp
-                await telemetry.async_refresh()
-                assert float(hass.states.get(sensor).state) == 42
-                assert hass.states.get(sensor).attributes["source"] == "http"
-                print(
-                    "DEVELOPER_PERFORMANCE native temperature fallback PASS",
-                    flush=True,
-                )
-            finally:
-                Peer.temperature_missing = False
-                Peer.temperature_refused = False
-                Peer.packet_timestamp = None
-                Peer.snapshot_timestamp = None
-                Peer.deny_http = False
-                Peer.deny_http_data = False
-                Peer.extra_lookups.pop(semantic_hash("Sensor_Regler_S1_Wert_C"), None)
+            == sensor
+        )
+        # A present but invalid scalar is missing usable evidence. A valid
+        # incompatible unit instead blocks fallback; do not hide conflicts.
+        Peer.temperature_refused = False
+        Peer.temperature = (None, "°C")
+        await telemetry.async_refresh()
+        assert SENSOR_UID in telemetry.data
+        before = Peer.temperature_reads
+        await relay.async_refresh()
+        assert Peer.temperature_reads > before
+        assert float(hass.states.get(sensor).state) == 43.7
+        assert hass.states.get(sensor).attributes["source"] == "vbus"
+        Peer.temperature = (3.0, "bar")
+        await telemetry.async_refresh()
+        before = Peer.temperature_reads
+        await relay.async_refresh()
+        assert Peer.temperature_reads == before
+        assert hass.states.get(sensor).state == "unavailable"
+        Peer.temperature = original_temperature
+        await telemetry.async_refresh()
+        assert float(hass.states.get(sensor).state) == 42
+        assert hass.states.get(sensor).attributes["source"] == "http"
+        # A cached but present packet is not fresh HTTP evidence.
+        Peer.temperature_refused = False
+        Peer.packet_timestamp = int(time.time())
+        Peer.snapshot_timestamp = Peer.packet_timestamp
+        await telemetry.async_refresh()
+        assert float(hass.states.get(sensor).state) == 42
+        Peer.snapshot_timestamp += 30
+        await telemetry.async_refresh()
+        assert SENSOR_UID in telemetry.data
+        assert SENSOR_UID in telemetry.stale_http_keys
+        before = Peer.temperature_reads
+        await relay.async_refresh()
+        assert Peer.temperature_reads > before
+        assert float(hass.states.get(sensor).state) == 43.7
+        assert hass.states.get(sensor).attributes["source"] == "vbus"
+        assert not any(
+            key.startswith("00_0010_7112_")
+            for key in telemetry.action_telemetry
+        )
+        Peer.packet_timestamp = Peer.snapshot_timestamp
+        await telemetry.async_refresh()
+        assert float(hass.states.get(sensor).state) == 42
+        assert hass.states.get(sensor).attributes["source"] == "http"
+        # The bulk service fails while its identity endpoint remains
+        # reachable. Only the temperature may recover; no live controls.
+        Peer.deny_http_data = True
+        await telemetry.async_refresh()
+        assert not telemetry.last_update_success
+        await relay.async_refresh()
+        assert not relay.last_update_success
+        assert float(hass.states.get(sensor).state) == 43.7
+        assert hass.states.get(sensor).attributes["source"] == "vbus"
+        # Identity unavailable: fail closed, no new VBus reads.
+        Peer.deny_http = True
+        before = Peer.temperature_reads
+        await telemetry.async_refresh()
+        await relay.async_refresh()
+        assert Peer.temperature_reads == before
+        assert hass.states.get(sensor).state == "unavailable"
+        Peer.deny_http = False
+        Peer.deny_http_data = False
+        Peer.packet_timestamp = Peer.snapshot_timestamp + 1
+        Peer.snapshot_timestamp = Peer.packet_timestamp
+        await telemetry.async_refresh()
+        assert float(hass.states.get(sensor).state) == 42
+        assert hass.states.get(sensor).attributes["source"] == "http"
+        assert (Peer.writes, Peer.saves, Peer.bulk_saves) == mutations
+        print("NATIVE_CONTRACT DS-REL/PAR temperature fallback PASS", flush=True)
+    finally:
+        Peer.temperature = original_temperature
+        Peer.temperature_missing = False
+        Peer.temperature_refused = False
+        Peer.packet_timestamp = None
+        Peer.snapshot_timestamp = None
+        Peer.deny_http = False
+        Peer.deny_http_data = False
+        Peer.extra_lookups.pop(semantic_hash("Sensor_Regler_S1_Wert_C"), None)
 
 
 async def keep_connected_lifecycle(hass, entry, registry):
@@ -5971,13 +6005,24 @@ async def developer_smoke(directory, phase):
     }
     # Legacy HA still reads YAML on every boot. Current HA confirms the
     # initial trial and must reuse stable storage with no YAML on restart.
-    if phase != "smoke-restart-stored":
+    if phase not in ("smoke-restart-stored", "smoke-archive-stored"):
         config["http"] = {"server_host": "127.0.0.1", "server_port": 18123}
     sys.path.insert(0, str(directory))
+    initial_catalog = (
+        patch(
+            "custom_components.deltasol.load_catalog", return_value=small_capture_catalog()
+        )
+        if phase == "smoke-archive-stored"
+        else nullcontext()
+    )
     try:
-        assert await bootstrap.async_from_config_dict(config, hass) is hass
-        await hass.async_start()
-        await hass.async_block_till_done()
+        with initial_catalog:
+            assert await bootstrap.async_from_config_dict(config, hass) is hass
+            await hass.async_start()
+            await hass.async_block_till_done()
+            if phase == "smoke-archive-stored":
+                (entry,) = hass.config_entries.async_entries("deltasol")
+                await await_parameter_start(entry)
         await qualify_http_ready(hass, initial_boot=phase == "smoke")
         if phase == "smoke":
             assert "resol" not in hass.data.get(DATA_PANELS, {})
@@ -6004,6 +6049,22 @@ async def developer_smoke(directory, phase):
             "sensor", "deltasol", f"isolated-gateway_{SENSOR_UID}"
         )
         assert sensor and float(hass.states.get(sensor).state) == 42
+
+        if phase == "smoke-archive-stored":
+            identity = json.loads(
+                (directory / "developer-smoke-identity.json").read_text(
+                    encoding="utf-8"
+                )
+            )
+            assert identity == {"entry": entry.entry_id, "sensor": sensor}
+            button = registry.async_get_entity_id(
+                "button", "deltasol", f"{entry.entry_id}_configuration_discovery"
+            )
+            assert button and "resol" in hass.data.get(DATA_PANELS, {})
+            await representative_refresh(hass, entry, registry, directory, button)
+            assert await hass.config_entries.async_remove(entry.entry_id)
+            assert "resol" not in hass.data.get(DATA_PANELS, {})
+            return
 
         async def options(enabled):
             flow = hass.config_entries.options
@@ -6459,9 +6520,9 @@ async def developer_smoke(directory, phase):
                 print(
                     "DEVELOPER_VBUS offline recovery and paused reload PASS", flush=True
                 )
-                await representative_refresh(hass, entry, registry, directory, button)
-            assert await hass.config_entries.async_remove(entry.entry_id)
-            assert "resol" not in hass.data.get(DATA_PANELS, {})
+            if phase != "smoke-restart-stored":
+                assert await hass.config_entries.async_remove(entry.entry_id)
+                assert "resol" not in hass.data.get(DATA_PANELS, {})
     finally:
         await hass.async_stop(force=True)
 

@@ -1111,17 +1111,35 @@ def measurement_value(endpoint, target_unit):
         return None
     source = normalized_unit(endpoint.unit)
     target = normalized_unit(target_unit)
+    temperatures = (UnitOfTemperature.CELSIUS, UnitOfTemperature.FAHRENHEIT)
+    if target in temperatures and type(value) not in (int, float):
+        return None
     if source == target:
         return value
     if type(value) not in (int, float) or not source or not target:
         return None
-    temperatures = (UnitOfTemperature.CELSIUS, UnitOfTemperature.FAHRENHEIT)
     if source in temperatures and target in temperatures:
         return TemperatureConverter.convert(value, source, target)
     for converter in (EnergyConverter, PowerConverter, VolumeFlowRateConverter):
         if source in converter.VALID_UNITS and target in converter.VALID_UNITS:
             return converter.convert(value, source, target)
     return None
+
+
+def temperature_route_needs_fallback(key, previous, current, stale, routes):
+    """Only a missing, stale or invalid value on an unambiguous exact route."""
+    route = http_field_identity(key, previous)
+    if route is None:
+        return False
+    if key not in current:
+        return route not in routes
+    if routes.get(route) != [key]:
+        return False
+    endpoint = current[key]
+    # An incompatible current unit is conflicting evidence, not absence.
+    if endpoint.unit not in ("°C", "°F") or previous.unit not in ("°C", "°F"):
+        return False
+    return key in stale or measurement_value(endpoint, previous.unit) is None
 
 
 def packet_observation_order(previous, current):
@@ -1355,17 +1373,29 @@ class DeltasolCoordinator(DataUpdateCoordinator):
                         self.telemetry_observations, data, received_at
                     )
                     _, controller = find_profile(device_inventory(data))
-                    self.fallback_keys = {
-                        key
-                        for key in self.fallback_keys
-                        if (key not in data or key in self.stale_http_keys)
-                        and (
-                            route := http_field_identity(
-                                key, self.telemetry_observations[key][0]
+                    if self.fallback_keys:
+                        live_routes = {}
+                        for key, endpoint in data.items():
+                            route = http_field_identity(key, endpoint)
+                            live_routes.setdefault(route, []).append(key)
+                        self.fallback_keys = {
+                            key
+                            for key in self.fallback_keys
+                            if key in self.telemetry_observations
+                            and (
+                                route := http_field_identity(
+                                    key, self.telemetry_observations[key][0]
+                                )
                             )
-                        )
-                        and route[0] == controller
-                    }
+                            and route[0] == controller
+                            and temperature_route_needs_fallback(
+                                key,
+                                self.telemetry_observations[key][0],
+                                data,
+                                self.stale_http_keys,
+                                live_routes,
+                            )
+                        }
                     self.source_routes.update(
                         {key: route for key, route in routes.items() if key in data}
                     )
@@ -1683,11 +1713,8 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
         for key, (endpoint, _) in telemetry.telemetry_observations.items():
             route = http_field_identity(key, endpoint)
             if (
-                (
-                    route not in live_routes
-                    or (
-                        live_routes[route] == [key] and key in telemetry.stale_http_keys
-                    )
+                temperature_route_needs_fallback(
+                    key, endpoint, live, telemetry.stale_http_keys, live_routes
                 )
                 and known_routes[route] == 1
                 and (

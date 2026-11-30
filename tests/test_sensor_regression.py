@@ -104,6 +104,7 @@ def load_sensor_properties():
         in (
             "normalized_unit",
             "measurement_value",
+            "temperature_route_needs_fallback",
             "packet_observation_order",
             "current_telemetry",
             "stale_packet_keys",
@@ -747,6 +748,48 @@ class DeltasolSensorRegressionTests(unittest.TestCase):
             sensor.extra_state_attributes["Measurement status"], "packet_stale"
         )
 
+    def test_alternative_route_requires_missing_or_invalid_exact_temperature(self):
+        namespace = self.reconcile.__globals__
+        needs_fallback = namespace["temperature_route_needs_fallback"]
+        route_of = namespace["http_field_identity"]
+        key = "00_0010_7112_0100__000_2_0"
+        endpoint = SimpleNamespace(
+            value=42,
+            unit="°C",
+            product_details={"serial": "gateway"},
+            bus_src="controller",
+            bus_dest="gateway",
+        )
+        route = route_of(key, endpoint)
+        self.assertTrue(needs_fallback(key, endpoint, {}, set(), {}))
+        self.assertFalse(
+            needs_fallback(key, endpoint, {key: endpoint}, set(), {route: [key]})
+        )
+        self.assertTrue(
+            needs_fallback(key, endpoint, {key: endpoint}, {key}, {route: [key]})
+        )
+        for value in (None, "", "42", False, float("inf")):
+            invalid = SimpleNamespace(**{**vars(endpoint), "value": value})
+            self.assertTrue(
+                needs_fallback(key, endpoint, {key: invalid}, set(), {route: [key]})
+            )
+        wrong_unit = SimpleNamespace(**{**vars(endpoint), "unit": "bar"})
+        self.assertFalse(
+            needs_fallback(key, endpoint, {key: wrong_unit}, {key}, {route: [key]})
+        )
+        other = SimpleNamespace(**{**vars(endpoint), "bus_src": "different"})
+        self.assertFalse(
+            needs_fallback(
+                key, endpoint, {key: other}, {key}, {route_of(key, other): [key]}
+            )
+        )
+        self.assertFalse(
+            needs_fallback(key, endpoint, {key: endpoint}, {key}, {route: [key, "alias"]})
+        )
+        self.assertFalse(
+            needs_fallback(key, endpoint, {"alias": endpoint}, set(), {route: ["alias"]})
+        )
+
     def test_missing_field_is_unavailable_without_exception(self):
         sensor = self.make_sensor({})
         self.assertFalse(sensor.available)
@@ -911,7 +954,14 @@ class DeltasolSensorRegressionTests(unittest.TestCase):
 
     def test_incompatible_or_invalid_measurement_is_unavailable_and_recovers(self):
         sensor = self.make_sensor({}, unit="°C")
-        for value, unit in ((3, "bar"), (122, ""), ("122", "°F"), (float("inf"), "°F")):
+        for value, unit in (
+            (3, "bar"),
+            (122, ""),
+            ("122", "°F"),
+            ("42", "°C"),
+            (False, "°C"),
+            (float("inf"), "°F"),
+        ):
             with self.subTest(value=value, unit=unit):
                 sensor.coordinator.data = {
                     "vbus-field-1": SimpleNamespace(value=value, unit=unit)
