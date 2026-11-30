@@ -103,9 +103,7 @@ class DiscoveryTests(unittest.TestCase):
             data={key: endpoint},
             last_update_success=True,
             historical_data={key: endpoint},
-            capability_identities={
-                key: "private-serial/00/7112/input/S1/temperature"
-            },
+            capability_identities={key: "private-serial/00/7112/input/S1/temperature"},
         )
 
         def row(entity_id, uid, device_id, **kwargs):

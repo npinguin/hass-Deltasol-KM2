@@ -736,9 +736,7 @@ class DeltasolSensorRegressionTests(unittest.TestCase):
                     key: endpoint
                     for key, (endpoint, _) in self.telemetry_observations.items()
                 }
-                return select_routes(
-                    history, getattr(self, "history_groups", {}), ()
-                )
+                return select_routes(history, getattr(self, "history_groups", {}), ())
 
         sensor.coordinator = Telemetry(
             last_update_success=success,

@@ -541,16 +541,12 @@ class DeltasolSensor(CoordinatorEntity, SensorEntity):
 
     @property
     def _last_updated(self):
-        observation = self.coordinator.telemetry_observations.get(
-            self._observation_key
-        )
+        observation = self.coordinator.telemetry_observations.get(self._observation_key)
         return observation[1] if observation else None
 
     @property
     def _last_observed_value(self):
-        observation = self.coordinator.telemetry_observations.get(
-            self._observation_key
-        )
+        observation = self.coordinator.telemetry_observations.get(self._observation_key)
         return self._value_from_endpoint(observation[0]) if observation else None
 
     @property
