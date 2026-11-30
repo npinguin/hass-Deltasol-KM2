@@ -4504,6 +4504,42 @@ class ParameterTests(unittest.TestCase):
         )
         self.assertEqual(result[NAME].status, "read")
 
+    def test_exact_controller_temperature_binding(self):
+        key = "00_0010_7112_0100__000_2_0"
+        endpoint = SimpleNamespace(
+            product_details={"serial": "gateway"}, bus_src="BX Plus", unit="°C"
+        )
+        controller = parameters.http_field_identity(key, endpoint)[0]
+        row = SimpleNamespace(
+            index=225,
+            excluded=None,
+            metadata={
+                "rpt_storage": "volatile",
+                "compound_ref": "Sensor_Regler_S1_Wert",
+                "storeFactor": "0.1",
+                "type_chain": ["TemperatureCelsiusSensor"],
+            },
+        )
+        catalog = SimpleNamespace(
+            matches=lambda address, changeset: (address, changeset)
+            == (0x7112, 0x2734DABC),
+            by_name={"Sensor_Regler_S1_Wert_C": row},
+        )
+        binding = parameters.temperature_binding
+        self.assertEqual(
+            binding(key, endpoint, controller, 0x2734DABC, catalog),
+            ("Sensor_Regler_S1_Wert_C", 225),
+        )
+        for other in (
+            "00_0010_7113_0100__000_2_0",
+            "00_0010_7112_0100__040_1_0",
+            "01_0010_7112_0100__000_2_0",
+        ):
+            self.assertIsNone(binding(other, endpoint, controller, 0x2734DABC, catalog))
+        self.assertIsNone(binding(key, endpoint, controller, 0, catalog))
+        row.metadata["storeFactor"] = "1"
+        self.assertIsNone(binding(key, endpoint, controller, 0x2734DABC, catalog))
+
     def test_http_native_routes_preserve_keys_without_merging_distinct_devices(self):
         old = "00_0010_7112_0100__000_2_0"
         alias = "00_0010_7112_10_0100__000_2_0"

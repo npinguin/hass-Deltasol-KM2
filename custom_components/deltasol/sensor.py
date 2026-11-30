@@ -461,12 +461,22 @@ class DeltasolSensor(CoordinatorEntity, SensorEntity):
             self._attr_entity_registry_enabled_default = False
 
     @property
+    def _live_endpoint(self):
+        current = (self.coordinator.data or {}).get(self.data_key)
+        if current is not None:
+            return current
+        if self.data_key in getattr(self.coordinator, "fallback_keys", ()):
+            return self.coordinator.telemetry_observations.get(
+                self.data_key, (None, None)
+            )[0]
+        return None
+
+    @property
     def available(self):
-        """Only a valid current field is a live measurement."""
+        """Only a valid current field or verified alternative is live."""
         return (
             self.coordinator.last_update_success
-            and self.coordinator.data is not None
-            and (endpoint := self.coordinator.data.get(self.data_key)) is not None
+            and (endpoint := self._live_endpoint) is not None
             and endpoint.product_details["serial"]
             == self._endpoint.product_details["serial"]
             and endpoint.bus_src == self._endpoint.bus_src
@@ -489,7 +499,7 @@ class DeltasolSensor(CoordinatorEntity, SensorEntity):
         """Return the current measurement, never substitute a saved value."""
         if not self.available:
             return None
-        return self._value_from_endpoint(self.coordinator.data[self.data_key])
+        return self._value_from_endpoint(self._live_endpoint)
 
     def _value_from_endpoint(self, endpoint):
         value = measurement_value(endpoint, self._unit)
@@ -569,9 +579,14 @@ class DeltasolSensor(CoordinatorEntity, SensorEntity):
         # The HTTP adapter already owns the native packet/field identity.
         # Receipt of a gateway snapshot does not prove the controller's
         # capture time. Keep this evidence distinct from measurement age.
+        observed = self.coordinator.telemetry_observations.get(
+            self.data_key, (None, None)
+        )[0]
+        mapping = getattr(observed, "parameter_mapping", None)
         attr = {
-            "source": "http",
-            "source_mapping": getattr(self.coordinator, "source_routes", {}).get(
+            "source": "vbus" if mapping else "http",
+            "source_mapping": mapping
+            or getattr(self.coordinator, "source_routes", {}).get(
                 self.data_key, self.data_key
             ),
             "property_identity": http_property_identity(self.data_key, self._endpoint),

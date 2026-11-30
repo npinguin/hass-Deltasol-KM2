@@ -47,6 +47,7 @@ def load_sensor_properties():
     )
     methods = {
         "available",
+        "_live_endpoint",
         "native_value",
         "_value_from_endpoint",
         "device_class",
@@ -679,6 +680,31 @@ class DeltasolSensorRegressionTests(unittest.TestCase):
         )
         self.assertFalse(sensor.available)
         self.assertIsNone(sensor.native_value)
+
+    def test_verified_fallback_uses_original_sensor_and_source_mapping(self):
+        sensor = self.make_sensor({}, unit="°C")
+        endpoint = SimpleNamespace(
+            value=23.4,
+            unit="°C",
+            product_details={"serial": "gateway"},
+            bus_src="controller",
+            bus_dest="gateway",
+            parameter_mapping="7112/2734DABC/Sensor_Regler_S1_Wert_C/225",
+        )
+        sensor.coordinator.telemetry_observations[sensor.data_key] = (
+            endpoint,
+            UPDATE_TIME,
+        )
+        sensor.coordinator.fallback_keys = {sensor.data_key}
+        self.assertTrue(sensor.available)
+        self.assertEqual(sensor.native_value, 23.4)
+        self.assertEqual(sensor.extra_state_attributes["source"], "vbus")
+        self.assertEqual(
+            sensor.extra_state_attributes["source_mapping"], endpoint.parameter_mapping
+        )
+        sensor.coordinator.fallback_keys.clear()
+        self.assertFalse(sensor.available)
+        self.assertEqual(sensor._last_observed_value, 23.4)
 
     def test_missing_field_is_unavailable_without_exception(self):
         sensor = self.make_sensor({})

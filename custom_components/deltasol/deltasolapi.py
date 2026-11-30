@@ -23,8 +23,8 @@ HTTP_TIMEOUT = (5, 15)
 DeltasolEndpoint = namedtuple(
     "DeltasolEndpoint",
     "name, value, unit, description, bus_dest, bus_src, product_details, "
-    "packet_at, snapshot_at",
-    defaults=(None, None),
+    "packet_at, snapshot_at, parameter_mapping, http_packet_at",
+    defaults=(None, None, None, None),
 )
 
 

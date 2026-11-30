@@ -240,6 +240,54 @@ def http_property_identity(key, endpoint):
     )
 
 
+def temperature_binding(key, endpoint, controller, changeset, catalog):
+    """Exact BX Plus controller S1–S9 broadcast and pinned RPT scalar route.
+
+    No EM ownership, alternative sensor type, arbitrary field or write binding
+    is inferred. The caller additionally requires live lookup/read evidence.
+    """
+    if (
+        controller is None
+        or controller.channel != 0
+        or controller.address != 0x7112
+        or changeset != 0x2734DABC
+        or catalog is None
+        or not catalog.matches(controller.address, changeset)
+        or endpoint.unit not in ("°C", "°F")
+    ):
+        return None
+    identity = http_field_identity(key, endpoint)
+    if identity is None or identity[0] != controller:
+        return None
+    destination, protocol, command, field = identity[1]
+    if (destination, protocol, command) != (0x0010, 0x10, 0x0100):
+        return None
+    for number in range(1, 10):
+        if field == f"{2 * (number - 1):03d}_2_0":
+            break
+    else:
+        return None
+    suffix = "C" if endpoint.unit == "°C" else "F"
+    parent = f"Sensor_Regler_S{number}_Wert"
+    name = f"{parent}_{suffix}"
+    index = 225 + 17 * (number - 1) + (suffix == "F")
+    row = catalog.by_name.get(name)
+    kind = (
+        "TemperatureCelsiusSensor" if suffix == "C" else "TemperatureFahrenheitSensor"
+    )
+    if (
+        row is None
+        or row.index != index
+        or row.excluded is not None
+        or row.metadata.get("rpt_storage") != "volatile"
+        or row.metadata.get("compound_ref") != parent
+        or row.metadata.get("storeFactor") != "0.1"
+        or kind not in row.metadata.get("type_chain", ())
+    ):
+        return None
+    return name, index
+
+
 def reconcile_http_routes(previous, current):
     """Keep registered data keys when the gateway changes only packet-ID spelling.
 

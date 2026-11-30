@@ -82,9 +82,11 @@ from .parameters import (
     RelayDiscovery,
     device_inventory,
     find_profile,
+    http_field_identity,
     reconcile_http_routes,
     refresh_relay_modes,
     run_parameter_job,
+    temperature_binding,
 )
 from .vbus import VBusError, VBusTransientError
 
@@ -396,6 +398,10 @@ def telemetry_checkpoint(observations, serial):
         }
         if packet_at := getattr(endpoint, "packet_at", None):
             rows[key]["packet_at"] = packet_at.isoformat()
+        if mapping := getattr(endpoint, "parameter_mapping", None):
+            rows[key]["parameter_mapping"] = mapping
+        if http_packet_at := getattr(endpoint, "http_packet_at", None):
+            rows[key]["http_packet_at"] = http_packet_at.isoformat()
     return {"serial": serial, "fields": rows}
 
 
@@ -440,6 +446,15 @@ def restore_telemetry(stored, product):
                 if packet_at.tzinfo is None:
                     continue
                 endpoint = endpoint._replace(packet_at=packet_at)
+            if mapping := row.get("parameter_mapping"):
+                if not isinstance(mapping, str):
+                    continue
+                endpoint = endpoint._replace(parameter_mapping=mapping)
+            if row.get("http_packet_at"):
+                http_packet_at = datetime.fromisoformat(row["http_packet_at"])
+                if http_packet_at.tzinfo is None:
+                    continue
+                endpoint = endpoint._replace(http_packet_at=http_packet_at)
             observations[key] = (endpoint, stamp)
         except (KeyError, TypeError, ValueError):
             continue
@@ -1013,7 +1028,9 @@ def measurement_value(endpoint, target_unit):
 
 def packet_observation_order(previous, current):
     """Compare only known packet times on the same verified gateway route."""
-    old = getattr(previous, "packet_at", None)
+    old = getattr(previous, "packet_at", None) or getattr(
+        previous, "http_packet_at", None
+    )
     new = getattr(current, "packet_at", None)
     if old is None or new is None:
         return None
@@ -1047,7 +1064,10 @@ def current_telemetry(previous, current, *, clock_candidates=None, rebased=None)
                         continue
                     stamp = endpoint.packet_at
                     snapshot = getattr(endpoint, "snapshot_at", None)
-                    if snapshot is None or not stamp <= snapshot < prior.packet_at:
+                    watermark = prior.packet_at or getattr(
+                        prior, "http_packet_at", None
+                    )
+                    if snapshot is None or not stamp <= snapshot < watermark:
                         # Delayed packet in a current snapshot, or no usable
                         # gateway-clock evidence: never infer a reset.
                         continue
@@ -1063,7 +1083,10 @@ def current_telemetry(previous, current, *, clock_candidates=None, rebased=None)
                         continue
                 elif (
                     order == 0
-                    and measurement_value(endpoint, prior.unit) != prior.value
+                    and (
+                        getattr(prior, "parameter_mapping", None)
+                        or measurement_value(endpoint, prior.unit) != prior.value
+                    )
                 ):
                     continue
         valid[key] = endpoint
@@ -1123,6 +1146,8 @@ class DeltasolCoordinator(DataUpdateCoordinator):
         self._inventory = {}
         self.telemetry_observations = {}
         self.source_routes = {}
+        # Live alternative-route authority is never restored from checkpoint.
+        self.fallback_keys = set()
         # Ephemeral evidence only; never restore a pending lower clock epoch.
         self.packet_clock_candidates = {}
         self.api = DeltasolApi(
@@ -1175,6 +1200,7 @@ class DeltasolCoordinator(DataUpdateCoordinator):
                 data = await self.hass.async_add_executor_job(self.api.fetch_data)
             except IntegrationError as error:
                 self.packet_clock_candidates.clear()
+                self.fallback_keys.clear()
                 raise UpdateFailed(str(error)) from error
             else:
                 if data is not None and self.api.product_details:
@@ -1186,6 +1212,18 @@ class DeltasolCoordinator(DataUpdateCoordinator):
                         clock_candidates=self.packet_clock_candidates,
                         rebased=rebased,
                     )
+                    _, controller = find_profile(device_inventory(data))
+                    self.fallback_keys = {
+                        key
+                        for key in self.fallback_keys
+                        if key not in data
+                        and (
+                            route := http_field_identity(
+                                key, self.telemetry_observations[key][0]
+                            )
+                        )
+                        and route[0] == controller
+                    }
                     self.source_routes.update(
                         {key: route for key, route in routes.items() if key in data}
                     )
@@ -1198,6 +1236,7 @@ class DeltasolCoordinator(DataUpdateCoordinator):
                     )
                 else:
                     self.packet_clock_candidates.clear()
+                    self.fallback_keys.clear()
                 return data
 
 
@@ -1331,6 +1370,90 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                 )
         return hints
 
+    async def _async_refresh_missing_temperatures(self, identity):
+        """Use one existing read-only grant only for missing mapped HTTP fields."""
+        telemetry = self.telemetry
+        if (
+            identity is None
+            or not telemetry.last_update_success
+            or not self.data
+            or self.data.controller != identity
+            or self._pending_names
+            or self._pending_weekly_owners
+            or self._pending_relay_recovery
+        ):
+            return
+        catalog = self._configuration_catalog()
+        live = telemetry.data or {}
+        missing = {}
+        for key, (endpoint, _) in telemetry.telemetry_observations.items():
+            if key not in live and (
+                binding := temperature_binding(
+                    key, endpoint, identity, self.data.changeset, catalog
+                )
+            ):
+                missing[key] = binding
+        if not missing:
+            return
+        # All nine scalar channels fit a single bounded grant. Never
+        # acquire a second bus owner or read when the HTTP field is present.
+        names = dict(missing.values())
+        changeset = self.data.changeset
+        try:
+            async with self._lock:
+                self._check_open()
+                if (
+                    not telemetry.last_update_success
+                    or telemetry.data is not live
+                    or self._pending_names
+                    or self._pending_weekly_owners
+                    or self._pending_relay_recovery
+                ):
+                    return
+                observed = await run_parameter_job(
+                    self.hass,
+                    self.api.read_configuration_batch,
+                    live,
+                    identity,
+                    names,
+                    changeset,
+                )
+        except VBusError:
+            observed = {}
+        # Discard results superseded by a new HTTP snapshot or controller.
+        if (
+            self.runtime.closing
+            or not telemetry.last_update_success
+            or telemetry.data is not live
+            or find_profile(telemetry.observed_inventory)[1] != identity
+        ):
+            return
+        telemetry.fallback_keys.difference_update(missing)
+        stamp = datetime.now(UTC)
+        for key, (name, index) in missing.items():
+            row = observed.get(name)
+            if (
+                row is None
+                or row.status != "read"
+                or row.index != index
+                or type(row.value) is not int
+                or not -9999 < row.value < 9999
+            ):
+                continue
+            prior = telemetry.telemetry_observations[key][0]
+            endpoint = prior._replace(
+                value=row.value / 10,
+                packet_at=None,
+                snapshot_at=None,
+                parameter_mapping=(
+                    f"{identity.address:04X}/{changeset & 0xFFFFFFFF:08X}/{name}/{index}"
+                ),
+                http_packet_at=prior.packet_at or prior.http_packet_at,
+            )
+            telemetry.telemetry_observations[key] = (endpoint, stamp)
+            telemetry.fallback_keys.add(key)
+        telemetry.async_update_listeners()
+
     async def _async_update_data(self):
         if self.runtime.closing:
             raise UpdateFailed("Parameter owner is unloading")
@@ -1402,6 +1525,7 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                     and not scope.objects
                     and not scope.rotate_inventory
                 ):
+                    await self._async_refresh_missing_temperatures(identity)
                     self.update_interval = self._next_refresh_interval(previous)
                     return previous
 
@@ -1469,6 +1593,9 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                 # replacing it with the error backoff of the discarded scan.
                 self.update_interval = self._next_refresh_interval(self.data)
                 return self.data
+            if self.telemetry.fallback_keys:
+                self.telemetry.fallback_keys.clear()
+                self.telemetry.async_update_listeners()
             self.update_interval = timedelta(seconds=30)
             # Retry ordinary polling, never replay the command.
             raise UpdateFailed(str(error)) from error
@@ -1499,6 +1626,11 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                 self._last_full_attempt = None
                 self.update_interval = timedelta(seconds=1)
             else:
+                if not names and not owners and not recovery:
+                    await self._async_refresh_missing_temperatures(identity)
+                    # Foreground actions may run during the extra read grant.
+                    if self.data is not expected_snapshot:
+                        return self.data
                 self.update_interval = self._next_refresh_interval(result)
             return result
         finally:

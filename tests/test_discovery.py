@@ -2107,6 +2107,19 @@ class DiscoveryTests(unittest.TestCase):
             or any(row.name.startswith(parent + "_") for parent in input_parents)
         ]
         print("RPT physical input children:", input_children, flush=True)
+        for number in range(1, 10):
+            for offset, suffix, kind in (
+                (0, "C", "TemperatureCelsiusSensor"),
+                (1, "F", "TemperatureFahrenheitSensor"),
+            ):
+                parent = f"Sensor_Regler_S{number}_Wert"
+                row = definitions[f"{parent}_{suffix}"]
+                self.assertEqual(row.index, 225 + 17 * (number - 1) + offset)
+                self.assertIsNone(row.excluded)
+                self.assertEqual(row.metadata["compound_ref"], parent)
+                self.assertEqual(row.metadata["rpt_storage"], "volatile")
+                self.assertEqual(row.metadata["storeFactor"], "0.1")
+                self.assertIn(kind, row.metadata["type_chain"])
         self.assertEqual(
             Counter(row.metadata["rpt_storage"] for row in definitions.values()),
             {
