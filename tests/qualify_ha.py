@@ -5911,6 +5911,25 @@ async def native_temperature_fallback(hass, entry, registry):
         )
         registry.async_update_entity(historical.entity_id, name="Historical input")
         before = Peer.module_temperature_reads
+        # A registry-only change must be reconciled even with unchanged
+        # packet metadata. Subsequent value refreshes must not rebuild it.
+        await hass.async_block_till_done()
+        await telemetry.async_refresh()
+        await hass.async_block_till_done()
+        await telemetry.async_refresh()
+        await hass.async_block_till_done()
+        from custom_components.deltasol import sensor as sensor_platform
+
+        with patch.object(
+            sensor_platform,
+            "canonical_sensor_groups",
+            wraps=sensor_platform.canonical_sensor_groups,
+        ) as rebuild:
+            revision = telemetry.structure_revision
+            await telemetry.async_refresh()
+            await hass.async_block_till_done()
+            assert telemetry.structure_revision == revision
+            assert rebuild.call_count == 0
         await relay.async_refresh()
         assert Peer.module_temperature_reads == before
         Peer.module_temperature_packets.pop("7E61")

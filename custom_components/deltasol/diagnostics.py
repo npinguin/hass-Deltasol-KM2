@@ -308,6 +308,14 @@ def telemetry_registry_inventory(telemetry, rows, devices, entry_id):
         # without exposing custom names, unique IDs, serials or registry IDs.
         return sha256(f"{entry_id}/{kind}/{value}".encode()).hexdigest()[:16]
 
+    rows = tuple(rows)
+    by_uid = {
+        row.unique_id: row
+        for row in rows
+        if row.config_entry_id == entry_id
+        and row.platform == DOMAIN
+        and row.entity_id.startswith("sensor.")
+    }
     records = []
     for row in rows:
         if (
@@ -339,6 +347,9 @@ def telemetry_registry_inventory(telemetry, rows, devices, entry_id):
                 binding = "native_source"
             elif (DOMAIN, f"{source.serial}_{source.source}") in device.identifiers:
                 binding = "legacy_source"
+        primary = by_uid.get(
+            getattr(row, "options", {}).get(DOMAIN, {}).get("canonical_alias_of")
+        )
         records.append(
             {
                 "registered_route": key,
@@ -348,6 +359,9 @@ def telemetry_registry_inventory(telemetry, rows, devices, entry_id):
                 if row.device_id
                 else None,
                 "device_binding": binding,
+                "compatibility_primary_ref": (
+                    reference("entity", primary.entity_id) if primary else None
+                ),
                 "capability": capability.removeprefix(f"{serial}/")
                 if capability
                 else None,

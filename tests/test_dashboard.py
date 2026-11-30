@@ -91,7 +91,10 @@ class DashboardTests(unittest.TestCase):
         self.assertIs(project(row, old, observations, identities, {}), old)
         self.assertIs(
             project(
-                row, old, observations, identities,
+                row,
+                old,
+                observations,
+                identities,
                 {key: {"native": native, "duplicate": duplicate}},
             ),
             old,

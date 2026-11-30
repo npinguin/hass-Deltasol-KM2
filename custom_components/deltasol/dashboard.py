@@ -392,6 +392,25 @@ def dashboard_objects(hass, user):
                 or not any(domain == DOMAIN for domain, _ in device.identifiers)
             ):
                 continue
+            state = hass.states.get(row.entity_id)
+            known, _ = (
+                snapshot.last_observation(row.unique_id) if snapshot else (None, None)
+            )
+            setting = getattr(known, "setting", None)
+            if not setting and state:
+                setting = static_settings.get(state.attributes.get("parameter"))
+            relay_control = row.unique_id in relays or (
+                row.entity_id.startswith("select.")
+                and row.unique_id.endswith("_mode")
+                and setting is None
+            )
+            if (
+                capability_access(
+                    row, setting, state, user, engineering, relay=relay_control
+                )
+                is None
+            ):
+                continue
             visible_rows.append((row, device))
         # Apply the same native identity grouping only after permission and
         # visibility filtering. A denied primary cannot disclose its state.
@@ -499,7 +518,11 @@ def dashboard_objects(hass, user):
             )
             role, priority = capability_role(setting, state, depth)
             device = canonical_dashboard_device(
-                row, device, observations, telemetry.capability_identities, visible_targets
+                row,
+                device,
+                observations,
+                telemetry.capability_identities,
+                visible_targets,
             )
             asset = objects.setdefault(
                 device.id,
