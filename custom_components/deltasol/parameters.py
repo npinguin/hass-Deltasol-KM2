@@ -2089,9 +2089,13 @@ class RelayParameters:
                 )
                 for name, row in fresh.items():
                     if row != hints.get(name):
-                        dependents, _, _ = previous.affected_configuration(name)
+                        dependents, _, affected_owners = (
+                            previous.affected_configuration(name)
+                        )
                         invalidated.update(dependents)
                         invalidated.add(name)
+                        names.update(dependents)
+                        owner_names.update(affected_owners)
                 hints.update(selector_hints)
             owners = {
                 owner.name: owner.index
@@ -2100,7 +2104,7 @@ class RelayParameters:
             }
             # Include previously linked programs before replacing references.
             for name, index in owners.items():
-                row = hints.get(name)
+                row = previous.selector_hints.get(name)
                 if (
                     row
                     and row.status == "read"

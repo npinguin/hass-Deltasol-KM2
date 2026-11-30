@@ -3166,18 +3166,7 @@ async def qualify(directory, phase):
         assert runtime.relay_coordinator._configuration_catalog().matches(
             ADDRESS, CHANGESET
         )
-        for _ in range(32):
-            await runtime.relay_coordinator.async_refresh()
-            await hass.async_block_till_done()
-            if any(
-                cap.setting.name.startswith("Anlage_Wf1_")
-                for cap in runtime.relay_coordinator.data.configuration.values()
-            ):
-                break
-        else:
-            raise AssertionError(
-                "Native function not recovered without historical capture"
-            )
+        await independent_inventory_recovery(hass, entry)
         assert runtime.capture is None
         assert (Peer.writes, Peer.saves) == before
         print("ISOLATED_HA independent live capability recovery PASS", flush=True)
@@ -4815,6 +4804,30 @@ async def qualify(directory, phase):
             candidate_filter.__exit__(None, None, None)
 
 
+async def independent_inventory_recovery(hass, entry):
+    """Discover installed controls without a compatible historical capture."""
+    runtime = entry.runtime_data
+    relay = runtime.relay_coordinator
+    before = (Peer.writes, Peer.saves)
+    assert runtime.capture is None
+    assert runtime.rejected_capture is not None
+    # Wait for the existing HA scheduler, not repeated manual refreshes or
+    # forced invalidation. Keep real VBus reads and controller observations.
+    async with asyncio.timeout(90):
+        while not any(
+            cap.setting.name.startswith("Anlage_Wf1_")
+            for cap in relay.data.configuration.values()
+        ):
+            await asyncio.sleep(0.1)
+    assert runtime.capture is None
+    assert (Peer.writes, Peer.saves) == before
+    print(
+        "DEVELOPER_VBUS independent live capability recovery PASS "
+        f"coverage={relay.data.selector_coverage}",
+        flush=True,
+    )
+
+
 async def representative_refresh(hass, entry, registry, directory, button):
     """Fail early on real archive refresh amplification, before the release gate."""
     from homeassistant.exceptions import HomeAssistantError
@@ -4855,6 +4868,7 @@ async def representative_refresh(hass, entry, registry, directory, button):
                 await runtime.auto_start_task
             assert runtime.capture is None
             assert runtime.checkpoint_error == "checkpoint_incompatible"
+            await independent_inventory_recovery(hass, entry)
             await hass.services.async_call(
                 "button", "press", {"entity_id": button}, blocking=True
             )

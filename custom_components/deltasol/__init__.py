@@ -757,7 +757,10 @@ async def _async_catalog(hass, source, *, acquire=False, runtime=None):
 def _remember_catalogue(runtime, controller, source, catalog):
     """Keep the exact catalogue independently of snapshot restore success."""
     if catalog.matches(controller.address, source.changeset):
-        runtime.catalogue_identity = (controller, source.changeset, catalog)
+        identity = (controller, source.changeset, catalog)
+        if runtime.catalogue_identity != identity:
+            runtime.catalogue_identity = identity
+            runtime.relay_coordinator.invalidate_inventory_refresh()
 
 
 async def _async_restore_capture(hass, runtime, *, catalog=None, historical=False):
@@ -1436,6 +1439,10 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                 lead=OPERATIONAL_REFRESH_LEAD,
             ),
         )
+        if result.selector_coverage["pending"] > 0:
+            # Bootstrap bounded selector batches on ordinary polling. A
+            # completed property grant does not complete selector discovery.
+            return timedelta(seconds=1)
         if self._last_full_attempt is not None:
             # A scoped read must not reset the full-scan deadline.
             remaining = self._full_refresh_interval().total_seconds() - (
@@ -1708,6 +1715,7 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
         # retains its outstanding objects for targeted recovery.
         full_due = (
             self._last_full_attempt is None
+            or (previous is not None and previous.selector_coverage["pending"] > 0)
             or monotonic() - self._last_full_attempt
             >= self._full_refresh_interval().total_seconds()
         )
@@ -1846,6 +1854,7 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                 scope
                 and scope.rotate_inventory
                 and result.inventory_cursor is None
+                and result.selector_coverage["pending"] == 0
                 and inventory_revision == self._inventory_revision
             ):
                 self._last_full_attempt = monotonic()
