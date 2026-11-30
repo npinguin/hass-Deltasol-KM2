@@ -2426,6 +2426,39 @@ class DiscoveryTests(unittest.TestCase):
                     ),
                     (),
                 )
+        # All review-only references must exist at their exact pinned
+        # indices, but may not be selected by the active read planner.
+        for address, field, unit, expected in (
+            (0x7112, "018_2_0", "W/m²", (682,)),
+            (0x7112, "024_4_0", "l/h", (582,)),
+            (0x7112, "028_4_0", "l/h", (647,)),
+            (0x7112, "032_4_0", "l/h", (660,)),
+            (0x7112, "036_2_0", "bar", (711,)),
+            (0x7112, "038_2_0", "bar", (722,)),
+            (0x7112, "020_2_0", "°C", (395, 396, 531, 532)),
+            (0x7112, "022_2_0", "°C", (412, 413, 548, 549)),
+            (0x7112, "040_1_0", "%", (1972,)),
+            (0x7E61, "012_1_0", "%", (2168,)),
+            (0x7E62, "012_1_0", "%", (2238,)),
+            (0x7121, "000_2_0", "°C", (13812, 13813)),
+            (0x7121, "002_1_0", "", (13686,)),
+            (0x7127, "002_1_0", "", (16656,)),
+        ):
+            if 0x7121 <= address <= 0x7127:
+                inventory[parameters.DeviceIdentity(0, address, "Fixture", "fixture")] = []
+            endpoint = SimpleNamespace(
+                product_details={"serial": "fixture"},
+                bus_src="Controller" if address == 0x7112 else "Fixture",
+                unit=unit,
+            )
+            key = f"00_0010_{address:04X}_0100__{field}"
+            args = (key, endpoint, controller, catalog.BX_PLUS_CHANGESET, parsed, inventory)
+            candidates = parameters.telemetry_parameter_candidates(*args)
+            self.assertEqual(
+                tuple(index for _, ((_, index),) in candidates), expected, key
+            )
+            self.assertTrue(all(kind == "review_only" for kind, _ in candidates))
+            self.assertIsNone(parameters.telemetry_read_plan(*args))
         self.assertEqual(
             Counter(row.metadata["rpt_storage"] for row in definitions.values()),
             {

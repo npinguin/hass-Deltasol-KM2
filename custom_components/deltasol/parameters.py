@@ -213,7 +213,19 @@ def bx_plus_telemetry_binding(key, endpoint, controller):
                     "052_1_8192",
                     "052_1_16384",
                 ):
-                    return address, f"diagnostic/error_flag/{field_id.rsplit('_', 1)[1]}"
+                    return (
+                        address,
+                        f"diagnostic/error_flag/{field_id.rsplit('_', 1)[1]}",
+                    )
+                if field_id == "068_4_0":
+                    return address, "diagnostic/warning_mask"
+                if field_id in ("068_1_4", "068_1_8", "068_1_16", "068_1_2048"):
+                    return (
+                        address,
+                        f"diagnostic/warning_flag/{field_id.rsplit('_', 1)[1]}",
+                    )
+            if endpoint.unit == "%" and field_id in ("064_1_0", "065_1_0"):
+                return address, f"output/{'A' if field_id == '064_1_0' else 'B'}/signal"
         elif address == 0x7113 or address in (0x7E61, 0x7E62):
             for module in (1, 2):
                 if address not in (0x7113, 0x7E60 + module):
@@ -265,6 +277,10 @@ def bx_plus_telemetry_binding(key, endpoint, controller):
                     return destination, f"command/R{number}/{channel}/speed"
                 if field_id == f"{offset + 1:03d}_3_0" and endpoint.unit == "s":
                     return destination, f"command/R{number}/{channel}/timer"
+        if not endpoint.unit:
+            for number in range(1, 7):
+                if field_id == f"{39 + number:03d}_1_0":
+                    return destination, f"command/S{number}/output_type"
     return None
 
 
@@ -361,7 +377,7 @@ def bx_plus_telemetry_parameter_candidates(
             key, endpoint, controller, catalog, inventory
         )
         if direct is None:
-            return ()
+            return bx_plus_review_candidates(address, capability, catalog)
         name, index = direct
         parent = name[:-2]
         base = index - (1 if endpoint.unit == "°C" else 2)
@@ -400,7 +416,7 @@ def bx_plus_telemetry_parameter_candidates(
         return tuple(candidates)
 
     if not 0x7131 <= address <= 0x7137:
-        return ()
+        return bx_plus_review_candidates(address, capability, catalog)
     slot = address - 0x7130
     prefix = f"Wmz{slot}"
     base = 17260 + 133 * (slot - 1)
@@ -455,6 +471,62 @@ def bx_plus_telemetry_parameter_candidates(
         ):
             return (("power_scalar", (selector, (power.name, power.index))),)
     return ()
+
+
+def bx_plus_review_candidates(address, capability, catalog):
+    """Pinned native candidates, not an authorization for a runtime fallback.
+
+    Packet labels are not native RPT channel numbers. Keep the candidate
+    routes separate until physical identity and decoding are established.
+    """
+    refs = []
+    if address == 0x7112:
+        analog = {
+            "input/S10/irradiance": ("SensorEinstrahlung_Regler_S16_Wert", 682),
+            "input/S9/flow": ("SensorVolumenstrom_Regler_S13_Wert_LpH", 582),
+            "input/S11/flow": ("SensorVolumenstrom_Regler_S19_Wert_LpH", 647),
+            "input/S12/flow": ("SensorVolumenstrom_Regler_S20_Wert_LpH", 660),
+            "input/S11/pressure": ("SensorDruck_Regler_S19_Wert_Bar", 711),
+            "input/S12/pressure": ("SensorDruck_Regler_S20_Wert_Bar", 722),
+        }
+        if capability in analog:
+            refs.append(analog[capability])
+        if capability in ("input/S11/temperature", "input/S12/temperature"):
+            # Both numbering interpretations remain review-only. Neither
+            # equal labels nor an inactive capture can resolve this ambiguity.
+            numbers = (11, 19) if capability.startswith("input/S11/") else (12, 20)
+            for number in numbers:
+                base = 225 + 17 * (number - 1)
+                for suffix, offset in (("C", 0), ("F", 1)):
+                    refs.append((f"Sensor_Regler_S{number}_Wert_{suffix}", base + offset))
+    if address in (0x7112, 0x6651, 0x6652) and capability.endswith("/actual_speed"):
+        group = {0x7112: ("Regler", 1972), 0x6651: ("Modul1", 2168), 0x6652: ("Modul2", 2238)}
+        owner, base = group[address]
+        number = int(capability.split("/")[1][1:])
+        if 1 <= number <= 5:
+            refs.append((f"Relais_{owner}_R{number}_Wert", base + 14 * (number - 1)))
+    if 0x7121 <= address <= 0x7127:
+        slot = address - 0x7120
+        prefix = f"Heizung_Heizkreis{slot}"
+        offset = 495 * (slot - 1)
+        if capability == "operating/status":
+            refs.append((f"{prefix}_Status", 13686 + offset))
+        elif capability == "flow/target_temperature":
+            refs.extend(
+                (
+                    (f"{prefix}_TVorlaufSoll_C", 13812 + offset),
+                    (f"{prefix}_TVorlaufSoll_F", 13813 + offset),
+                )
+            )
+    return tuple(
+        ("review_only", ((name, index),))
+        for name, index in refs
+        if (row := catalog.by_name.get(name)) is not None
+        and row.index == index
+        and row.excluded is None
+        and row.type_id == f"Vt{name}"
+        and row.metadata.get("rpt_storage") == "volatile"
+    )
 
 
 def telemetry_parameter_candidates(

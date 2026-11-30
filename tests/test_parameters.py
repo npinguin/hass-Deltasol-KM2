@@ -4823,7 +4823,29 @@ class ParameterTests(unittest.TestCase):
             )
         endpoint.unit = ""
         self.assertIsNone(bind("00_0010_7112_0100__052_1_256", endpoint, controller))
+        self.assertEqual(
+            bind("00_0010_7112_0100__068_4_0", endpoint, controller),
+            (0x7112, "diagnostic/warning_mask"),
+        )
+        self.assertEqual(
+            bind("00_0010_7112_0100__068_1_2048", endpoint, controller),
+            (0x7112, "diagnostic/warning_flag/2048"),
+        )
+        self.assertIsNone(bind("00_0010_7112_0100__068_1_2", endpoint, controller))
+        self.assertEqual(
+            bind("00_6654_7112_0200__045_1_0", endpoint, controller),
+            (0x6654, "command/S6/output_type"),
+        )
         self.assertIsNone(bind("00_0010_7112_0100__064_1_0", endpoint, controller))
+        endpoint.unit = "%"
+        self.assertEqual(
+            bind("00_0010_7112_0100__064_1_0", endpoint, controller),
+            (0x7112, "output/A/signal"),
+        )
+        self.assertEqual(
+            bind("00_0010_7112_0100__065_1_0", endpoint, controller),
+            (0x7112, "output/B/signal"),
+        )
         for address in range(0x7121, 0x7128):
             endpoint.unit = "°C"
             self.assertEqual(

@@ -80,6 +80,7 @@ def candidate_read_evidence(candidates, capture):
                 "status": status,
                 "value_semantics": "capture_only_not_live",
                 "equivalence": "live_verification_required",
+                "runtime_eligible": kind != "review_only",
             }
         )
     return result
