@@ -111,9 +111,7 @@ def sensor_device_binding(
     )
     if existing:
         identifiers = sorted(
-            identifier
-            for identifier in existing.identifiers
-            if identifier[0] == DOMAIN
+            identifier for identifier in existing.identifiers if identifier[0] == DOMAIN
         )
         if identifiers:
             # This is preservation of a registered association, not proof

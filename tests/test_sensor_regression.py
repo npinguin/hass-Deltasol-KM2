@@ -215,7 +215,8 @@ class TelemetryContinuityTests(unittest.TestCase):
         function = next(
             node
             for node in tree.body
-            if isinstance(node, ast.FunctionDef) and node.name == "sensor_device_binding"
+            if isinstance(node, ast.FunctionDef)
+            and node.name == "sensor_device_binding"
         )
         ns = {"DOMAIN": "deltasol", "physical_identifier": Mock()}
         exec(  # noqa: S102
@@ -234,7 +235,9 @@ class TelemetryContinuityTests(unittest.TestCase):
             id="old", identifiers={("deltasol", "gateway_Packet")}, name="Old device"
         )
         native = SimpleNamespace(
-            id="native", identifiers={("deltasol", "vbus:gateway/00/6651")}, name="Module"
+            id="native",
+            identifiers={("deltasol", "vbus:gateway/00/6651")},
+            name="Module",
         )
         registry = SimpleNamespace(
             async_get_entity_id=lambda platform, domain, uid: (

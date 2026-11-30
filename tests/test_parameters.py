@@ -4777,7 +4777,9 @@ class ParameterTests(unittest.TestCase):
             resolve(direct, endpoint, inventory, profile, controller), module_owner
         )
         self.assertEqual(
-            resolve(direct, endpoint, {controller: [], source: []}, profile, controller),
+            resolve(
+                direct, endpoint, {controller: [], source: []}, profile, controller
+            ),
             source,
         )
         self.assertEqual(
