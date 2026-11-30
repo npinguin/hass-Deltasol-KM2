@@ -1181,6 +1181,7 @@ class DeltasolCoordinator(DataUpdateCoordinator):
         # Live alternative-route authority is never restored from checkpoint.
         self.fallback_keys = set()
         self.stale_http_keys = set()
+        self.http_revision = 0
         # Ephemeral evidence only; never restore a pending lower clock epoch.
         self.packet_clock_candidates = {}
         self.api = DeltasolApi(
@@ -1237,6 +1238,7 @@ class DeltasolCoordinator(DataUpdateCoordinator):
 
     async def async_update_data(self):
         """Fetch data from the Resol KM1/KM2, DL2/DL2Plus/DL3, VBus/LAN, VBus/USB."""
+        self.http_revision += 1
         async with asyncio.timeout(DEFAULT_TIMEOUT):
             try:
                 data = await self.hass.async_add_executor_job(self.api.fetch_data)
@@ -1422,21 +1424,37 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                 )
         return hints
 
-    async def _async_refresh_missing_temperatures(self, identity):
+    async def _async_refresh_missing_temperatures(self, identity, *, http_failed=False):
         """Use one read-only grant for missing or stale mapped HTTP fields."""
         telemetry = self.telemetry
         if (
             identity is None
-            or not telemetry.last_update_success
+            or telemetry.last_update_success == http_failed
             or not self.data
             or self.data.controller != identity
-            or self._pending_names
-            or self._pending_weekly_owners
-            or self._pending_relay_recovery
+            or (
+                not http_failed
+                and (
+                    self._pending_names
+                    or self._pending_weekly_owners
+                    or self._pending_relay_recovery
+                )
+            )
         ):
             return
-        catalog = self._configuration_catalog()
-        live = telemetry.data or {}
+        revision = telemetry.http_revision
+        if http_failed:
+            owner, layout, catalog = self.runtime.catalogue_identity or (
+                None,
+                None,
+                None,
+            )
+            if owner != identity or layout != self.data.changeset:
+                return
+            live = {}
+        else:
+            catalog = self._configuration_catalog()
+            live = telemetry.data or {}
         # A spelling alias that could not be reconciled (e.g. conflicting
         # metadata) is not evidence of a missing property. Never substitute
         # an alternative over an ambiguous or incompatible current route.
@@ -1480,29 +1498,55 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
             async with self._lock:
                 self._check_open()
                 if (
-                    not telemetry.last_update_success
-                    or telemetry.data is not live
-                    or self._pending_names
-                    or self._pending_weekly_owners
-                    or self._pending_relay_recovery
+                    telemetry.last_update_success == http_failed
+                    or telemetry.http_revision != revision
+                    or (
+                        not http_failed
+                        and (
+                            telemetry.data is not live
+                            or self._pending_names
+                            or self._pending_weekly_owners
+                            or self._pending_relay_recovery
+                        )
+                    )
                 ):
                     return
-                observed = await run_parameter_job(
-                    self.hass,
-                    self.api.read_configuration_batch,
-                    live,
-                    identity,
-                    names,
-                    changeset,
-                )
+                if http_failed:
+                    observed = await run_parameter_job(
+                        self.hass,
+                        self.api.read_temperatures_during_http_failure,
+                        telemetry.historical_data,
+                        identity,
+                        names,
+                        changeset,
+                        catalog,
+                    )
+                else:
+                    observed = await run_parameter_job(
+                        self.hass,
+                        self.api.read_configuration_batch,
+                        live,
+                        identity,
+                        names,
+                        changeset,
+                    )
         except VBusError:
             observed = {}
         # Discard results superseded by a new HTTP snapshot or controller.
         if (
             self.runtime.closing
-            or not telemetry.last_update_success
-            or telemetry.data is not live
-            or find_profile(telemetry.observed_inventory)[1] != identity
+            or telemetry.last_update_success == http_failed
+            or telemetry.http_revision != revision
+            or (
+                not http_failed
+                and (
+                    telemetry.data is not live
+                    or find_profile(telemetry.observed_inventory)[1] != identity
+                )
+            )
+            or not self.data
+            or self.data.controller != identity
+            or self.data.changeset != changeset
         ):
             return
         telemetry.fallback_keys.difference_update(missing)
@@ -1534,6 +1578,18 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
     async def _async_update_data(self):
         if self.runtime.closing:
             raise UpdateFailed("Parameter owner is unloading")
+        if not self.telemetry.last_update_success:
+            # The bulk HTTP service can fail independently of the identity
+            # endpoint and VBus. Keep controls unavailable; only positively
+            # re-identified read-only temperatures can remain live.
+            if self.data and self.data.controller:
+                await self._async_refresh_missing_temperatures(
+                    self.data.controller, http_failed=True
+                )
+            self.update_interval = timedelta(
+                seconds=MIN_SCAN_INTERVAL if self.telemetry.fallback_keys else 30
+            )
+            raise UpdateFailed("Controller telemetry is unavailable")
         # A replaced controller or temporarily missing local archive can
         # recover on normal polling. No additional VBus session is opened.
         if self.data and self._configuration_catalog() is None:

@@ -14,7 +14,7 @@ import requests
 from homeassistant.exceptions import IntegrationError
 from requests.exceptions import RequestException
 
-from .parameters import RelayDiscovery, RelayParameters
+from .parameters import RelayDiscovery, RelayParameters, temperature_binding
 from .vbus import VBusError
 
 _LOGGER = logging.getLogger(__name__)
@@ -362,6 +362,39 @@ class DeltasolApi:
             raise VBusError("VBus parameter access is not configured")
         return self._parameters.read_configuration_batch(
             telemetry, controller, names, changeset, packed
+        )
+
+    def read_temperatures_during_http_failure(
+        self, historical, controller, names, changeset, catalog
+    ):
+        """Re-identify the gateway independently of its bulk data service.
+
+        Historical routes are expected identities only. This read-only method
+        must positively identify the same gateway and live parameter layout.
+        Never pass the historical map to a write operation.
+        """
+        with self._http_lock:
+            self.product = None
+            try:
+                self.detect_product()
+            except IntegrationError as error:
+                raise VBusError("Gateway identity is unavailable") from error
+            if (
+                not self.supports_parameter_access
+                or self.product_details["serial"] != controller.serial
+            ):
+                raise VBusError("Gateway identity changed")
+        expected = {}
+        for key, endpoint in historical.items():
+            binding = temperature_binding(key, endpoint, controller, changeset, catalog)
+            if binding is not None:
+                name, index = binding
+                if names.get(name) == index:
+                    expected[name] = index
+        if not expected or names != expected:
+            raise VBusError("Unverified temperature binding")
+        return self._parameters.read_configuration_batch(
+            historical, controller, expected, changeset
         )
 
     def set_configuration(self, telemetry, capability, value, catalog=None):

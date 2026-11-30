@@ -466,7 +466,10 @@ class DeltasolSensor(CoordinatorEntity, SensorEntity):
             return self.coordinator.telemetry_observations.get(
                 self.data_key, (None, None)
             )[0]
-        if self.data_key in getattr(self.coordinator, "stale_http_keys", ()):
+        if (
+            not self.coordinator.last_update_success
+            or self.data_key in getattr(self.coordinator, "stale_http_keys", ())
+        ):
             return None
         return (self.coordinator.data or {}).get(self.data_key)
 
@@ -474,7 +477,10 @@ class DeltasolSensor(CoordinatorEntity, SensorEntity):
     def available(self):
         """Only a valid current field or verified alternative is live."""
         return (
-            self.coordinator.last_update_success
+            (
+                self.coordinator.last_update_success
+                or self.data_key in getattr(self.coordinator, "fallback_keys", ())
+            )
             and (endpoint := self._live_endpoint) is not None
             and endpoint.product_details["serial"]
             == self._endpoint.product_details["serial"]

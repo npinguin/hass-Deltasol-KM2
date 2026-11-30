@@ -736,6 +736,10 @@ class DeltasolSensorRegressionTests(unittest.TestCase):
         self.assertEqual(
             sensor.extra_state_attributes["source_mapping"], endpoint.parameter_mapping
         )
+        sensor.coordinator.last_update_success = False
+        self.assertTrue(sensor.available)
+        self.assertEqual(sensor.native_value, 23.4)
+        sensor.coordinator.last_update_success = True
         sensor.coordinator.fallback_keys.clear()
         self.assertFalse(sensor.available)
         self.assertEqual(sensor._last_observed_value, 23.4)

@@ -542,6 +542,7 @@ class Peer:
     presence_lookup = True
     deny = False
     deny_http = False
+    deny_http_data = False
     gateway_serial = "isolated-gateway"
     writes = 0
     saves = 0
@@ -1347,7 +1348,7 @@ class HttpHandler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         assert self.path == "/cgi-bin/resol-webservice"
-        if Peer.deny_http:
+        if Peer.deny_http or Peer.deny_http_data:
             self.send_error(503)
             return
         raw = self.rfile.read(int(self.headers["Content-Length"])).decode()
@@ -5001,6 +5002,29 @@ async def representative_refresh(hass, entry, registry, directory, button):
                 await telemetry.async_refresh()
                 assert float(hass.states.get(sensor).state) == 42
                 assert hass.states.get(sensor).attributes["source"] == "http"
+                # The bulk service fails while its identity endpoint remains
+                # reachable. Only the temperature may recover; no live controls.
+                Peer.deny_http_data = True
+                await telemetry.async_refresh()
+                assert not telemetry.last_update_success
+                await relay.async_refresh()
+                assert not relay.last_update_success
+                assert float(hass.states.get(sensor).state) == 43.7
+                assert hass.states.get(sensor).attributes["source"] == "vbus"
+                # Identity unavailable: fail closed, no new VBus reads.
+                Peer.deny_http = True
+                before = Peer.temperature_reads
+                await telemetry.async_refresh()
+                await relay.async_refresh()
+                assert Peer.temperature_reads == before
+                assert hass.states.get(sensor).state == "unavailable"
+                Peer.deny_http = False
+                Peer.deny_http_data = False
+                Peer.packet_timestamp = Peer.snapshot_timestamp + 1
+                Peer.snapshot_timestamp = Peer.packet_timestamp
+                await telemetry.async_refresh()
+                assert float(hass.states.get(sensor).state) == 42
+                assert hass.states.get(sensor).attributes["source"] == "http"
                 print(
                     "DEVELOPER_PERFORMANCE native temperature fallback PASS",
                     flush=True,
@@ -5010,6 +5034,8 @@ async def representative_refresh(hass, entry, registry, directory, button):
                 Peer.temperature_refused = False
                 Peer.packet_timestamp = None
                 Peer.snapshot_timestamp = None
+                Peer.deny_http = False
+                Peer.deny_http_data = False
                 Peer.extra_lookups.pop(semantic_hash("Sensor_Regler_S1_Wert_C"), None)
 
 
