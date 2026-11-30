@@ -508,14 +508,8 @@ class DeltasolSensor(CoordinatorEntity, SensorEntity):
         timestamps = [getattr(current[key], "packet_at", None) for key in candidates]
         if all(stamp is not None for stamp in timestamps):
             latest = max(timestamps)
-            candidates = [
-                key
-                for key in candidates
-                if current[key].packet_at == latest
-            ]
-        values = {
-            measurement_value(current[key], self._unit) for key in candidates
-        }
+            candidates = [key for key in candidates if current[key].packet_at == latest]
+        values = {measurement_value(current[key], self._unit) for key in candidates}
         if len(values) != 1:
             # Contradictory equally current evidence cannot be a reliable
             # shared observation, even though the packet semantics match.
@@ -659,9 +653,7 @@ class DeltasolSensor(CoordinatorEntity, SensorEntity):
         attr = {
             "source": "vbus" if mapping else "http",
             "source_mapping": mapping
-            or getattr(self.coordinator, "source_routes", {}).get(
-                key, key
-            ),
+            or getattr(self.coordinator, "source_routes", {}).get(key, key),
             "property_identity": http_property_identity(self.data_key, self._endpoint),
             "observed_at": stamp.isoformat() if stamp else None,
             "captured_at": None,
@@ -669,9 +661,9 @@ class DeltasolSensor(CoordinatorEntity, SensorEntity):
                 packet_at.isoformat()
                 if (
                     packet_at := getattr(
-                        self.coordinator.telemetry_observations.get(
-                            key, (None, None)
-                        )[0],
+                        self.coordinator.telemetry_observations.get(key, (None, None))[
+                            0
+                        ],
                         "packet_at",
                         None,
                     )

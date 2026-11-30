@@ -3744,10 +3744,10 @@ async def qualify(directory, phase):
         await number(name, 122)
         assert Peer.settings[11408] == 500 and Peer.saves == 23
         Peer.extra_values[11405] = 1
-        await refresh_external_inventory(entry.runtime_data.relay_coordinator)
+        await refresh_external_inventory(entry.runtime_data.relay_coordinator, 11405)
         assert hass.states.get(circulation).state == "unavailable"
         Peer.extra_values[11405] = 0
-        await refresh_external_inventory(entry.runtime_data.relay_coordinator)
+        await refresh_external_inventory(entry.runtime_data.relay_coordinator, 11405)
         assert entity(name, "number") == circulation
         assert float(await observed_state(circulation, 122)) == 122
 
@@ -3762,10 +3762,10 @@ async def qualify(directory, phase):
         assert Peer.saves == 27
         sequence = entity("Solar_Pendelpause", "number")
         Peer.extra_values[3612] = 0
-        await refresh_external_inventory(entry.runtime_data.relay_coordinator)
+        await refresh_external_inventory(entry.runtime_data.relay_coordinator, 3612)
         assert hass.states.get(sequence).state == "unavailable"
         Peer.extra_values[3612] = 3
-        await refresh_external_inventory(entry.runtime_data.relay_coordinator)
+        await refresh_external_inventory(entry.runtime_data.relay_coordinator, 3612)
         assert entity("Solar_Pendelpause", "number") == sequence
         assert float(await observed_state(sequence, 3)) == 3
         assert Peer.saves == 27
@@ -3783,10 +3783,10 @@ async def qualify(directory, phase):
         else:
             raise AssertionError("Invalid return mixing pair accepted")
         Peer.extra_values[7102] = 0
-        await refresh_external_inventory(entry.runtime_data.relay_coordinator)
+        await refresh_external_inventory(entry.runtime_data.relay_coordinator, 7102)
         assert hass.states.get(target).state == "unavailable"
         Peer.extra_values[7102] = 2
-        await refresh_external_inventory(entry.runtime_data.relay_coordinator)
+        await refresh_external_inventory(entry.runtime_data.relay_coordinator, 7102)
         assert entity(mixing, "number") == target
         assert float(await observed_state(target, 11)) == 11
         assert Peer.saves == 28
@@ -3806,10 +3806,10 @@ async def qualify(directory, phase):
         assert target and float(hass.states.get(target).state) == 12
         await number(bypass, 14)
         Peer.extra_values[3550] = 0
-        await refresh_external_inventory(entry.runtime_data.relay_coordinator)
+        await refresh_external_inventory(entry.runtime_data.relay_coordinator, 3550)
         assert hass.states.get(target).state == "unavailable"
         Peer.extra_values[3550] = 5
-        await refresh_external_inventory(entry.runtime_data.relay_coordinator)
+        await refresh_external_inventory(entry.runtime_data.relay_coordinator, 3550)
         assert entity(bypass, "number") == target
         assert float(await observed_state(target, 14)) == 14
         for name, value in (
@@ -3876,10 +3876,10 @@ async def qualify(directory, phase):
         assert Peer.saves == before_comfort + 5
         day_clock = entity("Heizung_Heizkreis1_tSommerTagEin", "number")
         Peer.settings[13740] = 0
-        await refresh_external_inventory(entry.runtime_data.relay_coordinator)
+        await refresh_external_inventory(entry.runtime_data.relay_coordinator, 13740)
         assert hass.states.get(day_clock).state == "unavailable"
         Peer.settings[13740] = 1
-        await refresh_external_inventory(entry.runtime_data.relay_coordinator)
+        await refresh_external_inventory(entry.runtime_data.relay_coordinator, 13740)
         assert entity("Heizung_Heizkreis1_tSommerTagEin", "number") == day_clock
         assert float(await observed_state(day_clock, 555)) == 555
 
@@ -3913,19 +3913,19 @@ async def qualify(directory, phase):
         assert Peer.saves == before_operating + 11
         early = entity("Heizung_Heizkreis1_Nachheizung_tFruehstart", "number")
         Peer.settings[13714] = 0
-        await refresh_external_inventory(entry.runtime_data.relay_coordinator)
+        await refresh_external_inventory(entry.runtime_data.relay_coordinator, 13714)
         assert hass.states.get(early).state == "unavailable"
         Peer.settings[13714] = 1
-        await refresh_external_inventory(entry.runtime_data.relay_coordinator)
+        await refresh_external_inventory(entry.runtime_data.relay_coordinator, 13714)
         assert float(await observed_state(early, 90)) == 90
         assert entity("Heizung_Heizkreis1_Nachheizung_tFruehstart", "number") == early
 
         pump = entity("Heizung_RelaisPumpe1_Nachlauf_TNachlauf", "number")
         Peer.extra_values[11189] = 0
-        await refresh_external_inventory(entry.runtime_data.relay_coordinator)
+        await refresh_external_inventory(entry.runtime_data.relay_coordinator, 11189)
         assert hass.states.get(pump).state == "unavailable"
         Peer.extra_values[11189] = 6
-        await refresh_external_inventory(entry.runtime_data.relay_coordinator)
+        await refresh_external_inventory(entry.runtime_data.relay_coordinator, 11189)
         assert float(await observed_state(pump, 140)) == 140
 
         before_native = Peer.saves
@@ -5914,10 +5914,32 @@ async def rejected_authentication_action(hass, entry, select, sensor):
     print("DEVELOPER_VBUS concurrent authentication rejection PASS", flush=True)
 
 
-async def refresh_external_inventory(relay):
-    """Observe fixture mutations through a real inventory scan, not a no-op poll."""
+async def refresh_external_inventory(relay, *changed_indices):
+    """Observe real fixture changes through the existing scoped read owner.
+
+    Without indices, keep the full discovery scenario. Indexed calls exercise
+    native semantics with explicit read demand, not autonomous change detection.
+    """
     before = Peer.sessions
-    relay.invalidate_inventory_refresh()
+    if changed_indices:
+        snapshot = relay.data
+        changed = {
+            name
+            for setting in snapshot.profile.settings
+            for name, index in setting.expected.items()
+            if index in changed_indices
+        }
+        assert changed, f"No profile dependencies for {changed_indices}"
+        names = set(changed)
+        owners = set()
+        for name in changed:
+            dependents, _, affected_owners = snapshot.affected_configuration(name)
+            names.update(dependents)
+            owners.update(affected_owners)
+        relay._pending_names.update(names)
+        relay._pending_weekly_owners.update(owners)
+    else:
+        relay.invalidate_inventory_refresh()
     await relay.async_refresh()
     assert relay.last_update_success
     assert Peer.sessions > before, "Expected a real VBus inventory observation"

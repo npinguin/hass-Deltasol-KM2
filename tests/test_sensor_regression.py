@@ -776,6 +776,39 @@ class DeltasolSensorRegressionTests(unittest.TestCase):
         self.assertFalse(sensor.available)
         self.assertIsNone(sensor.native_value)
 
+    def test_module_temperature_alias_keeps_historical_entity_and_provenance(self):
+        sensor = self.make_sensor({}, unit="°C")
+        original = "00_0010_7E61_0100__000_2_0"
+        alternate = "00_0010_7113_0100__000_2_0"
+        sensor.data_key = original
+        live = SimpleNamespace(
+            value=39.6,
+            unit="°C",
+            product_details={"serial": "gateway"},
+            bus_src="Modules",
+            bus_dest="Broadcast",
+            packet_at=UPDATE_TIME,
+        )
+        coordinator = sensor.coordinator
+        coordinator.module_temperature_groups = {
+            original: (original, alternate),
+            alternate: (original, alternate),
+        }
+        coordinator.data = {alternate: live}
+        coordinator.telemetry_observations[alternate] = (live, UPDATE_TIME)
+        self.assertTrue(sensor.available)
+        self.assertEqual(sensor.native_value, 39.6)
+        self.assertEqual(sensor.extra_state_attributes["source_mapping"], alternate)
+        self.assertEqual(sensor._last_updated, UPDATE_TIME)
+        coordinator.stale_http_keys = {alternate}
+        self.assertFalse(sensor.available)
+        coordinator.stale_http_keys.clear()
+        coordinator.data[original] = SimpleNamespace(**{**vars(live), "value": 41})
+        self.assertFalse(sensor.available)
+        coordinator.data.pop(original)
+        coordinator.module_temperature_groups.clear()
+        self.assertFalse(sensor.available)
+
     def test_verified_fallback_uses_original_sensor_and_source_mapping(self):
         sensor = self.make_sensor({}, unit="°C")
         endpoint = SimpleNamespace(
