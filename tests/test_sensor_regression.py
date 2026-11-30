@@ -417,9 +417,7 @@ class TelemetryContinuityTests(unittest.TestCase):
 
         def poll(data):
             rebased.clear()
-            return current(
-                previous, data, clock_candidates=candidates, rebased=rebased
-            )
+            return current(previous, data, clock_candidates=candidates, rebased=rebased)
 
         old_time = datetime(2025, 1, 1, tzinfo=UTC)
         lower = first._replace(packet_at=old_time, snapshot_at=old_time, value=21)

@@ -2446,6 +2446,7 @@ class RelayParameters:
                 if name in expected and expected[name] != index:
                     raise VBusError("Conflicting configuration parameter layout")
                 expected[name] = index
+
         def read(session):
             return session.read_parameter_observations(
                 profile.address,

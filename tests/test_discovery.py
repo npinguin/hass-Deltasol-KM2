@@ -2089,9 +2089,7 @@ class DiscoveryTests(unittest.TestCase):
         # Examine the children of exact native input-value proxies rather than
         # guessing a temperature scalar from a sensor number. Report storage,
         # parent reference, type chain, bounds and scaling for review.
-        input_parents = {
-            row[0] for row in candidates if row[0].startswith("Sensor_")
-        }
+        input_parents = {row[0] for row in candidates if row[0].startswith("Sensor_")}
         input_children = [
             (
                 row.name,
