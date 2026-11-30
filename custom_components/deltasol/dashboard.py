@@ -403,8 +403,11 @@ def dashboard_objects(hass, user):
                 if attrs.get("observed_at"):
                     observed = attrs["observed_at"]
                     if state.state not in ("unknown", "unavailable"):
-                        value = state.state
                         unit = attrs.get("unit_of_measurement")
+                        try:
+                            value = float(state.state) if unit else state.state
+                        except (TypeError, ValueError):
+                            value = state.state
                     elif "last_observed_value" in attrs:
                         value = attrs["last_observed_value"]
                         unit = attrs.get("unit_of_measurement", unit)

@@ -823,6 +823,7 @@ class DeltasolSensorRegressionTests(unittest.TestCase):
         other = self.make_sensor({}, unit="°F")
         other.coordinator = coordinator
         other.data_key = alternate
+        other._endpoint = live
         self.assertAlmostEqual(other.native_value, 103.28)
         self.assertEqual(other._live_key, sensor._live_key)
         self.assertEqual(

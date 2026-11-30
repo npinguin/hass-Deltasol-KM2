@@ -140,8 +140,12 @@ def telemetry_field_inventory(telemetry, discovery, capture, catalogue_identity)
         }
         if key in selected_routes:
             selected = selected_routes[key]
+            if selected:
+                selected = telemetry.source_routes.get(selected, selected)
             row["equivalent_source_selected"] = (
-                selected if selected and re.fullmatch(r"[0-9A-Fa-f_]+", selected) else None
+                selected
+                if selected and re.fullmatch(r"[0-9A-Fa-f_]+", selected)
+                else None
             )
         logical = (
             profile.telemetry_binding(key, endpoint, controller)
