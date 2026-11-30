@@ -334,11 +334,10 @@ def canonical_dashboard_device(row, device, observations, identities, visible_ta
     """
     if not row.entity_id.startswith("sensor."):
         return device
-    owners = {
-        "/".join(identities[key].split("/")[:3])
-        for key, _, _ in observations.get(row.unique_id, ())
-        if key in identities
-    }
+    routes = observations.get(row.unique_id, ())
+    if not routes or any(key not in identities for key, _, _ in routes):
+        return device
+    owners = {"/".join(identities[key].split("/")[:3]) for key, _, _ in routes}
     if len(owners) != 1:
         return device
     targets = visible_targets.get((DOMAIN, f"vbus:{next(iter(owners))}"), {})
@@ -393,7 +392,7 @@ def dashboard_objects(hass, user):
             ):
                 continue
             state = hass.states.get(row.entity_id)
-            known, _ = (
+            known, stamp = (
                 snapshot.last_observation(row.unique_id) if snapshot else (None, None)
             )
             setting = getattr(known, "setting", None)
@@ -404,20 +403,20 @@ def dashboard_objects(hass, user):
                 and row.unique_id.endswith("_mode")
                 and setting is None
             )
-            if (
-                capability_access(
-                    row, setting, state, user, engineering, relay=relay_control
-                )
-                is None
-            ):
+            access = capability_access(
+                row, setting, state, user, engineering, relay=relay_control
+            )
+            if access is None:
                 continue
-            visible_rows.append((row, device))
+            visible_rows.append(
+                (row, device, state, known, stamp, setting, relay_control, access)
+            )
         # Apply the same native identity grouping only after permission and
         # visibility filtering. A denied primary cannot disclose its state.
         current = telemetry.data or {} if telemetry_current else {}
         duplicates = set()
         for group in canonical_sensor_groups(
-            (row for row, _ in visible_rows),
+            (row for row, *_ in visible_rows),
             entry.entry_id,
             {**telemetry.historical_data, **current},
             telemetry.equivalent_sensor_identity_groups,
@@ -425,23 +424,28 @@ def dashboard_objects(hass, user):
             primary = canonical_sensor_primary(group)
             duplicates.update(row.entity_id for row in group if row != primary)
         visible_targets = {}
-        for row, device in visible_rows:
+        for row, device, *_ in visible_rows:
             if row.entity_id in duplicates:
                 continue
             for identifier in device.identifiers:
                 if identifier[0] == DOMAIN:
                     visible_targets.setdefault(identifier, {})[device.id] = device
-        for row, device in visible_rows:
+        for (
+            row,
+            device,
+            state,
+            known,
+            stamp,
+            setting,
+            relay_control,
+            access,
+        ) in visible_rows:
             if row.entity_id in duplicates:
                 continue
-            state = hass.states.get(row.entity_id)
             cap = controls.get(row.unique_id)
-            known, stamp = (
-                snapshot.last_observation(row.unique_id) if snapshot else (None, None)
-            )
-            setting = getattr(known, "setting", None)
             value = getattr(known, "value", None)
-            unit = setting.unit if setting else None
+            observed_setting = getattr(known, "setting", None)
+            unit = observed_setting.unit if observed_setting else None
             if row.entity_id.startswith("sensor."):
                 matches = [
                     (endpoint, timestamp)
@@ -488,19 +492,6 @@ def dashboard_objects(hass, user):
                     observed = None
             else:
                 observed = None
-            # Retain category when a previously discovered control is unavailable.
-            if not setting and state:
-                setting = static_settings.get(state.attributes.get("parameter"))
-            relay_control = row.unique_id in relays or (
-                row.entity_id.startswith("select.")
-                and row.unique_id.endswith("_mode")
-                and setting is None
-            )
-            access = capability_access(
-                row, setting, state, user, engineering, relay=relay_control
-            )
-            if access is None:
-                continue
             depth, control = access
             availability = capability_availability(
                 state, setting, cap, telemetry_current, parameter_current

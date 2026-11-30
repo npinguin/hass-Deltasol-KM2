@@ -99,8 +99,14 @@ class DashboardTests(unittest.TestCase):
             ),
             old,
         )
-        self.assertIs(project(row, old, observations, {}, {key: {"native": native}}), old)
+        self.assertIs(
+            project(row, old, observations, {}, {key: {"native": native}}), old
+        )
         observations["old"].append(("other", None, None))
+        self.assertIs(
+            project(row, old, observations, identities, {key: {"native": native}}),
+            old,
+        )
         identities["other"] = "gateway/00/6652/input/S1/temperature"
         self.assertIs(
             project(row, old, observations, identities, {key: {"native": native}}),

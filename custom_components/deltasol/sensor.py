@@ -313,12 +313,9 @@ async def async_setup_entry(
                 for registered in entry_devices
                 if legacy in registered.identifiers
             ]
-            if (
-                existing is None
-                and all(
-                    owners.get(key) is not None and owners[key] != device
-                    for key in inventory[device]
-                )
+            if existing is None and all(
+                owners.get(key) is not None and owners[key] != device
+                for key in inventory[device]
             ):
                 # All current fields already have another observed physical
                 # owner. Do not create a device solely for their packet source.

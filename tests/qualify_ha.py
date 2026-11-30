@@ -5901,12 +5901,17 @@ async def native_temperature_fallback(hass, entry, registry):
         # identity, device, custom name and usable state for old automations.
         from homeassistant.helpers import entity_registry as er
 
+        old_transport = dr.async_get(hass).async_get_or_create(
+            config_entry_id=entry.entry_id,
+            identifiers={("deltasol", "isolated-gateway_legacy_aggregate")},
+            name="Legacy aggregate",
+        )
         historical = registry.async_get_or_create(
             "sensor",
             "deltasol",
             aggregate,
             config_entry=entry,
-            device_id=registry.async_get(entity).device_id,
+            device_id=old_transport.id,
             suggested_object_id="historical_module_temperature",
         )
         registry.async_update_entity(historical.entity_id, name="Historical input")
@@ -5926,6 +5931,20 @@ async def native_temperature_fallback(hass, entry, registry):
             wraps=sensor_platform.canonical_sensor_groups,
         ) as rebuild:
             revision = telemetry.structure_revision
+            Peer.module_temperature_packets = {
+                "7E61": (39.5, "°C"),
+                "7113": (39.5, "°C"),
+            }
+            await telemetry.async_refresh()
+            await hass.async_block_till_done()
+            assert telemetry.structure_revision == revision
+            assert rebuild.call_count == 0
+            assert float(hass.states.get(entity).state) == 39.5
+            assert float(hass.states.get(historical.entity_id).state) == 39.5
+            Peer.module_temperature_packets = {
+                "7E61": (39.0, "°C"),
+                "7113": (39.0, "°C"),
+            }
             await telemetry.async_refresh()
             await hass.async_block_till_done()
             assert telemetry.structure_revision == revision
@@ -5939,7 +5958,8 @@ async def native_temperature_fallback(hass, entry, registry):
         alias = registry.async_get(historical.entity_id)
         assert alias.hidden_by == er.RegistryEntryHider.INTEGRATION
         assert alias.disabled_by is None and alias.name == "Historical input"
-        assert alias.device_id == historical.device_id
+        assert alias.device_id == historical.device_id == old_transport.id
+        assert dr.async_get(hass).async_get(old_transport.id)
         assert float(hass.states.get(alias.entity_id).state) == 39
         from homeassistant.auth.const import GROUP_ID_ADMIN, GROUP_ID_USER
 
@@ -5962,6 +5982,7 @@ async def native_temperature_fallback(hass, entry, registry):
                     for row in asset["capabilities"]
                 ]
                 assert ids.count(entity) == 1 and alias.entity_id not in ids
+                assert old_transport.id not in {asset["id"] for asset in view["objects"]}
         await relay.async_refresh()
         assert Peer.module_temperature_reads == before
         Peer.module_temperature_packets.clear()

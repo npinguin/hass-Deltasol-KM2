@@ -164,6 +164,7 @@ class DiscoveryTests(unittest.TestCase):
                 f"private-serial_{key}",
                 "private-native",
                 disabled_by="user",
+                options={"deltasol": {"canonical_alias_of": key}},
             ),
             row("sensor.private_missing", missing, "private-old", hidden_by="user"),
             row(
@@ -189,6 +190,10 @@ class DiscoveryTests(unittest.TestCase):
         self.assertEqual(len(records), 3)
         same = [item for item in records if item["registered_route"] == key]
         self.assertEqual(len({item["entity_ref"] for item in same}), 2)
+        legacy = next(item for item in same if item["identity_form"] == "legacy")
+        scoped = next(item for item in same if item["identity_form"] == "scoped")
+        self.assertEqual(scoped["compatibility_primary_ref"], legacy["entity_ref"])
+        self.assertIsNone(legacy["compatibility_primary_ref"])
         self.assertEqual(
             {item["device_binding"] for item in same},
             {"native_logical", "legacy_source"},
