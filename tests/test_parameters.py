@@ -4797,6 +4797,47 @@ class ParameterTests(unittest.TestCase):
             (0x7131, "energy/today"),
         )
 
+    def test_documented_controller_and_heating_measurements_are_distinct(self):
+        controller = parameters.DeviceIdentity(0, 0x7112, "Controller", "gateway")
+        bind = parameters.PROFILES[0].telemetry_binding
+        endpoint = SimpleNamespace(
+            product_details={"serial": "gateway"}, bus_src="Controller", unit=""
+        )
+        for field, unit, expected in (
+            ("018_2_0", "W/m²", "input/S10/irradiance"),
+            ("020_2_0", "°C", "input/S11/temperature"),
+            ("022_2_0", "°F", "input/S12/temperature"),
+            ("024_4_0", "L/h", "input/S9/flow"),
+            ("028_4_0", "l/h", "input/S11/flow"),
+            ("032_4_0", "L/h", "input/S12/flow"),
+            ("036_2_0", "bar", "input/S11/pressure"),
+            ("038_2_0", "bar", "input/S12/pressure"),
+            ("048_4_0", "", "system/date"),
+            ("052_4_0", "", "diagnostic/error_mask"),
+            ("052_1_1024", "", "diagnostic/error_flag/1024"),
+        ):
+            endpoint.unit = unit
+            self.assertEqual(
+                bind(f"00_0010_7112_0100__{field}", endpoint, controller),
+                (0x7112, expected),
+            )
+        endpoint.unit = ""
+        self.assertIsNone(bind("00_0010_7112_0100__052_1_256", endpoint, controller))
+        self.assertIsNone(bind("00_0010_7112_0100__064_1_0", endpoint, controller))
+        for address in range(0x7121, 0x7128):
+            endpoint.unit = "°C"
+            self.assertEqual(
+                bind(f"00_0010_{address:04X}_0100__000_2_0", endpoint, controller),
+                (address, "flow/target_temperature"),
+            )
+            endpoint.unit = ""
+            self.assertEqual(
+                bind(f"00_0010_{address:04X}_0100__002_1_0", endpoint, controller),
+                (address, "operating/status"),
+            )
+        endpoint.unit = "°C"
+        self.assertIsNone(bind("00_0010_7112_0100__028_4_0", endpoint, controller))
+
     def test_semantic_identity_is_independent_of_packet_and_destination_labels(self):
         controller = telemetry()
         aggregate = "00_0010_7113_0100__000_2_0"

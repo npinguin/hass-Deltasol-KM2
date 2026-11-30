@@ -182,6 +182,38 @@ def bx_plus_telemetry_binding(key, endpoint, controller):
             for number in range(1, 6):
                 if field_id == f"{39 + number:03d}_1_0" and endpoint.unit == "%":
                     return address, f"output/R{number}/actual_speed"
+            # Exact generated RESOL packet IDs, corroborated by the native
+            # German BX Plus field definitions. No active-read binding inferred.
+            inputs = {
+                "018_2_0": ("input/S10/irradiance", ("W/qm", "W/m²")),
+                "020_2_0": ("input/S11/temperature", ("°C", "°F")),
+                "022_2_0": ("input/S12/temperature", ("°C", "°F")),
+                "024_4_0": ("input/S9/flow", ("l/h", "L/h")),
+                "028_4_0": ("input/S11/flow", ("l/h", "L/h")),
+                "032_4_0": ("input/S12/flow", ("l/h", "L/h")),
+                "036_2_0": ("input/S11/pressure", ("bar",)),
+                "038_2_0": ("input/S12/pressure", ("bar",)),
+            }
+            if (binding := inputs.get(field_id)) and endpoint.unit in binding[1]:
+                return address, binding[0]
+            if not endpoint.unit:
+                if field_id == "048_4_0":
+                    return address, "system/date"
+                if field_id == "052_4_0":
+                    return address, "diagnostic/error_mask"
+                if field_id in (
+                    "052_1_1",
+                    "052_1_2",
+                    "052_1_32",
+                    "052_1_64",
+                    "052_1_128",
+                    "052_1_512",
+                    "052_1_1024",
+                    "052_1_4096",
+                    "052_1_8192",
+                    "052_1_16384",
+                ):
+                    return address, f"diagnostic/error_flag/{field_id.rsplit('_', 1)[1]}"
         elif address == 0x7113 or address in (0x7E61, 0x7E62):
             for module in (1, 2):
                 if address not in (0x7113, 0x7E60 + module):
@@ -197,6 +229,11 @@ def bx_plus_telemetry_binding(key, endpoint, controller):
                     for number in range(1, 6):
                         if field_id == f"{11 + number:03d}_1_0":
                             return 0x6650 + module, f"output/R{number}/actual_speed"
+        elif 0x7121 <= address <= 0x7127:
+            if field_id == "000_2_0" and endpoint.unit in ("°C", "°F"):
+                return address, "flow/target_temperature"
+            if field_id == "002_1_0" and not endpoint.unit:
+                return address, "operating/status"
         elif 0x7131 <= address <= 0x7137:
             fields = {
                 "000_4_0": ("energy/total", ("Wh", "kWh", "MWh", "GWh")),
@@ -242,7 +279,7 @@ def bx_plus_temperature_parameter_binding(
     address, capability = binding
     number = int(capability.split("/")[1][1:])
     if address == controller.address:
-        if identity[0] != controller:
+        if identity[0] != controller or not 1 <= number <= 9:
             return None
         owner, base = "Regler", 225
     elif address in (0x6651, 0x6652):
