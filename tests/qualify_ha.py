@@ -532,6 +532,7 @@ class Peer:
     temperature_missing = False
     temperature_refused = False
     temperature_reads = 0
+    temperature_vbus = 437
     thermal_power = (1000.0, "W")
     mode = 4
     em_mode = 2
@@ -598,6 +599,8 @@ _TEMPERATURE_BY_INDEX = {
 
 def peer_scalar(index):
     Peer.reads += 1
+    if index == 225:
+        return Peer.temperature_vbus
     if index in _TEMPERATURE_BY_INDEX:
         parent, delta = _TEMPERATURE_BY_INDEX[index]
         if parent == ROOM_SETPOINT:
@@ -4931,7 +4934,6 @@ async def representative_refresh(hass, entry, registry, directory, button):
             )
             assert sensor
             Peer.extra_lookups[semantic_hash("Sensor_Regler_S1_Wert_C")] = 225
-            Peer.extra_values[225] = 437
             before = Peer.temperature_reads
             writes = Peer.writes
             await relay.async_refresh()
@@ -4971,7 +4973,6 @@ async def representative_refresh(hass, entry, registry, directory, button):
                 Peer.temperature_missing = False
                 Peer.temperature_refused = False
                 Peer.extra_lookups.pop(semantic_hash("Sensor_Regler_S1_Wert_C"), None)
-                Peer.extra_values.pop(225, None)
 
 
 async def keep_connected_lifecycle(hass, entry, registry):
