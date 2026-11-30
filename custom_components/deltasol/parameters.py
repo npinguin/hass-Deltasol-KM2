@@ -13,7 +13,7 @@ from collections import Counter
 from collections.abc import Callable
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from functools import cached_property, partial
 from threading import RLock, Timer
 from time import monotonic, sleep
@@ -49,6 +49,7 @@ SESSION_GAP_SECONDS = 1.5
 SESSION_IDLE_SECONDS = 10
 RELAY_RETRY_DELAYS = (2, 5)
 SESSION_FAILURE_GAPS = (2, 5, 10, 20, 30)
+NO_REFRESH_LEAD = timedelta(0)
 
 MODE_VALUES = {"Auto": 2, "Off": 0, "On": 4, "Min": 1, "Max": 3}
 OBSERVED_MODES = {value: name for name, value in MODE_VALUES.items()}
@@ -654,7 +655,7 @@ class RelayDiscovery:
                 continue
         return snapshot
 
-    def operational_deadline(self, now, interval, *, lead=timedelta(0)):
+    def operational_deadline(self, now, interval, *, lead=NO_REFRESH_LEAD):
         """Seconds until the oldest live operational read should start."""
         uids = (
             *self.capabilities,
@@ -672,7 +673,7 @@ class RelayDiscovery:
             remaining = min(remaining, (stamp + interval - lead - now).total_seconds())
         return max(0, remaining)
 
-    def due_scope(self, now, interval, static_interval, *, lead=timedelta(0)):
+    def due_scope(self, now, interval, static_interval, *, lead=NO_REFRESH_LEAD):
         """Schedule observed properties by age, reserving capacity for static reads."""
         operational = {}
         static = {}
