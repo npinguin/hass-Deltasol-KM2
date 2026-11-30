@@ -654,6 +654,24 @@ class RelayDiscovery:
                 continue
         return snapshot
 
+    def operational_deadline(self, now, interval):
+        """Seconds until the oldest live operational observation becomes due."""
+        uids = (
+            *self.capabilities,
+            *(
+                uid
+                for uid, cap in self.configuration.items()
+                if is_operating_control(cap.setting)
+            ),
+        )
+        remaining = interval.total_seconds()
+        for uid in uids:
+            stamp = self.observation_times.get(uid, self.observed_at)
+            if stamp is None:
+                return 0
+            remaining = min(remaining, (stamp + interval - now).total_seconds())
+        return max(0, remaining)
+
     def due_scope(self, now, interval, static_interval):
         """Schedule observed properties by age, reserving capacity for static reads."""
         operational = {}

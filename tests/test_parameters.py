@@ -274,6 +274,39 @@ class ParameterTests(unittest.TestCase):
         self.assertEqual(recent.names, frozenset({"Logging"}))
         self.assertFalse(recent.relays)
 
+    def test_operational_deadline_uses_oldest_actual_read_not_scan_completion(self):
+        now = datetime.now(UTC)
+        interval = timedelta(seconds=5)
+        snapshot = parameters.RelayDiscovery(
+            None,
+            {"relay": None},
+            {},
+            observed_at=now,
+            configuration={
+                name: SimpleNamespace(
+                    setting=SimpleNamespace(name=name, save=True, kind="select")
+                )
+                for name in ("HC1_Betriebsart", "Display")
+            },
+            observation_times={
+                "relay": now - timedelta(seconds=3),
+                "HC1_Betriebsart": now - timedelta(seconds=2),
+                "Display": now - timedelta(minutes=20),
+            },
+        )
+        self.assertEqual(snapshot.operational_deadline(now, interval), 2)
+        self.assertEqual(
+            snapshot.operational_deadline(now + timedelta(seconds=3), interval), 0
+        )
+        snapshot.observation_times["relay"] = None
+        self.assertEqual(snapshot.operational_deadline(now, interval), 0)
+        self.assertEqual(
+            parameters.RelayDiscovery(None, {}, {}).operational_deadline(
+                now, interval
+            ),
+            5,
+        )
+
     def test_due_scope_bounds_operating_backlog_and_rotates_oldest(self):
         now = datetime.now(UTC)
         interval = timedelta(seconds=5)

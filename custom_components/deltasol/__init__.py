@@ -1338,9 +1338,15 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
         return max(self.telemetry.update_interval, timedelta(seconds=60))
 
     def _next_refresh_interval(self, result):
-        interval = MIN_SCAN_INTERVAL
-        if result.incomplete or result.selector_coverage["pending"]:
-            interval = min(interval, 30)
+        # HA schedules after refresh completion, not after its first grant.
+        # Use actual observation deadlines so early grants do not incur
+        # another full five-second sleep behind later background grants.
+        interval = max(
+            1,
+            result.operational_deadline(
+                datetime.now(UTC), timedelta(seconds=MIN_SCAN_INTERVAL)
+            ),
+        )
         if self._last_full_attempt is not None:
             # A scoped read must not reset the full-scan deadline.
             remaining = self._full_refresh_interval().total_seconds() - (

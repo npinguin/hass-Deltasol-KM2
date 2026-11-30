@@ -4934,6 +4934,63 @@ async def representative_refresh(hass, entry, registry, directory, button):
                 flush=True,
             )
 
+            # Measure normal scheduled observation cadence, not manual
+            # refresh timing or fabricated aged fixture timestamps.
+            from datetime import UTC, datetime
+
+            from custom_components.deltasol.configuration import is_operating_control
+
+            observed_ids = set(relay.data.capabilities) | {
+                uid
+                for uid, cap in relay.data.configuration.items()
+                if is_operating_control(cap.setting)
+            }
+            assert observed_ids and relay.data.capabilities
+            previous_stamps = {
+                uid: relay.data.last_observation(uid)[1] for uid in observed_ids
+            }
+            intervals = []
+            renewed = set()
+
+            def sample():
+                for uid in observed_ids:
+                    stamp = relay.data.last_observation(uid)[1]
+                    old = previous_stamps[uid]
+                    if stamp and old and stamp > old:
+                        intervals.append((stamp - old).total_seconds())
+                        renewed.add(uid)
+                    previous_stamps[uid] = stamp
+
+            unsub = relay.async_add_listener(sample)
+            writes = Peer.writes
+            try:
+                with patch(
+                    "custom_components.deltasol.parameters.SESSION_GAP_SECONDS",
+                    1.5,
+                ):
+                    await asyncio.sleep(16)
+                    sample()
+            finally:
+                unsub()
+            assert relay.last_update_success and Peer.writes == writes
+            assert known_controls <= relay.data.configuration.keys()
+            assert renewed.intersection(relay.data.capabilities), renewed
+            assert intervals
+            ages = [
+                (datetime.now(UTC) - stamp).total_seconds()
+                for stamp in previous_stamps.values()
+                if stamp is not None
+            ]
+            print(
+                f"DEVELOPER_PERFORMANCE scheduled cadence "
+                f"renewed={len(renewed)}/{len(observed_ids)} "
+                f"intervals={len(intervals)} "
+                f"within_5s={sum(value <= 5 for value in intervals)} "
+                f"max_gap={max(intervals):.2f}s max_age={max(ages):.2f}s "
+                "(production cooldown, 16s ordinary native scheduling)",
+                flush=True,
+            )
+
             # Missing temperature in a healthy HTTP snapshot, with a live
             # controller packet still present. Exercise the real fallback
             # through normal relay refresh, no new entity or writer.
