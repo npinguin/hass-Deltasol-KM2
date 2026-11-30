@@ -534,6 +534,12 @@ class TelemetryNamingTests(unittest.TestCase):
         self.assertEqual(
             translate("Temperatur_12", "°F"), ("temperature_channel", {"number": "12"})
         )
+        for label in ("Temperature S1", "Temperatur_S1", "Température S1"):
+            self.assertEqual(
+                translate(label, "°C"), ("temperature_channel", {"number": "1"})
+            )
+            self.assertEqual(translate(label, "bar"), (None, {}))
+        self.assertEqual(translate("Temperature S1 return", "°C"), (None, {}))
         self.assertEqual(translate("Relais_3", "%"), ("relay_output", {"number": "3"}))
         self.assertEqual(translate("Relais_3", "°C"), (None, {}))
         self.assertEqual(translate("CV-haard temperatuur", "°C"), (None, {}))

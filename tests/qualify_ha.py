@@ -2104,6 +2104,22 @@ async def qualify(directory, phase):
             "isolated-gateway_7112_AutoSommerWinterzeit_configuration",
         )
         assert identity["display"] and identity["daylight"]
+        # Real owner settings must survive exact-artifact upgrade and rollback.
+        # The existing ID comparison includes this same native entity/device.
+        from homeassistant.helpers import device_registry as naming_devices
+
+        naming_registry = naming_devices.async_get(hass)
+        named_device = registry.async_get(hqm_sensor).device_id
+        if phase == "baseline":
+            registry.async_update_entity(hqm_sensor, name="Owner heat output")
+            naming_registry.async_update_device(
+                named_device, name_by_user="Owner heat meter"
+            )
+        assert registry.async_get(hqm_sensor).name == "Owner heat output"
+        assert (
+            naming_registry.async_get(named_device).name_by_user == "Owner heat meter"
+        )
+        identity["hqm_device"] = named_device
         if phase in ("baseline", "upgrade"):
             # Same native no-op under concurrent normal refresh on the same
             # independent peer and production pacing in both artifacts.
@@ -5986,6 +6002,61 @@ async def sustained_discovery_recovery(hass, entry, button):
     print("DEVELOPER_VBUS sustained discovery auto-recovery PASS", flush=True)
 
 
+async def native_naming_continuity(hass, entry, registry, sensor, power):
+    """DS-UX-05: native names follow HA locale; user settings and IDs survive."""
+    from homeassistant.helpers import device_registry as dr
+
+    devices = dr.async_get(hass)
+    sensor_row = registry.async_get(sensor)
+    power_row = registry.async_get(power)
+    device_id = sensor_row.device_id
+    device = devices.async_get(device_id)
+    original_language = hass.config.language
+    original_name = sensor_row.name
+    original_device_name = device.name_by_user
+    assert sensor_row.original_name == "Temperature 1"
+    assert power_row.original_name == "Power"
+    assert power_row.name is None
+    before = (Peer.sessions, Peer.writes, Peer.saves, Peer.bulk_saves)
+
+    async def locale(language, channel_name, power_name):
+        await hass.config.async_update(language=language)
+        assert await hass.config_entries.async_reload(entry.entry_id)
+        await hass.async_block_till_done()
+        for row in (sensor_row, power_row):
+            assert (
+                registry.async_get_entity_id("sensor", "deltasol", row.unique_id)
+                == row.entity_id
+            )
+            assert registry.async_get(row.entity_id).device_id == row.device_id
+        assert registry.async_get(sensor).original_name == channel_name
+        assert registry.async_get(power).original_name == power_name
+        assert registry.async_get(sensor).name == "Owner temperature"
+        assert registry.async_get(power).name is None
+        assert devices.async_get(device_id).name_by_user == "Owner controller"
+        assert hass.states.get(sensor).attributes["friendly_name"] == "Owner temperature"
+        assert float(hass.states.get(sensor).state) == 42
+        assert float(hass.states.get(power).state) == 1000
+
+    try:
+        registry.async_update_entity(sensor, name="Owner temperature")
+        devices.async_update_device(device_id, name_by_user="Owner controller")
+        for language, channel_name, power_name in (
+            ("nl", "Temperatuur 1", "Vermogen"),
+            ("fr", "Température 1", "Puissance"),
+            ("de", "Temperatur 1", "Leistung"),
+            ("en", "Temperature 1", "Power"),
+        ):
+            await locale(language, channel_name, power_name)
+        assert (Peer.sessions, Peer.writes, Peer.saves, Peer.bulk_saves) == before
+    finally:
+        registry.async_update_entity(sensor, name=original_name)
+        devices.async_update_device(device_id, name_by_user=original_device_name)
+        await hass.config.async_update(language=original_language)
+        await hass.async_block_till_done()
+    print("NATIVE_CONTRACT DS-UX-05 locale and identity continuity PASS", flush=True)
+
+
 async def developer_smoke(directory, phase):
     """Short real-HA startup/auth/panel check; not artifact qualification."""
     from datetime import UTC, datetime, timedelta
@@ -6141,6 +6212,7 @@ async def developer_smoke(directory, phase):
             await coordinator.async_refresh()
             assert float(hass.states.get(sensor).state) == 42
             assert registry.async_get(sensor).config_entry_id == entry.entry_id
+            await native_naming_continuity(hass, entry, registry, sensor, power)
         hass.states.async_set("sensor.qualification_history_excluded", "17")
         await hass.async_block_till_done()
         await get_instance(hass).async_block_till_done()

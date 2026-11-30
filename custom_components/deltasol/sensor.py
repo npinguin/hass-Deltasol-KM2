@@ -376,6 +376,10 @@ def telemetry_name_translation(name, unit):
             r"(?:temperatur|temperature|température|sensor|fühler|fuehler|sonde)_?([1-9][0-9]*)",
             name,
         )
+        if not match:
+            match = re.fullmatch(
+                r"(?:temperatur|temperature|température)_s([1-9][0-9]*)", name
+            )
         if match:
             return "temperature_channel", {"number": match[1]}
     if unit == "%":
