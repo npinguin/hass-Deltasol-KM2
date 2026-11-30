@@ -110,6 +110,7 @@ def load_sensor_properties():
             "measurement_value",
             "temperature_route_needs_fallback",
             "temperature_fallback_candidates",
+            "telemetry_fallback_candidates",
             "disabled_temperature_routes",
             "native_monitoring_disabled",
             "disabled_static_setting_names",
@@ -1322,6 +1323,47 @@ class DeltasolSensorRegressionTests(unittest.TestCase):
                 controller,
             ),
             (direct,),
+        )
+
+    def test_hqm_fallback_uses_current_meter_and_one_exact_property(self):
+        ns = self.reconcile.__globals__
+        controller_key = "00_0010_7112_0100__000_2_0"
+        power = "00_0010_7131_0100__004_4_0"
+        energy = "00_0010_7131_0100__000_4_0"
+
+        def endpoint(name, unit, value, source):
+            return SimpleNamespace(
+                name=name,
+                unit=unit,
+                value=value,
+                product_details={"serial": "gateway"},
+                bus_src=source,
+                bus_dest="Broadcast",
+            )
+
+        controller_endpoint = endpoint("S1", "°C", 42, "Controller")
+        power_endpoint = endpoint("Power", "W", 1000, "HQM")
+        energy_endpoint = endpoint("Energy", "Wh", 2000, "HQM")
+        controller = ns["http_field_identity"](controller_key, controller_endpoint)[0]
+        previous = {
+            power: (power_endpoint, INITIAL_TIME),
+            energy: (energy_endpoint, INITIAL_TIME),
+        }
+        live = {controller_key: controller_endpoint, energy: energy_endpoint}
+        plan = ns["telemetry_fallback_candidates"]
+        self.assertEqual(plan(previous, live, set(), controller), (power,))
+        self.assertEqual(
+            plan(previous, {**live, power: power_endpoint}, set(), controller), ()
+        )
+        self.assertEqual(plan(previous, live, {energy}, controller), ())
+        self.assertEqual(plan(previous, {}, set(), controller), ())
+        invalid = endpoint("Power", "W", "invalid", "HQM")
+        self.assertEqual(
+            plan(previous, {**live, power: invalid}, set(), controller), (power,)
+        )
+        conflict = endpoint("Power", "bar", 1, "HQM")
+        self.assertEqual(
+            plan(previous, {**live, power: conflict}, set(), controller), ()
         )
 
     def test_disabled_temperature_demand_respects_all_native_aliases(self):

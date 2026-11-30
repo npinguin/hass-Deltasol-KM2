@@ -24,7 +24,7 @@ from .bx_plus import (
     native_menu_review_reason,
     weekly_settings_for,
 )
-from .catalog import CatalogError
+from .catalog import CatalogError, decoded_value
 from .configuration import (
     ActorReferences,
     ConfigurationCapability,
@@ -730,6 +730,77 @@ def temperature_read_observation(plan, observations, native_unit):
             return None
         unit = "°C" if selected == 0 else "°F"
     return name, index, raw / 10, unit
+
+
+def telemetry_read_plan(
+    key, endpoint, controller, changeset, catalog, inventory=None, capture=None
+):
+    """Reuse the exact profile contract for read-only alternative measurements."""
+    if endpoint.unit in ("°C", "°F"):
+        return temperature_read_plan(
+            key, endpoint, controller, changeset, catalog, inventory, capture
+        )
+    candidates = telemetry_parameter_candidates(
+        key, endpoint, controller, changeset, catalog, inventory
+    )
+    if len(candidates) == 1 and candidates[0][0] in (
+        "energy_counter",
+        "volume_counter",
+        "power_scalar",
+    ):
+        return candidates[0]
+    return None
+
+
+def telemetry_read_guards(plans):
+    """Check selectors and counter rollover within the existing serialized grant."""
+    stable = {}
+    for kind, components in plans:
+        if kind == "temperature_scalar":
+            continue
+        selector = components[0][0]
+        stable.setdefault(selector, set()).update(name for name, _ in components[1:])
+        if kind == "energy_counter":
+            # The high word is read before the low word and rechecked after it.
+            high, low = components[2][0], components[1][0]
+            stable.setdefault(high, set()).add(low)
+    return stable
+
+
+def telemetry_read_observation(plan, observations, native_unit, catalog):
+    """Normalize an exact guarded measurement; incomplete evidence is unavailable."""
+    kind, components = plan
+    if kind in ("temperature_scalar", "temperature_proxy"):
+        return temperature_read_observation(plan, observations, native_unit)
+    if kind not in ("energy_counter", "volume_counter", "power_scalar"):
+        return None
+    if exact_read_value(observations, components[0]) not in (1, 2):
+        return None
+    quantities = []
+    for name, index in components[1:]:
+        definition = catalog.by_name.get(name)
+        raw = exact_read_value(observations, (name, index))
+        if definition is None or definition.index != index or raw is None:
+            return None
+        value = decoded_value(definition, raw)
+        if type(value) not in (int, float):
+            return None
+        quantities.append(value)
+    if kind == "energy_counter":
+        low, high = quantities
+        if not (0 <= low < 10**9 and high >= 0):
+            return None
+        value, unit = high * 10**9 + low, "Wh"
+    elif kind == "volume_counter":
+        (value,) = quantities
+        if value < 0:
+            return None
+        unit = native_unit  # Both supported spellings represent litres.
+    else:
+        (value,) = quantities
+        unit = "W"
+    name, index = components[-1]
+    return name, index, value, unit
 
 
 def module_temperature_groups(current, historical, *, historical_bindings=False):

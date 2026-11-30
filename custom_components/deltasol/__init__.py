@@ -93,8 +93,9 @@ from .parameters import (
     run_parameter_job,
     telemetry_capability_identities,
     telemetry_equivalence_groups,
-    temperature_read_observation,
-    temperature_read_plan,
+    telemetry_read_guards,
+    telemetry_read_observation,
+    telemetry_read_plan,
 )
 from .vbus import ERROR_CODES, VBusError, VBusTransientError
 
@@ -1189,6 +1190,10 @@ def measurement_value(endpoint, target_unit):
     temperatures = (UnitOfTemperature.CELSIUS, UnitOfTemperature.FAHRENHEIT)
     if target in temperatures and type(value) not in (int, float):
         return None
+    if target in ("Wh", "kWh", "MWh", "GWh", "W", "kW", "l", "L") and type(
+        value
+    ) not in (int, float):
+        return None
     if source == target:
         return value
     if type(value) not in (int, float) or not source or not target:
@@ -1335,6 +1340,60 @@ def temperature_fallback_candidates(previous, current, stale, controller):
         if device and device.serial == controller.serial:
             candidates.append(key)
     return tuple(sorted(candidates))
+
+
+def telemetry_fallback_candidates(previous, current, stale, controller):
+    """One demand plan for temperature and positively observed HQM properties."""
+    candidates = list(
+        temperature_fallback_candidates(previous, current, stale, controller)
+    )
+    if controller is None or not current:
+        return tuple(candidates)
+    inventory = device_inventory(current)
+    profile, actual = find_profile(inventory)
+    if actual != controller or not profile or not profile.telemetry_binding:
+        return tuple(candidates)
+    fresh_inventory = device_inventory(
+        {key: endpoint for key, endpoint in current.items() if key not in stale}
+    )
+    historical = {key: endpoint for key, (endpoint, _) in previous.items()}
+    known = {**historical, **current}
+    groups = {}
+    for key, endpoint in historical.items():
+        binding = profile.telemetry_binding(key, endpoint, controller)
+        if binding and 0x7131 <= binding[0] <= 0x7137:
+            groups.setdefault(binding, []).append(key)
+    for binding, keys in groups.items():
+        owner = find_device(fresh_inventory, binding[0])
+        if owner is None or owner.serial != controller.serial:
+            continue
+        # A conflicting current route must not be hidden by an alternative.
+        routes = set(keys)
+        for key, endpoint in known.items():
+            if profile.telemetry_binding(key, endpoint, controller) == binding:
+                routes.add(key)
+        if any(
+            key in current
+            and (
+                profile.telemetry_binding(key, current[key], controller) != binding
+                or current[key].bus_dest != historical.get(key, current[key]).bus_dest
+                or (
+                    key not in stale
+                    and type(current[key].value) in (int, float)
+                    and isfinite(current[key].value)
+                )
+            )
+            for key in routes
+        ):
+            continue
+        # Only exact spellings of a single route are interchangeable. A
+        # different native route claiming the property needs separate proof.
+        if len(routes) > 1:
+            equivalent = equivalent_packet_groups(known)
+            if set(equivalent.get(keys[0], ())) != routes:
+                continue
+        candidates.append(sorted(keys)[0])
+    return tuple(sorted(set(candidates)))
 
 
 def native_monitoring_disabled(row, devices):
@@ -1714,7 +1773,7 @@ class DeltasolCoordinator(DataUpdateCoordinator):
                     _, controller = find_profile(device_inventory(data))
                     if self.fallback_keys:
                         self.fallback_keys.intersection_update(
-                            temperature_fallback_candidates(
+                            telemetry_fallback_candidates(
                                 self.telemetry_observations,
                                 data,
                                 self.stale_http_keys,
@@ -1992,7 +2051,7 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                 )
         return hints
 
-    async def _async_refresh_missing_temperatures(self, identity, *, http_failed=False):
+    async def _async_refresh_missing_measurements(self, identity, *, http_failed=False):
         """Use one read-only grant for missing or stale mapped HTTP fields."""
         telemetry = self.telemetry
         if (
@@ -2052,7 +2111,7 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                 ),
                 None,
             )
-        candidates = temperature_fallback_candidates(
+        candidates = telemetry_fallback_candidates(
             telemetry.telemetry_observations,
             live,
             telemetry.stale_http_keys,
@@ -2077,7 +2136,7 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
             if key in suppressed:
                 continue
             endpoint = telemetry.telemetry_observations[key][0]
-            binding = temperature_read_plan(
+            binding = telemetry_read_plan(
                 key,
                 endpoint,
                 identity,
@@ -2094,15 +2153,11 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
             telemetry.async_update_listeners()
         if not missing:
             return
-        # At most 21 verified scalar input channels (one per capability),
-        # using the existing bounded read grant and no extra owner.
+        # One bounded read grant for missing verified properties, no extra owner.
         names = dict(
             component for _, components in missing.values() for component in components
         )
-        stable = {}
-        for kind, components in missing.values():
-            if kind == "temperature_proxy":
-                stable.setdefault(components[0][0], []).append(components[-1][0])
+        stable = telemetry_read_guards(missing.values())
         changeset = self.data.changeset
         try:
             async with self._lock:
@@ -2167,12 +2222,13 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
         observations = dict(telemetry.telemetry_observations)
         for key, plan in missing.items():
             prior = telemetry.telemetry_observations[key][0]
-            decoded = temperature_read_observation(plan, observed, prior.unit)
+            decoded = telemetry_read_observation(plan, observed, prior.unit, catalog)
             if decoded is None:
                 continue
             name, index, value, unit = decoded
-            if unit != prior.unit:
-                value = TemperatureConverter.convert(value, unit, prior.unit)
+            value = measurement_value(prior._replace(value=value, unit=unit), prior.unit)
+            if value is None:
+                continue
             endpoint = prior._replace(
                 value=value,
                 packet_at=None,
@@ -2195,7 +2251,7 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
             # endpoint and VBus. Keep controls unavailable; only positively
             # re-identified read-only temperatures can remain live.
             if self.data and self.data.controller:
-                await self._async_refresh_missing_temperatures(
+                await self._async_refresh_missing_measurements(
                     self.data.controller, http_failed=True
                 )
             self.update_interval = timedelta(
@@ -2291,7 +2347,7 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                         for cap in previous.configuration.values()
                     )
                 ):
-                    await self._async_refresh_missing_temperatures(identity)
+                    await self._async_refresh_missing_measurements(identity)
                     result = self.data
                     self.update_interval = self._next_refresh_interval(result)
                     return result
@@ -2395,7 +2451,7 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                 self.update_interval = timedelta(seconds=1)
             else:
                 if not names and not owners and not recovery:
-                    await self._async_refresh_missing_temperatures(identity)
+                    await self._async_refresh_missing_measurements(identity)
                     # Foreground actions may run during the extra read grant.
                     if self.data is not expected_snapshot:
                         return self.data

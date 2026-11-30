@@ -2388,6 +2388,40 @@ class DiscoveryTests(unittest.TestCase):
                 self.assertEqual(
                     len(candidates[0][1]), 3 if expected == "energy_counter" else 2
                 )
+                plan = candidates[0]
+                parts = plan[1]
+                raw = [1, 123, 2] if expected == "energy_counter" else [1, 123]
+                observed = {
+                    name: vbus.ParameterObservation(index, value, "read")
+                    for (name, index), value in zip(parts, raw, strict=True)
+                }
+                decoded = parameters.telemetry_read_observation(
+                    plan, observed, unit, parsed
+                )
+                expected_value = 2000000123 if expected == "energy_counter" else 123
+                self.assertIsNotNone(decoded, (key, plan))
+                self.assertEqual(decoded[2], expected_value, (key, plan))
+                guards = parameters.telemetry_read_guards((plan,))
+                self.assertEqual(
+                    guards[parts[0][0]], {name for name, _ in parts[1:]}
+                )
+                if expected == "energy_counter":
+                    self.assertEqual(guards[parts[2][0]], {parts[1][0]})
+                observed[parts[0][0]] = vbus.ParameterObservation(
+                    parts[0][1], 0, "read"
+                )
+                self.assertIsNone(
+                    parameters.telemetry_read_observation(plan, observed, unit, parsed)
+                )
+                observed[parts[0][0]] = vbus.ParameterObservation(
+                    parts[0][1], 1, "read"
+                )
+                observed[parts[-1][0]] = vbus.ParameterObservation(
+                    parts[-1][1], None, "read_refused"
+                )
+                self.assertIsNone(
+                    parameters.telemetry_read_observation(plan, observed, unit, parsed)
+                )
                 self.assertEqual(
                     parameters.telemetry_parameter_candidates(
                         key, endpoint, controller, catalog.BX_PLUS_CHANGESET, parsed, {}
