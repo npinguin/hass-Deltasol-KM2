@@ -1081,12 +1081,9 @@ def current_telemetry(previous, current, *, clock_candidates=None, rebased=None)
                     else:
                         next_candidates[key] = (stamp, snapshot)
                         continue
-                elif (
-                    order == 0
-                    and (
-                        getattr(prior, "parameter_mapping", None)
-                        or measurement_value(endpoint, prior.unit) != prior.value
-                    )
+                elif order == 0 and (
+                    getattr(prior, "parameter_mapping", None)
+                    or measurement_value(endpoint, prior.unit) != prior.value
                 ):
                     continue
         valid[key] = endpoint
@@ -1385,14 +1382,33 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
             return
         catalog = self._configuration_catalog()
         live = telemetry.data or {}
+        # A spelling alias that could not be reconciled (e.g. conflicting
+        # metadata) is not evidence of a missing property. Never substitute
+        # an alternative over an ambiguous or incompatible current route.
+        live_routes = {
+            http_field_identity(key, endpoint) for key, endpoint in live.items()
+        }
+        known_routes = {}
+        for key, (endpoint, _) in telemetry.telemetry_observations.items():
+            route = http_field_identity(key, endpoint)
+            known_routes[route] = known_routes.get(route, 0) + 1
         missing = {}
         for key, (endpoint, _) in telemetry.telemetry_observations.items():
-            if key not in live and (
-                binding := temperature_binding(
-                    key, endpoint, identity, self.data.changeset, catalog
+            route = http_field_identity(key, endpoint)
+            if (
+                route not in live_routes
+                and known_routes[route] == 1
+                and (
+                    binding := temperature_binding(
+                        key, endpoint, identity, self.data.changeset, catalog
+                    )
                 )
             ):
                 missing[key] = binding
+        obsolete = telemetry.fallback_keys.difference(missing)
+        if obsolete:
+            telemetry.fallback_keys.difference_update(obsolete)
+            telemetry.async_update_listeners()
         if not missing:
             return
         # All nine scalar channels fit a single bounded grant. Never
@@ -1526,8 +1542,9 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                     and not scope.rotate_inventory
                 ):
                     await self._async_refresh_missing_temperatures(identity)
-                    self.update_interval = self._next_refresh_interval(previous)
-                    return previous
+                    result = self.data
+                    self.update_interval = self._next_refresh_interval(result)
+                    return result
 
         expected_snapshot = previous
 

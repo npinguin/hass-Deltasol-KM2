@@ -529,6 +529,9 @@ class Peer:
     """Network-side test state; never connect to site devices."""
 
     temperature = (42.0, "°C")
+    temperature_missing = False
+    temperature_refused = False
+    temperature_reads = 0
     thermal_power = (1000.0, "W")
     mode = 4
     em_mode = 2
@@ -847,8 +850,16 @@ class VBusHandler(socketserver.StreamRequestHandler):
                     index = 0
                 response = datagram(source, ADDRESS, 0x1101, index, value)
             elif command == 0x0300:
+                if index == 225:
+                    Peer.temperature_reads += 1
                 value = peer_scalar(index)
-                response = datagram(source, ADDRESS, 0x0100, index, value)
+                response = datagram(
+                    source,
+                    ADDRESS,
+                    0x4300 if index == 225 and Peer.temperature_refused else 0x0100,
+                    index,
+                    value,
+                )
             elif command in (0x0301, 0x0302):
                 Peer.reads += 1
                 assert index in Peer.weekly_words
@@ -1372,6 +1383,9 @@ class HttpHandler(BaseHTTPRequestHandler):
                     }
                 ],
             }
+            if Peer.temperature_missing:
+                result["headers"][0]["fields"].pop(0)
+                result["headersets"][0]["packets"][0]["field_values"].pop(0)
             result["headers"].append(
                 {
                     "id": "00_0010_7131_0100",
@@ -4907,6 +4921,57 @@ async def representative_refresh(hass, entry, registry, directory, button):
                 "(production cooldown, loopback peer)",
                 flush=True,
             )
+
+            # Missing temperature in a healthy HTTP snapshot, with a live
+            # controller packet still present. Exercise the real fallback
+            # through normal relay refresh, no new entity or writer.
+            telemetry = runtime.coordinator
+            sensor = registry.async_get_entity_id(
+                "sensor", "deltasol", f"isolated-gateway_{SENSOR_UID}"
+            )
+            assert sensor
+            Peer.extra_lookups[semantic_hash("Sensor_Regler_S1_Wert_C")] = 225
+            Peer.extra_values[225] = 437
+            before = Peer.temperature_reads
+            writes = Peer.writes
+            await relay.async_refresh()
+            assert Peer.temperature_reads == before
+            try:
+                Peer.temperature_missing = True
+                await telemetry.async_refresh()
+                assert SENSOR_UID not in telemetry.data
+                await relay.async_refresh()
+                assert Peer.temperature_reads > before
+                assert float(hass.states.get(sensor).state) == 43.7
+                assert hass.states.get(sensor).attributes["source"] == "vbus"
+                assert SENSOR_UID not in telemetry.data
+                Peer.temperature_refused = True
+                await relay.async_refresh()
+                assert hass.states.get(sensor).state == "unavailable"
+                assert hass.states.get(sensor).attributes["last_observed_value"] == 43.7
+                Peer.temperature_missing = False
+                await telemetry.async_refresh()
+                assert float(hass.states.get(sensor).state) == 42
+                assert hass.states.get(sensor).attributes["source"] == "http"
+                before = Peer.temperature_reads
+                await relay.async_refresh()
+                assert Peer.temperature_reads == before
+                assert Peer.writes == writes
+                assert (
+                    registry.async_get_entity_id(
+                        "sensor", "deltasol", f"isolated-gateway_{SENSOR_UID}"
+                    )
+                    == sensor
+                )
+                print(
+                    "DEVELOPER_PERFORMANCE native temperature fallback PASS",
+                    flush=True,
+                )
+            finally:
+                Peer.temperature_missing = False
+                Peer.temperature_refused = False
+                Peer.extra_lookups.pop(semantic_hash("Sensor_Regler_S1_Wert_C"), None)
+                Peer.extra_values.pop(225, None)
 
 
 async def keep_connected_lifecycle(hass, entry, registry):

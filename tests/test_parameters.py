@@ -4521,8 +4521,9 @@ class ParameterTests(unittest.TestCase):
             },
         )
         catalog = SimpleNamespace(
-            matches=lambda address, changeset: (address, changeset)
-            == (0x7112, 0x2734DABC),
+            matches=lambda address, changeset: (
+                (address, changeset) == (0x7112, 0x2734DABC)
+            ),
             by_name={"Sensor_Regler_S1_Wert_C": row},
         )
         binding = parameters.temperature_binding
