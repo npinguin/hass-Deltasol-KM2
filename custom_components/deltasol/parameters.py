@@ -1371,6 +1371,7 @@ async def refresh_relay_modes(
     catalog=None,
     previous=None,
     scope=None,
+    progress=None,
 ):
     """Retry reads, releasing async ownership between attempts."""
 
@@ -1399,7 +1400,9 @@ async def refresh_relay_modes(
     arguments = (telemetry.data, configuration_hints, catalog, previous)
     if scope is not None:
         arguments += (scope,)
-    batches = telemetry.api.relay_discovery_batches(*arguments)
+    batches = telemetry.api.relay_discovery_batches(
+        *arguments, **({"progressive": True} if progress else {})
+    )
     result = None
     try:
         while True:
@@ -1411,6 +1414,17 @@ async def refresh_relay_modes(
                 )
             except StopIteration as finished:
                 return finished.value
+            if isinstance(operation, RelayDiscovery):
+                # This is a completed, positively released grant, not I/O.
+                if guard is not None:
+                    guard()
+                if not telemetry.last_update_success:
+                    raise VBusTransientError(
+                        "Controller telemetry is unavailable", "telemetry"
+                    )
+                progress(operation)
+                result = None
+                continue
             try:
                 result = await read(operation)
             except VBusTransientError as error:
@@ -1723,6 +1737,8 @@ class RelayParameters:
         catalog=None,
         previous=None,
         scope=None,
+        *,
+        progressive=False,
     ):
         """Plan successive dependency-complete grants for the existing owner."""
         inventory = device_inventory(telemetry)
@@ -2139,7 +2155,67 @@ class RelayParameters:
             for key in prior_failures
             if scoped and (key not in scope.objects or key not in selected)
         )
+        pending_names = {
+            setting.name for batch, _ in grants for setting in batch
+        }
+        prior_live = (
+            previous
+            if progressive
+            and previous is not None
+            and previous.controller == snapshot.controller
+            and previous.changeset == changeset
+            else None
+        )
+        invalidated = set()
+
+        def invalidate(name):
+            if prior_live is not None:
+                dependents, _, _ = prior_live.affected_configuration(name)
+                invalidated.update(dependents)
+                invalidated.add(name)
+
+        if prior_live is not None:
+            for uid in prior_live.capabilities.keys() | snapshot.capabilities.keys():
+                old = prior_live.capabilities.get(uid)
+                current = snapshot.capabilities.get(uid)
+                if old != current:
+                    invalidate((current or old).name)
+            for name, row in snapshot.selector_hints.items():
+                if row != prior_live.selector_hints.get(name):
+                    invalidate(name)
+
+        def checkpoint():
+            # Unattempted live observations retain their original stamps.
+            # Never revive a historical capability or one whose dependency
+            # has just changed. Completed grants replace their entire scope.
+            waiting = {
+                uid: cap
+                for uid, cap in (
+                    prior_live.configuration.items() if prior_live else ()
+                )
+                if cap.setting.name in pending_names
+                and cap.setting.name not in invalidated
+                and reasons.get(cap.setting.name) != "inactive"
+            }
+            return replace(
+                snapshot,
+                configuration={**waiting, **configuration},
+                observation_times={
+                    **{
+                        uid: prior_live.last_observation(uid)[1]
+                        for uid in waiting
+                    },
+                    **times,
+                },
+                incomplete=True,
+                failed_objects=tuple(failed),
+                property_reasons=dict(reasons),
+            )
+
+        if progressive and grants:
+            yield checkpoint()
         for index, (batch, weekly_read) in enumerate(grants):
+            pending_names.difference_update(setting.name for setting in batch)
             try:
                 observed, quality = yield partial(
                     self._read_only_session,
@@ -2161,10 +2237,17 @@ class RelayParameters:
                     failed.update(dict.fromkeys(grant_objects(batch)))
                     break
                 failed.update(dict.fromkeys(grant_objects(batch)))
-                continue
-            configuration.update(observed)
-            reasons.update(quality)
-            times.update(dict.fromkeys(observed, datetime.now(UTC)))
+            else:
+                if prior_live is not None:
+                    for uid, cap in observed.items():
+                        old = prior_live.configuration.get(uid)
+                        if old is not None and old.raw != cap.raw:
+                            invalidate(cap.setting.name)
+                configuration.update(observed)
+                reasons.update(quality)
+                times.update(dict.fromkeys(observed, datetime.now(UTC)))
+            if progressive and index + 1 < len(grants):
+                yield checkpoint()
         return replace(
             snapshot,
             configuration=configuration,

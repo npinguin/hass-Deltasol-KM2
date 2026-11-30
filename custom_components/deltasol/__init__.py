@@ -1258,16 +1258,25 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                     self.update_interval = self._next_refresh_interval(previous)
                     return previous
 
+        expected_snapshot = previous
+
         def guard():
             self._check_open()
             if self.runtime.closing:
                 raise VBusError("Parameter owner is unloading")
             if find_profile(self.telemetry.observed_inventory)[1] != identity:
                 raise VBusError("Controller identity changed during discovery")
-            if self.data is not previous or (
+            if self.data is not expected_snapshot or (
                 was_current and not self.last_update_success
             ):
                 raise RefreshSuperseded("Parameter refresh superseded by action")
+
+        def publish_progress(snapshot):
+            nonlocal expected_snapshot
+            guard()
+            self.data = snapshot.reconcile(expected_snapshot)
+            expected_snapshot = self.data
+            self.async_update_listeners()
 
         try:
             result = await refresh_relay_modes(
@@ -1279,6 +1288,9 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                 catalog=self._configuration_catalog(),
                 previous=previous,
                 scope=scope,
+                progress=(
+                    publish_progress if was_current and not self.initial_refresh else None
+                ),
             )
             guard()
             if result.controller is None and self.data and self.data.controller:
@@ -1301,7 +1313,7 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
             self.update_interval = timedelta(seconds=30)
             if (
                 isinstance(error, RefreshSuperseded)
-                and self.data is not previous
+                and self.data is not expected_snapshot
                 and self.last_update_success
             ):
                 return self.data

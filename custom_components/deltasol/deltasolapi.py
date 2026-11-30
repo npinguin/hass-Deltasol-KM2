@@ -281,13 +281,25 @@ class DeltasolApi:
         )
 
     def relay_discovery_batches(
-        self, telemetry, configuration_hints, catalog, previous, scope=None
+        self,
+        telemetry,
+        configuration_hints,
+        catalog,
+        previous,
+        scope=None,
+        *,
+        progressive=False,
     ):
         """Expose the existing owner's read-only grant sequence to HA."""
         if not self.supports_parameter_access:
             return RelayDiscovery(None, {}, {})
         result = yield from self._parameters.discovery_batches(
-            telemetry, configuration_hints, catalog, previous, scope
+            telemetry,
+            configuration_hints,
+            catalog,
+            previous,
+            scope,
+            progressive=progressive,
         )
         return result
 

@@ -4556,6 +4556,48 @@ class ParameterTests(unittest.TestCase):
             self.assertNotIn(sibling.name, names)
             self.assertIn(first.name, names)
 
+    def test_progressive_grants_publish_values_without_renewing_pending(self):
+        setting = parameters_configuration.Setting
+        first = setting("Test_A", 100, "A", "switch", True)
+        other = replace(first, name="Test_B", index=200)
+        profile = replace(parameters.PROFILES[0], settings=(first, other))
+        self.session.read.return_value = profile.configuration_changeset
+        self.values.update({first.name: (100, 0), other.name: (200, 0)})
+        with (
+            patch.object(parameters, "PROFILES", (profile,)),
+            patch.object(parameters, "SETTINGS_PER_GRANT", 1),
+        ):
+            initial = self.api.discover(telemetry())
+            first_uid, other_uid = (
+                next(
+                    uid for uid, cap in initial.configuration.items() if cap.setting == s
+                )
+                for s in (first, other)
+            )
+            self.values.update({first.name: (100, 1), other.name: (200, 1)})
+            batches = self.api.discovery_batches(
+                telemetry(), previous=initial, progressive=True
+            )
+            with self.assertRaises(StopIteration) as done:
+                planning = next(batches)
+                preview = batches.send(planning())
+                self.assertEqual(preview.configuration[first_uid].raw, 0)
+                self.assertEqual(preview.configuration[other_uid].raw, 0)
+                operation = batches.send(None)
+                partial = batches.send(operation())
+                self.assertEqual(partial.configuration[first_uid].raw, 1)
+                self.assertEqual(
+                    partial.last_observation(other_uid),
+                    initial.last_observation(other_uid),
+                )
+                self.assertTrue(partial.incomplete)
+                operation = batches.send(None)
+                batches.send(operation())
+            result = done.exception.value
+            self.assertEqual(result.configuration[other_uid].raw, 1)
+            self.assertFalse(result.incomplete)
+            self.assertEqual(partial.configuration[other_uid].raw, 0)
+
     def test_scoped_refresh_preserves_other_object_and_timestamp(self):
         setting = parameters_configuration.Setting
         dependency = parameters_configuration.Dependency
@@ -5392,6 +5434,52 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await refresh, "verified")
         await foreground
         self.assertEqual(order, ["first", "action", "second"])
+
+    async def test_progress_respects_guard_before_publishing(self):
+        source = self.coordinator(Mock())
+        snapshot = parameters.RelayDiscovery(None, {}, {})
+        published = Mock()
+        superseded = False
+
+        def first():
+            nonlocal superseded
+            superseded = True
+
+        def batches(*args, **kwargs):
+            self.assertTrue(kwargs["progressive"])
+            yield first
+            yield snapshot
+            return snapshot
+
+        def guard():
+            if superseded:
+                raise parameters.VBusError("superseded")
+
+        source.api.relay_discovery_batches = batches
+        with self.assertRaisesRegex(parameters.VBusError, "superseded"):
+            await parameters.refresh_relay_modes(
+                source, guard=guard, progress=published
+            )
+        published.assert_not_called()
+
+    async def test_progress_is_published_before_next_grant(self):
+        source = self.coordinator(Mock())
+        snapshot = parameters.RelayDiscovery(None, {}, {})
+        order = []
+
+        def batches(*args, **kwargs):
+            self.assertTrue(kwargs["progressive"])
+            yield lambda: order.append("first")
+            yield snapshot
+            yield lambda: order.append("second")
+            return snapshot
+
+        source.api.relay_discovery_batches = batches
+        result = await parameters.refresh_relay_modes(
+            source, progress=lambda data: order.append(data)
+        )
+        self.assertIs(result, snapshot)
+        self.assertEqual(order, ["first", snapshot, "second"])
 
     async def test_stopped_refresh_does_not_retry_failed_grant(self):
         closing = False
