@@ -462,14 +462,13 @@ class DeltasolSensor(CoordinatorEntity, SensorEntity):
 
     @property
     def _live_endpoint(self):
-        current = (self.coordinator.data or {}).get(self.data_key)
-        if current is not None:
-            return current
         if self.data_key in getattr(self.coordinator, "fallback_keys", ()):
             return self.coordinator.telemetry_observations.get(
                 self.data_key, (None, None)
             )[0]
-        return None
+        if self.data_key in getattr(self.coordinator, "stale_http_keys", ()):
+            return None
+        return (self.coordinator.data or {}).get(self.data_key)
 
     @property
     def available(self):
@@ -618,6 +617,8 @@ class DeltasolSensor(CoordinatorEntity, SensorEntity):
         if not available:
             if not self.coordinator.last_update_success:
                 attr["Measurement status"] = "telemetry_unavailable"
+            elif self.data_key in getattr(self.coordinator, "stale_http_keys", ()):
+                attr["Measurement status"] = "packet_stale"
             elif not (self.coordinator.data or {}).get(self.data_key):
                 attr["Measurement status"] = "field_missing"
             else:

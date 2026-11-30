@@ -531,6 +531,8 @@ class Peer:
     temperature = (42.0, "°C")
     temperature_missing = False
     temperature_refused = False
+    packet_timestamp = None
+    snapshot_timestamp = None
     temperature_reads = 0
     temperature_vbus = 437
     thermal_power = (1000.0, "W")
@@ -1386,6 +1388,12 @@ class HttpHandler(BaseHTTPRequestHandler):
                     }
                 ],
             }
+            if Peer.packet_timestamp is not None:
+                result["headersets"][0]["packets"][0]["timestamp"] = (
+                    Peer.packet_timestamp
+                )
+            if Peer.snapshot_timestamp is not None:
+                result["headersets"][0]["timestamp"] = Peer.snapshot_timestamp
             if Peer.temperature_missing:
                 result["headers"][0]["fields"].pop(0)
                 result["headersets"][0]["packets"][0]["field_values"].pop(0)
@@ -4950,7 +4958,12 @@ async def representative_refresh(hass, entry, registry, directory, button):
                 Peer.temperature_refused = True
                 await relay.async_refresh()
                 assert hass.states.get(sensor).state == "unavailable"
-                assert hass.states.get(sensor).attributes["last_observed_value"] == 43.7
+                # HA may omit extra attributes on an unavailable state.
+                # Check the actual retained observation, not an optional
+                # state-machine projection of unavailable attributes.
+                retained, stamp = telemetry.telemetry_observations[SENSOR_UID]
+                assert retained.value == 43.7 and stamp
+                assert retained.parameter_mapping.endswith("/225")
                 Peer.temperature_missing = False
                 await telemetry.async_refresh()
                 assert float(hass.states.get(sensor).state) == 42
@@ -4965,6 +4978,25 @@ async def representative_refresh(hass, entry, registry, directory, button):
                     )
                     == sensor
                 )
+                # A cached but present packet is not fresh HTTP evidence.
+                Peer.temperature_refused = False
+                Peer.packet_timestamp = int(time.time())
+                Peer.snapshot_timestamp = Peer.packet_timestamp
+                await telemetry.async_refresh()
+                assert float(hass.states.get(sensor).state) == 42
+                Peer.snapshot_timestamp += 30
+                await telemetry.async_refresh()
+                assert SENSOR_UID in telemetry.data
+                assert SENSOR_UID in telemetry.stale_http_keys
+                before = Peer.temperature_reads
+                await relay.async_refresh()
+                assert Peer.temperature_reads > before
+                assert float(hass.states.get(sensor).state) == 43.7
+                assert hass.states.get(sensor).attributes["source"] == "vbus"
+                Peer.packet_timestamp = Peer.snapshot_timestamp
+                await telemetry.async_refresh()
+                assert float(hass.states.get(sensor).state) == 42
+                assert hass.states.get(sensor).attributes["source"] == "http"
                 print(
                     "DEVELOPER_PERFORMANCE native temperature fallback PASS",
                     flush=True,
@@ -4972,6 +5004,8 @@ async def representative_refresh(hass, entry, registry, directory, button):
             finally:
                 Peer.temperature_missing = False
                 Peer.temperature_refused = False
+                Peer.packet_timestamp = None
+                Peer.snapshot_timestamp = None
                 Peer.extra_lookups.pop(semantic_hash("Sensor_Regler_S1_Wert_C"), None)
 
 

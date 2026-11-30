@@ -568,6 +568,7 @@ async def _async_restore_observations(hass, runtime, *, telemetry_only=False):
                     clock_candidates=telemetry.packet_clock_candidates,
                     rebased=rebased,
                 )
+                telemetry.stale_http_keys = stale_packet_keys(historical, live, stamp)
                 telemetry.data = live
                 telemetry.source_routes = {
                     key: telemetry.source_routes.get(route, route)
@@ -575,7 +576,11 @@ async def _async_restore_observations(hass, runtime, *, telemetry_only=False):
                 }
                 historical = reconcile_telemetry(
                     historical,
-                    live,
+                    {
+                        key: endpoint
+                        for key, endpoint in live.items()
+                        if key not in telemetry.stale_http_keys
+                    },
                     telemetry.api.product_details["serial"],
                     stamp,
                     rebased=rebased,
@@ -1093,6 +1098,36 @@ def current_telemetry(previous, current, *, clock_candidates=None, rebased=None)
     return valid
 
 
+def stale_packet_keys(previous, current, received_at):
+    """Detect cached gateway packets, not the age of physical measurements.
+
+    The gateway snapshot and packet timestamps share one clock. A repeated
+    packet may also be timed from its original local receipt. Do not compare
+    the gateway clock directly with Home Assistant's wall clock.
+    """
+    maximum_age = timedelta(seconds=2 * MIN_SCAN_INTERVAL)
+    stale = set()
+    for key, endpoint in current.items():
+        packet = getattr(endpoint, "packet_at", None)
+        snapshot = getattr(endpoint, "snapshot_at", None)
+        if packet is None:
+            continue
+        if snapshot is not None and snapshot - packet > maximum_age:
+            stale.add(key)
+            continue
+        prior = previous.get(key)
+        if (
+            prior
+            and prior[0].product_details["serial"] == endpoint.product_details["serial"]
+            and prior[0].bus_src == endpoint.bus_src
+            and prior[0].bus_dest == endpoint.bus_dest
+            and packet_observation_order(prior[0], endpoint) == 0
+            and received_at - prior[1] > maximum_age
+        ):
+            stale.add(key)
+    return stale
+
+
 def reconcile_telemetry(previous, current, serial, observed_at, *, rebased=()):
     """Keep prior observations only within the same verified gateway identity.
 
@@ -1145,6 +1180,7 @@ class DeltasolCoordinator(DataUpdateCoordinator):
         self.source_routes = {}
         # Live alternative-route authority is never restored from checkpoint.
         self.fallback_keys = set()
+        self.stale_http_keys = set()
         # Ephemeral evidence only; never restore a pending lower clock epoch.
         self.packet_clock_candidates = {}
         self.api = DeltasolApi(
@@ -1198,6 +1234,7 @@ class DeltasolCoordinator(DataUpdateCoordinator):
             except IntegrationError as error:
                 self.packet_clock_candidates.clear()
                 self.fallback_keys.clear()
+                self.stale_http_keys.clear()
                 raise UpdateFailed(str(error)) from error
             else:
                 if data is not None and self.api.product_details:
@@ -1209,11 +1246,15 @@ class DeltasolCoordinator(DataUpdateCoordinator):
                         clock_candidates=self.packet_clock_candidates,
                         rebased=rebased,
                     )
+                    received_at = datetime.now(UTC)
+                    self.stale_http_keys = stale_packet_keys(
+                        self.telemetry_observations, data, received_at
+                    )
                     _, controller = find_profile(device_inventory(data))
                     self.fallback_keys = {
                         key
                         for key in self.fallback_keys
-                        if key not in data
+                        if (key not in data or key in self.stale_http_keys)
                         and (
                             route := http_field_identity(
                                 key, self.telemetry_observations[key][0]
@@ -1226,14 +1267,19 @@ class DeltasolCoordinator(DataUpdateCoordinator):
                     )
                     self.telemetry_observations = reconcile_telemetry(
                         self.telemetry_observations,
-                        data,
+                        {
+                            key: endpoint
+                            for key, endpoint in data.items()
+                            if key not in self.stale_http_keys
+                        },
                         self.api.product_details["serial"],
-                        datetime.now(UTC),
+                        received_at,
                         rebased=rebased,
                     )
                 else:
                     self.packet_clock_candidates.clear()
                     self.fallback_keys.clear()
+                    self.stale_http_keys.clear()
                 return data
 
 
@@ -1368,7 +1414,7 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
         return hints
 
     async def _async_refresh_missing_temperatures(self, identity):
-        """Use one existing read-only grant only for missing mapped HTTP fields."""
+        """Use one read-only grant for missing or stale mapped HTTP fields."""
         telemetry = self.telemetry
         if (
             identity is None
@@ -1385,9 +1431,10 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
         # A spelling alias that could not be reconciled (e.g. conflicting
         # metadata) is not evidence of a missing property. Never substitute
         # an alternative over an ambiguous or incompatible current route.
-        live_routes = {
-            http_field_identity(key, endpoint) for key, endpoint in live.items()
-        }
+        live_routes = {}
+        for key, endpoint in live.items():
+            route = http_field_identity(key, endpoint)
+            live_routes.setdefault(route, []).append(key)
         known_routes = {}
         for key, (endpoint, _) in telemetry.telemetry_observations.items():
             route = http_field_identity(key, endpoint)
@@ -1396,7 +1443,13 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
         for key, (endpoint, _) in telemetry.telemetry_observations.items():
             route = http_field_identity(key, endpoint)
             if (
-                route not in live_routes
+                (
+                    route not in live_routes
+                    or (
+                        live_routes[route] == [key]
+                        and key in telemetry.stale_http_keys
+                    )
+                )
                 and known_routes[route] == 1
                 and (
                     binding := temperature_binding(
@@ -1412,7 +1465,7 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
         if not missing:
             return
         # All nine scalar channels fit a single bounded grant. Never
-        # acquire a second bus owner or read when the HTTP field is present.
+        # acquire a second bus owner or read when HTTP evidence is current.
         names = dict(missing.values())
         changeset = self.data.changeset
         try:

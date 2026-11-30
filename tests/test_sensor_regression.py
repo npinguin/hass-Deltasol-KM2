@@ -89,6 +89,8 @@ def load_sensor_properties():
         "Mapping": dict,
         "Any": object,
         "isfinite": isfinite,
+        "timedelta": timedelta,
+        "MIN_SCAN_INTERVAL": 5,
         "UnitOfVolumeFlowRate": SimpleNamespace(LITERS_PER_HOUR="L/h"),
     }
     coordinator_tree = ast.parse(
@@ -104,6 +106,7 @@ def load_sensor_properties():
             "measurement_value",
             "packet_observation_order",
             "current_telemetry",
+            "stale_packet_keys",
             "reconcile_telemetry",
         )
     ]
@@ -395,6 +398,37 @@ class TelemetryContinuityTests(unittest.TestCase):
         )
         unknown = conflict._replace(packet_at=None)
         self.assertEqual(current(previous, {"a": unknown}), {"a": unknown})
+
+    def test_cached_packet_age_uses_gateway_delta_or_original_receipt(self):
+        _, reconcile = load_sensor_properties()
+        stale = reconcile.__globals__["stale_packet_keys"]
+        endpoint = namedtuple(
+            "Endpoint",
+            "product_details value unit bus_src bus_dest packet_at snapshot_at",
+        )
+        first = endpoint(
+            {"serial": "gateway"},
+            20,
+            "°C",
+            "controller",
+            "gateway",
+            INITIAL_TIME,
+            INITIAL_TIME,
+        )
+        prior = {"a": (first, UPDATE_TIME)}
+        received = UPDATE_TIME + timedelta(seconds=11)
+        self.assertEqual(stale(prior, {"a": first}, received), {"a"})
+        self.assertFalse(stale(prior, {"a": first}, UPDATE_TIME))
+        delayed = first._replace(snapshot_at=INITIAL_TIME + timedelta(seconds=11))
+        self.assertEqual(stale({}, {"a": delayed}, UPDATE_TIME), {"a"})
+        advanced = first._replace(
+            packet_at=INITIAL_TIME + timedelta(seconds=1),
+            snapshot_at=INITIAL_TIME + timedelta(seconds=1),
+        )
+        self.assertFalse(stale(prior, {"a": advanced}, received))
+        self.assertFalse(
+            stale(prior, {"a": first._replace(packet_at=None)}, received)
+        )
 
     def test_lower_packet_epoch_recovers_only_after_consecutive_progress(self):
         _, reconcile = load_sensor_properties()
@@ -696,6 +730,8 @@ class DeltasolSensorRegressionTests(unittest.TestCase):
             UPDATE_TIME,
         )
         sensor.coordinator.fallback_keys = {sensor.data_key}
+        sensor.coordinator.data = {sensor.data_key: sensor._endpoint}
+        sensor.coordinator.stale_http_keys = {sensor.data_key}
         self.assertTrue(sensor.available)
         self.assertEqual(sensor.native_value, 23.4)
         self.assertEqual(sensor.extra_state_attributes["source"], "vbus")
@@ -705,6 +741,9 @@ class DeltasolSensorRegressionTests(unittest.TestCase):
         sensor.coordinator.fallback_keys.clear()
         self.assertFalse(sensor.available)
         self.assertEqual(sensor._last_observed_value, 23.4)
+        self.assertEqual(
+            sensor.extra_state_attributes["Measurement status"], "packet_stale"
+        )
 
     def test_missing_field_is_unavailable_without_exception(self):
         sensor = self.make_sensor({})
