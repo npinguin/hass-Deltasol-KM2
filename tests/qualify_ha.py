@@ -5704,19 +5704,15 @@ async def native_temperature_fallback(hass, entry, registry):
         )
         from homeassistant.helpers import device_registry as dr
 
-        module_devices = dr.async_get(hass)
-        assert (
-            module_devices.async_get_device(
-                identifiers={("deltasol", "vbus:isolated-gateway/00/7E61")}
+        identifiers = {
+            identifier
+            for device in dr.async_entries_for_config_entry(
+                dr.async_get(hass), entry.entry_id
             )
-            is None
-        )
-        assert (
-            module_devices.async_get_device(
-                identifiers={("deltasol", "vbus:isolated-gateway/00/7113")}
-            )
-            is None
-        )
+            for identifier in device.identifiers
+        }
+        assert ("deltasol", "vbus:isolated-gateway/00/7E61") not in identifiers
+        assert ("deltasol", "vbus:isolated-gateway/00/7113") not in identifiers
         assert (
             registry.async_get_entity_id(
                 "sensor", "deltasol", f"isolated-gateway_{aggregate}"

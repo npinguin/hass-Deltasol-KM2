@@ -247,15 +247,14 @@ class TelemetryContinuityTests(unittest.TestCase):
                 config_entry_id="entry", device_id="old"
             ),
         )
-        devices = SimpleNamespace(async_get_device=lambda **kwargs: native)
         resolve = ns["sensor_device_binding"]
         inventory = {"old": old, "native": native}
         self.assertEqual(
-            resolve(None, registry, devices, inventory, "entry", "old", source, owner),
+            resolve(None, registry, inventory, "entry", "old", source, owner),
             (("deltasol", "gateway_Packet"), "Old device"),
         )
         self.assertEqual(
-            resolve(None, registry, devices, inventory, "entry", "new", source, owner),
+            resolve(None, registry, inventory, "entry", "new", source, owner),
             (("deltasol", "vbus:gateway/00/6651"), "Module"),
         )
         ns["physical_identifier"].assert_not_called()

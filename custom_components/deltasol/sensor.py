@@ -99,7 +99,7 @@ def sensor_identity(registry, entry_id, serial, field):
 
 
 def sensor_device_binding(
-    hass, registry, devices, entry_devices, entry_id, uid, source, owner
+    hass, registry, entry_devices, entry_id, uid, source, owner
 ):
     """Preserve the exact registry device link; use logical ownership for new IDs."""
     entity_id = registry.async_get_entity_id("sensor", DOMAIN, uid)
@@ -129,9 +129,11 @@ def sensor_device_binding(
             return identifier, existing.name
     if owner is not None:
         native = (DOMAIN, f"vbus:{owner.native_key}")
-        device = devices.async_get_device(identifiers={native})
-        if device and device.id in entry_devices:
-            return native, device.name or owner.source
+        matches = [
+            device for device in entry_devices.values() if native in device.identifiers
+        ]
+        if len(matches) == 1:
+            return native, matches[0].name or owner.source
     if source is not None:
         return physical_identifier(hass, source, "sensor", uid), source.source
     return None, None
@@ -201,11 +203,22 @@ async def async_setup_entry(
                 if other.serial == device.serial and other.source == device.source
             }
             unique_label = known_addresses == {device.native_key}
-            existing = devices.async_get_device(identifiers={native})
-            legacy_device = devices.async_get_device(identifiers={legacy})
+            native_matches = [
+                registered
+                for registered in entry_devices
+                if native in registered.identifiers
+            ]
+            if len(native_matches) > 1:
+                continue
+            existing = native_matches[0] if native_matches else None
+            legacy_matches = [
+                registered
+                for registered in entry_devices
+                if legacy in registered.identifiers
+            ]
             if (
                 existing is None
-                and legacy_device is None
+                and not legacy_matches
                 and all(
                     owners.get(key) is not None and owners[key] != device
                     for key in inventory[device]
@@ -215,11 +228,7 @@ async def async_setup_entry(
                 # owner. Do not create a device solely for their packet source.
                 continue
             if existing is None and unique_label:
-                matches = [
-                    registered
-                    for registered in entry_devices
-                    if legacy in registered.identifiers
-                ]
+                matches = legacy_matches
                 # A label alone is not migration evidence: the original
                 # device must already own an exact observed packet field.
                 existing_field_devices = set()
@@ -244,7 +253,7 @@ async def async_setup_entry(
                         new_identifiers=matches[0].identifiers | {native},
                     )
             identifiers = {native}
-            if unique_label and devices.async_get_device(identifiers={legacy}) is None:
+            if unique_label and not legacy_matches:
                 identifiers.add(legacy)
             parent = (
                 controller_device
@@ -300,7 +309,6 @@ async def async_setup_entry(
                 identifier, device_name = sensor_device_binding(
                     hass,
                     registry,
-                    devices,
                     entry_devices,
                     config.entry_id,
                     uid,
