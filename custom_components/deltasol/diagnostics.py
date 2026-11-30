@@ -51,8 +51,10 @@ def candidate_read_evidence(candidates, capture):
         for name, index in components:
             observed = capture.results.get(name) if capture else None
             status = observed.status if observed else "not_attempted"
-            if observed and status == "read" and (
-                observed.index != index or type(observed.value) is not int
+            if (
+                observed
+                and status == "read"
+                and (observed.index != index or type(observed.value) is not int)
             ):
                 status = "layout_mismatch"
             row = {"name": name, "index": index, "capture_status": status}
@@ -117,13 +119,19 @@ def telemetry_field_inventory(telemetry, discovery, capture, catalogue_identity)
         route = http_field_identity(key, endpoint)
         if route is None:
             fields.append(
-                {"mapping_status": "unrecognized_packet", "reconciliation_status": "unmapped"}
+                {
+                    "mapping_status": "unrecognized_packet",
+                    "reconciliation_status": "unmapped",
+                }
             )
             continue
         device, (destination, protocol, command, field_id) = route
         if not re.fullmatch(r"[0-9A-Fa-f_]+", field_id):
             fields.append(
-                {"mapping_status": "unrecognized_field", "reconciliation_status": "unmapped"}
+                {
+                    "mapping_status": "unrecognized_field",
+                    "reconciliation_status": "unmapped",
+                }
             )
             continue
         fallback = key in telemetry.fallback_keys and previous is not None

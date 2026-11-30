@@ -2299,7 +2299,7 @@ class DiscoveryTests(unittest.TestCase):
                     controller,
                     catalog.BX_PLUS_CHANGESET,
                     parsed,
-                    inventory
+                    inventory,
                 )
                 self.assertEqual(
                     [kind for kind, _ in candidates],
@@ -2324,7 +2324,7 @@ class DiscoveryTests(unittest.TestCase):
                     controller,
                     catalog.BX_PLUS_CHANGESET,
                     parsed,
-                    inventory
+                    inventory,
                 )
                 self.assertEqual([kind for kind, _ in candidates], [expected], key)
                 self.assertEqual(
@@ -2332,12 +2332,7 @@ class DiscoveryTests(unittest.TestCase):
                 )
                 self.assertEqual(
                     parameters.telemetry_parameter_candidates(
-                        key,
-                        endpoint,
-                        controller,
-                        catalog.BX_PLUS_CHANGESET,
-                        parsed,
-                        {}
+                        key, endpoint, controller, catalog.BX_PLUS_CHANGESET, parsed, {}
                     ),
                     (),
                 )
