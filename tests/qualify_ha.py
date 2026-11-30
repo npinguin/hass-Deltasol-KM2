@@ -537,6 +537,7 @@ class Peer:
     snapshot_timestamp = None
     temperature_reads = 0
     temperature_parent_reads = 0
+    temperature_parent_vbus = 430
     temperature_vbus = 437
     module_temperature_packets: ClassVar[dict[str, tuple[float, str]]] = {}
     module_temperature_reads = 0
@@ -609,6 +610,8 @@ _TEMPERATURE_BY_INDEX = {
 
 def peer_scalar(index):
     Peer.reads += 1
+    if index == 224:
+        return Peer.temperature_parent_vbus
     if index == 225:
         return Peer.temperature_vbus
     if index == 920:
@@ -5776,10 +5779,8 @@ async def native_temperature_fallback(hass, entry, registry):
                     if index != 225
                 },
             ),
-            patch.dict(
-                Peer.extra_values,
-                {224: live_raw, 231: min_raw, 232 + selected: min_raw},
-            ),
+            patch.object(Peer, "temperature_parent_vbus", live_raw),
+            patch.dict(Peer.extra_values, {231: min_raw, 232 + selected: min_raw}),
         ):
             Peer.extra_lookups.pop(semantic_hash("Sensor_Regler_S1_Wert_C"), None)
             observed = await relay.async_read_configuration_batch(capture, names)
@@ -5796,10 +5797,10 @@ async def native_temperature_fallback(hass, entry, registry):
                 assert hass.states.get(sensor).attributes["source"] == "vbus"
                 endpoint, _ = telemetry.telemetry_observations[SENSOR_UID]
                 assert endpoint.parameter_mapping.endswith("/224")
-                Peer.extra_values[224] = 8888
+                Peer.temperature_parent_vbus = 8888
                 await relay.async_refresh()
                 assert hass.states.get(sensor).state == "unavailable"
-                Peer.extra_values[224] = live_raw
+                Peer.temperature_parent_vbus = live_raw
                 Peer.deny_http_data = True
                 await telemetry.async_refresh()
                 await relay.async_refresh()
