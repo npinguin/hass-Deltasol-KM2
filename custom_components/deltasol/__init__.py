@@ -1023,9 +1023,9 @@ def packet_observation_order(previous, current):
 def current_telemetry(previous, current, *, clock_candidates=None, rebased=None):
     """Reject stale packets; recover an advancing lower gateway packet epoch.
 
-    Two consecutive valid, strictly advancing lower packet times on the same
-    native route establish receipt of a progressing stream, not proof of
-    physical capture time or of a particular gateway clock adjustment.
+    A lower packet alone is insufficient: require two consecutive advancing
+    packet and gateway snapshot times in the lower epoch. This establishes
+    progress in the returned stream, not proof of physical capture time.
     """
     valid = {}
     next_candidates = {}
@@ -1045,12 +1045,21 @@ def current_telemetry(previous, current, *, clock_candidates=None, rebased=None)
                         continue
                     if measurement_value(endpoint, prior.unit) is None:
                         continue
-                    candidate = clock_candidates.get(key)
                     stamp = endpoint.packet_at
-                    if candidate is not None and candidate < stamp:
+                    snapshot = getattr(endpoint, "snapshot_at", None)
+                    if snapshot is None or not stamp <= snapshot < prior.packet_at:
+                        # Delayed packet in a current snapshot, or no usable
+                        # gateway-clock evidence: never infer a reset.
+                        continue
+                    candidate = clock_candidates.get(key)
+                    if (
+                        candidate is not None
+                        and candidate[0] < stamp
+                        and candidate[1] < snapshot
+                    ):
                         rebased.add(key)
                     else:
-                        next_candidates[key] = stamp
+                        next_candidates[key] = (stamp, snapshot)
                         continue
                 elif (
                     order == 0

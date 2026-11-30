@@ -399,10 +399,17 @@ class TelemetryContinuityTests(unittest.TestCase):
         _, reconcile = load_sensor_properties()
         current = reconcile.__globals__["current_telemetry"]
         endpoint = namedtuple(
-            "Endpoint", "product_details value unit bus_src bus_dest packet_at"
+            "Endpoint",
+            "product_details value unit bus_src bus_dest packet_at snapshot_at",
         )
         first = endpoint(
-            {"serial": "gateway"}, 20, "°C", "controller", "gateway", UPDATE_TIME
+            {"serial": "gateway"},
+            20,
+            "°C",
+            "controller",
+            "gateway",
+            UPDATE_TIME,
+            UPDATE_TIME,
         )
         previous = {"a": (first, UPDATE_TIME)}
         candidates = {}
@@ -414,8 +421,15 @@ class TelemetryContinuityTests(unittest.TestCase):
                 previous, data, clock_candidates=candidates, rebased=rebased
             )
 
-        lower = first._replace(packet_at=datetime(2025, 1, 1, tzinfo=UTC), value=21)
-        advanced = lower._replace(packet_at=INITIAL_TIME, value=22)
+        old_time = datetime(2025, 1, 1, tzinfo=UTC)
+        lower = first._replace(packet_at=old_time, snapshot_at=old_time, value=21)
+        advanced = lower._replace(
+            packet_at=INITIAL_TIME, snapshot_at=INITIAL_TIME, value=22
+        )
+        self.assertEqual(poll({"a": lower._replace(snapshot_at=UPDATE_TIME)}), {})
+        self.assertFalse(candidates)
+        self.assertEqual(poll({"a": lower._replace(snapshot_at=None)}), {})
+        self.assertFalse(candidates)
         self.assertEqual(poll({"a": lower}), {})
         self.assertEqual(poll({"a": lower}), {})
         self.assertEqual(poll({}), {})

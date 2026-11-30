@@ -19,8 +19,9 @@ API_SOURCE = (
 
 DeltasolEndpoint = namedtuple(
     "DeltasolEndpoint",
-    "name, value, unit, description, bus_dest, bus_src, product_details, packet_at",
-    defaults=(None,),
+    "name, value, unit, description, bus_dest, bus_src, product_details, "
+    "packet_at, snapshot_at",
+    defaults=(None, None),
 )
 
 
@@ -151,7 +152,12 @@ class DeltasolDateParsingTests(unittest.TestCase):
             data = self.parser._DeltasolApi__parse_data(payload)
             self.assertTrue(all(row.packet_at is None for row in data.values()))
         packet["timestamp"] = 1767225600
+        payload["headersets"][0]["timestamp"] = 1767225601
         data = self.parser._DeltasolApi__parse_data(payload)
+        self.assertEqual(
+            {row.snapshot_at for row in data.values()},
+            {datetime.datetime(2026, 1, 1, 0, 0, 1, tzinfo=datetime.UTC)},
+        )
         self.assertEqual(
             {row.packet_at for row in data.values()},
             {datetime.datetime(2026, 1, 1, tzinfo=datetime.UTC)},

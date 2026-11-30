@@ -22,8 +22,9 @@ HTTP_TIMEOUT = (5, 15)
 
 DeltasolEndpoint = namedtuple(
     "DeltasolEndpoint",
-    "name, value, unit, description, bus_dest, bus_src, product_details, packet_at",
-    defaults=(None,),
+    "name, value, unit, description, bus_dest, bus_src, product_details, "
+    "packet_at, snapshot_at",
+    defaults=(None, None),
 )
 
 
@@ -81,10 +82,18 @@ class DeltasolApi:
                 raise ValueError("Incomplete positional RESOL telemetry")
             return dict(enumerate(rows))
 
+        def gateway_time(timestamp):
+            if type(timestamp) in (int, float) and timestamp > 0:
+                try:
+                    return datetime.datetime.fromtimestamp(timestamp, tz=datetime.UTC)
+                except (OverflowError, OSError, ValueError):
+                    pass
+            return None
+
         headers = response["headers"]
-        packets = indexed(
-            response["headersets"][0]["packets"], len(headers), "header_index"
-        )
+        headerset = response["headersets"][0]
+        snapshot_at = gateway_time(headerset.get("timestamp"))
+        packets = indexed(headerset["packets"], len(headers), "header_index")
         seen_headers = set()
         for iHeader, header in enumerate(headers):
             if header["id"] in seen_headers:
@@ -97,15 +106,7 @@ class DeltasolApi:
             values = indexed(packet["field_values"], len(fields), "field_index")
             # DLx packet timestamps are gateway packet times (Unix seconds),
             # not evidence of when the controller sampled a physical input.
-            packet_at = None
-            timestamp = packet.get("timestamp")
-            if type(timestamp) in (int, float) and timestamp > 0:
-                try:
-                    packet_at = datetime.datetime.fromtimestamp(
-                        timestamp, tz=datetime.UTC
-                    )
-                except (OverflowError, OSError, ValueError):
-                    pass
+            packet_at = gateway_time(packet.get("timestamp"))
             seen_fields = set()
             for iField, field in enumerate(fields):
                 if field["id"] in seen_fields:
@@ -131,6 +132,7 @@ class DeltasolApi:
                     bus_src=header["source_name"],
                     product_details=self.product_details,
                     packet_at=packet_at,
+                    snapshot_at=snapshot_at,
                 )
 
         return data
