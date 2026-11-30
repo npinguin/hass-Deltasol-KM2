@@ -2434,6 +2434,7 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                     or (full_due and previous.inventory_cursor is None),
                     rotate_inventory=full_due,
                     monitoring_disabled=disabled,
+                    routine=True,
                 )
                 if (
                     not scope.names

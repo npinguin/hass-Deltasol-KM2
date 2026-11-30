@@ -4652,6 +4652,82 @@ class ParameterTests(unittest.TestCase):
             batches = list(parameters.setting_batches((first, second, variant), 0x7112))
         self.assertEqual(batches, [(first, variant), (second,)])
 
+    def test_small_automatic_due_scope_reuses_planning_grant(self):
+        setting = parameters_configuration.Setting
+        first = setting("HC1_Betriebsart", 100, "A", "switch", True)
+        sibling = replace(first, name="Test_B", index=200)
+        profile = replace(parameters.PROFILES[0], settings=(first, sibling))
+        self.session.read.return_value = profile.configuration_changeset
+        self.values.update({first.name: (100, 0), sibling.name: (200, 0)})
+        with patch.object(parameters, "PROFILES", (profile,)):
+            initial = self.api.discover(telemetry())
+            uid = next(
+                uid for uid, cap in initial.configuration.items() if cap.setting == first
+            )
+            sibling_uid = next(
+                uid
+                for uid, cap in initial.configuration.items()
+                if cap.setting == sibling
+            )
+            self.values.update({first.name: (100, 1), sibling.name: (200, 1)})
+            scope = parameters.RefreshScope(
+                names=frozenset({first.name}), relays=True
+            )
+            before = self.api.transport_health()["sessions"]
+            result = self.api.discover(
+                telemetry(), previous=initial, scope=scope
+            ).reconcile(initial)
+            self.assertEqual(self.api.transport_health()["sessions"], before + 2)
+            before = self.api.transport_health()["sessions"]
+            self.session.read_parameter_observations.reset_mock()
+            combined = self.api.discover(
+                telemetry(), previous=initial, scope=replace(scope, routine=True)
+            ).reconcile(initial)
+            self.assertEqual(self.api.transport_health()["sessions"], before + 1)
+            self.assertEqual(combined.configuration, result.configuration)
+            self.assertEqual(combined.configuration[uid].raw, 1)
+            self.assertEqual(
+                combined.last_observation(sibling_uid),
+                initial.last_observation(sibling_uid),
+            )
+            names = {
+                name
+                for call in self.session.read_parameter_observations.call_args_list
+                for name in call.args[1]
+            }
+            self.assertIn("Schema", names)
+            self.assertIn(NAME, names)
+            self.assertIn(first.name, names)
+            self.assertNotIn(sibling.name, names)
+            self.session.write_verified.assert_not_called()
+            for excluded in (
+                replace(scope, routine=True, rotate_inventory=True),
+                replace(scope, routine=True, objects=frozenset({("device", 0x7112)})),
+                replace(scope, routine=True, owners=frozenset({"owner"})),
+            ):
+                self.assertIsNone(
+                    parameters.routine_settings_batch(
+                        excluded, (first,), initial, profile.address
+                    )
+                )
+            self.assertIsNone(
+                parameters.routine_settings_batch(
+                    replace(scope, routine=True),
+                    (first,),
+                    replace(initial, failed_objects=(("device", profile.address),)),
+                    profile.address,
+                )
+            )
+            with patch.object(parameters, "ROUTINE_NAMES_PER_GRANT", 1):
+                self.assertIsNone(
+                    parameters.routine_settings_batch(
+                        replace(scope, routine=True),
+                        (first, sibling),
+                        initial,
+                        profile.address,
+                    )
+                )
+
     def test_relay_scope_uses_one_grant_and_preserves_configuration(self):
         setting = parameters_configuration.Setting("Test_A", 100, "A", "switch", True)
         profile = replace(parameters.PROFILES[0], settings=(setting,))

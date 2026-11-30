@@ -1134,6 +1134,7 @@ class RefreshScope:
     recovery_relays: frozenset[str] = frozenset()
     rotate_inventory: bool = False
     monitoring_disabled: frozenset[str] = frozenset()
+    routine: bool = False
 
 
 @dataclass(frozen=True)
@@ -1577,6 +1578,7 @@ SELECTORS_PER_REFRESH = 4
 INITIAL_SELECTORS_PER_REFRESH = 16
 SETTINGS_PER_GRANT = 32
 OPERATING_NAMES_PER_REFRESH = 8
+ROUTINE_NAMES_PER_GRANT = 12
 FAILED_OBJECTS_PER_REFRESH = 1
 
 
@@ -1713,6 +1715,32 @@ def setting_batches(settings, controller_address, isolated_objects=()):
             expected = {}
     if batch:
         yield tuple(batch)
+
+
+def routine_settings_batch(scope, settings, previous, controller_address):
+    """Reuse the planning grant only for small, dependency-complete due reads."""
+    if (
+        not scope.routine
+        or scope.rotate_inventory
+        or scope.objects
+        or scope.owners
+        or scope.recovery_relays
+        or previous.failed_objects
+        or not settings
+        or any(
+            setting.weekly_slot is not None
+            or setting.owner_relay is not None
+            or setting.weekly_references()
+            or setting.actor_references()
+            or setting.function_selections()
+            for setting in settings
+        )
+        or len({name for setting in settings for name in setting.expected})
+        > ROUTINE_NAMES_PER_GRANT
+    ):
+        return None
+    batches = tuple(setting_batches(settings, controller_address))
+    return batches[0] if len(batches) == 1 else None
 
 
 def _checked_parameters(session, profile, changeset, expected):
@@ -2924,6 +2952,7 @@ class RelayParameters:
                     ),
                     (),
                     {},
+                    None,
                 )
             objects = set(scope.objects)
             names = set(scope.names)
@@ -3130,7 +3159,26 @@ class RelayParameters:
                     },
                 },
             )
-            return snapshot, settings, hints
+            completed = None
+            if names == set(scope.names) and not owner_names:
+                batch = routine_settings_batch(
+                    scope, settings, previous, profile.address
+                )
+                if batch is not None:
+                    # Reuse the verified layout and the normal setting read
+                    # contract before releasing this same serialized grant.
+                    quality = {}
+                    observed = _read_settings(
+                        session,
+                        profile,
+                        changeset,
+                        batch,
+                        controller,
+                        inventory,
+                        reasons=quality,
+                    )
+                    completed = observed, quality, datetime.now(UTC)
+            return snapshot, settings, hints, completed
 
         def read(session):
             changeset = session.read(profile.address, 0)
@@ -3188,12 +3236,12 @@ class RelayParameters:
                 total,
                 property_reasons=reasons,
             )
-            return snapshot, settings, effective_hints
+            return snapshot, settings, effective_hints, None
 
         scoped = scope is not None and previous is not None
         if scoped and previous.controller != controller:
             raise VBusError("Controller identity changed during discovery")
-        snapshot, settings, hints = yield partial(
+        snapshot, settings, hints, completed = yield partial(
             self._read_only_session, profile.address, read_scoped if scoped else read
         )
         changeset = snapshot.changeset
@@ -3364,16 +3412,21 @@ class RelayParameters:
                 ),
             )
 
-        if progressive and grants:
+        if progressive and grants and completed is None:
             yield checkpoint()
         for index, (batch, weekly_read) in enumerate(grants):
             pending_names.difference_update(setting.name for setting in batch)
             try:
-                observed, quality = yield partial(
-                    self._read_only_session,
-                    profile.address,
-                    partial(checked_read, batch=batch, weekly=weekly_read),
-                )
+                if completed is not None:
+                    observed, quality, stamp = completed
+                    completed = None
+                else:
+                    observed, quality = yield partial(
+                        self._read_only_session,
+                        profile.address,
+                        partial(checked_read, batch=batch, weekly=weekly_read),
+                    )
+                    stamp = datetime.now(UTC)
             except VBusTransientError as error:
                 # The failed grant has exhausted its own retries. Keep
                 # completed observations; unread controls remain historical.
@@ -3410,7 +3463,7 @@ class RelayParameters:
                             invalidate(cap.setting.name)
                 configuration.update(observed)
                 reasons.update(quality)
-                times.update(dict.fromkeys(observed, datetime.now(UTC)))
+                times.update(dict.fromkeys(observed, stamp))
                 # A correlated refusal of a previously confirmed property is
                 # a local failure, not proof of absence. Reuse the bounded
                 # object recovery queue, without discarding healthy siblings.
