@@ -3589,7 +3589,7 @@ async def qualify(directory, phase):
             )
 
         async def observed_state(target, expected=None):
-            """Wait for a live native observation, never replay a command."""
+            """Wait only for an external controller change to be observed."""
             assert target, expected
             try:
                 async with asyncio.timeout(30):
@@ -3613,15 +3613,14 @@ async def qualify(directory, phase):
         async def native_action(
             domain, service, data, *, blocking, context=None, unavailable=False
         ):
-            """Observe readiness before dispatch; preserve deliberate denial paths."""
+            """Dispatch once; a successful service must finish its own reads."""
             target = data["entity_id"]
             assert target, (domain, service, data)
             if not unavailable:
-                await observed_state(target)
+                assert hass.states.get(target).state != "unavailable", target
             await hass.services.async_call(
                 domain, service, data, blocking=blocking, context=context
             )
-            await hass.async_block_till_done()
 
         async def set_mode(entity_id, option):
             await native_action(
@@ -3640,7 +3639,7 @@ async def qualify(directory, phase):
                 {"entity_id": target, "value": value},
                 blocking=True,
             )
-            assert float(await observed_state(target, value)) == value
+            assert float(hass.states.get(target).state) == value
 
         await number("Anlage_Wf1_Mischer_dtIntervall", 5)
         mixer_device = registry.async_get(
@@ -3662,20 +3661,15 @@ async def qualify(directory, phase):
         await hass.services.async_call(
             "switch", "turn_on", {"entity_id": alternative}, blocking=True
         )
-        assert await observed_state(alternative, "on") == "on"
-        # Dependent controls are discovered asynchronously after the verified
-        # switch write. Prove ordinary polling, not a forced inventory refresh.
-        async with asyncio.timeout(30):
-            while not all(
-                (target := entity(name, kind))
-                and hass.states.get(target) is not None
-                and hass.states.get(target).state != "unavailable"
-                for name, kind in (
-                    ("Wmz1_AlternativAnzeigeEinheit", "select"),
-                    ("Wmz1_AlternativAnzeigeFaktor", "number"),
-                )
-            ):
-                await asyncio.sleep(0.1)
+        assert hass.states.get(alternative).state == "on"
+        # Both controls must be usable when the enabling service returns.
+        for name, kind in (
+            ("Wmz1_AlternativAnzeigeEinheit", "select"),
+            ("Wmz1_AlternativAnzeigeFaktor", "number"),
+        ):
+            target = entity(name, kind)
+            assert target, name
+            assert hass.states.get(target).state != "unavailable", name
         await set_mode(entity("Wmz1_AlternativAnzeigeEinheit", "select"), "Gas")
         await number("Wmz1_AlternativAnzeigeFaktor", 0.5000001)
         await number("Relais_Modul1_R1_MinDrehzahl", 40)
@@ -3702,7 +3696,7 @@ async def qualify(directory, phase):
         await set_mode(em, "Auto")
         assert float(hass.states.get(pump).state) == 40
         assert Peer.saves == 11
-        assert float(await observed_state(sensor, 42)) == 42
+        assert float(hass.states.get(sensor).state) == 42
 
         # The native Number remains the same entity as the active display
         # unit changes. Write the parent only and verify reconnect/persistence.
@@ -3711,20 +3705,20 @@ async def qualify(directory, phase):
         assert room_delta and float(hass.states.get(room_delta).state) == 2
         compound = entity(name, "number")
         assert compound
-        assert float(await observed_state(compound, 10)) == 10
+        assert float(hass.states.get(compound).state) == 10
         await number(name, 12)
         assert Peer.settings[6914] == 60 and Peer.saves == 12
         await set_mode(display, "°C")
         assert entity(name, "number") == compound
-        assert float(await observed_state(compound, 6)) == 6
-        assert float(await observed_state(room_delta, 1)) == 1
+        assert float(hass.states.get(compound).state) == 6
+        assert float(hass.states.get(room_delta).state) == 1
         assert hass.states.get(compound).attributes["unit_of_measurement"] == "K"
         await number(name, 7)
         assert Peer.settings[6914] == 70 and Peer.saves == 14
         await set_mode(display, "°F")
         assert entity(name, "number") == compound
-        assert float(await observed_state(compound, 14)) == 14
-        assert float(await observed_state(room_delta, 2)) == 2
+        assert float(hass.states.get(compound).state) == 14
+        assert float(hass.states.get(room_delta).state) == 2
         assert hass.states.get(compound).attributes["unit_of_measurement"] == "°R"
         assert Peer.saves == 15
 
@@ -3738,14 +3732,14 @@ async def qualify(directory, phase):
         minimum = "Anlage_Wf2_Feststoffkessel_TMin"
         maximum = "Anlage_Wf2_Feststoffkessel_TMax"
         minimum_entity = entity(minimum, "number")
-        assert float(await observed_state(minimum_entity, 60)) == 60
+        assert float(hass.states.get(minimum_entity).state) == 60
         await number(minimum, 70)
         await number(maximum, 90)
         assert Peer.settings[6926] == 700 and Peer.settings[6923] == 900
         await set_mode(display, "°F")
         assert entity(minimum, "number") == minimum_entity
-        assert float(await observed_state(minimum_entity, 158)) == 158
-        assert float(await observed_state(entity(maximum, "number"), 194)) == 194
+        assert float(hass.states.get(minimum_entity).state) == 158
+        assert float(hass.states.get(entity(maximum, "number")).state) == 194
         assert Peer.saves == 21
 
         # Solar settings require the observed native store, collector and output.
@@ -4231,14 +4225,14 @@ async def qualify(directory, phase):
                 "switch", "turn_off", {"entity_id": target}, blocking=True
             )
             assert Peer.settings[index] == 0 and Peer.saves == before + 1
-            assert await observed_state(target, "off") == "off"
+            assert hass.states.get(target).state == "off"
             assert hass.states.get(number_id).state == "unavailable"
             await native_action(
                 "switch", "turn_on", {"entity_id": target}, blocking=True
             )
             assert Peer.settings[index] == 1 and Peer.saves == before + 2
-            assert await observed_state(target, "on") == "on"
-            assert await observed_state(number_id, original) == original
+            assert hass.states.get(target).state == "on"
+            assert hass.states.get(number_id).state == original
 
         matrix_checkpoint("persistent flags PASS")
         # Never remove the last proven function-block predicate.
@@ -4273,7 +4267,7 @@ async def qualify(directory, phase):
         assert hass.states.get(night).state == "unavailable"
         await set_mode(seasonal, "Day/Night")
         assert Peer.settings[13740] == 1
-        assert await observed_state(night) != "unavailable"
+        assert hass.states.get(night).state != "unavailable"
         await set_mode(seasonal, "Day/Night")
         assert Peer.saves == before_seasonal + 2
 
@@ -4389,7 +4383,7 @@ async def qualify(directory, phase):
         await set_mode(arrangement_activity, "Activated")
         assert Peer.settings[6566] == 1
         assert Peer.settings[6629] == previous_target
-        assert await observed_state(target) != "unavailable"
+        assert hass.states.get(target).state != "unavailable"
         assert Peer.saves == before_activity + 3
         circulation_activity = entity("Heizung_Wf1_Aktiviert_Modus", "select")
         assert circulation_activity
@@ -4441,7 +4435,7 @@ async def qualify(directory, phase):
             await set_mode(activity, "Activated")
             await set_mode(activity, "Activated")
             assert Peer.saves == before + 3
-            assert await observed_state(target, previous_value) == previous_value
+            assert hass.states.get(target).state == previous_value
 
         matrix_checkpoint("activity variants PASS")
         delay_root = "Anlage_Wf5_Funktionsblock"
@@ -4456,7 +4450,7 @@ async def qualify(directory, phase):
             )
             assert Peer.settings[7747] == raw
             if raw:
-                await observed_state(delay)
+                assert hass.states.get(delay).state != "unavailable"
             else:
                 assert hass.states.get(delay).state == "unavailable"
             assert Peer.settings[7748] == original_duration
@@ -4510,7 +4504,7 @@ async def qualify(directory, phase):
             await native_action("switch", action, {"entity_id": runtime}, blocking=True)
             assert Peer.settings[10798] == expected
             if expected:
-                await observed_state(duration)
+                assert hass.states.get(duration).state != "unavailable"
             else:
                 assert hass.states.get(duration).state == "unavailable"
             assert Peer.settings[10799] == original_duration
@@ -4613,7 +4607,7 @@ async def qualify(directory, phase):
             "number", "set_value", {"entity_id": pulse, "value": 25}, blocking=True
         )
         assert Peer.settings[3438] == 25 and Peer.saves == before_pulse + 1
-        assert float(await observed_state(pulse, 25)) == 25
+        assert float(hass.states.get(pulse).state) == 25
 
         circuit_activity = entity("Heizung_Heizkreis1_Aktiviert_Modus", "select")
         analog_manual = entity("Ausgang_Regler_A1_Handbetrieb", "select")
@@ -4660,7 +4654,7 @@ async def qualify(directory, phase):
         await timer_action("turn_on")
         assert Peer.settings[8331] == 1 and Peer.saves == before_timer + 1
         day_two = entity("Wsu2_Schaltuhr_Woche_TagMo_Daten", "text")
-        assert day_two and await observed_state(day_two) != "unavailable"
+        assert day_two and hass.states.get(day_two).state != "unavailable"
         await timer_action("turn_on")
         assert Peer.saves == before_timer + 1
         await timer_action("turn_off")
@@ -5006,34 +5000,52 @@ async def representative_refresh(hass, entry, registry, directory, button):
             saves = Peer.saves
             started = time.monotonic()
             before = relay.api.parameter_transport_health()["sessions"]
-            for target, index, value in (
-                (minimum, 2170, 40),
-                (maximum, 2171, 70),
-                (maximum, 2171, original_max),
-                (minimum, 2170, original_min),
+            unrelated = registry.async_get_entity_id("select", "deltasol", SELECT_UID)
+            assert unrelated
+            unrelated_state = hass.states.get(unrelated).state
+            assert unrelated_state != "unavailable"
+            durations = []
+            with patch(
+                "custom_components.deltasol.parameters.SESSION_GAP_SECONDS", 1.5
             ):
-                assert hass.states.get(target).state != "unavailable", target
-                await hass.services.async_call(
-                    "number",
-                    "set_value",
-                    {"entity_id": target, "value": value},
-                    blocking=True,
-                )
-                assert Peer.settings[index] == value
-                assert float(hass.states.get(target).state) == value
-                assert hass.states.get(minimum).state != "unavailable"
-                assert hass.states.get(maximum).state != "unavailable"
-            assert Peer.saves == saves + 4
-            await select_option(em, "Off")
-            assert hass.states.get(minimum).state == "unavailable"
-            await select_option(em, "Auto")
-            assert float(hass.states.get(minimum).state) == original_min
-            assert float(hass.states.get(maximum).state) == original_max
-            assert Peer.saves == saves + 4
+                for target, index, value in (
+                    (minimum, 2170, 40),
+                    (maximum, 2171, 70),
+                    (maximum, 2171, original_max),
+                    (minimum, 2170, original_min),
+                ):
+                    assert hass.states.get(target).state != "unavailable", target
+                    action_start = time.monotonic()
+                    await hass.services.async_call(
+                        "number",
+                        "set_value",
+                        {"entity_id": target, "value": value},
+                        blocking=True,
+                    )
+                    durations.append(time.monotonic() - action_start)
+                    assert Peer.settings[index] == value
+                    assert float(hass.states.get(target).state) == value
+                    assert hass.states.get(minimum).state != "unavailable"
+                    assert hass.states.get(maximum).state != "unavailable"
+                    assert hass.states.get(unrelated).state == unrelated_state
+                assert Peer.saves == saves + 4
+                action_start = time.monotonic()
+                await select_option(em, "Off")
+                durations.append(time.monotonic() - action_start)
+                assert hass.states.get(minimum).state == "unavailable"
+                assert hass.states.get(maximum).state == "unavailable"
+                action_start = time.monotonic()
+                await select_option(em, "Auto")
+                durations.append(time.monotonic() - action_start)
+                assert float(hass.states.get(minimum).state) == original_min
+                assert float(hass.states.get(maximum).state) == original_max
+                assert hass.states.get(unrelated).state == unrelated_state
+                assert Peer.saves == saves + 4
             grants = relay.api.parameter_transport_health()["sessions"] - before
             print(
                 f"DEVELOPER_VBUS sequential dependency recovery PASS grants={grants} "
-                f"elapsed={time.monotonic() - started:.2f}s (accelerated peer)",
+                f"elapsed={time.monotonic() - started:.2f}s "
+                f"action_seconds={durations} (production cooldown, loopback peer)",
                 flush=True,
             )
             # A verified no-op must not restart the native polling timer.

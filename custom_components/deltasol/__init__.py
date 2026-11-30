@@ -1986,7 +1986,8 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
         except VBusError as error:
             await self._async_action_failed(error)
             raise HomeAssistantError(str(error)) from error
-async def _async_set_configuration(self, unique_id, value, *, review=None):
+
+    async def _async_set_configuration(self, unique_id, value, *, review=None):
         async with self._lock:
             if (
                 self.closing
@@ -2056,7 +2057,8 @@ async def _async_set_configuration(self, unique_id, value, *, review=None):
         except VBusError as error:
             await self._async_action_failed(error)
             raise HomeAssistantError(str(error)) from error
-async def _async_set_mode(self, unique_id, option):
+
+    async def _async_set_mode(self, unique_id, option):
         async with self._lock:
             if (
                 self.closing
