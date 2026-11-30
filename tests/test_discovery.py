@@ -3302,7 +3302,9 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
             coordinator=SimpleNamespace(
                 api=SimpleNamespace(supports_parameter_access=True)
             ),
-            relay_coordinator=SimpleNamespace(invalidate_inventory_refresh=Mock()),
+            relay_coordinator=SimpleNamespace(
+                invalidate_inventory_refresh=MagicMock()
+            ),
             capture_store=SimpleNamespace(
                 async_load=AsyncMock(return_value={"capture": {"identity": "old"}}),
                 async_save=AsyncMock(),
