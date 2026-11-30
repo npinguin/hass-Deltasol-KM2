@@ -5615,7 +5615,9 @@ async def native_monitoring_lifecycle(hass, entry, registry):
         assert float(hass.states.get(sensor).state) == 43.7
         assert hass.states.get(sensor).attributes["source"] == "vbus"
         assert (Peer.writes, Peer.saves, Peer.bulk_saves) == mutations
-        print("NATIVE_CONTRACT DS-REL/PAR monitoring disable/re-enable PASS", flush=True)
+        print(
+            "NATIVE_CONTRACT DS-REL/PAR monitoring disable/re-enable PASS", flush=True
+        )
     finally:
         Peer.temperature_missing = False
         Peer.extra_lookups.pop(semantic_hash("Sensor_Regler_S1_Wert_C"), None)
