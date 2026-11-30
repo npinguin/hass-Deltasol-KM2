@@ -4630,6 +4630,54 @@ class ParameterTests(unittest.TestCase):
         )
         self.assertEqual(result[NAME].status, "read")
 
+    def test_bx_plus_packet_mapping_distinguishes_owners_and_commands(self):
+        endpoint = SimpleNamespace(
+            product_details={"serial": "gateway"}, bus_src="Controller", unit="°C"
+        )
+        controller = parameters.DeviceIdentity(0, 0x7112, "Controller", "gateway")
+        bind = parameters.PROFILES[0].telemetry_binding
+        self.assertEqual(
+            bind("00_0010_7113_0100__000_2_0", endpoint, controller),
+            (0x6651, "input/S1/temperature"),
+        )
+        self.assertEqual(
+            bind("00_0010_7E61_0100__000_2_0", endpoint, controller),
+            (0x6651, "input/S1/temperature"),
+        )
+        self.assertEqual(
+            bind("00_0010_7113_0100__012_2_0", endpoint, controller),
+            (0x6652, "input/S1/temperature"),
+        )
+        endpoint.unit = "Ω"
+        self.assertEqual(
+            bind("00_7112_6651_0100__000_4_0", endpoint, controller),
+            (0x6651, "input/S1/resistance"),
+        )
+        endpoint.unit = "%"
+        self.assertEqual(
+            bind("00_6651_7112_0200__000_1_0", endpoint, controller),
+            (0x6651, "command/R1/1/speed"),
+        )
+        self.assertEqual(
+            bind("00_6654_7112_0200__000_1_0", endpoint, controller),
+            (0x6654, "command/R1/1/speed"),
+        )
+        self.assertEqual(
+            bind("00_0010_7E61_0100__012_1_0", endpoint, controller),
+            (0x6651, "output/R1/actual_speed"),
+        )
+        self.assertIsNone(
+            bind("00_0010_7E61_0100__000_2_0", endpoint, controller)
+        )
+        self.assertIsNone(
+            bind("01_0010_7E61_0100__012_1_0", endpoint, controller)
+        )
+        endpoint.unit = "Wh"
+        self.assertEqual(
+            bind("00_0010_7131_0100__008_4_0", endpoint, controller),
+            (0x7131, "energy/today"),
+        )
+
     def test_exact_controller_temperature_binding(self):
         key = "00_0010_7112_0100__000_2_0"
         endpoint = SimpleNamespace(

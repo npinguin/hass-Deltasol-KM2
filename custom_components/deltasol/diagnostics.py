@@ -46,15 +46,16 @@ def telemetry_field_inventory(telemetry, discovery, capture, catalogue_identity)
     live = telemetry.data or {} if telemetry.last_update_success else {}
     known = telemetry.telemetry_observations
     fields = []
-    controller = discovery.controller if discovery else None
+    profile, observed_controller = find_profile(device_inventory(live))
+    controller = discovery.controller if discovery else observed_controller
+    if profile is None and discovery:
+        profile = discovery.profile
     changeset = discovery.changeset if discovery else None
     owner, layout, catalog = catalogue_identity or (None, None, None)
     if owner != controller or layout != changeset:
         catalog = None
     matching_capture = (
-        capture
-        and capture.controller == controller
-        and capture.changeset == changeset
+        capture and capture.controller == controller and capture.changeset == changeset
     )
     if catalog is None and matching_capture:
         catalog = capture.catalog
@@ -136,6 +137,16 @@ def telemetry_field_inventory(telemetry, discovery, capture, catalogue_identity)
             "last_observed_at": stamp.isoformat() if stamp else None,
             "mapping_status": "unmapped",
         }
+        logical = (
+            profile.telemetry_binding(key, endpoint, controller)
+            if profile and profile.telemetry_binding
+            else None
+        )
+        if logical:
+            address, capability = logical
+            row["logical_device_address"] = f"{address:04X}"
+            row["capability"] = capability
+            row["mapping_status"] = "packet_semantics_verified"
         binding = temperature_binding(key, endpoint, controller, changeset, catalog)
         if binding:
             name, index = binding

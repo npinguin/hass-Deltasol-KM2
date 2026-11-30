@@ -83,6 +83,7 @@ class ControllerProfile:
     weekly_owners: tuple[WeeklyOwner, ...] = ()
     weekly_factory: Callable | None = None
     menu_review: Callable[[str], str] | None = None
+    telemetry_binding: Callable | None = None
 
     @cached_property
     def _dependency_index(self):
@@ -149,6 +150,81 @@ class ControllerProfile:
         }
 
 
+def bx_plus_telemetry_binding(key, endpoint, controller):
+    """Logical owner and capability for exact native BX Plus packet fields.
+
+    RESOL resol-vbus specification 20240922 (blob 4b3058e2...):
+    7113 is the aggregate module temperature packet, 7E6n the per-module
+    telemetry packet, 665n the resistor packet / addressed command target.
+    The mapping describes semantics, not proof of installation or authority.
+    """
+    identity = http_field_identity(key, endpoint)
+    if identity is None or controller is None or controller.address != 0x7112:
+        return None
+    device, (destination, protocol, command, field_id) = identity
+    if (
+        device.channel != controller.channel
+        or device.serial != controller.serial
+        or protocol != 0x10
+    ):
+        return None
+    address = device.address
+    if command == 0x0100 and destination == 0x0010:
+        if address == 0x7112:
+            for number in range(1, 10):
+                if (
+                    field_id == f"{2 * (number - 1):03d}_2_0"
+                    and endpoint.unit in ("°C", "°F")
+                ):
+                    return address, f"input/S{number}/temperature"
+            for number in range(1, 6):
+                if field_id == f"{39 + number:03d}_1_0" and endpoint.unit == "%":
+                    return address, f"output/R{number}/actual_speed"
+        elif address == 0x7113 or address in (0x7E61, 0x7E62):
+            for module in (1, 2):
+                if address not in (0x7113, 0x7E60 + module):
+                    continue
+                start = 12 * (module - 1) if address == 0x7113 else 0
+                for number in range(1, 7):
+                    if (
+                        field_id == f"{start + 2 * (number - 1):03d}_2_0"
+                        and endpoint.unit in ("°C", "°F")
+                    ):
+                        return 0x6650 + module, f"input/S{number}/temperature"
+                if address != 0x7113 and endpoint.unit == "%":
+                    for number in range(1, 6):
+                        if field_id == f"{11 + number:03d}_1_0":
+                            return 0x6650 + module, f"output/R{number}/actual_speed"
+        elif 0x7131 <= address <= 0x7137:
+            fields = {
+                "000_4_0": ("energy/total", ("Wh", "kWh", "MWh", "GWh")),
+                "004_4_0": ("power", ("W", "kW")),
+                "008_4_0": ("energy/today", ("Wh", "kWh", "MWh", "GWh")),
+                "012_4_0": ("energy/week", ("Wh", "kWh", "MWh", "GWh")),
+                "016_4_0": ("volume/total", ("l", "L")),
+            }
+            if (binding := fields.get(field_id)) and endpoint.unit in binding[1]:
+                return address, binding[0]
+    elif command == 0x0100 and address in (0x6651, 0x6652):
+        for number in range(1, 7):
+            if (
+                field_id == f"{4 * (number - 1):03d}_4_0"
+                and endpoint.unit in ("Ω", "Ohm")
+            ):
+                return address, f"input/S{number}/resistance"
+    elif command == 0x0200 and address == 0x7112 and 0x6651 <= destination <= 0x665F:
+        # Addressed module command channels, not actual relay output and
+        # not aliases across destinations, even when labels/values agree.
+        for number in range(1, 6):
+            for channel in (1, 2):
+                offset = 8 * (number - 1) + 4 * (channel - 1)
+                if field_id == f"{offset:03d}_1_0" and endpoint.unit == "%":
+                    return destination, f"command/R{number}/{channel}/speed"
+                if field_id == f"{offset + 1:03d}_3_0" and endpoint.unit == "s":
+                    return destination, f"command/R{number}/{channel}/timer"
+    return None
+
+
 PROFILES = (
     ControllerProfile(
         "BX Plus 2.08",
@@ -181,6 +257,7 @@ PROFILES = (
         weekly_owners=WEEKLY_OWNERS,
         weekly_factory=weekly_settings_for,
         menu_review=native_menu_review_reason,
+        telemetry_binding=bx_plus_telemetry_binding,
         settings=SETTINGS,
     ),
 )
@@ -271,17 +348,14 @@ def temperature_binding(key, endpoint, controller, changeset, catalog):
         or endpoint.unit not in ("°C", "°F")
     ):
         return None
-    identity = http_field_identity(key, endpoint)
-    if identity is None or identity[0] != controller:
+    binding = bx_plus_telemetry_binding(key, endpoint, controller)
+    if (
+        binding is None
+        or binding[0] != controller.address
+        or not binding[1].endswith("/temperature")
+    ):
         return None
-    destination, protocol, command, field = identity[1]
-    if (destination, protocol, command) != (0x0010, 0x10, 0x0100):
-        return None
-    for number in range(1, 10):
-        if field == f"{2 * (number - 1):03d}_2_0":
-            break
-    else:
-        return None
+    number = int(binding[1].split("/")[1][1:])
     suffix = "C" if endpoint.unit == "°C" else "F"
     parent = f"Sensor_Regler_S{number}_Wert"
     name = f"{parent}_{suffix}"

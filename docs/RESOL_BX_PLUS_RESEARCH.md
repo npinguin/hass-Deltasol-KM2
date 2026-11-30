@@ -633,6 +633,8 @@ These are logical responsibilities inside the existing implementation, not new s
 
 ### 5.2 Identity, source bindings and observations
 
+**Current corrective evidence (post 1.2.20 TEST, #19):** the official RESOL `resol-vbus` binary specification `src/vbus_specification.vsf`, datecode 20240922, Git blob `4b3058e23df88ed35267f64dd9beaddc4bb62691` ([source](https://github.com/danielwippermann/resol-vbus/blob/master/src/vbus_specification.vsf)), defines distinct device names for 6651 (EM #1), 6654 (EM #4), 7113 (BX Plus [Modules]) and 7E61 (BX Plus [Module #1]). The 7113 broadcast contains module 1/2 temperature fields; the 7E6n broadcast contains the corresponding module-local temperatures and five actual pump-speed fields. The 665n → controller 0100 packet supplies six resistance values. The controller → 665n 0200 template has ten speed channels paired with timers and sensor-output-type fields, with a masked destination address. Different destinations are distinct command targets; do not merge them as duplicate actual outputs. HQM 713n broadcast includes total/today/week energy, power and total volume. This confirms packet semantics, not installation/active parameter readability or safe registry retirement. The profile mapping uses this evidence; unknown/unsupported fields remain visible and explicitly unmapped. Parent temperature reads in Wessels diagnostics are raw-only, child reads unresolved, so do not substitute a guessed unit encoding.
+
 | Layer | Canonical meaning and evidence |
 | --- | --- |
 | Device | Verified gateway serial, bus channel and native controller/module address; reuse `DeviceIdentity` and observed inventory. |

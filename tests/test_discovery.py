@@ -85,7 +85,8 @@ class DiscoveryTests(unittest.TestCase):
         self.assertEqual(fields[0]["quality"], "http_present")
         self.assertEqual(fields[1]["quality"], "historical")
         self.assertEqual(fields[1]["destination"], "6651")
-        self.assertEqual(fields[0]["mapping_status"], "unmapped")
+        self.assertEqual(fields[0]["mapping_status"], "packet_semantics_verified")
+        self.assertEqual(fields[0]["capability"], "input/S1/temperature")
         self.assertNotIn("private-", json.dumps(fields))
 
     def test_metadata_inheritance_and_redaction(self):
