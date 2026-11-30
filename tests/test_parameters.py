@@ -307,6 +307,14 @@ class ParameterTests(unittest.TestCase):
             now + timedelta(seconds=1), interval, timedelta(minutes=1), lead=lead
         )
         self.assertIn("HC1_Betriebsart", later.names)
+        # The two-grant lead coalesces staggered operational observations.
+        # It does not advance the deadline of a recent static setting.
+        snapshot.observation_times["Display"] = now - timedelta(seconds=3)
+        combined = snapshot.due_scope(
+            now, interval, timedelta(minutes=1), lead=timedelta(seconds=3.5)
+        )
+        self.assertTrue(combined.relays)
+        self.assertEqual(combined.names, frozenset({"HC1_Betriebsart"}))
         snapshot.observation_times["relay"] = None
         self.assertEqual(snapshot.operational_deadline(now, interval), 0)
         self.assertEqual(

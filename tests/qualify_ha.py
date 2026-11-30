@@ -4950,14 +4950,18 @@ async def representative_refresh(hass, entry, registry, directory, button):
                 uid: relay.data.last_observation(uid)[1] for uid in observed_ids
             }
             intervals = []
+            gaps_by_uid = {}
             renewed = set()
+            cadence_before = relay.api.parameter_transport_health()
 
             def sample():
                 for uid in observed_ids:
                     stamp = relay.data.last_observation(uid)[1]
                     old = previous_stamps[uid]
                     if stamp and old and stamp > old:
-                        intervals.append((stamp - old).total_seconds())
+                        gap = (stamp - old).total_seconds()
+                        intervals.append(gap)
+                        gaps_by_uid[uid] = max(gap, gaps_by_uid.get(uid, 0))
                         renewed.add(uid)
                     previous_stamps[uid] = stamp
 
@@ -4988,6 +4992,15 @@ async def representative_refresh(hass, entry, registry, directory, button):
                 f"within_5s={sum(value <= 5 for value in intervals)} "
                 f"max_gap={max(intervals):.2f}s max_age={max(ages):.2f}s "
                 "(production cooldown, 16s ordinary native scheduling)",
+                flush=True,
+            )
+
+            cadence_after = relay.api.parameter_transport_health()
+            print(
+                "DEVELOPER_PERFORMANCE cadence detail "
+                f"grants={cadence_after['sessions'] - cadence_before['sessions']} "
+                f"reads={cadence_after['read_requests'] - cadence_before['read_requests']} "
+                f"max_gap_by_uid={dict(sorted(gaps_by_uid.items()))}",
                 flush=True,
             )
 
@@ -5194,18 +5207,40 @@ async def keep_connected_lifecycle(hass, entry, registry):
             assert not Peer.owner.locked()
 
             # Fault on a retained connection, not just on a fresh connection.
+            # The idle-expiry assertion needs a genuinely idle interval:
+            # ordinary operation can now reuse the socket before two seconds.
+            from datetime import timedelta
+
+            with patch.object(
+                relay, "_next_refresh_interval", return_value=timedelta(seconds=10)
+            ):
+                make_relay_observations_due(relay)
+                Peer.drop_relay_response = True
+                async with asyncio.timeout(90):
+                    await relay.async_refresh()
+                    assert relay.last_update_success
+                assert not Peer.drop_relay_response
+                recovered = api.parameter_transport_health()
+                assert recovered["tcp_connections"] > after["tcp_connections"]
+                assert_parity(relay.data, live=True)
+                assert api._parameters._connection_session is not None
+                await asyncio.sleep(2.2)
+                assert api.parameter_transport_health()["sessions"] == recovered[
+                    "sessions"
+                ]
+                assert api._parameters._connection_session is None
+                assert not Peer.owner.locked()
+
+            # Resume the normal coordinator cadence and prove reconnection
+            # after a real idle close before proceeding with native writes.
             make_relay_observations_due(relay)
-            Peer.drop_relay_response = True
             async with asyncio.timeout(90):
                 await relay.async_refresh()
                 assert relay.last_update_success
-            assert not Peer.drop_relay_response
-            recovered = api.parameter_transport_health()
-            assert recovered["tcp_connections"] > after["tcp_connections"]
+            assert api.parameter_transport_health()["tcp_connections"] > recovered[
+                "tcp_connections"
+            ]
             assert_parity(relay.data, live=True)
-            await asyncio.sleep(2.2)
-            assert api._parameters._connection_session is None
-            assert not Peer.owner.locked()
 
             # Actual native persistent write and restoration, one save each.
             # Independent write/readback TCP connections remain mandatory.

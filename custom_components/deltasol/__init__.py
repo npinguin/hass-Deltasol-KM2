@@ -93,9 +93,10 @@ from .vbus import VBusError, VBusTransientError
 _LOGGER = logging.getLogger(__name__)
 DISCOVERY_BATCH_GAP_SECONDS = 1
 OBSERVATION_SAVE_INTERVAL = 60
-# Start operational reads before the observation deadline: the serialized
-# grant cooldown alone is 1.5s, before request and scheduler overhead.
-OPERATIONAL_REFRESH_LEAD = timedelta(seconds=2)
+# Relay and operating-setting reads can need separate serialized grants.
+# Reserve two 1.5s cooldowns plus a small scheduling/wire margin, without
+# changing the physical grant cooldown or the five-second target.
+OPERATIONAL_REFRESH_LEAD = timedelta(seconds=3.5)
 
 PLATFORMS: list[Platform] = [
     Platform.SENSOR,
