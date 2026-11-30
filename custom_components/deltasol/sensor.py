@@ -98,9 +98,7 @@ def sensor_identity(registry, entry_id, serial, field):
     return None if registry.async_get_entity_id("sensor", DOMAIN, scoped) else scoped
 
 
-def sensor_device_binding(
-    hass, registry, entry_devices, entry_id, uid, source, owner
-):
+def sensor_device_binding(hass, registry, entry_devices, entry_id, uid, source, owner):
     """Preserve the exact registry device link; use logical ownership for new IDs."""
     entity_id = registry.async_get_entity_id("sensor", DOMAIN, uid)
     row = registry.async_get(entity_id) if entity_id else None
