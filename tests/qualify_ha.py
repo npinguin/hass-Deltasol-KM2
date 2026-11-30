@@ -5982,7 +5982,9 @@ async def native_temperature_fallback(hass, entry, registry):
                     for row in asset["capabilities"]
                 ]
                 assert ids.count(entity) == 1 and alias.entity_id not in ids
-                assert old_transport.id not in {asset["id"] for asset in view["objects"]}
+                assert old_transport.id not in {
+                    asset["id"] for asset in view["objects"]
+                }
         await relay.async_refresh()
         assert Peer.module_temperature_reads == before
         Peer.module_temperature_packets.clear()
