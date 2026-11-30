@@ -2587,10 +2587,9 @@ class RelayParameters:
                 # An unknown catalogue property or a known inactive property
                 # must not generate an endless retry workload.
                 for setting in batch:
-                    if (
-                        setting.name in known_names
-                        and quality.get(setting.name)
-                        in ("read_refused", "parameter_unavailable")
+                    if setting.name in known_names and quality.get(setting.name) in (
+                        "read_refused",
+                        "parameter_unavailable",
                     ):
                         failed.setdefault(setting.object_key(profile.address), None)
             if progressive and index + 1 < len(grants):
