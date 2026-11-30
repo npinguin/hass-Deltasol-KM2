@@ -4993,6 +4993,10 @@ async def representative_refresh(hass, entry, registry, directory, button):
                 assert Peer.temperature_reads > before
                 assert float(hass.states.get(sensor).state) == 43.7
                 assert hass.states.get(sensor).attributes["source"] == "vbus"
+                assert not any(
+                    key.startswith("00_0010_7112_")
+                    for key in telemetry.action_telemetry
+                )
                 Peer.packet_timestamp = Peer.snapshot_timestamp
                 await telemetry.async_refresh()
                 assert float(hass.states.get(sensor).state) == 42

@@ -1207,6 +1207,15 @@ class DeltasolCoordinator(DataUpdateCoordinator):
         )
 
     @property
+    def action_telemetry(self):
+        """Never use demonstrably stale gateway packets for write authority."""
+        return {
+            key: endpoint
+            for key, endpoint in (self.data or {}).items()
+            if key not in self.stale_http_keys
+        }
+
+    @property
     def historical_data(self):
         """Project retained endpoints, never the live HTTP map."""
         return {
@@ -1807,7 +1816,7 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                 verified = await run_parameter_job(
                     self.hass,
                     self.api.set_configuration,
-                    self.telemetry.data,
+                    self.telemetry.action_telemetry,
                     capability,
                     value,
                     self._configuration_catalog(),
@@ -1880,7 +1889,7 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                 capability = await run_parameter_job(
                     self.hass,
                     self.api.set_relay_mode,
-                    self.telemetry.data,
+                    self.telemetry.action_telemetry,
                     capability,
                     option,
                 )

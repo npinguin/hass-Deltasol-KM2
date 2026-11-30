@@ -10,7 +10,7 @@ import logging
 import re
 import unittest
 from collections import namedtuple
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from math import isfinite
 from pathlib import Path
 from threading import RLock
