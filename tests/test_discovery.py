@@ -3391,6 +3391,7 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(runtime.capture)
         self.assertEqual(runtime.rejected_capture, {"identity": "old"})
         runtime.capture_store.async_save.assert_not_called()
+        runtime.relay_coordinator.invalidate_inventory_refresh.assert_called_once()
         runtime.capture_store.async_load.return_value = {
             "capture": {"changeset": source.changeset + 1}
         }
@@ -3398,6 +3399,8 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(runtime.checkpoint_rejection_reason, "changeset")
         self.assertEqual(runtime.rejected_capture, {"changeset": source.changeset + 1})
         runtime.capture_store.async_save.assert_not_called()
+        # Identical verified catalogue must not restart the inventory plan.
+        runtime.relay_coordinator.invalidate_inventory_refresh.assert_called_once()
         coordinator = SimpleNamespace(
             runtime=runtime,
             telemetry=SimpleNamespace(observed_inventory={}),
@@ -3419,6 +3422,7 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
             "resume": False,
         }
         runtime.catalogue_identity = None
+        runtime.relay_coordinator.invalidate_inventory_refresh.reset_mock()
         runtime.coordinator.last_update_success = True
         runtime.coordinator.data = {}
         self.assertTrue(

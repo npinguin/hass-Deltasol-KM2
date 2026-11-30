@@ -761,6 +761,8 @@ def _remember_catalogue(runtime, controller, source, catalog):
         if runtime.catalogue_identity != identity:
             runtime.catalogue_identity = identity
             runtime.relay_coordinator.invalidate_inventory_refresh()
+            return True
+    return False
 
 
 async def _async_restore_capture(hass, runtime, *, catalog=None, historical=False):
@@ -804,8 +806,9 @@ async def _async_restore_capture(hass, runtime, *, catalog=None, historical=Fals
             except (CatalogError, OSError, ValueError):
                 runtime.checkpoint_error = "checkpoint_catalogue_unavailable"
                 return False
-        if not historical:
-            _remember_catalogue(runtime, controller, source, catalog)
+        catalogue_changed = not historical and _remember_catalogue(
+            runtime, controller, source, catalog
+        )
         capture = ConfigurationCapture.restore(
             stored["capture"], catalog, controller, source.changeset
         )
@@ -823,7 +826,7 @@ async def _async_restore_capture(hass, runtime, *, catalog=None, historical=Fals
                 runtime.rejected_previous = previous
         runtime.capture = capture
         runtime.capture_needs_confirmation = historical
-        if not historical:
+        if not historical and not catalogue_changed:
             runtime.relay_coordinator.invalidate_inventory_refresh()
         runtime.resume_on_load = (
             stored.get("resume") is True or capture.extension_pending
