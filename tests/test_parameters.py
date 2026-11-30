@@ -1856,6 +1856,66 @@ class ParameterTests(unittest.TestCase):
         prior = self.api.discover(telemetry(), hints, catalogue)
         scope = parameters.RefreshScope(objects=frozenset({("weekly", 1)}))
 
+        # One real existing program, with actual grant reads counted. Once
+        # detached, only its selector rotates; a new link restores the same
+        # capability and does not rely on its historical packed value.
+        profile = replace(prior.profile, settings=(), weekly_owners=(owner,))
+        isolated = replace(
+            prior,
+            profile=profile,
+            configuration={cap.unique_id: cap},
+            retained_settings={},
+            property_reasons={},
+            selector_hints={owner.name: hints[owner.name]},
+            selector_total=1,
+            selector_cursor=0,
+            inventory_cursor=None,
+        )
+        rotation = parameters.RefreshScope(rotate_inventory=True)
+        with (
+            patch.object(parameters, "PROFILES", (profile,)),
+            patch.object(
+                parameters.ControllerProfile,
+                "settings_for",
+                return_value=(cap.setting,),
+            ),
+        ):
+            self.values[owner.name] = (owner.index, 0)
+            self.session.read_parameter_observations.reset_mock()
+            detached = self.api.discover(
+                telemetry(), hints, catalogue, isolated, scope=rotation
+            ).reconcile(isolated)
+            self.assertEqual(detached.property_quality(cap.unique_id), "inactive")
+            self.assertEqual(
+                detached.last_observation(cap.unique_id),
+                isolated.last_observation(cap.unique_id),
+            )
+            reads = [
+                name
+                for call in self.session.read_parameter_observations.call_args_list
+                for name in call.args[1]
+            ]
+            self.assertEqual(reads.count(owner.name), 2)
+            self.assertNotIn(day, reads)
+            for _ in range(3):
+                self.session.read_parameter_observations.reset_mock()
+                detached = self.api.discover(
+                    telemetry(), hints, catalogue, detached, scope=rotation
+                ).reconcile(detached)
+                reads = [
+                    name
+                    for call in self.session.read_parameter_observations.call_args_list
+                    for name in call.args[1]
+                ]
+                self.assertEqual(reads.count(owner.name), 1)
+                self.assertNotIn(day, reads)
+                self.assertEqual(detached.property_quality(cap.unique_id), "inactive")
+            self.values[owner.name] = (owner.index, 1)
+            linked = self.api.discover(
+                telemetry(), hints, catalogue, detached, scope=rotation
+            ).reconcile(detached)
+            self.assertEqual(linked.configuration[cap.unique_id].value, cap.value)
+
         def refused_reference(address, names, changeset, **kwargs):
             result = observe(address, names, changeset, **kwargs)
             if owner.name in result:

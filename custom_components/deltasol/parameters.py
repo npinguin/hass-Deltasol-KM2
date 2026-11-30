@@ -1403,8 +1403,7 @@ def weekly_reference(hints, name, index):
 def weekly_rotation_slots(previous, owners, hints):
     """Rotate linked or uncertain programs, not positively detached history."""
     references = {
-        owner.name: weekly_reference(hints, owner.name, owner.index)
-        for owner in owners
+        owner.name: weekly_reference(hints, owner.name, owner.index) for owner in owners
     }
     linked = {value for value in references.values() if value}
     historical = {}
@@ -1873,9 +1872,7 @@ def _read_weekly_settings(
         for owner in profile.weekly_owners
         if complete
         or owner.name in known_owners
-        or (
-            weekly_reference(hints, owner.name, owner.index) in slots
-        )
+        or weekly_reference(hints, owner.name, owner.index) in slots
     )
     if not candidates:
         return {}
@@ -1894,19 +1891,14 @@ def _read_weekly_settings(
     links = {}
     unknown = []
     for owner in candidates:
-        row = refs.get(owner.name)
-        if (
-            row is None
-            or row.status != "read"
-            or row.index != owner.index
-            or type(row.value) is not int
-            or not 0 <= row.value <= 50
-        ):
+        slot = weekly_reference(refs, owner.name, owner.index)
+        if slot is None:
+            row = refs.get(owner.name)
             if complete and row is not None and row.status == "layout_mismatch":
                 raise VBusError("Configuration parameter is no longer supported")
             unknown.append(owner)
-        elif row.value in slots:
-            links.setdefault(row.value, []).append(owner)
+        elif slot in slots:
+            links.setdefault(slot, []).append(owner)
     # Previously linked owners must be reobserved, even when their current
     # reference cannot be resolved. Do not silently drop a shared effect.
     # This history selects reads only; it never authorizes a live capability.
@@ -2817,7 +2809,9 @@ class RelayParameters:
                     }
                     for batch in setting_batches(ordinary, profile.address)
                 }
-                for slot in weekly_rotation_slots(previous, profile.weekly_owners, hints):
+                for slot in weekly_rotation_slots(
+                    previous, profile.weekly_owners, hints
+                ):
                     batch_names = {
                         setting.name
                         for setting in contracts
