@@ -4571,17 +4571,27 @@ class ParameterTests(unittest.TestCase):
         ):
             snapshot = self.api.discover(telemetry())
             self.values.update({s.name: (s.index, 1) for s in settings})
+            scope = parameters.RefreshScope(rotate_inventory=True)
+            batches = self.api.discovery_batches(
+                telemetry(), previous=snapshot, scope=scope, progressive=True
+            )
+            try:
+                planning = next(batches)
+                preview = batches.send(planning())
+                self.assertIsNone(preview.inventory_cursor)
+            finally:
+                # Cancellation/supersession before the grant must not skip A.
+                batches.close()
             for index, setting in enumerate(settings):
                 before = snapshot
                 snapshot = self.api.discover(
                     telemetry(),
                     previous=before,
-                    scope=parameters.RefreshScope(rotate_inventory=True),
+                    scope=scope,
                 ).reconcile(before)
                 self.assertEqual(len(snapshot.configuration), 3)
                 values = {
-                    cap.setting.name: cap.raw
-                    for cap in snapshot.configuration.values()
+                    cap.setting.name: cap.raw for cap in snapshot.configuration.values()
                 }
                 self.assertEqual(
                     values,

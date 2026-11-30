@@ -2019,7 +2019,8 @@ class RelayParameters:
                     if batch_names:
                         rotation[min(batch_names)] = batch_names
                 remaining = sorted(
-                    key for key in rotation
+                    key
+                    for key in rotation
                     if inventory_cursor is None or key > inventory_cursor
                 )
                 if remaining:
@@ -2277,6 +2278,11 @@ class RelayParameters:
                 incomplete=True,
                 failed_objects=tuple(failed),
                 property_reasons=dict(reasons),
+                # A foreground action can supersede this scan between grants.
+                # Only the final result commits the background rotation cursor.
+                inventory_cursor=(
+                    previous.inventory_cursor if previous is not None else None
+                ),
             )
 
         if progressive and grants:
