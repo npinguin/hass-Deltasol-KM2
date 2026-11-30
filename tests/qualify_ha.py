@@ -4804,6 +4804,38 @@ async def representative_refresh(hass, entry, registry, directory, button):
                 f"controls={len(relay.data.configuration)}",
                 flush=True,
             )
+            # Exercise a real periodic inventory cycle with the production
+            # success cooldown, not a synthetic shortened bus-gap benchmark.
+            # The same coordinator must retain all installed capabilities.
+            known_controls = set(relay.data.configuration)
+            make_relay_observations_due(relay)
+            before_rotation = relay.api.parameter_transport_health()
+            started = time.monotonic()
+            with (
+                patch.object(relay, "_last_full_attempt", 0.0),
+                patch(
+                    "custom_components.deltasol.parameters.SESSION_GAP_SECONDS",
+                    1.5,
+                ),
+            ):
+                await relay.async_refresh()
+                assert relay.last_update_success
+            await hass.async_block_till_done()
+            rotation = relay.api.parameter_transport_health()
+            rotation_grants = rotation["sessions"] - before_rotation["sessions"]
+            assert 0 < rotation_grants < full_sessions, rotation_grants
+            assert relay.data.inventory_cursor is not None
+            assert known_controls <= relay.data.configuration.keys(), sorted(
+                known_controls - relay.data.configuration.keys()
+            )
+            print(
+                f"DEVELOPER_PERFORMANCE periodic rotation grants={rotation_grants} "
+                f"controls={len(relay.data.configuration)} "
+                f"elapsed={time.monotonic() - started:.2f}s "
+                "(production cooldown, loopback peer)",
+                flush=True,
+            )
+
             # A verified no-op must not restart the native polling timer.
             scheduled = relay._unsub_refresh
             assert scheduled is not None
