@@ -3302,6 +3302,7 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
             coordinator=SimpleNamespace(
                 api=SimpleNamespace(supports_parameter_access=True)
             ),
+            relay_coordinator=SimpleNamespace(invalidate_inventory_refresh=Mock()),
             capture_store=SimpleNamespace(
                 async_load=AsyncMock(return_value={"capture": {"identity": "old"}}),
                 async_save=AsyncMock(),
@@ -3372,11 +3373,13 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(runtime.capture_needs_confirmation)
         self.assertEqual(runtime.checkpoint_error, "checkpoint_waiting_for_controller")
         self.assertIsNone(runtime.catalogue_identity)
+        runtime.relay_coordinator.invalidate_inventory_refresh.assert_not_called()
         self.assertEqual(runtime.capture.started_at, historical.started_at)
         await ns["_async_save_capture"](runtime)
         runtime.capture_store.async_save.assert_not_called()
         self.assertTrue(await ns["_async_restore_capture"](None, runtime))
         self.assertFalse(runtime.capture_needs_confirmation)
+        runtime.relay_coordinator.invalidate_inventory_refresh.assert_called_once()
         self.assertIsNone(runtime.checkpoint_error)
         self.assertEqual(runtime.capture.started_at, historical.started_at)
 

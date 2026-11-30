@@ -140,9 +140,7 @@ class TelemetryContinuityTests(unittest.TestCase):
             ),
             async_get=lambda uid: SimpleNamespace(config_entry_id=entries[uid]),
         )
-        self.assertEqual(
-            identity(registry, "first", "serial", "field"), "serial_field"
-        )
+        self.assertEqual(identity(registry, "first", "serial", "field"), "serial_field")
         entries["field"] = "first"
         self.assertEqual(identity(registry, "first", "serial", "field"), "field")
         entries["serial_field"] = "second"
