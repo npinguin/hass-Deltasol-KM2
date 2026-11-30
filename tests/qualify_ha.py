@@ -4766,9 +4766,27 @@ async def representative_refresh(hass, entry, registry, directory, button):
             assert len(runtime.capture.catalog.definitions) == 15680
             relay = runtime.relay_coordinator
             before = Peer.sessions
+            transport_before = relay.api.parameter_transport_health()
+            started = time.monotonic()
             await relay.async_refresh()
             await hass.async_block_till_done()
             full_sessions = Peer.sessions - before
+            transport_after = relay.api.parameter_transport_health()
+            delta = {
+                key: transport_after[key] - transport_before[key]
+                for key in (
+                    "sessions",
+                    "tcp_connections",
+                    "lookup_requests",
+                    "read_requests",
+                    "lookup_cache_hits",
+                )
+            }
+            print(
+                f"DEVELOPER_PERFORMANCE archive transport {delta} "
+                f"elapsed={time.monotonic() - started:.2f}s (accelerated peer)",
+                flush=True,
+            )
             assert relay.last_update_success
             # Exact previous developer fixture: 141 sessions / 184 controls.
             # Require less communication without dropping native coverage.

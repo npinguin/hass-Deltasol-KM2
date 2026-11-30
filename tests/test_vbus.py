@@ -48,6 +48,36 @@ class VBusTests(unittest.TestCase):
         self.assertEqual(observe().value, 8)
         self.assertEqual(session.resolve.call_count, 3)
 
+    def test_read_only_lookup_reuse_reduces_wire_exchanges(self):
+        connection = Mock()
+        connection.recv.return_value = b"".join(
+            (
+                response(0x0100, 10, vbus.parameter_hash("Value")),
+                response(0x0100, 0, 123),
+                response(0x0100, 10, 7),
+                response(0x0100, 0, 123),
+                response(0x0100, 0, 123),
+                response(0x0100, 10, 8),
+                response(0x0100, 0, 123),
+            )
+        )
+        session = vbus.VBusSession(connection)
+        names = {"Value": 10}
+        with session.read_only_lookup_cache():
+            for value in (7, 8):
+                observed = session.read_parameter_observations(
+                    ADDRESS, names, 123, expected=names
+                )
+                self.assertEqual(observed["Value"].value, value)
+        self.assertEqual(connection.sendall.call_count, 7)
+        self.assertEqual(session.lookup_requests, 1)
+        self.assertEqual(session.read_requests, 6)
+        self.assertEqual(session.lookup_cache_hits, 1)
+        session.reset_operation_metrics()
+        self.assertEqual(session.lookup_requests, 0)
+        self.assertEqual(session.read_requests, 0)
+        self.assertEqual(session.lookup_cache_hits, 0)
+
     def test_read_only_mapping_cache_rejects_unverified_index(self):
         session = vbus.VBusSession(Mock())
         session.resolve = Mock(side_effect=[11, 10, 12])

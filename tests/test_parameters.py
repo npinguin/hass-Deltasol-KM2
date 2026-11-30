@@ -5069,6 +5069,9 @@ class ParameterTests(unittest.TestCase):
         self.assertEqual(health["read_resync_attempts"], 1)
         self.assertEqual(health["read_resync_successes"], 1)
         self.assertEqual(health["release_attempts"], 2)
+        self.assertEqual(health["read_requests"], 2)
+        self.assertEqual(health["lookup_requests"], 0)
+        self.assertEqual(health["lookup_cache_hits"], 0)
 
     def test_read_only_resync_requires_confirmed_release_and_new_offer(self):
         transport = importlib.import_module(f"{PACKAGE}.vbus")

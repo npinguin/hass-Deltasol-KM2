@@ -1438,6 +1438,9 @@ class RelayParameters:
         self._failure_streak = 0
         self._health = {
             "sessions": 0,
+            "lookup_requests": 0,
+            "read_requests": 0,
+            "lookup_cache_hits": 0,
             "tcp_connections": 0,
             "reused_connections": 0,
             "successful_sessions": 0,
@@ -1552,6 +1555,12 @@ class RelayParameters:
                 else previous["last_failed_acquisition"]
             ),
             "sessions": previous["sessions"] + 1,
+            "lookup_requests": previous["lookup_requests"]
+            + (session.lookup_requests if real_session else 0),
+            "read_requests": previous["read_requests"]
+            + (session.read_requests if real_session else 0),
+            "lookup_cache_hits": previous["lookup_cache_hits"]
+            + (session.lookup_cache_hits if real_session else 0),
             "tcp_connections": previous["tcp_connections"]
             + int(session is not None and not reused),
             "reused_connections": previous["reused_connections"] + int(reused),
