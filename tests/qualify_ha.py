@@ -4804,6 +4804,13 @@ async def representative_refresh(hass, entry, registry, directory, button):
                 f"controls={len(relay.data.configuration)}",
                 flush=True,
             )
+            # A verified no-op must not restart the native polling timer.
+            scheduled = relay._unsub_refresh
+            assert scheduled is not None
+            saves = Peer.saves
+            await select_option(heating, "Auto")
+            assert Peer.saves == saves
+            assert relay._unsub_refresh is scheduled
             # Exercise a real periodic inventory cycle with the production
             # success cooldown, not a synthetic shortened bus-gap benchmark.
             # The same coordinator must retain all installed capabilities.
@@ -4836,13 +4843,6 @@ async def representative_refresh(hass, entry, registry, directory, button):
                 flush=True,
             )
 
-            # A verified no-op must not restart the native polling timer.
-            scheduled = relay._unsub_refresh
-            assert scheduled is not None
-            saves = Peer.saves
-            await select_option(heating, "Auto")
-            assert Peer.saves == saves
-            assert relay._unsub_refresh is scheduled
             # A local scoped refresh must keep the already due full deadline.
             before = Peer.sessions
             saves = Peer.saves

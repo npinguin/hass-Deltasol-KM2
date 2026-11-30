@@ -4457,12 +4457,52 @@ class ParameterTests(unittest.TestCase):
         )
         self.assertEqual(result[NAME].status, "read")
 
+    def test_http_native_routes_preserve_keys_without_merging_distinct_devices(self):
+        old = "00_0010_7112_0100__000_2_0"
+        alias = "00_0010_7112_10_0100__000_2_0"
+        em = "00_0010_6651_0100__000_2_0"
+        endpoint = SimpleNamespace(
+            product_details={"serial": "gateway"},
+            bus_src="Controller",
+            bus_dest="Broadcast",
+            name="temperature_s1",
+            unit="°C",
+            value=20,
+        )
+        current = {alias: endpoint, em: endpoint}
+        normalized, bindings = parameters.reconcile_http_routes(
+            {old: endpoint}, current
+        )
+        self.assertEqual(set(normalized), {old, em})
+        self.assertEqual(bindings, {old: alias, em: em})
+        self.assertEqual(
+            parameters.http_property_identity(old, endpoint),
+            parameters.http_property_identity(alias, endpoint),
+        )
+        self.assertNotEqual(
+            parameters.http_property_identity(old, endpoint),
+            parameters.http_property_identity(em, endpoint),
+        )
+        self.assertIsNone(
+            parameters.http_property_identity("00_XXXX_7112_0100__000_2_0", endpoint)
+        )
+        other = SimpleNamespace(**{**vars(endpoint), "unit": "bar"})
+        for previous, incoming in (
+            ({old: endpoint}, {alias: other}),
+            ({old: endpoint, alias: endpoint}, {alias: endpoint}),
+            ({old: endpoint}, {alias: endpoint, old: endpoint}),
+        ):
+            self.assertEqual(
+                parameters.reconcile_http_routes(previous, incoming)[0], incoming
+            )
+
     def test_vbus_source_metadata_uses_retained_absolute_observation(self):
         initial = self.api.discover(telemetry())
         known, stamp = initial.last_observation(UID)
         expected = {
             "source": "vbus",
             "source_mapping": (f"7112/{known.changeset & 0xFFFFFFFF:08X}/{NAME}/2019"),
+            "property_identity": "gateway/00/7112/relay/4/manual_mode",
             "observed_at": stamp.isoformat(),
             "captured_at": None,
             "freshness": "unknown",
@@ -4478,6 +4518,7 @@ class ParameterTests(unittest.TestCase):
             {
                 "source": "vbus",
                 "source_mapping": None,
+                "property_identity": None,
                 "observed_at": None,
                 "captured_at": None,
                 "freshness": "unavailable",

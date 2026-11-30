@@ -60,12 +60,49 @@ class DeltasolApi:
     def __parse_data(self, response) -> dict[str, DeltasolEndpoint]:
         data = {}
 
-        for iHeader, header in enumerate(response["headers"]):
-            _LOGGER.debug(f"Found header[{iHeader}] now parsing it ...")
-            for iField, field in enumerate(response["headers"][iHeader]["fields"]):
-                value = response["headersets"][0]["packets"][iHeader]["field_values"][
-                    iField
-                ]["raw_value"]
+        def indexed(rows, count, key):
+            """Resolve explicit DLx indices; legacy positional rows must be complete."""
+            if not isinstance(rows, list):
+                raise ValueError("Invalid RESOL telemetry rows")
+            if any(key in row for row in rows):
+                result = {}
+                for row in rows:
+                    index = row.get(key)
+                    if (
+                        type(index) is not int
+                        or not 0 <= index < count
+                        or index in result
+                    ):
+                        raise ValueError("Ambiguous RESOL telemetry index")
+                    result[index] = row
+                return result
+            if len(rows) != count:
+                raise ValueError("Incomplete positional RESOL telemetry")
+            return dict(enumerate(rows))
+
+        headers = response["headers"]
+        packets = indexed(
+            response["headersets"][0]["packets"], len(headers), "header_index"
+        )
+        seen_headers = set()
+        for iHeader, header in enumerate(headers):
+            if header["id"] in seen_headers:
+                raise ValueError("Duplicate RESOL telemetry header")
+            seen_headers.add(header["id"])
+            if iHeader not in packets:
+                continue
+            fields = header["fields"]
+            values = indexed(
+                packets[iHeader]["field_values"], len(fields), "field_index"
+            )
+            seen_fields = set()
+            for iField, field in enumerate(fields):
+                if field["id"] in seen_fields:
+                    raise ValueError("Duplicate RESOL telemetry field")
+                seen_fields.add(field["id"])
+                if iField not in values:
+                    continue
+                value = values[iField]["raw_value"]
                 if isinstance(value, float):
                     value = round(value, 2)
                 if "date" in field["name"]:
@@ -359,7 +396,6 @@ class DeltasolApi:
             response = self._http_request(
                 "POST", url, headers=headers, data=payload, timeout=HTTP_TIMEOUT
             ).json()
-            _LOGGER.debug(f"KM2 response: {response}")
             response = response[0]["result"]
 
         except KeyError:
@@ -396,5 +432,4 @@ class DeltasolApi:
             _LOGGER.error(error)
             raise IntegrationError(error)
 
-        _LOGGER.debug(f"DLX response: {response}")
         return response

@@ -194,23 +194,94 @@ class DeviceIdentity:
     source: str
     serial: str
 
+    @property
+    def native_key(self):
+        """Physical identity independent of localized or repeated source labels."""
+        return f"{self.serial}/{self.channel:02X}/{self.address:04X}"
+
+
+def http_field_identity(key, endpoint):
+    """Exact native packet/field route; never infer property equivalence by label.
+
+    DLx JSON converter omits protocol 10 from ordinary VBus packet IDs.
+    Treat only that documented representation difference as an alias.
+    """
+    header, separator, field_id = key.partition("__")
+    parts = header.split("_")
+    if not separator or not field_id or len(parts) not in (4, 5):
+        return None
+    if len(parts) == 4:
+        parts.insert(3, "10")
+    if any(
+        len(value) != width
+        for value, width in zip(parts, (2, 4, 4, 2, 4), strict=True)
+    ):
+        return None
+    if any(char not in "0123456789abcdefABCDEF" for value in parts for char in value):
+        return None
+    serial = (endpoint.product_details or {}).get("serial")
+    if not serial or not endpoint.bus_src:
+        return None
+    channel, destination, address, protocol, command = (
+        int(value, 16) for value in parts
+    )
+    device = DeviceIdentity(channel, address, endpoint.bus_src, serial)
+    return device, (destination, protocol, command, field_id)
+
+
+def http_property_identity(key, endpoint):
+    """Expose an exact native field identity until a semantic binding is proven."""
+    identity = http_field_identity(key, endpoint)
+    if identity is None:
+        return None
+    device, (destination, protocol, command, field_id) = identity
+    return (
+        f"{device.native_key}/packet/{destination:04X}/{protocol:02X}/"
+        f"{command:04X}/{field_id}"
+    )
+
+
+def reconcile_http_routes(previous, current):
+    """Keep registered data keys when the gateway changes only packet-ID spelling.
+
+    Ambiguous or conflicting routes remain separate. No value similarity,
+    sensor label or inferred unit conversion establishes a route binding.
+    """
+    prior_routes = {}
+    current_routes = {}
+    for rows, routes in ((previous, prior_routes), (current, current_routes)):
+        for key, endpoint in rows.items():
+            if identity := http_property_identity(key, endpoint):
+                routes.setdefault(identity, []).append(key)
+    normalized = dict(current)
+    bindings = dict(zip(current, current, strict=True))
+    for identity, keys in current_routes.items():
+        old_keys = prior_routes.get(identity, ())
+        if len(keys) != 1 or len(old_keys) != 1:
+            continue
+        new_key, old_key = keys[0], old_keys[0]
+        if new_key == old_key or old_key in current:
+            continue
+        old, new = previous[old_key], current[new_key]
+        if (
+            old.name != new.name
+            or old.unit != new.unit
+            or old.bus_src != new.bus_src
+            or old.bus_dest != new.bus_dest
+        ):
+            continue
+        normalized[old_key] = normalized.pop(new_key)
+        bindings[old_key] = bindings.pop(new_key)
+    return normalized, bindings
+
 
 def device_inventory(telemetry):
     """Group the existing telemetry by observed packet source and device identity."""
     inventory = {}
     for key, endpoint in (telemetry or {}).items():
-        parts = key.split("__", 1)[0].split("_")
-        if len(parts) not in (4, 5) or len(parts[0]) != 2 or len(parts[2]) != 4:
-            continue
-        try:
-            channel, address = int(parts[0], 16), int(parts[2], 16)
-        except ValueError:
-            continue
-        serial = (endpoint.product_details or {}).get("serial")
-        if not serial or not endpoint.bus_src:
-            continue
-        identity = DeviceIdentity(channel, address, endpoint.bus_src, serial)
-        inventory.setdefault(identity, []).append(key)
+        if identity := http_field_identity(key, endpoint):
+            device, _ = identity
+            inventory.setdefault(device, []).append(key)
     return inventory
 
 
@@ -618,8 +689,19 @@ class RelayDiscovery:
         """Project existing observations without renewing timestamps or authority."""
         known, stamp = self.last_observation(uid)
         mapping = None
+        property_identity = None
         if known is not None:
             setting = getattr(known, "setting", known)
+            if isinstance(known, RelayCapability):
+                property_identity = (
+                    f"{known.device.native_key}/relay/{known.number}/manual_mode"
+                )
+            else:
+                kind, native_id = setting.object_key(known.controller.address)
+                owner = known.device if kind == "device" else known.controller
+                property_identity = (
+                    f"{owner.native_key}/{kind}/{native_id}/{setting.name}"
+                )
             mapping = (
                 f"{known.controller.address:04X}/{known.changeset & 0xFFFFFFFF:08X}/"
                 f"{setting.name}/{setting.index}"
@@ -627,6 +709,7 @@ class RelayDiscovery:
         return {
             "source": "vbus",
             "source_mapping": mapping,
+            "property_identity": property_identity,
             "observed_at": stamp.isoformat() if stamp else None,
             "captured_at": None,
             "freshness": (

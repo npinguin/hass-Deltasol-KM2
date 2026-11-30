@@ -80,6 +80,7 @@ from .parameters import (
     RelayDiscovery,
     device_inventory,
     find_profile,
+    reconcile_http_routes,
     refresh_relay_modes,
     run_parameter_job,
 )
@@ -1005,6 +1006,7 @@ class DeltasolCoordinator(DataUpdateCoordinator):
         self._inventory_source = None
         self._inventory = {}
         self.telemetry_observations = {}
+        self.source_routes = {}
         self.api = DeltasolApi(
             host=config.data.get(CONF_HOST),
             port=config.data.get(CONF_PORT),
@@ -1057,6 +1059,9 @@ class DeltasolCoordinator(DataUpdateCoordinator):
                 raise UpdateFailed(str(error)) from error
             else:
                 if data is not None and self.api.product_details:
+                    data, self.source_routes = reconcile_http_routes(
+                        self.historical_data, data
+                    )
                     self.telemetry_observations = reconcile_telemetry(
                         self.telemetry_observations,
                         data,

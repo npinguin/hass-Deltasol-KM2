@@ -105,6 +105,27 @@ def load_sensor_properties():
         ),
         namespace,
     )
+    parameter_tree = ast.parse(
+        SENSOR_SOURCE.with_name("parameters.py").read_text(encoding="utf-8")
+    )
+    from dataclasses import dataclass
+
+    namespace["dataclass"] = dataclass
+    native_nodes = [
+        node
+        for node in parameter_tree.body
+        if (isinstance(node, ast.ClassDef) and node.name == "DeviceIdentity")
+        or (
+            isinstance(node, ast.FunctionDef)
+            and node.name in ("http_field_identity", "http_property_identity")
+        )
+    ]
+    exec(  # noqa: S102
+        compile(
+            ast.Module(body=native_nodes, type_ignores=[]), str(SENSOR_SOURCE), "exec"
+        ),
+        namespace,
+    )
     # Only our checked-in sensor.py methods are executed in this test harness.
     exec(  # noqa: S102
         compile(

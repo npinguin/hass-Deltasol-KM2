@@ -106,6 +106,42 @@ class DeltasolDateParsingTests(unittest.TestCase):
     def setUpClass(cls):
         cls.parser = load_api_parser()
 
+    def test_explicit_indices_allow_reordered_and_partial_packets(self):
+        payload = make_payload(0)
+        header = payload["headers"][0]
+        second = {**header, "id": "00_0010_6651_0100"}
+        payload["headers"].append(second)
+        payload["headersets"][0]["packets"] = [
+            {
+                "header_index": 1,
+                "field_values": [{"field_index": 1, "raw_value": 31.5}],
+            },
+            {
+                "header_index": 0,
+                "field_values": [
+                    {"field_index": 2, "raw_value": 0},
+                    {"field_index": 1, "raw_value": 21.5},
+                ],
+            },
+        ]
+        parsed = self.parser._DeltasolApi__parse_data(payload)
+        self.assertEqual(parsed["00_0010_6651_0100__004_2_0"].value, 31.5)
+        self.assertEqual(parsed["00_6653_7112_10_0200__004_2_0"].value, 21.5)
+        self.assertEqual(len(parsed), 3)
+
+    def test_ambiguous_indices_and_truncated_positional_rows_are_rejected(self):
+        for fields in (
+            [{"field_index": 1, "raw_value": 5}] * 2,
+            [{"field_index": 1, "raw_value": 5}, {"raw_value": 6}],
+            [{"raw_value": 5}],
+            [{"field_index": 3, "raw_value": 5}],
+        ):
+            with self.subTest(fields=fields):
+                payload = make_payload(0)
+                payload["headersets"][0]["packets"][0]["field_values"] = fields
+                with self.assertRaises(ValueError):
+                    self.parser._DeltasolApi__parse_data(payload)
+
     def test_date_epoch_uses_real_utc_timezone(self):
         data = self.parser._DeltasolApi__parse_data(make_payload(0))
         value = data["00_6653_7112_10_0200__001_3_0"].value

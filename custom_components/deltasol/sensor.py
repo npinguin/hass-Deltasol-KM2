@@ -36,7 +36,7 @@ from . import (
 from .const import DOMAIN
 from .deltasolapi import DeltasolEndpoint
 from .diagnostics import ERROR_CODES
-from .parameters import device_inventory, find_profile
+from .parameters import device_inventory, find_profile, http_property_identity
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -503,7 +503,10 @@ class DeltasolSensor(CoordinatorEntity, SensorEntity):
         # capture time. Keep this evidence distinct from measurement age.
         attr = {
             "source": "http",
-            "source_mapping": self.data_key,
+            "source_mapping": getattr(self.coordinator, "source_routes", {}).get(
+                self.data_key, self.data_key
+            ),
+            "property_identity": http_property_identity(self.data_key, self._endpoint),
             "observed_at": stamp.isoformat() if stamp else None,
             "captured_at": None,
             "freshness": (
