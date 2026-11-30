@@ -74,6 +74,7 @@ from .discovery import (
     capture_identity,
 )
 from .parameters import (
+    FAILED_OBJECTS_PER_REFRESH,
     ConfigurationConstraintRejected,
     RefreshScope,
     RelayDiscovery,
@@ -1250,7 +1251,9 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                 # Recover failed objects alongside ordinary due observations.
                 # A persistent object failure must not starve healthy relays.
                 scope = RefreshScope(
-                    objects=frozenset(previous.failed_objects),
+                    objects=frozenset(
+                        previous.failed_objects[:FAILED_OBJECTS_PER_REFRESH]
+                    ),
                     names=due.names,
                     relays=due.relays,
                 )
@@ -1289,7 +1292,9 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                 previous=previous,
                 scope=scope,
                 progress=(
-                    publish_progress if was_current and not self.initial_refresh else None
+                    publish_progress
+                    if was_current and not self.initial_refresh
+                    else None
                 ),
             )
             guard()

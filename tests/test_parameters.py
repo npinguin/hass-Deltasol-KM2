@@ -4556,6 +4556,34 @@ class ParameterTests(unittest.TestCase):
             self.assertNotIn(sibling.name, names)
             self.assertIn(first.name, names)
 
+    def test_operating_grant_precedes_ordinary_static_grant(self):
+        setting = parameters_configuration.Setting
+        static = setting("Display", 100, "A", "switch", True)
+        operating = replace(static, name="HC1_Betriebsart", index=200)
+        profile = replace(parameters.PROFILES[0], settings=(static, operating))
+        self.session.read.return_value = profile.configuration_changeset
+        self.values.update({static.name: (100, 0), operating.name: (200, 0)})
+        with (
+            patch.object(parameters, "PROFILES", (profile,)),
+            patch.object(parameters, "SETTINGS_PER_GRANT", 1),
+        ):
+            initial = self.api.discover(telemetry())
+            self.values.update({static.name: (100, 1), operating.name: (200, 1)})
+            batches = self.api.discovery_batches(
+                telemetry(), previous=initial, progressive=True
+            )
+            try:
+                planning = next(batches)
+                batches.send(planning())
+                operation = batches.send(None)
+                partial = batches.send(operation())
+                values = {
+                    cap.setting.name: cap.raw for cap in partial.configuration.values()
+                }
+                self.assertEqual(values, {static.name: 0, operating.name: 1})
+            finally:
+                batches.close()
+
     def test_progressive_grants_publish_values_without_renewing_pending(self):
         setting = parameters_configuration.Setting
         first = setting("Test_A", 100, "A", "switch", True)
@@ -4570,7 +4598,9 @@ class ParameterTests(unittest.TestCase):
             initial = self.api.discover(telemetry())
             first_uid, other_uid = (
                 next(
-                    uid for uid, cap in initial.configuration.items() if cap.setting == s
+                    uid
+                    for uid, cap in initial.configuration.items()
+                    if cap.setting == s
                 )
                 for s in (first, other)
             )

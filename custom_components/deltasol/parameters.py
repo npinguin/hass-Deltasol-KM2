@@ -685,6 +685,7 @@ SELECTORS_PER_REFRESH = 4
 INITIAL_SELECTORS_PER_REFRESH = 16
 SETTINGS_PER_GRANT = 32
 OPERATING_NAMES_PER_REFRESH = 8
+FAILED_OBJECTS_PER_REFRESH = 1
 
 
 def scheduled_setting_names(contracts, hints):
@@ -2145,8 +2146,12 @@ class RelayParameters:
         # scan still visits the other objects to discover external changes.
         priority = {key: index for index, key in enumerate(prior_failures)}
         grants.sort(
-            key=lambda grant: min(
-                priority.get(key, len(priority)) for key in grant_objects(grant[0])
+            key=lambda grant: (
+                min(
+                    priority.get(key, len(priority))
+                    for key in grant_objects(grant[0])
+                ),
+                not any(is_operating_control(setting) for setting in grant[0]),
             )
         )
         selected = {setting.object_key(profile.address) for setting in settings}
@@ -2155,9 +2160,7 @@ class RelayParameters:
             for key in prior_failures
             if scoped and (key not in scope.objects or key not in selected)
         )
-        pending_names = {
-            setting.name for batch, _ in grants for setting in batch
-        }
+        pending_names = {setting.name for batch, _ in grants for setting in batch}
         prior_live = (
             previous
             if progressive
@@ -2190,9 +2193,7 @@ class RelayParameters:
             # has just changed. Completed grants replace their entire scope.
             waiting = {
                 uid: cap
-                for uid, cap in (
-                    prior_live.configuration.items() if prior_live else ()
-                )
+                for uid, cap in (prior_live.configuration.items() if prior_live else ())
                 if cap.setting.name in pending_names
                 and cap.setting.name not in invalidated
                 and reasons.get(cap.setting.name) != "inactive"
@@ -2201,10 +2202,7 @@ class RelayParameters:
                 snapshot,
                 configuration={**waiting, **configuration},
                 observation_times={
-                    **{
-                        uid: prior_live.last_observation(uid)[1]
-                        for uid in waiting
-                    },
+                    **{uid: prior_live.last_observation(uid)[1] for uid in waiting},
                     **times,
                 },
                 incomplete=True,
