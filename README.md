@@ -52,13 +52,23 @@ names use Home Assistant's language where available.
 ## Features
 
 <details>
-<summary>Development scope and acceptance contracts (1.2.20 TEST)</summary>
+<summary>Development scope and acceptance contracts</summary>
 
-### Canonical source integration and prioritized refresh 1.2.20 TEST (development, issue #19)
+### Structural source reconciliation and refresh (development, issue #19)
+
+Baseline: published [1.2.20 TEST](https://github.com/npinguin/hass-Deltasol-KM2/releases/tag/1.2.20), qualified PR #22 merged. Site acceptance remains open. The next complete corrective batch implements the existing [architecture contract](docs/RESOL_BX_PLUS_RESEARCH.md#52-identity-source-bindings-and-observations), not a parallel model.
+
+- DS-REL-01/03/04/05, DS-PAR-01/02/05, DS-UX-05: discover installed logical objects and capabilities through existing verified profile contracts; reconcile HTTP packet routes and native parameter sources. Preserve prior IDs, device links, custom names, settings, automations and history. No merge from equal labels/values or unknown destination semantics. Historical duplicate conflicts must be explicit, not silently deleted.
+- DS-REL-03/04, DS-PAR-01/05: export privacy-safe per-field native packet identity, unit, source quality, read binding and capture-vs-live evidence; distinguish unavailable, unverified and proven alternatives. Cover the observed duplicate destination routes and module aggregate routes without assuming equivalence. Verify actual sensor encoding and sentinel meanings before normalization.
+- DS-REL-02/03/06/07, DS-PAR-03/04/05: reuse valid HTTP observations; read only verified missing/due/dirty VBus properties and affected dependencies via the existing owner. Independent action preconditions/readback and all existing controls remain intact. Compare identical workloads for reads, grants, freshness and action latency; no physical performance claim from loopback.
+- DS-UX-01–05: use the same registry/object projection, including actual available fallback state and source evidence. Preserve permissions, all existing functions and user-facing identities. Broader UX feedback stays in #19.
+- Pipeline: exact 1.2.20 predecessor, developer checks during Draft, full native/packaged lifecycle only at Code Complete, exact qualified bytes promoted without a redundant build or qualification. Preserve all negative, upgrade, restart and rollback coverage. No release without successful applicable gates and exact authorization.
+
+### Historical 1.2.20 TEST — canonical source integration and prioritized refresh (issue #19)
 
 Owner-approved follow-up to the published 1.2.19 TEST. The [architecture and acceptance contract](docs/RESOL_BX_PLUS_RESEARCH.md#5-architecture-a-single-native-home-assistant-integration) is the authoritative detailed direction: canonical device/object/attribute identity at the existing HTTP/VBus adapter exit, uniform native HA projection and multilingual naming, discovery that reuses existing read-only observations, connection pooling by default, one source reconciliation with absolute timestamps, priority-based bulk/targeted refresh, verified per-object controls and continuity. Keep original HTTP improvements separable for upstream review. No new store, polling owner, protocol rewrite or speculative source mapping.
 
-Complete the agreed scope before qualification. Demonstrate reduced redundant VBus traffic, actual five-second operational observation cadence under representative healthy conditions, control latency, recovery, native identity/history parity, upgrade and exact 1.2.19 rollback. Current PR #22 is development, not a qualified release; physical site acceptance remains separate.
+Complete the agreed scope before qualification. Demonstrate reduced redundant VBus traffic, actual five-second operational observation cadence under representative healthy conditions, control latency, recovery, native identity/history parity, upgrade and exact 1.2.19 rollback. PR #22 is merged and 1.2.20 TEST published; physical site acceptance and broader source equivalence remain open.
 
 ### Robustness & Performance Hotfix 1.2.19 TEST (issue #19; DS-REL-01–07, DS-PAR-01–05, DS-UX-05)
 
@@ -81,7 +91,7 @@ The qualified 1.2.17 native integration remains the only data, identity and comm
 - **DS-UX-04 — Engineering:** same selected object traced to native source, firmware/profile, applicability and ownership, parameter inventory, discovery, capture comparisons, redacted export and transport recovery evidence. Admin-only and explicitly enabled. No credentials or unverified write paths. Firmware-specific BX Plus 2.08 definitions and menu review are isolated in `bx_plus.py`; the shared configuration contracts and existing parameter owner remain unchanged. The Engineering report retains all redacted catalogue definitions and capture evidence using shared metadata and compact lossless transport; details and export expand the same evidence without another VBus request. Engineering object detail includes the exact current native telemetry packet/field from the existing scoped registry identity; a sensor-reference number is not a packet-field mapping unless independently corroborated.
 - **DS-UX-05 — Lifecycle and parity:** one panel across multiple entries, role and per-entity permission scope, native entities/automations and discovery unchanged when disabled, no extra VBus requests from viewing, stable identity/history, actual HA/browser tests on desktop/tablet/mobile, enable/disable/reload/unload, exact 1.2.17 upgrade and rollback. No fabricated values or topology; unverified controller profiles remain observable without unsupported writes. The optional panel subscribes to the same permission-scoped projection on native coordinator, registry and config-entry updates; it never initiates polling or VBus I/O on navigation. Stale reviewed schedules and lost control permissions invalidate the editor.
 
-The existing [issue #19](https://github.com/npinguin/hass-Deltasol-KM2/issues/19) records the domain model and acceptance details. Implementation and qualification are in progress; this section is not a release claim.
+The existing [issue #19](https://github.com/npinguin/hass-Deltasol-KM2/issues/19) records the domain model and acceptance details. These are retained functional contracts; current scope and acceptance status are recorded at the top of #19.
 
 </details>
 
