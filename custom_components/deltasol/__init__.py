@@ -1337,7 +1337,10 @@ def disabled_static_setting_names(snapshot, rows, devices, entry_id):
             and cap.setting.weekly_slot is None
             and cap.setting.owner_relay is None
             and not cap.setting.timer_reference
-            and not cap.setting.actor_references()
+            and not any(cap.setting.actor_references())
+            and not any(cap.setting.weekly_references())
+            and not any(cap.setting.function_selections())
+            and not cap.setting.requested_conditions
             and not cap.assignment_observations
             for uid, cap in entries
         ):

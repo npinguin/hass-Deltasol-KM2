@@ -1190,7 +1190,10 @@ class DeltasolSensorRegressionTests(unittest.TestCase):
                     "weekly_slot": None,
                     "owner_relay": None,
                     "timer_reference": None,
-                    "actor_references": lambda: (),
+                    "actor_references": lambda: iter(()),
+                    "weekly_references": lambda: iter(()),
+                    "function_selections": lambda: iter(()),
+                    "requested_conditions": (),
                     **kwargs,
                 }
             )
@@ -1201,6 +1204,10 @@ class DeltasolSensorRegressionTests(unittest.TestCase):
             setting("HC1_Betriebsart"),
             setting("Weekly", weekly_slot=1),
             setting("Relay", owner_relay=1),
+            setting("ActorReference", actor_references=lambda: iter((object(),))),
+            setting("WeeklyReference", weekly_references=lambda: iter((object(),))),
+            setting("FunctionReference", function_selections=lambda: iter((object(),))),
+            setting("RequestedCondition", requested_conditions=(object(),)),
             setting("MissingRegistry"),
         ]
         snapshot = SimpleNamespace(
