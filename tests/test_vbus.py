@@ -818,7 +818,8 @@ class ObservationTests(unittest.TestCase):
             )
             self.assertEqual(result[NAME], vbus.ParameterObservation(2019, 2, "read"))
             sent = [
-                vbus.Datagram.decode(call.args[0]) for call in conn.sendall.call_args_list
+                vbus.Datagram.decode(call.args[0])
+                for call in conn.sendall.call_args_list
             ]
             self.assertTrue(all(packet.command in (0x1100, 0x0300) for packet in sent))
             self.assertEqual(
