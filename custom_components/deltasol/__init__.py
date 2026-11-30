@@ -1455,8 +1455,7 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                 (
                     route not in live_routes
                     or (
-                        live_routes[route] == [key]
-                        and key in telemetry.stale_http_keys
+                        live_routes[route] == [key] and key in telemetry.stale_http_keys
                     )
                 )
                 and known_routes[route] == 1

@@ -426,9 +426,7 @@ class TelemetryContinuityTests(unittest.TestCase):
             snapshot_at=INITIAL_TIME + timedelta(seconds=1),
         )
         self.assertFalse(stale(prior, {"a": advanced}, received))
-        self.assertFalse(
-            stale(prior, {"a": first._replace(packet_at=None)}, received)
-        )
+        self.assertFalse(stale(prior, {"a": first._replace(packet_at=None)}, received))
 
     def test_lower_packet_epoch_recovers_only_after_consecutive_progress(self):
         _, reconcile = load_sensor_properties()
