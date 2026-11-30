@@ -22,7 +22,8 @@ HTTP_TIMEOUT = (5, 15)
 
 DeltasolEndpoint = namedtuple(
     "DeltasolEndpoint",
-    "name, value, unit, description, bus_dest, bus_src, product_details",
+    "name, value, unit, description, bus_dest, bus_src, product_details, packet_at",
+    defaults=(None,),
 )
 
 
@@ -91,10 +92,20 @@ class DeltasolApi:
             seen_headers.add(header["id"])
             if iHeader not in packets:
                 continue
+            packet = packets[iHeader]
             fields = header["fields"]
-            values = indexed(
-                packets[iHeader]["field_values"], len(fields), "field_index"
-            )
+            values = indexed(packet["field_values"], len(fields), "field_index")
+            # DLx packet timestamps are gateway packet times (Unix seconds),
+            # not evidence of when the controller sampled a physical input.
+            packet_at = None
+            timestamp = packet.get("timestamp")
+            if type(timestamp) in (int, float) and timestamp > 0:
+                try:
+                    packet_at = datetime.datetime.fromtimestamp(
+                        timestamp, tz=datetime.UTC
+                    )
+                except (OverflowError, OSError, ValueError):
+                    pass
             seen_fields = set()
             for iField, field in enumerate(fields):
                 if field["id"] in seen_fields:
@@ -119,6 +130,7 @@ class DeltasolApi:
                     bus_dest=header["destination_name"],
                     bus_src=header["source_name"],
                     product_details=self.product_details,
+                    packet_at=packet_at,
                 )
 
         return data

@@ -577,6 +577,19 @@ class DeltasolSensor(CoordinatorEntity, SensorEntity):
             "property_identity": http_property_identity(self.data_key, self._endpoint),
             "observed_at": stamp.isoformat() if stamp else None,
             "captured_at": None,
+            "packet_at": (
+                packet_at.isoformat()
+                if (
+                    packet_at := getattr(
+                        self.coordinator.telemetry_observations.get(
+                            self.data_key, (None, None)
+                        )[0],
+                        "packet_at",
+                        None,
+                    )
+                )
+                else None
+            ),
             "freshness": (
                 "unknown"
                 if available

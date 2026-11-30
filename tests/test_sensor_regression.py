@@ -97,7 +97,14 @@ def load_sensor_properties():
         node
         for node in coordinator_tree.body
         if isinstance(node, ast.FunctionDef)
-        and node.name in ("normalized_unit", "measurement_value", "reconcile_telemetry")
+        and node.name
+        in (
+            "normalized_unit",
+            "measurement_value",
+            "packet_observation_order",
+            "current_telemetry",
+            "reconcile_telemetry",
+        )
     ]
     exec(  # noqa: S102
         compile(
@@ -322,7 +329,9 @@ class TelemetryContinuityTests(unittest.TestCase):
             and node.name in ("telemetry_checkpoint", "restore_telemetry")
         ]
         endpoint = namedtuple(
-            "Endpoint", "name value unit description bus_dest bus_src product_details"
+            "Endpoint",
+            "name value unit description bus_dest bus_src product_details packet_at",
+            defaults=(None,),
         )
         ns = {"datetime": datetime, "isfinite": isfinite, "DeltasolEndpoint": endpoint}
         exec(  # noqa: S102
@@ -333,7 +342,14 @@ class TelemetryContinuityTests(unittest.TestCase):
         observations = {
             "packet__field": (
                 endpoint(
-                    "temperature", 0, "°C", "source", "dest", "controller", product
+                    "temperature",
+                    0,
+                    "°C",
+                    "source",
+                    "dest",
+                    "controller",
+                    product,
+                    INITIAL_TIME,
                 ),
                 INITIAL_TIME,
             ),
@@ -351,6 +367,33 @@ class TelemetryContinuityTests(unittest.TestCase):
         self.assertEqual(
             set(ns["restore_telemetry"](stored, product)), {"packet__date"}
         )
+
+    def test_same_gateway_packet_does_not_renew_observation_or_accept_older(self):
+        _, reconcile = load_sensor_properties()
+        current = reconcile.__globals__["current_telemetry"]
+        endpoint = namedtuple(
+            "Endpoint", "product_details value unit bus_src bus_dest packet_at"
+        )
+        first = endpoint(
+            {"serial": "gateway"}, 20, "°C", "controller", "gateway", INITIAL_TIME
+        )
+        previous = reconcile({}, {"a": first}, "gateway", INITIAL_TIME)
+        self.assertEqual(
+            reconcile(previous, {"a": first}, "gateway", UPDATE_TIME), previous
+        )
+        self.assertEqual(current(previous, {"a": first}), {"a": first})
+        conflict = first._replace(value=21)
+        self.assertEqual(current(previous, {"a": conflict}), {})
+        older = conflict._replace(packet_at=datetime(2025, 1, 1, tzinfo=UTC))
+        self.assertEqual(current(previous, {"a": older}), {})
+        newer = conflict._replace(packet_at=UPDATE_TIME)
+        self.assertEqual(current(previous, {"a": newer}), {"a": newer})
+        self.assertEqual(
+            reconcile(previous, {"a": newer}, "gateway", UPDATE_TIME),
+            {"a": (newer, UPDATE_TIME)},
+        )
+        unknown = conflict._replace(packet_at=None)
+        self.assertEqual(current(previous, {"a": unknown}), {"a": unknown})
 
     def test_partial_empty_and_recovered_snapshots_preserve_evidence(self):
         _, reconcile = load_sensor_properties()

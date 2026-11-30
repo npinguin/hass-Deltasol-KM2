@@ -394,6 +394,8 @@ def telemetry_checkpoint(observations, serial):
             "date": date_value,
             "observed_at": stamp.isoformat(),
         }
+        if packet_at := getattr(endpoint, "packet_at", None):
+            rows[key]["packet_at"] = packet_at.isoformat()
     return {"serial": serial, "fields": rows}
 
 
@@ -430,12 +432,15 @@ def restore_telemetry(stored, product):
             ):
                 continue
             name, unit, description, destination, source = fields
-            observations[key] = (
-                DeltasolEndpoint(
-                    name, value, unit, description, destination, source, product
-                ),
-                stamp,
+            endpoint = DeltasolEndpoint(
+                name, value, unit, description, destination, source, product
             )
+            if row.get("packet_at"):
+                packet_at = datetime.fromisoformat(row["packet_at"])
+                if packet_at.tzinfo is None:
+                    continue
+                endpoint = endpoint._replace(packet_at=packet_at)
+            observations[key] = (endpoint, stamp)
         except (KeyError, TypeError, ValueError):
             continue
     return observations
@@ -541,6 +546,7 @@ async def _async_restore_observations(hass, runtime, *, telemetry_only=False):
                     {key: endpoint for key, (endpoint, _) in historical.items()},
                     telemetry.data or {},
                 )
+                live = current_telemetry(historical, live)
                 telemetry.data = live
                 telemetry.source_routes = {
                     key: telemetry.source_routes.get(route, route)
@@ -998,6 +1004,35 @@ def measurement_value(endpoint, target_unit):
     return None
 
 
+def packet_observation_order(previous, current):
+    """Compare only known packet times on the same verified gateway route."""
+    old = getattr(previous, "packet_at", None)
+    new = getattr(current, "packet_at", None)
+    if old is None or new is None:
+        return None
+    return (new > old) - (new < old)
+
+
+def current_telemetry(previous, current):
+    """Reject older or conflicting same-time gateway packets without restamping."""
+    valid = {}
+    for key, endpoint in current.items():
+        if key in previous:
+            prior = previous[key][0]
+            if (
+                prior.product_details["serial"] == endpoint.product_details["serial"]
+                and prior.bus_src == endpoint.bus_src
+                and prior.bus_dest == endpoint.bus_dest
+            ):
+                order = packet_observation_order(prior, endpoint)
+                if order == -1 or (
+                    order == 0 and measurement_value(endpoint, prior.unit) != prior.value
+                ):
+                    continue
+        valid[key] = endpoint
+    return valid
+
+
 def reconcile_telemetry(previous, current, serial, observed_at):
     """Keep prior observations only within the same verified gateway identity.
 
@@ -1020,6 +1055,10 @@ def reconcile_telemetry(previous, current, serial, observed_at):
             continue
         unit = prior[0].unit if prior else endpoint.unit
         value = measurement_value(endpoint, unit)
+        if prior and packet_observation_order(prior[0], endpoint) in (-1, 0):
+            # A repeated packet is not a new observation, even when HTTP
+            # successfully returned it again.
+            continue
         if value is not None:
             observations[key] = (
                 endpoint._replace(value=value, unit=unit),
@@ -1093,7 +1132,10 @@ class DeltasolCoordinator(DataUpdateCoordinator):
             else:
                 if data is not None and self.api.product_details:
                     data, routes = reconcile_http_routes(self.historical_data, data)
-                    self.source_routes.update(routes)
+                    data = current_telemetry(self.telemetry_observations, data)
+                    self.source_routes.update(
+                        {key: route for key, route in routes.items() if key in data}
+                    )
                     self.telemetry_observations = reconcile_telemetry(
                         self.telemetry_observations,
                         data,

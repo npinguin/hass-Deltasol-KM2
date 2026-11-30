@@ -19,7 +19,8 @@ API_SOURCE = (
 
 DeltasolEndpoint = namedtuple(
     "DeltasolEndpoint",
-    "name, value, unit, description, bus_dest, bus_src, product_details",
+    "name, value, unit, description, bus_dest, bus_src, product_details, packet_at",
+    defaults=(None,),
 )
 
 
@@ -141,6 +142,20 @@ class DeltasolDateParsingTests(unittest.TestCase):
                 payload["headersets"][0]["packets"][0]["field_values"] = fields
                 with self.assertRaises(ValueError):
                     self.parser._DeltasolApi__parse_data(payload)
+
+    def test_packet_time_is_optional_and_not_a_physical_capture_time(self):
+        payload = make_payload(0)
+        packet = payload["headersets"][0]["packets"][0]
+        for value in (None, 0, -1, True, "1767225600", float("inf")):
+            packet["timestamp"] = value
+            data = self.parser._DeltasolApi__parse_data(payload)
+            self.assertTrue(all(row.packet_at is None for row in data.values()))
+        packet["timestamp"] = 1767225600
+        data = self.parser._DeltasolApi__parse_data(payload)
+        self.assertEqual(
+            {row.packet_at for row in data.values()},
+            {datetime.datetime(2026, 1, 1, tzinfo=datetime.UTC)},
+        )
 
     def test_date_epoch_uses_real_utc_timezone(self):
         data = self.parser._DeltasolApi__parse_data(make_payload(0))
