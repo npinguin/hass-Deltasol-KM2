@@ -653,8 +653,8 @@ def temperature_proxy_codec_proven(catalog, observations, components):
     definition = catalog.by_name[name]
     suffix = "C" if selected == 0 else "F"
     child = catalog.by_name[f"{name}_{suffix}"]
-    for field, offset in (("MinimumWert", 7), ("MaximumWert", 10)):
-        related = f"{name.removesuffix('_Wert')}_{field}"
+    for property_name, offset in (("MinimumWert", 7), ("MaximumWert", 10)):
+        related = f"{name.removesuffix('_Wert')}_{property_name}"
         proxy = catalog.by_name.get(related)
         typed = catalog.by_name.get(f"{related}_{suffix}")
         if (
