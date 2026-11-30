@@ -5717,9 +5717,7 @@ async def developer_smoke(directory, phase):
                             }
                         )
                         assert (await ws.receive_json())["type"] == "auth_ok"
-                        await ws.send_json(
-                            {"id": 1, "type": "deltasol/dashboard/list"}
-                        )
+                        await ws.send_json({"id": 1, "type": "deltasol/dashboard/list"})
                         response = await ws.receive_json(timeout=5)
                         assert response["success"]
                         (view,) = response["result"]
