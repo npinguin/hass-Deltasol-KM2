@@ -598,6 +598,7 @@ class Peer:
     grants = 0
     reads = 0
     lookups = 0
+    cadence_trace = None
     owner = threading.Lock()
 
 
@@ -812,9 +813,23 @@ class VBusHandler(socketserver.StreamRequestHandler):
         assert Peer.owner.acquire(blocking=False), "overlapping bus owners"
         self.granted = True
         Peer.grants += 1
+        self.cadence_grant = None
+        trace = Peer.cadence_trace
+        if trace is not None:
+            self.cadence_grant = {
+                "grant": Peer.grants,
+                "start": time.monotonic(),
+                "end": None,
+                "lookup_hashes": [],
+                "read_indices": [],
+            }
+            trace.append(self.cadence_grant)
 
     def _release_grant(self):
         if self.granted:
+            if self.cadence_grant is not None:
+                self.cadence_grant["end"] = time.monotonic()
+                self.cadence_grant = None
             self.granted = False
             Peer.owner.release()
 
@@ -841,6 +856,11 @@ class VBusHandler(socketserver.StreamRequestHandler):
                 x | (((frame[14] >> i) & 1) << 7) for i, x in enumerate(frame[8:14])
             )
             index, value = struct.unpack("<Hi", payload)
+            if self.cadence_grant is not None:
+                if command == 0x1100:
+                    self.cadence_grant["lookup_hashes"].append(value)
+                elif command == 0x0300:
+                    self.cadence_grant["read_indices"].append(index)
             if command == 0x1100:
                 Peer.lookups += 1
                 if value == semantic_hash("Wmz1_Leistung_W"):
@@ -5289,6 +5309,10 @@ async def scheduled_cadence(relay, ids, seconds):
     unavailable_ticks = dict.fromkeys(sorted(ids), 0)
     before = (Peer.grants, Peer.sessions, Peer.reads, Peer.lookups)
     mutations = (Peer.writes, Peer.saves, Peer.bulk_saves)
+    trace = []
+    renewals = []
+    started = time.monotonic()
+    initial_grant_active = Peer.owner.locked()
 
     def sample(*, count_age=False):
         nonlocal sampled_ticks
@@ -5299,11 +5323,13 @@ async def scheduled_cadence(relay, ids, seconds):
         now = datetime.now(UTC)
         if count_age:
             sampled_ticks += 1
+        renewed = []
         for uid in ids:
             stamp = snapshot.last_observation(uid)[1]
             old = stamps[uid]
             if stamp is not None and old is not None and stamp > old:
                 gaps[uid].append((stamp - old).total_seconds())
+                renewed.append(uid)
             stamps[uid] = stamp
             cap = live.get(uid)
             available = (
@@ -5326,11 +5352,20 @@ async def scheduled_cadence(relay, ids, seconds):
                     fresh[uid] += 1
                 else:
                     stale[uid] += 1
+        if renewed:
+            renewals.append(
+                {
+                    "seconds": time.monotonic() - started,
+                    "grant_counter": Peer.grants,
+                    "ids": sorted(renewed),
+                }
+            )
 
     # Listener events retain the original renewal/peak-age evidence, but
     # never contribute extra observations to the fixed-time age denominator.
     unsubscribe = relay.async_add_listener(sample)
-    started = time.monotonic()
+    assert Peer.cadence_trace is None
+    Peer.cadence_trace = trace
     next_slot = 0
     try:
         while next_slot < expected_ticks:
@@ -5348,7 +5383,29 @@ async def scheduled_cadence(relay, ids, seconds):
             await asyncio.sleep(remaining)
         sample()
     finally:
+        Peer.cadence_trace = None
         unsubscribe()
+    finished = time.monotonic()
+    # Copy the independent peer's recorded wire evidence. A boundary grant
+    # may still be in progress; never claim it completed inside the window.
+    grant_trace = []
+    for row in trace:
+        end = row["end"]
+        lookups = list(row["lookup_hashes"])
+        reads = list(row["read_indices"])
+        grant_trace.append(
+            {
+                "grant": row["grant"],
+                "start_seconds": row["start"] - started,
+                "end_seconds": (
+                    end - started if end is not None and end <= finished else None
+                ),
+                "lookup_requests": len(lookups),
+                "scalar_read_requests": len(reads),
+                "lookup_hashes": sorted(set(lookups)),
+                "read_indices": sorted(set(reads)),
+            }
+        )
     assert (Peer.writes, Peer.saves, Peer.bulk_saves) == mutations
     assert 0 < sampled_ticks <= expected_ticks
     assert all(
@@ -5360,7 +5417,12 @@ async def scheduled_cadence(relay, ids, seconds):
     after = (Peer.grants, Peer.sessions, Peer.reads, Peer.lookups)
     now = datetime.now(UTC)
     return {
-        "seconds": time.monotonic() - started,
+        "seconds": finished - started,
+        "grant_trace": {
+            "initial_grant_active": initial_grant_active,
+            "grants": grant_trace,
+            "renewals": renewals,
+        },
         "ids": sorted(ids),
         "renewed": sorted(uid for uid, values in gaps.items() if values),
         "unrenewed": sorted(uid for uid, values in gaps.items() if not values),

@@ -1761,11 +1761,13 @@ def setting_batches(settings, controller_address, isolated_objects=()):
         yield tuple(batch)
 
 
-def routine_settings_batch(scope, settings, previous, controller_address):
+def routine_settings_batch(
+    scope, settings, previous, controller_address, *, rotation_stable=False
+):
     """Reuse the planning grant for bounded, dependency-complete due reads."""
     if (
         not scope.routine
-        or scope.rotate_inventory
+        or (scope.rotate_inventory and not rotation_stable)
         or scope.objects
         or scope.owners
         or scope.recovery_relays
@@ -1791,6 +1793,21 @@ def routine_settings_batch(scope, settings, previous, controller_address):
             return None
         batches = tuple(setting_batches(candidates, controller_address))
         return batches[0] if len(batches) == 1 else None
+
+    if scope.rotate_inventory:
+        # Only the original due operating names are eligible; background
+        # rotation stays in its own normal grants.
+        if not scope.relays or previous.selector_coverage["pending"] != 0:
+            return None
+        static_names = {
+            setting.name for setting in settings if not is_operating_control(setting)
+        }
+        operating = tuple(
+            setting
+            for setting in settings
+            if setting.name in scope.names and setting.name not in static_names
+        )
+        return bounded_batch(operating, SETTINGS_PER_GRANT)
 
     if scope.relays and any(is_operating_control(setting) for setting in settings):
         # A due static property should not force another operational grant.
@@ -3122,6 +3139,7 @@ class RelayParameters:
             invalidated = set()
             new_names = set()
             fresh = {}
+            selectors_unchanged = False
             if scope.rotate_inventory:
                 selector_hints, fresh, _, selector_cursor, selector_total = (
                     read_selectors(session, changeset, contracts)
@@ -3146,6 +3164,9 @@ class RelayParameters:
                     invalidated.add(name)
                     names.update(dependents)
                     owner_names.update(affected_owners)
+                selectors_unchanged = all(
+                    hints.get(name) == row for name, row in fresh.items()
+                )
                 hints.update(selector_hints)
             owners = {
                 owner.name: owner.index
@@ -3193,6 +3214,19 @@ class RelayParameters:
             candidates = scheduled_setting_names(contracts, hints)
             candidates.update(
                 cap.setting.name for cap in previous.known_settings.values()
+            )
+            rotation_stable = (
+                scope.rotate_inventory
+                and scope.relays
+                and selectors_unchanged
+                and not invalidated
+                and not new_names
+                and not owner_names
+                and not objects
+                and names == set(scope.names)
+                and capabilities == previous.capabilities
+                and status == previous.group_status
+                and module_flags == previous.module_flags
             )
             if scope.rotate_inventory:
                 # Select one dependency-complete background grant by stable
@@ -3308,9 +3342,17 @@ class RelayParameters:
                 },
             )
             completed = None
-            if session is not None and names == set(scope.names) and not owner_names:
+            if (
+                session is not None
+                and not owner_names
+                and (names == set(scope.names) or rotation_stable)
+            ):
                 batch = routine_settings_batch(
-                    scope, settings, previous, profile.address
+                    scope,
+                    settings,
+                    previous,
+                    profile.address,
+                    rotation_stable=rotation_stable,
                 )
                 if batch is not None:
                     # Reuse the verified layout and the normal setting read

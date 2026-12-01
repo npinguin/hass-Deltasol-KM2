@@ -6199,6 +6199,91 @@ class ParameterTests(unittest.TestCase):
                             snapshot.last_observation(uid), before.last_observation(uid)
                         )
 
+    def test_stable_rotation_combines_original_due_operating_grant(self):
+        c = parameters_configuration
+        static = c.Setting("Display", 100, "Display", "switch", True)
+        operating = replace(
+            static,
+            name="HC1_Betriebsart",
+            index=200,
+            dependencies=(c.Dependency("Mode", 400, (1,)),),
+        )
+        later = replace(static, name="Later", index=300)
+        profile = replace(
+            parameters.PROFILES[0], settings=(static, operating, later)
+        )
+        self.session.read.return_value = profile.configuration_changeset
+        self.values.update(
+            {row.name: (row.index, 0) for row in profile.settings}
+        )
+        self.values["Mode"] = (400, 1)
+        with (
+            patch.object(parameters, "PROFILES", (profile,)),
+            patch.object(parameters, "SETTINGS_PER_GRANT", 2),
+        ):
+            initial = self.api.discover(telemetry())
+            by_name = {
+                cap.setting.name: uid for uid, cap in initial.configuration.items()
+            }
+            self.values.update(
+                {row.name: (row.index, 1) for row in profile.settings}
+            )
+            scope = parameters.RefreshScope(
+                names=frozenset({operating.name}),
+                relays=True,
+                rotate_inventory=True,
+                routine=True,
+            )
+            before = self.api.transport_health()["sessions"]
+            explicit = self.api.discover(
+                telemetry(), previous=initial, scope=replace(scope, routine=False)
+            ).reconcile(initial)
+            self.assertEqual(self.api.transport_health()["sessions"], before + 3)
+            before = self.api.transport_health()["sessions"]
+            batches = self.api.discovery_batches(
+                telemetry(), previous=initial, scope=scope, progressive=True
+            )
+            try:
+                planning = next(batches)
+                partial = batches.send(planning())
+                self.assertEqual(
+                    self.api.transport_health()["sessions"], before + 1
+                )
+                self.assertEqual(partial.inventory_cursor, initial.inventory_cursor)
+                self.assertEqual(
+                    partial.configuration[by_name[operating.name]].raw, 1
+                )
+                self.assertEqual(
+                    partial.last_observation(by_name[static.name]),
+                    initial.last_observation(by_name[static.name]),
+                )
+                operation = batches.send(None)
+                with self.assertRaises(StopIteration) as done:
+                    batches.send(operation())
+                result = done.exception.value.reconcile(initial)
+                self.assertEqual(
+                    self.api.transport_health()["sessions"], before + 2
+                )
+                self.assertEqual(result.configuration, explicit.configuration)
+                self.assertEqual(result.inventory_cursor, explicit.inventory_cursor)
+                self.assertEqual(
+                    result.last_observation(by_name[later.name]),
+                    initial.last_observation(by_name[later.name]),
+                )
+            finally:
+                batches.close()
+            # A changed relay is not stable rotation, even without affected
+            # settings. Its normal separate grants still run.
+            self.values[NAME] = (2019, 0)
+            before = self.api.transport_health()["sessions"]
+            changed = self.api.discover(
+                telemetry(), previous=initial, scope=scope
+            ).reconcile(initial)
+            self.assertEqual(self.api.transport_health()["sessions"], before + 3)
+            self.assertNotEqual(changed.capabilities, initial.capabilities)
+            self.assertEqual(changed.configuration, explicit.configuration)
+            self.session.write_verified.assert_not_called()
+
     def test_operating_grant_precedes_ordinary_static_grant(self):
         setting = parameters_configuration.Setting
         static = setting("Display", 100, "A", "switch", True)
