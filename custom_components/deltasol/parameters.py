@@ -1761,7 +1761,9 @@ def setting_batches(settings, controller_address, isolated_objects=()):
         yield tuple(batch)
 
 
-def inventory_rotation(profile, contracts, candidates, previous, scope, hints, new_names):
+def inventory_rotation(
+    profile, contracts, candidates, previous, scope, hints, new_names
+):
     """Select one background batch, without I/O or advancing live state."""
     inactive = inactive_rotation_names(contracts, hints, previous.property_reasons)
     ordinary = []
@@ -1786,16 +1788,16 @@ def inventory_rotation(profile, contracts, candidates, previous, scope, hints, n
     cursor = previous.inventory_cursor
     # Newly installed properties take one turn without consuming the cursor.
     first = (
-        next((key for key in sorted(rotation) if rotation[key] & new_names), None)
+        min((key for key, names in rotation.items() if names & new_names), default=None)
         if new_names
         else None
     )
     if first is not None:
         return rotation[first], cursor
-    remaining = sorted(key for key in rotation if cursor is None or key > cursor)
+    remaining = [key for key in rotation if cursor is None or key > cursor]
     if not remaining:
         return set(), None
-    first = remaining[0]
+    first = min(remaining)
     return rotation[first], first if len(remaining) > 1 else None
 
 
@@ -1900,9 +1902,7 @@ def planned_setting_grants(
         else ()
     )
     prior_failures = tuple(
-        key
-        for key in prior_failures
-        if key[0] != "device" or key[1] in physical_owners
+        key for key in prior_failures if key[0] != "device" or key[1] in physical_owners
     )
     grants = [
         (batch, False)
