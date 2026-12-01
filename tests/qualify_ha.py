@@ -6716,9 +6716,7 @@ def archive_wire_summary(trace, finished):
         grants = Counter()
         within_grant = Counter()
         for row in trace:
-            counts = Counter(
-                value for stamp, value in row[field] if stamp <= finished
-            )
+            counts = Counter(value for stamp, value in row[field] if stamp <= finished)
             totals.update(counts)
             grants.update(counts.keys())
             within_grant.update(
