@@ -32,6 +32,7 @@ from .configuration import (
     ActorReferences,
     WeeklyReview,
     capability_device_key,
+    configuration_change_view,
     format_weekly_day,
     is_operating_control,
     parse_weekly_day,
@@ -631,6 +632,23 @@ def dashboard_objects(hass, user):
                     ),
                     **(telemetry_evidence(state) if engineering else {}),
                     "control": control,
+                    **(
+                        {"change": change}
+                        if user.is_admin
+                        and control
+                        and cap
+                        and setting
+                        and setting.save
+                        and (
+                            change := configuration_change_view(
+                                entry.runtime_data.configuration_changes.get(
+                                    row.unique_id
+                                ),
+                                cap,
+                            )
+                        )
+                        else {}
+                    ),
                     "schedule": bool(setting and setting.weekly_slot is not None),
                     "program": setting.weekly_slot if setting else None,
                     "day": (
@@ -1015,6 +1033,8 @@ def action_error_code(error, dispatched):
         "Weekly program configuration is not permitted",
         "Weekly program is no longer available",
         "Configuration conditional constraint rejected",
+        "Configuration changed; review again",
+        "Configuration change baseline could not be saved",
         "Configuration parameter is no longer supported",
         "Invalid configuration value",
         "Unsupported relay mode",
@@ -1033,6 +1053,8 @@ def action_error_code(error, dispatched):
         vol.Optional("expected"): str,
         vol.Optional("references"): [str],
         vol.Optional("reference_token"): str,
+        vol.Optional("change_action"): vol.In(("undo", "restore", "accept")),
+        vol.Optional("change_token"): str,
     }
 )
 @websocket_api.async_response
@@ -1041,6 +1063,30 @@ async def ws_action(hass, connection, msg):
     dispatched = False
     try:
         row = scoped_control(hass, connection.user, msg["entry_id"], msg["entity_id"])
+        if change_action := msg.get("change_action"):
+            if not connection.user.is_admin or not row.get("change"):
+                raise HomeAssistantError("Control is unavailable or not permitted")
+            entry = hass.config_entries.async_get_entry(msg["entry_id"])
+            registered = er.async_get(hass).async_get(row["entity_id"])
+            if (
+                not enabled(entry)
+                or registered is None
+                or registered.config_entry_id != entry.entry_id
+                or not entry.runtime_data.relay_coordinator
+            ):
+                raise HomeAssistantError("Configuration capability is unavailable")
+            dispatched = True
+            await entry.runtime_data.relay_coordinator.async_set_configuration(
+                registered.unique_id,
+                None,
+                change_action=change_action,
+                change_token=msg.get("change_token"),
+            )
+            state = hass.states.get(row["entity_id"])
+            connection.send_result(
+                msg["id"], {"outcome": "observed", "value": state.state if state else None}
+            )
+            return
         kind, service, data = service_request(row, msg["value"])
         if msg["preview"]:
             if not row["schedule"]:

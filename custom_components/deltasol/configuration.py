@@ -1248,6 +1248,68 @@ class ConfigurationCapability:
         return sha256(repr((self.owners, self.active_owners)).encode()).hexdigest()
 
 
+def change_observation(capability):
+    """Historical edit evidence, never authority for a new controller write."""
+    context = (
+        capability.controller,
+        capability.device,
+        capability.changeset,
+        capability.setting.observation_contract,
+        capability.owners,
+        capability.active_owners,
+        capability.program_reference,
+        capability.reference_context,
+        capability.assignment_observations,
+    )
+    raw = capability.raw
+    return {
+        "context": sha256(repr(context).encode()).hexdigest(),
+        "raw": list(raw) if isinstance(raw, tuple) else raw,
+        "value": capability.value,
+        "unit": capability.setting.unit,
+    }
+
+
+def configuration_change_view(record, capability):
+    """Describe outstanding edits against the current verified capability."""
+    if not isinstance(record, dict):
+        return None
+    original = record.get("original")
+    previous = record.get("previous")
+    if not isinstance(original, dict) or not isinstance(previous, dict):
+        return None
+    current = change_observation(capability)
+    confirmed = record.get("confirmed") == current and not record.get("pending")
+    compatible = original.get("context") == current["context"]
+    status = (
+        "change_uncertain"
+        if record.get("pending")
+        else "change_external"
+        if not confirmed
+        else "change_incompatible"
+        if not compatible
+        else "change_confirmed"
+    )
+    return {
+        "original": original.get("value"),
+        "original_unit": original.get("unit"),
+        "previous": previous.get("value"),
+        "previous_unit": previous.get("unit"),
+        "current": current["value"],
+        "current_unit": current["unit"],
+        "status": status,
+        "restore": (
+            confirmed and compatible and original.get("raw") != current["raw"]
+        ),
+        "undo": (
+            confirmed
+            and previous.get("context") == current["context"]
+            and previous.get("raw") != current["raw"]
+        ),
+        "token": sha256(repr((record, current)).encode()).hexdigest(),
+    }
+
+
 @dataclass(frozen=True)
 class WeeklyOwner:
     """Native function reference and positive active timer conditions."""
