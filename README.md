@@ -49,6 +49,22 @@ the existing VBus password option. Unsupported or unconfirmed settings remain
 unavailable. Existing user names and entity IDs are retained; native generated
 names use Home Assistant's language where available.
 
+## Architecture and maintenance
+
+The integration has one native object model: gateway / controller / module,
+physical input or output, installed function, or shared weekly program, with
+typed attributes and verified source bindings. HTTP supplies bulk measurements;
+VBus supplies missing or due verified measurements, configuration and controls.
+The existing Home Assistant coordinators own live and retained observations.
+The optional dashboard and diagnostics consume those same observations and native
+entities; neither starts its own polling or owns writes.
+
+The [maintenance guide](docs/RESOL_BX_PLUS_RESEARCH.md#531-maintenance-guide)
+identifies the existing source files, refresh and action flow, controller profile
+extension point, proof requirements and release boundaries. The detailed
+acceptance contracts below remain applicable. Prefer small corrections to this
+model over additional abstractions, schedulers or state stores.
+
 ## Features
 
 <details>
