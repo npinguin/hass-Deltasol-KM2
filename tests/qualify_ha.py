@@ -1723,9 +1723,13 @@ async def qualify_native_browser(
         "token_type": "Bearer",
     }
     async with ClientSession() as session:
-        async with session.get("http://127.0.0.1:9222/json/list") as response:
-            pages = await response.json()
-        page = next(item for item in pages if item["type"] == "page")
+        # A previous journey's navigation and page teardown must not race
+        # the next login. Each journey uses its own disposable browser page.
+        async with session.put(
+            "http://127.0.0.1:9222/json/new?about:blank"
+        ) as response:
+            response.raise_for_status()
+            page = await response.json()
         async with session.ws_connect(page["webSocketDebuggerUrl"]) as ws:
             counter = 0
 
@@ -1783,9 +1787,17 @@ async def qualify_native_browser(
                                 last_error = str(err)
                             await asyncio.sleep(0.25)
                 except TimeoutError as err:
+                    details = await panel(
+                        "return {path:location.pathname,document:document.readyState,"
+                        "panel:!!p,loaded:!!p?.loaded,loading:!!p?.loading,"
+                        "connected:!!p?.isConnected,context:!!p?.current(),"
+                        "installations:p?.installations?.length??0,"
+                        "notice:p?.notice||'',"
+                        "nativeFrontend:!!find(document,'home-assistant')};"
+                    )
                     raise AssertionError(
                         f"Native browser condition not reached: {expression}; "
-                        f"last evaluation error: {last_error}"
+                        f"last evaluation error: {last_error}; state: {details}"
                     ) from err
 
             await cdp("Page.enable")
@@ -1800,7 +1812,8 @@ async def qualify_native_browser(
                 ),
             )
             try:
-                await cdp("Page.navigate", url=origin + "/resol")
+                navigation = await cdp("Page.navigate", url=origin + "/resol")
+                assert not navigation.get("errorText"), "Native browser navigation failed"
                 await ready("return !!p?.loaded && !!p.shadowRoot && !!p.current();")
                 assert await panel(
                     "const input=p.shadowRoot.querySelector('#installation');"
@@ -2085,7 +2098,11 @@ async def qualify_native_browser(
                 await evaluate(
                     "if(location.protocol==='http:')localStorage.removeItem('hassTokens');true"
                 )
-                await cdp("Page.navigate", url="about:blank")
+                # Close this page, not another journey's shared target.
+                async with session.get(
+                    f"http://127.0.0.1:9222/json/close/{page['id']}"
+                ) as response:
+                    response.raise_for_status()
 
 
 async def native_generic_controller(
@@ -2225,6 +2242,24 @@ async def native_generic_controller(
             assert registry.async_get_entity_id("sensor", "deltasol", uid) == sensor
             assert registry.async_get(sensor).device_id == native_device
         for user in browser_users:
+            # Verify the post-reconfigure native projection independently
+            # before testing the actual browser and its authenticated session.
+            assert second.state == ConfigEntryState.LOADED
+            views = {view["id"]: view for view in dashboard_objects(hass, user)}
+            assert primary.entry_id in views and second.entry_id in views
+            generic = views[second.entry_id]
+            assert generic["health"]["telemetry"]
+            assert generic["health"]["generic_controller"]
+            assert any(
+                row["entity_id"] == sensor
+                for asset in generic["objects"]
+                for row in asset["capabilities"]
+            )
+            print(
+                f"NATIVE_CONTRACT generic projection {product} "
+                f"admin={user.is_admin} PASS",
+                flush=True,
+            )
             await qualify_native_browser(
                 hass, user, second.entry_id, history_sensor=sensor, generic=True
             )
