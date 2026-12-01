@@ -1821,9 +1821,35 @@ async def qualify_native_browser(
                     "!p.shadowRoot.querySelector('[data-history],svg[role=img]');"
                 )
                 if history_sensor:
+                    target = json.dumps(history_sensor)
                     inspect_button = json.dumps(f'[data-inspect="{history_sensor}"]')
+                    # Energy is an energy-only view. Follow the actual source
+                    # navigation and native object filter to inspect temperature.
+                    assert await panel(
+                        f"return p.row({target})?.section==='overview' && "
+                        f"!p.shadowRoot.querySelector({inspect_button}) && "
+                        "!!p.shadowRoot.querySelector('[data-all-sources]');"
+                    )
+                    await panel(
+                        "p.shadowRoot.querySelector('[data-all-sources]').click();"
+                        "return true;"
+                    )
+                    assert await panel("return p.tab==='overview';")
+                    assert await panel(
+                        "const asset=p.current().objects.find(a=>"
+                        f"a.capabilities.some(row=>row.entity_id==={target}));"
+                        "const input=p.shadowRoot.querySelector('#object');"
+                        "if(!asset||![...input.options].some(o=>o.value===asset.id))"
+                        "return false;"
+                        "input.value=asset.id;"
+                        "input.dispatchEvent(new Event('change',{bubbles:true}));"
+                        "return p.object===asset.id;"
+                    )
                     await ready(
                         f"return !!p?.shadowRoot.querySelector({inspect_button});"
+                    )
+                    assert await panel(
+                        "return !p.shadowRoot.querySelector('[data-history],svg[role=img]');"
                     )
                     await panel(
                         f"p.shadowRoot.querySelector({inspect_button}).click();"
@@ -1835,8 +1861,12 @@ async def qualify_native_browser(
                     )
                     await panel(
                         "find(document,'ha-more-info-dialog').closeDialog();"
+                        "const input=p.shadowRoot.querySelector('#object');"
+                        "input.value='';"
+                        "input.dispatchEvent(new Event('change',{bubbles:true}));"
                         "return true;"
                     )
+                    assert await panel("return p.object==='';")
                 if user.is_admin:
                     await panel(
                         "p.shadowRoot.querySelector('[data-tab=engineering]').click();"
