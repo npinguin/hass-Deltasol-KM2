@@ -727,13 +727,13 @@ class ParameterTests(unittest.TestCase):
                 inventory = parameters.device_inventory(telemetry())
                 controller = parameters.find_device(inventory, profile.address)
 
-                def read(reasons=None):
+                def read(profile, settings, controller, inventory, reasons=None):
                     self.session.read_parameter_observations.reset_mock()
                     result = parameters._read_settings(
                         self.session,
                         profile,
                         profile.configuration_changeset,
-                        (first, sibling),
+                        settings,
                         controller,
                         inventory,
                         reasons=reasons,
@@ -745,8 +745,9 @@ class ParameterTests(unittest.TestCase):
                     ]
                     return result, names
 
-                complete, full_names = read()
-                observed, selected_names = read({})
+                args = (profile, (first, sibling), controller, inventory)
+                complete, full_names = read(*args)
+                observed, selected_names = read(*args, reasons={})
                 self.assertEqual(observed, complete)
                 self.assertEqual(len(observed), 2)
                 expected_names = (
@@ -772,15 +773,48 @@ class ParameterTests(unittest.TestCase):
                     # Full action path sees equivalent active assignment context.
                     self.api.set_configuration(telemetry(), capability, False)
                     self.session.write_verified.assert_not_called()
-                    # A different positive native assignment cannot use stale context.
-                    self.values[active_root + "_Nr"] = (active_base + 1, 3)
+                    # A still-valid but changed native assignment must reject
+                    # the stale context before any write.
+                    if heating:
+                        changed_name = active_root + "_Sensor1_Nr"
+                        changed_value = (active_base + 112, 2)
+                    else:
+                        changed_root, changed_base = reference.slots[-1]
+                        changed_name = changed_root + "_Type"
+                        changed_value = (changed_base, 6)
+                        self.values[changed_root + "_Nr"] = (changed_base + 1, 3)
+                    original = self.values[changed_name]
+                    self.values[changed_name] = changed_value
+                    self.assertTrue(
+                        reference.matches(
+                            {name: raw for name, (_, raw) in self.values.items()}
+                        )
+                    )
                     with self.assertRaises(parameters.VBusError):
                         self.api.set_configuration(telemetry(), capability, True)
                     self.session.write_verified.assert_not_called()
-                self.values[active_root + "_Nr"] = (active_base + 1, 2)
+                    self.values[changed_name] = original
+
+                    def write(address, index, value, changeset, *, save):
+                        self.assertTrue(save)
+                        self.values["A_Selection"] = (index, value)
+                        return value
+
+                    self.session.write_verified.side_effect = write
+                    try:
+                        verified = self.api.set_configuration(
+                            telemetry(), capability, True
+                        )
+                        self.assertEqual(verified.raw, 1)
+                        self.assertEqual(
+                            verified.reference_context, capability.reference_context
+                        )
+                        self.session.write_verified.assert_called_once()
+                    finally:
+                        self.session.write_verified.reset_mock(side_effect=True)
                 # Unknown Type is not positive installation or assignment proof.
                 del self.values[reference.slots[-1][0] + "_Type"]
-                missing, missing_names = read({})
+                missing, missing_names = read(*args, reasons={})
                 self.assertEqual(
                     {cap.setting.name for cap in missing.values()}, {sibling.name}
                 )
