@@ -6222,7 +6222,9 @@ class ParameterTests(unittest.TestCase):
         with (
             patch.object(parameters, "PROFILES", (profile,)),
             patch.object(
-                parameters.ControllerProfile, "settings_for", return_value=profile.settings
+                parameters.ControllerProfile,
+                "settings_for",
+                return_value=profile.settings,
             ),
             patch.object(parameters, "SETTINGS_PER_GRANT", 2),
         ):

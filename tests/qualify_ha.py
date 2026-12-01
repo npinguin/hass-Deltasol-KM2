@@ -858,7 +858,9 @@ class VBusHandler(socketserver.StreamRequestHandler):
             index, value = struct.unpack("<Hi", payload)
             if self.cadence_grant is not None:
                 if command == 0x1100:
-                    self.cadence_grant["lookup_hashes"].append((time.monotonic(), value))
+                    self.cadence_grant["lookup_hashes"].append(
+                        (time.monotonic(), value)
+                    )
                 elif command == 0x0300:
                     self.cadence_grant["read_indices"].append((time.monotonic(), index))
             if command == 0x1100:
