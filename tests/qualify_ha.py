@@ -5677,10 +5677,21 @@ async def native_hqm_fallback(hass, entry, registry):
             await relay.async_refresh()
             assert float(hass.states.get(entities["016_4_0"]).state) == 789
             assert hass.states.get(entities["016_4_0"]).attributes["source"] == "vbus"
-            # Controller selector invalidation must withdraw the whole meter.
-            with patch.dict(Peer.settings, {17260: 0}):
+            # CONFIG_SELECTORS live in extra_values, which the wire peer
+            # reads before settings. Deactivate the actual native selector;
+            # every missing fallback must be withdrawn, not the healthy HTTP.
+            assert Peer.extra_values[17260] in (1, 2)
+            with patch.dict(Peer.extra_values, {17260: 0}):
                 await relay.async_refresh()
                 assert hass.states.get(power).state == "unavailable"
+                assert all(
+                    hass.states.get(entities[field]).state == "unavailable"
+                    for field in fields
+                    if field not in Peer.hqm_fields
+                )
+                assert hass.states.get(entities["000_4_0"]).attributes[
+                    "source"
+                ] == "http"
             Peer.hqm_power_missing = False
             Peer.hqm_fields.update(fields)
             await telemetry.async_refresh()
