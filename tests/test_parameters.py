@@ -1562,9 +1562,11 @@ class ParameterTests(unittest.TestCase):
         session.resolve.side_effect = lambda address, name: (
             profile.schema_index + 1 if name == "Schema" else resolve(address, name)
         )
-        with self.assertRaisesRegex(parameters.VBusError, "layout"):
-            with session.read_only_lookup_cache():
-                observe({})
+        with (
+            self.assertRaisesRegex(parameters.VBusError, "layout"),
+            session.read_only_lookup_cache(),
+        ):
+            observe({})
         session.resolve.side_effect = resolve
         changeset_reads = 0
 
@@ -1577,9 +1579,11 @@ class ParameterTests(unittest.TestCase):
             return read(address, index)
 
         session.read.side_effect = changed_layout
-        with self.assertRaisesRegex(parameters.VBusError, "changeset"):
-            with session.read_only_lookup_cache():
-                observe({})
+        with (
+            self.assertRaisesRegex(parameters.VBusError, "changeset"),
+            session.read_only_lookup_cache(),
+        ):
+            observe({})
         self.assertEqual(changeset_reads, 3)
         # A different but otherwise valid reference must not inherit old intent.
         self.values[root + "_Bezugsrelais1_Nr"] = (6616, 259)
