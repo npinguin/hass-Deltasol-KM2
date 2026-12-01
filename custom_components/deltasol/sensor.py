@@ -115,7 +115,15 @@ def canonical_sensor_groups(rows, entry_id, known, equivalent_groups):
         for uid in (f"{serial}_{key}", key):
             if (row := by_uid.get(uid)) is not None:
                 groups.setdefault(group, {})[uid] = row
-    return tuple(tuple(members.values()) for members in groups.values())
+    # A previous alias whose route evidence disappeared must no longer
+    # remain hidden by our migration. Do not group it with another entity
+    # on the basis of its old marker alone.
+    bound = {uid for members in groups.values() for uid in members}
+    return tuple(tuple(members.values()) for members in groups.values()) + tuple(
+        (row,)
+        for uid, row in by_uid.items()
+        if uid not in bound and row.options.get(DOMAIN, {}).get("canonical_alias_of")
+    )
 
 
 def canonical_sensor_primary(rows):

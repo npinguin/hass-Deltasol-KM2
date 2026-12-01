@@ -487,6 +487,23 @@ class TelemetryContinuityTests(unittest.TestCase):
         self.assertEqual(user_hidden.hidden_by, "user")
         self.assertIsNone(distinct.hidden_by)
 
+        # A lost checkpoint may leave only registry evidence of an alias.
+        # Undo integration visibility, but not a user's own hide or other
+        # registry options. No missing route is treated as a live binding.
+        reconcile(registry, group_rows(rows, "entry", {}, {}))
+        self.assertIsNone(legacy.hidden_by)
+        self.assertNotIn("canonical_alias_of", legacy.options.get("deltasol", {}))
+        self.assertNotIn("canonical_hidden", legacy.options.get("deltasol", {}))
+        self.assertEqual(user_hidden.hidden_by, "user")
+        self.assertNotIn("canonical_alias_of", user_hidden.options.get("deltasol", {}))
+        self.assertTrue(all(item.options["other"]["preserved"] for item in rows))
+        self.assertTrue(all(item.device_id == "original_device" for item in rows))
+        registry.async_update_entity.reset_mock()
+        registry.async_update_entity_options.reset_mock()
+        reconcile(registry, group_rows(rows, "entry", {}, {}))
+        registry.async_update_entity.assert_not_called()
+        registry.async_update_entity_options.assert_not_called()
+
     def test_device_reuse_requires_all_attached_entities_and_unique_owner(self):
         tree = ast.parse(SENSOR_SOURCE.read_text(encoding="utf-8"))
         function = next(
