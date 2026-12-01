@@ -1822,7 +1822,9 @@ async def qualify_native_browser(
                         "return row.role==='relay_mode' && row.output_number===4;"
                     )
                     if user.is_admin:
-                        await ready(f"return !!p?.shadowRoot.querySelector({selector});")
+                        await ready(
+                            f"return !!p?.shadowRoot.querySelector({selector});"
+                        )
                         options = list(
                             hass.states.get(relay_output).attributes["options"]
                         )
