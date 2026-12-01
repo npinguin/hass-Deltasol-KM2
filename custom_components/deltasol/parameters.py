@@ -1762,7 +1762,15 @@ def setting_batches(settings, controller_address, isolated_objects=()):
 
 
 def routine_settings_batch(scope, settings, previous, controller_address):
-    """Reuse the planning grant only for small, dependency-complete due reads."""
+    """Reuse the planning grant for bounded, dependency-complete due reads."""
+    # A saturated bus spends most of its time waiting between grants.
+    # Everyday controls can share the relay grant up to the existing
+    # ordinary property bound; mixed/static work keeps the smaller limit.
+    limit = (
+        SETTINGS_PER_GRANT
+        if scope.relays and all(is_operating_control(setting) for setting in settings)
+        else ROUTINE_NAMES_PER_GRANT
+    )
     if (
         not scope.routine
         or scope.rotate_inventory
@@ -1779,8 +1787,7 @@ def routine_settings_batch(scope, settings, previous, controller_address):
             or next(setting.function_selections(), None) is not None
             for setting in settings
         )
-        or len({name for setting in settings for name in setting.expected})
-        > ROUTINE_NAMES_PER_GRANT
+        or len({name for setting in settings for name in setting.expected}) > limit
     ):
         return None
     batches = tuple(setting_batches(settings, controller_address))
@@ -3498,12 +3505,27 @@ class RelayParameters:
         # Failed objects take priority on the next ordinary cycle; a full
         # scan still visits the other objects to discover external changes.
         priority = {key: index for index, key in enumerate(prior_failures)}
+        operating_stamps = {}
+        if scoped and scope.routine:
+            for uid, cap in previous.configuration.items():
+                if is_operating_control(cap.setting):
+                    stamp = previous.last_observation(uid)[1]
+                    operating_stamps[cap.setting.name] = (
+                        stamp.timestamp() if stamp is not None else float("-inf")
+                    )
         grants.sort(
             key=lambda grant: (
                 min(
                     priority.get(key, len(priority)) for key in grant_objects(grant[0])
                 ),
                 not any(is_operating_control(setting) for setting in grant[0]),
+                min(
+                    (
+                        operating_stamps.get(setting.name, float("inf"))
+                        for setting in grant[0]
+                    ),
+                    default=float("inf"),
+                ),
             )
         )
         known_names = (

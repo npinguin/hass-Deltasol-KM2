@@ -5049,6 +5049,98 @@ class ParameterTests(unittest.TestCase):
                     )
                 )
 
+    def test_operating_settings_share_bounded_relay_grant_and_oldest_first(self):
+        c = parameters_configuration
+        first = c.Setting(
+            "HC1_Betriebsart",
+            100,
+            "Mode",
+            "switch",
+            True,
+            dependencies=tuple(
+                c.Dependency(f"Mode_{n}", 400 + n, (1,)) for n in range(10)
+            ),
+        )
+        second = replace(
+            first,
+            name="HC2_Betriebsart",
+            index=200,
+            dependencies=tuple(
+                c.Dependency(f"Store_{n}", 500 + n, (1,)) for n in range(10)
+            ),
+        )
+        sibling = replace(first, name="Static", index=300)
+        profile = replace(parameters.PROFILES[0], settings=(first, second, sibling))
+        self.session.read.return_value = profile.configuration_changeset
+        self.values.update(
+            {
+                dep.name: (dep.index, 1)
+                for setting in profile.settings
+                for dep in setting.dependencies
+            }
+        )
+        self.values.update({row.name: (row.index, 0) for row in profile.settings})
+        with patch.object(parameters, "PROFILES", (profile,)):
+            initial = self.api.discover(telemetry())
+            by_name = {
+                cap.setting.name: uid for uid, cap in initial.configuration.items()
+            }
+            scope = parameters.RefreshScope(
+                names=frozenset({first.name, second.name}), relays=True, routine=True
+            )
+            self.values.update({row.name: (row.index, 1) for row in profile.settings})
+            before = self.api.transport_health()["sessions"]
+            explicit = self.api.discover(
+                telemetry(), previous=initial, scope=replace(scope, routine=False)
+            ).reconcile(initial)
+            self.assertEqual(self.api.transport_health()["sessions"], before + 2)
+            before = self.api.transport_health()["sessions"]
+            combined = self.api.discover(
+                telemetry(), previous=initial, scope=scope
+            ).reconcile(initial)
+            self.assertEqual(self.api.transport_health()["sessions"], before + 1)
+            self.assertEqual(combined.configuration, explicit.configuration)
+            self.assertEqual(combined.capabilities, explicit.capabilities)
+            self.assertEqual(
+                combined.last_observation(by_name[sibling.name]),
+                initial.last_observation(by_name[sibling.name]),
+            )
+            for setting in (first, second):
+                self.assertEqual(combined.configuration[by_name[setting.name]].raw, 1)
+            # No expansion for mixed/static work or an oversized combined batch.
+            self.assertIsNone(
+                parameters.routine_settings_batch(
+                    scope, (first, second, sibling), initial, profile.address
+                )
+            )
+            with patch.object(parameters, "SETTINGS_PER_GRANT", 12):
+                self.assertIsNone(
+                    parameters.routine_settings_batch(
+                        scope, (first, second), initial, profile.address
+                    )
+                )
+                # Two separate due grants retain their native identities, but
+                # the oldest actual operating observation is attempted first.
+                prior = replace(
+                    initial,
+                    observation_times={
+                        **initial.observation_times,
+                        by_name[second.name]: initial.observed_at - timedelta(seconds=10),
+                    },
+                )
+                self.session.read_parameter_observations.reset_mock()
+                ordered = self.api.discover(
+                    telemetry(), previous=prior, scope=replace(scope, relays=False)
+                ).reconcile(prior)
+                names = [
+                    name
+                    for call in self.session.read_parameter_observations.call_args_list
+                    for name in call.args[1]
+                ]
+                self.assertLess(names.index(second.name), names.index(first.name))
+                self.assertEqual(ordered.configuration, combined.configuration)
+            self.session.write_verified.assert_not_called()
+
     def test_named_routine_plan_uses_only_live_property_grants(self):
         setting = parameters_configuration.Setting
         first = setting("HC1_Betriebsart", 100, "A", "switch", True)
