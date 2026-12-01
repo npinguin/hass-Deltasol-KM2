@@ -46,6 +46,7 @@ from .sensor import (
     canonical_sensor_primary,
     registered_sensor_ids,
 )
+from .vbus import ERROR_CODES
 
 _PANEL = "resol"
 _READY = "deltasol_dashboard_registered"
@@ -712,6 +713,7 @@ def dashboard_objects(hass, user):
             asset["relations"] = project_assignments(
                 assignments.get(asset["id"], ()), output_sources, engineering
             )
+        capture = entry.runtime_data.capture if engineering else None
         if objects:
             installations.append(
                 {
@@ -744,6 +746,28 @@ def dashboard_objects(hass, user):
                         "refresh_incomplete": bool(snapshot and snapshot.incomplete),
                         "refresh_failed": bool(snapshot and snapshot.failed_objects),
                         "checkpoint": entry.runtime_data.checkpoint_error,
+                        **(
+                            {
+                                "capture": {
+                                    "status": capture.status,
+                                    "scanned": capture.offset,
+                                    "total": len(capture.candidates),
+                                    "error": ERROR_CODES.get(
+                                        capture.error, "parameter_error"
+                                    )
+                                    if capture.error
+                                    else None,
+                                    "retry_count": capture.retry_count,
+                                    "retry_in_seconds": capture.retry_in_seconds,
+                                    "pause_requested": (
+                                        capture.status in ("running", "recovering")
+                                        and entry.runtime_data.stop_capture
+                                    ),
+                                }
+                            }
+                            if capture
+                            else {}
+                        ),
                     },
                     "objects": sorted(
                         objects.values(), key=lambda asset: asset["name"]

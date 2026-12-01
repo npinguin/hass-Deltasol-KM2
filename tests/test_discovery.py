@@ -3931,6 +3931,31 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn(("recovering", 16), checkpoints)
         self.assertEqual(checkpoints[-1], ("complete", 35))
 
+    async def test_incomplete_batch_stops_without_partial_commit_and_can_resume(self):
+        def operation(data, controller, names, changeset):
+            observations = self.observations_for(names)
+            if runtime.capture.offset:
+                observations.pop(next(reversed(observations)))
+            return observations
+
+        runtime = self.runtime(operation)
+        with self.assertLogs(discovery.__name__, level="ERROR"):
+            await discovery.capture_batches(runtime)
+        self.assertEqual(runtime.capture.status, "incomplete")
+        self.assertEqual(runtime.capture.error, "parameter_error")
+        self.assertEqual(runtime.capture.offset, 16)
+        self.assertEqual(len(runtime.capture.results), 16)
+        self.assertFalse(runtime.resume_on_load)
+
+        async def read(capture, names):
+            return self.observations_for(names)
+
+        runtime.relay_coordinator.async_read_configuration_batch = read
+        await discovery.capture_batches(runtime)
+        self.assertEqual(runtime.capture.status, "complete")
+        self.assertEqual(runtime.capture.offset, 35)
+        self.assertIsNone(runtime.capture.error)
+
     async def test_pause_interrupts_backoff(self):
         def operation(*args):
             raise vbus.VBusTransientError("VBus gateway connection failed", "connect")

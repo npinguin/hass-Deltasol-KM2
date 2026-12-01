@@ -475,3 +475,22 @@ test("selector progress counts attempts separately from successful reads",()=>{
   assert.ok(summary.includes(p.t("selectors_refused")+": 1"));
   assert.ok(summary.includes(p.t("selectors_pending")+": 0"));
 });
+
+
+test("capture failure and retry progress are independent from live selector coverage",()=>{
+  const p=model(true,true);p.tab="engineering";
+  p.current().health={telemetry:true,parameter_access:true,parameter_current:true,selector_coverage:{total:169,attempted:169,observed:156,unresolved:12,refused:1,pending:0},capture:{status:"recovering",scanned:128,total:512,error:"bus_acquisition",retry_count:3,retry_in_seconds:10,pause_requested:false}};
+  let summary=p.summary();
+  assert.ok(summary.includes(p.t("capture_recovering")));
+  assert.ok(summary.includes("128 / 512"));
+  assert.ok(summary.includes("bus_acquisition"));
+  assert.ok(summary.includes(p.t("capture_retry_delay")+": 10"));
+  assert.ok(summary.includes(p.t("selectors_pending")+": 0"));
+  p.current().health.capture.pause_requested=true;
+  assert.ok(p.summary().includes(p.t("capture_pause_requested")));
+  p.current().health.capture={status:"incomplete",scanned:128,total:512,error:"parameter_error"};
+  assert.ok(p.summary().includes(p.t("capture_incomplete")));
+  p.tab="overview";
+  assert.ok(p.summary().includes(p.t("telemetry_ok")));
+  assert.ok(!p.summary().includes("parameter_error"));
+});

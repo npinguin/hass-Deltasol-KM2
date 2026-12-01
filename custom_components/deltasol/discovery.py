@@ -3,6 +3,7 @@
 import asyncio
 import hashlib
 import json
+import logging
 import re
 import struct
 from dataclasses import dataclass, field
@@ -21,6 +22,8 @@ from .catalog import (
 from .configuration import decode_native_day, encode_native_day
 from .parameters import device_inventory, find_profile
 from .vbus import ERROR_CODES, ParameterObservation, VBusError, VBusTransientError
+
+_LOGGER = logging.getLogger(__name__)
 
 BATCH_SIZE = 16
 CHECKPOINT_INTERVAL = 128
@@ -456,6 +459,8 @@ class ConfigurationCapture:
         return batch
 
     def apply(self, batch, observations):
+        # Commit a batch only after every non-sensitive result is validated.
+        updates = {}
         for definition in batch:
             if is_sensitive(definition) or definition.index in self.sensitive_indices:
                 continue
@@ -465,7 +470,8 @@ class ConfigurationCapture:
                 or result.index != definition.index
             ):
                 result = ParameterObservation(result.index, None, "layout_mismatch")
-            self.results[definition.name] = result
+            updates[definition.name] = result
+        self.results.update(updates)
         self.offset += len(batch)
         if self.offset >= len(self.base_candidates) and not self.base_finished_at:
             self.base_finished_at = datetime.now(UTC).isoformat()
@@ -1135,6 +1141,12 @@ async def capture_batches(runtime, checkpoint=None):
             capture.status = "paused"
             capture.error = "capture_cancelled"
         raise
+    except Exception:
+        # A failed task must not leave the capture looking active forever.
+        _LOGGER.exception("Unexpected RESOL Discovery failure")
+        capture.status = "incomplete"
+        capture.error = "parameter_error"
+        runtime.resume_on_load = False
     finally:
         capture.retry_in_seconds = None
         if checkpoint:
