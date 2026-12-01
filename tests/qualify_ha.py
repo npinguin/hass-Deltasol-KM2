@@ -1813,7 +1813,9 @@ async def qualify_native_browser(
             )
             try:
                 navigation = await cdp("Page.navigate", url=origin + "/resol")
-                assert not navigation.get("errorText"), "Native browser navigation failed"
+                assert not navigation.get("errorText"), (
+                    "Native browser navigation failed"
+                )
                 await ready("return !!p?.loaded && !!p.shadowRoot && !!p.current();")
                 assert await panel(
                     "const input=p.shadowRoot.querySelector('#installation');"
