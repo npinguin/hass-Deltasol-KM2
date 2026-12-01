@@ -1761,15 +1761,22 @@ async def qualify_native_browser(
                 return await evaluate("(()=>{" + find_panel + expression + "})()")
 
             async def ready(expression):
-                async with asyncio.timeout(90):
-                    while True:
-                        try:
-                            if await panel(expression):
-                                return
-                        except AssertionError:
-                            # The document may be replaced during navigation.
-                            pass
-                        await asyncio.sleep(0.25)
+                last_error = None
+                try:
+                    async with asyncio.timeout(90):
+                        while True:
+                            try:
+                                if await panel(expression):
+                                    return
+                            except AssertionError as err:
+                                # Navigation can replace the document.
+                                last_error = str(err)
+                            await asyncio.sleep(0.25)
+                except TimeoutError as err:
+                    raise AssertionError(
+                        f"Native browser condition not reached: {expression}; "
+                        f"last evaluation error: {last_error}"
+                    ) from err
 
             await cdp("Page.enable")
             # Seed only this isolated browser's native HA authentication
@@ -1821,6 +1828,19 @@ async def qualify_native_browser(
                     "!p.shadowRoot.querySelector('[data-history],svg[role=img]');"
                 )
                 if history_sensor:
+                    from homeassistant.helpers import entity_registry as er
+
+                    energy_sensor = er.async_get(hass).async_get_entity_id(
+                        "sensor", "deltasol", f"isolated-gateway_{HQM_SENSOR_UID}"
+                    )
+                    assert energy_sensor
+                    energy = json.dumps(energy_sensor)
+                    energy_button = json.dumps(f'[data-inspect="{energy_sensor}"]')
+                    assert await panel(
+                        f"return p.row({energy})?.section==='energy' && "
+                        f"p.row({energy})?.role==='power' && "
+                        f"!!p.shadowRoot.querySelector({energy_button});"
+                    ), "Native power entity missing from Energy"
                     target = json.dumps(history_sensor)
                     inspect_button = json.dumps(f'[data-inspect="{history_sensor}"]')
                     # Energy is an energy-only view. Follow the actual source
@@ -7420,7 +7440,8 @@ async def developer_smoke(directory, phase):
 
     phase_started = time.time()
     performance = phase in ("smoke-performance-cold", "smoke-performance-restored")
-    cold = phase in ("smoke", "smoke-performance-cold")
+    initial_smoke = phase in ("smoke", "smoke-browser")
+    cold = initial_smoke or phase == "smoke-performance-cold"
     if phase == "smoke-performance-cold":
         archive = directory / "deltasol" / "BXPLUS_2.08.zip"
         archive.parent.mkdir(parents=True, exist_ok=True)
@@ -7558,7 +7579,7 @@ async def developer_smoke(directory, phase):
 
         identity = directory / "developer-smoke-identity.json"
         current = {"entry": entry.entry_id, "sensor": sensor}
-        if phase == "smoke":
+        if initial_smoke:
             assert "resol" not in hass.data.get(DATA_PANELS, {})
             await options(True)
             identity.write_text(json.dumps(current), encoding="utf-8")
@@ -7568,7 +7589,7 @@ async def developer_smoke(directory, phase):
 
         from custom_components.deltasol.dashboard import module_url
 
-        if phase == "smoke":
+        if initial_smoke:
             coordinator = entry.runtime_data.coordinator
             power = registry.async_get_entity_id(
                 "sensor", "deltasol", f"isolated-gateway_{HQM_SENSOR_UID}"
@@ -7707,7 +7728,7 @@ async def developer_smoke(directory, phase):
                             row["s"] in ("50", "50.0")
                             and row.get("a", {}).get("unit_of_measurement") == "°C"
                             and (
-                                phase == "smoke"
+                                initial_smoke
                                 or row.get("lu", row.get("lc", phase_started))
                                 < phase_started
                             )
@@ -7720,8 +7741,18 @@ async def developer_smoke(directory, phase):
                         )
                 finally:
                     hass.auth.async_remove_refresh_token(token)
+                if phase == "smoke-browser":
+                    # Use exactly the installed-HA browser contract also run
+                    # during package qualification, not a second UI model.
+                    await qualify_native_browser(
+                        hass, user, entry.entry_id, history_sensor=sensor
+                    )
+                    print(
+                        f"DEVELOPER_NATIVE_BROWSER {group} inspection PASS",
+                        flush=True,
+                    )
         assert Peer.sessions == 0 and Peer.writes == 0 and Peer.saves == 0
-        if phase != "smoke":
+        if not initial_smoke:
             await options(False)
             assert "resol" not in hass.data.get(DATA_PANELS, {})
             assert registry.async_get(sensor).config_entry_id == entry.entry_id
