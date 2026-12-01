@@ -49,7 +49,7 @@ function journey(){
     check(root.textContent.includes("Solid-fuel heating"),"No native function object");
     check(root.textContent.includes("Gateway connected"),"Missing understandable connection status");
     check(!root.textContent.includes("Historical discovery needs attention"),"Technical checkpoint leaked into overview");
-    check(!root.textContent.includes("12 / 16"),"Technical discovery counts leaked into overview");
+    check(!root.textContent.includes("16 / 16"),"Technical discovery counts leaked into overview");
     check(root.textContent.includes("Daily controls"),"Missing resident daily controls");
     check(root.querySelectorAll('[data-input="select.mode"]').length===1,"Duplicate mode editor on overview");
     check(root.textContent.includes("No current attention items"),"Missing operational attention summary");
@@ -96,7 +96,9 @@ function journey(){
     check(root.textContent.includes("Buffer temperature"),"Engineering cannot trace a readable measurement");
     choose("#object","");
     check(root.textContent.includes("Historical discovery needs attention"),"Missing engineering checkpoint warning");
-    check(root.textContent.includes("12 / 16"),"Missing engineering discovery coverage");
+    check(root.textContent.includes("16 / 16"),"Missing attempted discovery coverage");
+    check(root.textContent.includes("Confirmed: 12"),"Missing confirmed selector count");
+    check(root.textContent.includes("Pending: 0"),"Unresolved selectors incorrectly counted as pending");
     choose("#installation","two");
     check(!root.querySelector('[data-tab="engineering"]'),"Engineering not scoped");
     admin=false;engineering=false;
