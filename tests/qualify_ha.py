@@ -858,9 +858,9 @@ class VBusHandler(socketserver.StreamRequestHandler):
             index, value = struct.unpack("<Hi", payload)
             if self.cadence_grant is not None:
                 if command == 0x1100:
-                    self.cadence_grant["lookup_hashes"].append(value)
+                    self.cadence_grant["lookup_hashes"].append((time.monotonic(), value))
                 elif command == 0x0300:
-                    self.cadence_grant["read_indices"].append(index)
+                    self.cadence_grant["read_indices"].append((time.monotonic(), index))
             if command == 0x1100:
                 Peer.lookups += 1
                 if value == semantic_hash("Wmz1_Leistung_W"):
@@ -5391,8 +5391,8 @@ async def scheduled_cadence(relay, ids, seconds):
     grant_trace = []
     for row in trace:
         end = row["end"]
-        lookups = list(row["lookup_hashes"])
-        reads = list(row["read_indices"])
+        lookups = [value for stamp, value in row["lookup_hashes"] if stamp <= finished]
+        reads = [index for stamp, index in row["read_indices"] if stamp <= finished]
         grant_trace.append(
             {
                 "grant": row["grant"],
@@ -5420,6 +5420,7 @@ async def scheduled_cadence(relay, ids, seconds):
         "seconds": finished - started,
         "grant_trace": {
             "initial_grant_active": initial_grant_active,
+            "untraced_grants": max(0, after[0] - before[0] - len(grant_trace)),
             "grants": grant_trace,
             "renewals": renewals,
         },

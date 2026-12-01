@@ -6201,33 +6201,37 @@ class ParameterTests(unittest.TestCase):
 
     def test_stable_rotation_combines_original_due_operating_grant(self):
         c = parameters_configuration
-        static = c.Setting("Display", 100, "Display", "switch", True)
+        selector = c.Dependency("Native_Type", 90, (1,))
+        static = c.Setting(
+            "Display", 100, "Display", "switch", True, installed_by=selector
+        )
         operating = replace(
             static,
             name="HC1_Betriebsart",
             index=200,
+            installed_by=None,
             dependencies=(c.Dependency("Mode", 400, (1,)),),
         )
-        later = replace(static, name="Later", index=300)
-        profile = replace(
-            parameters.PROFILES[0], settings=(static, operating, later)
-        )
+        later = replace(static, name="Later", index=300, installed_by=None)
+        profile = replace(parameters.PROFILES[0], settings=(static, operating, later))
+        catalog = object()
         self.session.read.return_value = profile.configuration_changeset
-        self.values.update(
-            {row.name: (row.index, 0) for row in profile.settings}
-        )
+        self.values.update({row.name: (row.index, 0) for row in profile.settings})
         self.values["Mode"] = (400, 1)
+        self.values[selector.name] = (selector.index, 1)
         with (
             patch.object(parameters, "PROFILES", (profile,)),
+            patch.object(
+                parameters.ControllerProfile, "settings_for", return_value=profile.settings
+            ),
             patch.object(parameters, "SETTINGS_PER_GRANT", 2),
         ):
-            initial = self.api.discover(telemetry())
+            initial = self.api.discover(telemetry(), catalog=catalog)
+            self.assertEqual(initial.selector_coverage["pending"], 0)
             by_name = {
                 cap.setting.name: uid for uid, cap in initial.configuration.items()
             }
-            self.values.update(
-                {row.name: (row.index, 1) for row in profile.settings}
-            )
+            self.values.update({row.name: (row.index, 1) for row in profile.settings})
             scope = parameters.RefreshScope(
                 names=frozenset({operating.name}),
                 relays=True,
@@ -6236,23 +6240,26 @@ class ParameterTests(unittest.TestCase):
             )
             before = self.api.transport_health()["sessions"]
             explicit = self.api.discover(
-                telemetry(), previous=initial, scope=replace(scope, routine=False)
+                telemetry(),
+                catalog=catalog,
+                previous=initial,
+                scope=replace(scope, routine=False),
             ).reconcile(initial)
             self.assertEqual(self.api.transport_health()["sessions"], before + 3)
             before = self.api.transport_health()["sessions"]
             batches = self.api.discovery_batches(
-                telemetry(), previous=initial, scope=scope, progressive=True
+                telemetry(),
+                catalog=catalog,
+                previous=initial,
+                scope=scope,
+                progressive=True,
             )
             try:
                 planning = next(batches)
                 partial = batches.send(planning())
-                self.assertEqual(
-                    self.api.transport_health()["sessions"], before + 1
-                )
+                self.assertEqual(self.api.transport_health()["sessions"], before + 1)
                 self.assertEqual(partial.inventory_cursor, initial.inventory_cursor)
-                self.assertEqual(
-                    partial.configuration[by_name[operating.name]].raw, 1
-                )
+                self.assertEqual(partial.configuration[by_name[operating.name]].raw, 1)
                 self.assertEqual(
                     partial.last_observation(by_name[static.name]),
                     initial.last_observation(by_name[static.name]),
@@ -6261,9 +6268,7 @@ class ParameterTests(unittest.TestCase):
                 with self.assertRaises(StopIteration) as done:
                     batches.send(operation())
                 result = done.exception.value.reconcile(initial)
-                self.assertEqual(
-                    self.api.transport_health()["sessions"], before + 2
-                )
+                self.assertEqual(self.api.transport_health()["sessions"], before + 2)
                 self.assertEqual(result.configuration, explicit.configuration)
                 self.assertEqual(result.inventory_cursor, explicit.inventory_cursor)
                 self.assertEqual(
@@ -6277,11 +6282,45 @@ class ParameterTests(unittest.TestCase):
             self.values[NAME] = (2019, 0)
             before = self.api.transport_health()["sessions"]
             changed = self.api.discover(
-                telemetry(), previous=initial, scope=scope
+                telemetry(), catalog=catalog, previous=initial, scope=scope
             ).reconcile(initial)
             self.assertEqual(self.api.transport_health()["sessions"], before + 3)
             self.assertNotEqual(changed.capabilities, initial.capabilities)
             self.assertEqual(changed.configuration, explicit.configuration)
+            # Restore the relay, then change a real rotated selector. The
+            # operating property must not be read inside this planning grant.
+            self.values[NAME] = (2019, 2)
+            self.values[selector.name] = (selector.index, 0)
+            self.session.read_parameter_observations.reset_mock()
+            batches = self.api.discovery_batches(
+                telemetry(),
+                catalog=catalog,
+                previous=initial,
+                scope=scope,
+                progressive=True,
+            )
+            try:
+                planning = next(batches)
+                preview = batches.send(planning())
+                self.assertEqual(preview.inventory_cursor, initial.inventory_cursor)
+                names = {
+                    name
+                    for call in self.session.read_parameter_observations.call_args_list
+                    for name in call.args[1]
+                }
+                self.assertIn(selector.name, names)
+                self.assertNotIn(operating.name, names)
+            finally:
+                batches.close()
+            result = self.api.discover(
+                telemetry(), catalog=catalog, previous=initial, scope=scope
+            ).reconcile(initial)
+            self.assertNotIn(by_name[static.name], result.configuration)
+            self.assertEqual(
+                result.last_observation(by_name[static.name]),
+                initial.last_observation(by_name[static.name]),
+            )
+            self.assertEqual(result.configuration[by_name[operating.name]].raw, 1)
             self.session.write_verified.assert_not_called()
 
     def test_operating_grant_precedes_ordinary_static_grant(self):
