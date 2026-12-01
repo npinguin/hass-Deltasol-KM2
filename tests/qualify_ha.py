@@ -6288,7 +6288,31 @@ async def native_temperature_fallback(hass, entry, registry):
         Peer.temperature_missing = True
         await telemetry.async_refresh()
         assert SENSOR_UID not in telemetry.data
-        await relay.async_refresh()
+        from custom_components import deltasol
+
+        original_refresh = deltasol.refresh_relay_modes
+        routine_seen = False
+
+        async def verify_routine(*args, **kwargs):
+            nonlocal routine_seen
+            assert kwargs["scope"].routine and kwargs["scope"].rotate_inventory
+            assert float(hass.states.get(sensor).state) == 43.7
+            assert hass.states.get(sensor).attributes["source"] == "vbus"
+            routine_seen = True
+            return await original_refresh(*args, **kwargs)
+
+        with (
+            patch.object(relay, "_last_full_attempt", 0.0),
+            patch.object(deltasol, "refresh_relay_modes", verify_routine),
+            patch.object(
+                relay,
+                "_async_refresh_missing_measurements",
+                wraps=relay._async_refresh_missing_measurements,
+            ) as fallback,
+        ):
+            await relay.async_refresh()
+            assert fallback.await_count == 1
+        assert routine_seen
         assert Peer.temperature_reads > before
         assert float(hass.states.get(sensor).state) == 43.7
         assert hass.states.get(sensor).attributes["source"] == "vbus"

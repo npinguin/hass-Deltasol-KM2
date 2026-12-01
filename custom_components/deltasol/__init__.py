@@ -2526,6 +2526,7 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                     self.update_interval = self._next_refresh_interval(result)
                     return result
 
+        fallback_first = bool(scope and scope.routine)
         expected_snapshot = previous
 
         def guard():
@@ -2547,6 +2548,11 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
             self.async_update_listeners()
 
         try:
+            if fallback_first:
+                # Routine inventory work must not delay a missing measurement.
+                # Keep the normal scope and foreground recovery unchanged.
+                await self._async_refresh_missing_measurements(identity)
+                guard()
             result = await refresh_relay_modes(
                 self.telemetry,
                 self._lock,
@@ -2624,7 +2630,7 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                 self._last_full_attempt = None
                 self.update_interval = timedelta(seconds=1)
             else:
-                if not names and not owners and not recovery:
+                if not fallback_first and not names and not owners and not recovery:
                     await self._async_refresh_missing_measurements(identity)
                     # Foreground actions may run during the extra read grant.
                     if self.data is not expected_snapshot:

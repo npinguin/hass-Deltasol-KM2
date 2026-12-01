@@ -79,12 +79,17 @@ class DiscoveryTests(unittest.TestCase):
             },
             fallback_keys=set(),
             stale_http_keys=set(),
+            http_packet_times={key: (stamp, stamp)},
             equivalent_sensor_routes={},
         )
         fields = diagnostics.telemetry_field_inventory(telemetry, None, None, None)
         self.assertEqual(len(fields), 2)
         self.assertEqual(fields[0]["quality"], "http_present")
         self.assertEqual(fields[1]["quality"], "historical")
+        self.assertEqual(fields[0]["http_packet_at"], stamp.isoformat())
+        self.assertEqual(fields[0]["http_snapshot_at"], stamp.isoformat())
+        self.assertEqual(fields[0]["http_packet_age_seconds"], 0)
+        self.assertIsNone(fields[1]["http_packet_age_seconds"])
         self.assertEqual(fields[1]["destination"], "6651")
         self.assertEqual(fields[0]["mapping_status"], "packet_semantics_verified")
         self.assertEqual(fields[0]["capability"], "input/S1/temperature")
