@@ -1876,9 +1876,13 @@ class DeltasolCoordinator(DataUpdateCoordinator):
                         "received_at": datetime.now(UTC).isoformat(),
                         "sessions_before": before.get("sessions"),
                         "sessions_after": after.get("sessions"),
-                        "active_session_before": before.get("active_session_started_at"),
+                        "active_session_before": before.get(
+                            "active_session_started_at"
+                        ),
                         "active_session_after": after.get("active_session_started_at"),
-                        "last_session_finished_at": after.get("last_session_finished_at"),
+                        "last_session_finished_at": after.get(
+                            "last_session_finished_at"
+                        ),
                     }
                     rebased = set()
                     data = current_telemetry(
