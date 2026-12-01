@@ -5,6 +5,7 @@ from collections import Counter
 from hashlib import sha256
 from math import isfinite
 
+from .configuration import capability_device_key
 from .const import CONF_VBUS_PASSWORD, DOMAIN
 from .discovery import compare_captures
 from .parameters import (
@@ -338,7 +339,7 @@ def telemetry_registry_inventory(telemetry, rows, devices, entry_id):
         device = devices.async_get(row.device_id) if row.device_id else None
         binding = "unverified" if device else "no_device"
         if device and capability:
-            logical_key = "/".join(capability.split("/")[:3])
+            logical_key = capability_device_key(capability)
             if (DOMAIN, f"vbus:{logical_key}") in device.identifiers:
                 binding = "native_logical"
         if device and route and binding == "unverified":

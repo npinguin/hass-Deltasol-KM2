@@ -24,8 +24,393 @@ from .configuration import (
     WeeklyOwner,
     WeeklyProgram,
     bind_setting,
+    find_device,
+    http_field_identity,
     raw_steps,
 )
+
+
+def bx_plus_telemetry_binding(key, endpoint, controller):
+    """Logical owner and capability for exact native BX Plus packet fields.
+
+    RESOL resol-vbus specification 20240922 (blob 4b3058e2...):
+    7113 is the aggregate module temperature packet, 7E6n the per-module
+    telemetry packet, 665n the resistor packet / addressed command target.
+    The mapping describes semantics, not proof of installation or authority.
+    """
+    identity = http_field_identity(key, endpoint)
+    if identity is None or controller is None or controller.address != 0x7112:
+        return None
+    device, (destination, protocol, command, field_id) = identity
+    if (
+        device.channel != controller.channel
+        or device.serial != controller.serial
+        or protocol != 0x10
+    ):
+        return None
+    address = device.address
+    if command == 0x0100 and destination == 0x0010:
+        if address == 0x7112:
+            for number in range(1, 10):
+                if field_id == f"{2 * (number - 1):03d}_2_0" and endpoint.unit in (
+                    "°C",
+                    "°F",
+                ):
+                    return address, f"input/S{number}/temperature"
+            for number in range(1, 6):
+                if field_id == f"{39 + number:03d}_1_0" and endpoint.unit == "%":
+                    return address, f"output/R{number}/actual_speed"
+            # Exact generated RESOL packet IDs, corroborated by the native
+            # German BX Plus field definitions. No active-read binding inferred.
+            inputs = {
+                "018_2_0": ("input/S10/irradiance", ("W/qm", "W/m²")),
+                "020_2_0": ("input/S11/temperature", ("°C", "°F")),
+                "022_2_0": ("input/S12/temperature", ("°C", "°F")),
+                "024_4_0": ("input/S9/flow", ("l/h", "L/h")),
+                "028_4_0": ("input/S11/flow", ("l/h", "L/h")),
+                "032_4_0": ("input/S12/flow", ("l/h", "L/h")),
+                "036_2_0": ("input/S11/pressure", ("bar",)),
+                "038_2_0": ("input/S12/pressure", ("bar",)),
+            }
+            if (binding := inputs.get(field_id)) and endpoint.unit in binding[1]:
+                return address, binding[0]
+            if not endpoint.unit:
+                if field_id == "048_4_0":
+                    return address, "system/date"
+                if field_id == "052_4_0":
+                    return address, "diagnostic/error_mask"
+                if field_id in (
+                    "052_1_1",
+                    "052_1_2",
+                    "052_1_32",
+                    "052_1_64",
+                    "052_1_128",
+                    "052_1_512",
+                    "052_1_1024",
+                    "052_1_4096",
+                    "052_1_8192",
+                    "052_1_16384",
+                ):
+                    return (
+                        address,
+                        f"diagnostic/error_flag/{field_id.rsplit('_', 1)[1]}",
+                    )
+                if field_id == "068_4_0":
+                    return address, "diagnostic/warning_mask"
+                if field_id in ("068_1_4", "068_1_8", "068_1_16", "068_1_2048"):
+                    return (
+                        address,
+                        f"diagnostic/warning_flag/{field_id.rsplit('_', 1)[1]}",
+                    )
+            if endpoint.unit == "%" and field_id in ("064_1_0", "065_1_0"):
+                return address, f"output/{'A' if field_id == '064_1_0' else 'B'}/signal"
+        elif address == 0x7113 or address in (0x7E61, 0x7E62):
+            for module in (1, 2):
+                if address not in (0x7113, 0x7E60 + module):
+                    continue
+                start = 12 * (module - 1) if address == 0x7113 else 0
+                for number in range(1, 7):
+                    if (
+                        field_id == f"{start + 2 * (number - 1):03d}_2_0"
+                        and endpoint.unit in ("°C", "°F")
+                    ):
+                        return 0x6650 + module, f"input/S{number}/temperature"
+                if address != 0x7113 and endpoint.unit == "%":
+                    for number in range(1, 6):
+                        if field_id == f"{11 + number:03d}_1_0":
+                            return 0x6650 + module, f"output/R{number}/actual_speed"
+        elif 0x7121 <= address <= 0x7127:
+            if field_id == "000_2_0" and endpoint.unit in ("°C", "°F"):
+                return address, "flow/target_temperature"
+            if field_id == "002_1_0" and not endpoint.unit:
+                return address, "operating/status"
+        elif 0x7131 <= address <= 0x7137:
+            fields = {
+                "000_4_0": ("energy/total", ("Wh", "kWh", "MWh", "GWh")),
+                "004_4_0": ("power", ("W", "kW")),
+                "008_4_0": ("energy/today", ("Wh", "kWh", "MWh", "GWh")),
+                "012_4_0": ("energy/week", ("Wh", "kWh", "MWh", "GWh")),
+                "016_4_0": ("volume/total", ("l", "L")),
+            }
+            if (binding := fields.get(field_id)) and endpoint.unit in binding[1]:
+                return address, binding[0]
+    elif (
+        command == 0x0100
+        and address in (0x6651, 0x6652)
+        and destination == controller.address
+    ):
+        for number in range(1, 7):
+            if field_id == f"{4 * (number - 1):03d}_4_0" and endpoint.unit in (
+                "Ω",
+                "Ohm",
+            ):
+                return address, f"input/S{number}/resistance"
+    elif command == 0x0200 and address == 0x7112 and 0x6651 <= destination <= 0x665F:
+        # Addressed module command channels, not actual relay output and
+        # not aliases across destinations, even when labels/values agree.
+        for number in range(1, 6):
+            for channel in (1, 2):
+                offset = 8 * (number - 1) + 4 * (channel - 1)
+                if field_id == f"{offset:03d}_1_0" and endpoint.unit == "%":
+                    return destination, f"command/R{number}/{channel}/speed"
+                if field_id == f"{offset + 1:03d}_3_0" and endpoint.unit == "s":
+                    return destination, f"command/R{number}/{channel}/timer"
+        if not endpoint.unit:
+            for number in range(1, 7):
+                if field_id == f"{39 + number:03d}_1_0":
+                    return destination, f"command/S{number}/output_type"
+    return None
+
+
+def bx_plus_temperature_parameter_binding(
+    key, endpoint, controller, catalog, inventory
+):
+    """Pinned BX Plus scalar temperature contract, never a write binding."""
+    identity = http_field_identity(key, endpoint)
+    binding = bx_plus_telemetry_binding(key, endpoint, controller)
+    if identity is None or binding is None or not binding[1].endswith("/temperature"):
+        return None
+    address, capability = binding
+    number = int(capability.split("/")[1][1:])
+    if address == controller.address:
+        if identity[0] != controller or not 1 <= number <= 9:
+            return None
+        owner, base = "Regler", 225
+    elif address in (0x6651, 0x6652):
+        module = find_device(inventory or {}, address)
+        if (
+            module is None
+            or module.serial != controller.serial
+            or module.channel != controller.channel
+        ):
+            return None
+        owner = f"Modul{address - 0x6650}"
+        base = 920 if address == 0x6651 else 1022
+    else:
+        return None
+    suffix = "C" if endpoint.unit == "°C" else "F"
+    parent = f"Sensor_{owner}_S{number}_Wert"
+    name = f"{parent}_{suffix}"
+    index = base + 17 * (number - 1) + (suffix == "F")
+    row = catalog.by_name.get(name)
+    kind = (
+        "TemperatureCelsiusSensor" if suffix == "C" else "TemperatureFahrenheitSensor"
+    )
+    if (
+        row is None
+        or row.index != index
+        or row.excluded is not None
+        or row.metadata.get("rpt_storage") != "volatile"
+        or row.metadata.get("compound_ref") != parent
+        or row.metadata.get("storeFactor") != "0.1"
+        or kind not in row.metadata.get("type_chain", ())
+    ):
+        return None
+    return name, index
+
+
+def bx_plus_telemetry_parameter_candidates(
+    key, endpoint, controller, catalog, inventory
+):
+    """Exact typed read candidates; never assert live or equivalent observations.
+
+    Reuse the native packet mapping and pinned layout, not field labels or
+    coincident captured values. Each group is one candidate source; all its
+    components must be read and coherently decoded before use.
+    """
+    binding = bx_plus_telemetry_binding(key, endpoint, controller)
+    if binding is None:
+        return ()
+    address, capability = binding
+    owner = find_device(inventory or {}, address)
+    if (
+        owner is None
+        or owner.serial != controller.serial
+        or owner.channel != controller.channel
+    ):
+        return ()
+
+    def component(name, index, storage, kind, **metadata):
+        row = catalog.by_name.get(name)
+        if (
+            row is None
+            or row.index != index
+            or row.metadata.get("rpt_storage") != storage
+            or kind not in row.metadata.get("type_chain", ())
+            or any(row.metadata.get(k) != v for k, v in metadata.items())
+            or (
+                row.excluded is not None
+                and not (
+                    storage == "abstract"
+                    and row.metadata.get("compound_parent_read_candidate") is True
+                    and row.excluded == "non_value_definition"
+                )
+            )
+        ):
+            return None
+        return name, index
+
+    if capability.endswith("/temperature"):
+        direct = bx_plus_temperature_parameter_binding(
+            key, endpoint, controller, catalog, inventory
+        )
+        if direct is None:
+            return bx_plus_review_candidates(address, capability, catalog)
+        name, index = direct
+        parent = name[:-2]
+        base = index - (1 if endpoint.unit == "°C" else 2)
+        proxy = component(
+            parent,
+            base,
+            "abstract",
+            "TemperatureProxy",
+            selector_ref="TemperatureHysteresisSelector",
+            compound_parent_read_candidate=True,
+        )
+        selector = component(
+            "TemperatureHysteresisSelector",
+            60,
+            "preferences",
+            "VtTemperatureHysteresisSelector",
+        )
+        # Both selected variants must have the identical typed scale.
+        variants = [
+            component(
+                f"{parent}_{suffix}",
+                base + offset,
+                "volatile",
+                kind,
+                compound_ref=parent,
+                storeFactor="0.1",
+            )
+            for offset, suffix, kind in (
+                (1, "C", "TemperatureCelsiusSensor"),
+                (2, "F", "TemperatureFahrenheitSensor"),
+            )
+        ]
+        candidates = [("temperature_scalar", (direct,))]
+        if proxy and selector and all(variants):
+            candidates.append(("temperature_proxy", (selector, proxy)))
+        return tuple(candidates)
+
+    if not 0x7131 <= address <= 0x7137:
+        return bx_plus_review_candidates(address, capability, catalog)
+    slot = address - 0x7130
+    prefix = f"Wmz{slot}"
+    base = 17260 + 133 * (slot - 1)
+    selector = component(f"{prefix}_Type", base, "preferences", "WmzX_Type")
+    if selector is None:
+        return ()
+    energy = {
+        "energy/total": ("Wert", 19),
+        "energy/today": ("WertHeute", 23),
+        "energy/week": ("WertWoche", 31),
+    }
+    if capability in energy:
+        name, offset = energy[capability]
+        parent = f"{prefix}_{name}"
+        parts = (
+            component(
+                f"{parent}_Wh",
+                base + offset,
+                "persistent",
+                "EnergyWattHour",
+                struct_ref=parent,
+            ),
+            component(
+                f"{parent}_GWh",
+                base + offset + 1,
+                "persistent",
+                "EnergyGigaWattHour",
+                struct_ref=parent,
+            ),
+        )
+        return (("energy_counter", (selector, *parts)),) if all(parts) else ()
+    if capability == "volume/total":
+        volume = component(
+            f"{prefix}_Volumen_L",
+            base + 55,
+            "persistent",
+            "VolumeLiter",
+            struct_ref=f"{prefix}_Volumen",
+        )
+        return (("volume_counter", (selector, volume)),) if volume else ()
+    if capability == "power":
+        # The exact volatile watt child is a candidate, not an energy counter.
+        # Its catalogue type is also asserted against the pinned archive.
+        power = catalog.by_name.get(f"{prefix}_Leistung_W")
+        if (
+            power is not None
+            and power.index == base + 86
+            and power.excluded is None
+            and power.metadata.get("rpt_storage") == "volatile"
+            and power.metadata.get("compound_ref") == f"{prefix}_Leistung"
+            and power.metadata.get("unit", "").strip() == "W"
+        ):
+            return (("power_scalar", (selector, (power.name, power.index))),)
+    return ()
+
+
+def bx_plus_review_candidates(address, capability, catalog):
+    """Pinned native candidates, not an authorization for a runtime fallback.
+
+    Packet labels are not native RPT channel numbers. Keep the candidate
+    routes separate until physical identity and decoding are established.
+    """
+    refs = []
+    if address == 0x7112:
+        analog = {
+            "input/S10/irradiance": ("SensorEinstrahlung_Regler_S16_Wert", 682),
+            "input/S9/flow": ("SensorVolumenstrom_Regler_S13_Wert_LpH", 582),
+            "input/S11/flow": ("SensorVolumenstrom_Regler_S19_Wert_LpH", 647),
+            "input/S12/flow": ("SensorVolumenstrom_Regler_S20_Wert_LpH", 660),
+            "input/S11/pressure": ("SensorDruck_Regler_S19_Wert_Bar", 711),
+            "input/S12/pressure": ("SensorDruck_Regler_S20_Wert_Bar", 722),
+        }
+        if capability in analog:
+            refs.append(analog[capability])
+        if capability in ("input/S11/temperature", "input/S12/temperature"):
+            # Both numbering interpretations remain review-only. Neither
+            # equal labels nor an inactive capture can resolve this ambiguity.
+            numbers = (11, 19) if capability.startswith("input/S11/") else (12, 20)
+            for number in numbers:
+                base = 225 + 17 * (number - 1)
+                for suffix, offset in (("C", 0), ("F", 1)):
+                    refs.append(
+                        (f"Sensor_Regler_S{number}_Wert_{suffix}", base + offset)
+                    )
+    if address in (0x7112, 0x6651, 0x6652) and capability.endswith("/actual_speed"):
+        group = {
+            0x7112: ("Regler", 1972),
+            0x6651: ("Modul1", 2168),
+            0x6652: ("Modul2", 2238),
+        }
+        owner, base = group[address]
+        number = int(capability.split("/")[1][1:])
+        if 1 <= number <= 5:
+            refs.append((f"Relais_{owner}_R{number}_Wert", base + 14 * (number - 1)))
+    if 0x7121 <= address <= 0x7127:
+        slot = address - 0x7120
+        prefix = f"Heizung_Heizkreis{slot}"
+        offset = 495 * (slot - 1)
+        if capability == "operating/status":
+            refs.append((f"{prefix}_Status", 13686 + offset))
+        elif capability == "flow/target_temperature":
+            refs.extend(
+                (
+                    (f"{prefix}_TVorlaufSoll_C", 13812 + offset),
+                    (f"{prefix}_TVorlaufSoll_F", 13813 + offset),
+                )
+            )
+    return tuple(
+        ("review_only", ((name, index),))
+        for name, index in refs
+        if (row := catalog.by_name.get(name)) is not None
+        and row.index == index
+        and row.excluded is None
+        and row.type_id == f"Vt{name}"
+        and row.metadata.get("rpt_storage") == "volatile"
+    )
 
 
 def native_menu_review_reason(name):

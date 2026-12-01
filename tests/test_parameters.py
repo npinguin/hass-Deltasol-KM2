@@ -245,6 +245,28 @@ class QualificationFixtureTests(unittest.TestCase):
 
 
 class ParameterTests(unittest.TestCase):
+    def test_profile_packet_mapping_uses_shared_native_identity(self):
+        c = parameters_configuration
+        endpoints = telemetry()
+        key, endpoint = next(iter(endpoints.items()))
+        endpoint.unit = "°C"
+        profile, controller = parameters.find_profile(
+            parameters.device_inventory(endpoints)
+        )
+        self.assertIs(parameters.DeviceIdentity, c.DeviceIdentity)
+        self.assertIs(parameters.http_field_identity, c.http_field_identity)
+        self.assertIs(parameters.find_device, c.find_device)
+        self.assertIs(profile.telemetry_binding, bx_plus.bx_plus_telemetry_binding)
+        self.assertIs(
+            profile.telemetry_parameter_candidates,
+            bx_plus.bx_plus_telemetry_parameter_candidates,
+        )
+        identities = parameters.telemetry_capability_identities(endpoints, {})
+        capability = identities[key]
+        self.assertEqual(capability, "gateway/00/7112/input/S1/temperature")
+        self.assertEqual(c.capability_device_key(capability), controller.native_key)
+        self.assertEqual(controller.key_for_address(0x6651), "gateway/00/6651")
+
     def test_static_contract_metadata_reused_without_sharing_mutable_layouts(self):
         c = parameters_configuration
         setting = c.Setting(

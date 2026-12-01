@@ -31,6 +31,7 @@ from .catalog import CatalogError, configuration_evidence, is_sensitive
 from .configuration import (
     ActorReferences,
     WeeklyReview,
+    capability_device_key,
     format_weekly_day,
     is_operating_control,
     parse_weekly_day,
@@ -337,7 +338,7 @@ def canonical_dashboard_device(row, device, observations, identities, visible_ta
     routes = observations.get(row.unique_id, ())
     if not routes or any(key not in identities for key, _, _ in routes):
         return device
-    owners = {"/".join(identities[key].split("/")[:3]) for key, _, _ in routes}
+    owners = {capability_device_key(identities[key]) for key, _, _ in routes}
     if len(owners) != 1:
         return device
     targets = visible_targets.get((DOMAIN, f"vbus:{next(iter(owners))}"), {})
@@ -463,7 +464,7 @@ def dashboard_objects(hass, user):
                         )
                         or (
                             (logical := telemetry.capability_identities.get(key))
-                            and (DOMAIN, f"vbus:{'/'.join(logical.split('/')[:3])}")
+                            and (DOMAIN, f"vbus:{capability_device_key(logical)}")
                             in device.identifiers
                         )
                     )
