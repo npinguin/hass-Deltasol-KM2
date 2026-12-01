@@ -426,11 +426,15 @@ class DeltasolApi:
             **({"stable": stable} if stable else {}),
         )
 
-    def set_configuration(self, telemetry, capability, value, catalog=None):
+    def set_configuration(
+        self, telemetry, capability, value, catalog=None, prepare=None
+    ):
         """Route typed configuration through the existing parameter owner."""
         if not self.supports_parameter_access:
             raise VBusError("VBus parameter access is not configured")
-        return self._parameters.set_configuration(telemetry, capability, value, catalog)
+        return self._parameters.set_configuration(
+            telemetry, capability, value, catalog, prepare
+        )
 
     def set_relay_mode(self, telemetry, capability, option):
         """Use the same capability-checked writer for all HA consumers."""

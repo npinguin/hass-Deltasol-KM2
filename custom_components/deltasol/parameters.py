@@ -3326,7 +3326,9 @@ class RelayParameters:
         observations = self._read_only_session(profile.address, read)
         return {name: observations[name] for name in names}
 
-    def set_configuration(self, telemetry, capability, value, catalog=None):
+    def set_configuration(
+        self, telemetry, capability, value, catalog=None, prepare=None
+    ):
         """Same serialized owner; save once and confirm via a new VBus session."""
         inventory = device_inventory(telemetry)
         profile, controller = find_profile(inventory)
@@ -3440,6 +3442,10 @@ class RelayParameters:
                             raise VBusError(
                                 "Configuration parameter is no longer supported"
                             )
+                        if prepare is not None:
+                            # The owner persists original live evidence before
+                            # the first mutation. A refused prepare sends no write.
+                            prepare(current, wanted)
                         if current.raw == wanted:
                             return current
                         if setting.weekly_slot is not None:

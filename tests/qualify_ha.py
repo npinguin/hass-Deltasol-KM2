@@ -1641,6 +1641,7 @@ async def qualify_native_browser(
     numeric_peer_index=None,
     schedule_control=None,
     readonly_control=None,
+    relay_output=None,
 ):
     """Exercise the installed panel in a real HA frontend, not mocked callWS."""
     from aiohttp import ClientSession
@@ -1688,12 +1689,12 @@ async def qualify_native_browser(
                     raise AssertionError("Browser panel evaluation failed")
                 return result["result"].get("value")
 
-            find_panel = """const find = root => {
-              const direct = root.querySelector('deltasol-dashboard');
+            find_panel = """const find = (root, selector='deltasol-dashboard') => {
+              const direct = root.querySelector(selector);
               if (direct) return direct;
               for (const node of root.querySelectorAll('*')) {
                 if (node.shadowRoot) {
-                  const found = find(node.shadowRoot);
+                  const found = find(node.shadowRoot, selector);
                   if (found) return found;
                 }
               }
@@ -1761,26 +1762,25 @@ async def qualify_native_browser(
                 )
                 assert await panel(
                     "return p.tab==='energy' && "
-                    "!!p.shadowRoot.querySelector('[data-history]');"
+                    "!!p.shadowRoot.querySelector('[data-inspect]') && "
+                    "!p.shadowRoot.querySelector('[data-history],svg[role=img]');"
                 )
                 if history_sensor:
-                    history_button = json.dumps(f'[data-history="{history_sensor}"]')
+                    inspect_button = json.dumps(f'[data-inspect="{history_sensor}"]')
                     await ready(
-                        f"return !!p?.shadowRoot.querySelector({history_button});"
+                        f"return !!p?.shadowRoot.querySelector({inspect_button});"
                     )
                     await panel(
-                        f"p.shadowRoot.querySelector({history_button}).click();"
+                        f"p.shadowRoot.querySelector({inspect_button}).click();"
                         "return true;"
                     )
                     await ready(
-                        "return !!p?.history && p.history.items!==null && "
-                        "!p.history.error && p.history.items.length>0;"
+                        "const dialog=find(document,'ha-more-info-dialog');"
+                        f"return !!dialog?._open && dialog._entityId==={json.dumps(history_sensor)};"
                     )
-                    assert await panel(
-                        "return p.history.id==="
-                        + json.dumps(history_sensor)
-                        + " && p.history.items.some(item=>Number(item.s??item.state)===42)"
-                        " && !!p.shadowRoot.querySelector('svg[role=img]');"
+                    await panel(
+                        "find(document,'ha-more-info-dialog').closeDialog();"
+                        "return true;"
                     )
                 if user.is_admin:
                     await panel(
@@ -1809,6 +1809,37 @@ async def qualify_native_browser(
                         "return !p.shadowRoot.querySelector('[data-tab=engineering]')"
                         " && !p.shadowRoot.querySelector('[data-tab=settings]');"
                     )
+                if relay_output:
+                    target = json.dumps(relay_output)
+                    selector = json.dumps(f'[data-input="{relay_output}"]')
+                    await panel(
+                        "p.shadowRoot.querySelector('[data-tab=outputs]').click();"
+                        "return true;"
+                    )
+                    await ready(f"return !!p?.row({target});")
+                    assert await panel(
+                        f"const row=p.row({target});"
+                        "return row.role==='relay_mode' && row.output_number===4;"
+                    )
+                    if user.is_admin:
+                        await ready(
+                            f"return !!p?.shadowRoot.querySelector({selector});"
+                        )
+                        options = list(
+                            hass.states.get(relay_output).attributes["options"]
+                        )
+                        expected = json.dumps(options)
+                        assert await panel(
+                            f"const input=p.shadowRoot.querySelector({selector});"
+                            "return !input.disabled && "
+                            "JSON.stringify([...input.options].map(o=>o.value))"
+                            f"===JSON.stringify({expected});"
+                        )
+                    else:
+                        assert await panel(
+                            f"return !p.row({target}).control && "
+                            f"!p.shadowRoot.querySelector({selector});"
+                        )
                 if readonly_control:
                     await panel(
                         "p.shadowRoot.querySelector('[data-tab=heating]').click();"
@@ -3550,8 +3581,14 @@ async def qualify(directory, phase):
                 and "a" in row
                 for row in observations
             ), "Native predecessor history was not retained"
-        await qualify_native_browser(hass, admin, entry.entry_id, history_sensor=sensor)
-        print("ISOLATED_HA actual admin frontend browser and history PASS", flush=True)
+        await qualify_native_browser(
+            hass, admin, entry.entry_id, history_sensor=sensor, relay_output=select
+        )
+        print(
+            "ISOLATED_HA actual admin frontend browser and native inspection PASS",
+            flush=True,
+        )
+
         response = await dashboard_request(
             admin,
             "deltasol/dashboard/action",
@@ -4053,6 +4090,28 @@ async def qualify(directory, phase):
         Peer.extra_values[13978] = 1
         await refresh_external_inventory(entry.runtime_data.relay_coordinator)
 
+        async def change_request(entity_id, action, token):
+            payload = {
+                "entry_id": entry.entry_id,
+                "entity_id": entity_id,
+                "value": None,
+                "change_action": action,
+                "change_token": token,
+            }
+            before = Peer.saves
+            denied = await dashboard_request(
+                resident, "deltasol/dashboard/action", **payload
+            )
+            assert not denied["success"] and Peer.saves == before
+            return await dashboard_request(
+                admin, "deltasol/dashboard/action", **payload
+            )
+
+        with patch("custom_components.deltasol.parameters.SESSION_GAP_SECONDS", 0.05):
+            await native_configuration_change_lifecycle(
+                hass, entry, registry, request=change_request
+            )
+
         before_cooling = Peer.saves
         await number("Anlage_Wf1_Mischer_TZiel", 158)
         await number("SDKarte_Logging_Intervall", 120)
@@ -4350,6 +4409,7 @@ async def qualify(directory, phase):
             entry.entry_id,
             heating_mode=heating_mode,
             history_sensor=sensor,
+            relay_output=select,
         )
         assert Peer.saves == before + 1 and Peer.settings[14014] == 1
         print("ISOLATED_HA actual resident frontend action PASS", flush=True)
@@ -4850,13 +4910,32 @@ async def qualify(directory, phase):
         assert Peer.bulk_saves == bulk_before + 2
         assert Peer.weekly_words[18419] == [0x28241C18, -1, -1]
         assert hass.states.get(schedule).state == "06:00-07:00, 09:00-10:00"
-        # Explicit subsequent operator action, never an automatic retry.
-        await hass.services.async_call(
-            "text",
-            "set_value",
-            {"entity_id": schedule, "value": "08:30-10:00, 18:00-20:00"},
-            blocking=True,
+        # The persisted pre-write observation survives the partial outcome.
+        # Recover through the same reviewed Undo action; never replay blindly.
+        from custom_components.deltasol.configuration import configuration_change_view
+
+        schedule_uid = registry.async_get(schedule).unique_id
+        runtime = entry.runtime_data
+        record = runtime.configuration_changes[schedule_uid]
+        stored = await runtime.capture_store.async_load()
+        assert stored["configuration_changes"][schedule_uid] == record
+        assert record["pending"]
+        assert record["previous"]["value"] == "08:30-10:00, 18:00-20:00"
+        review = configuration_change_view(
+            record, runtime.relay_coordinator.data.configuration[schedule_uid]
         )
+        assert review["status"] == "change_uncertain" and review["undo"]
+        restored = await dashboard_request(
+            admin,
+            "deltasol/dashboard/action",
+            entry_id=entry.entry_id,
+            entity_id=schedule,
+            value=None,
+            change_action="undo",
+            change_token=review["token"],
+        )
+        assert restored["success"], restored
+        assert hass.states.get(schedule).state == "08:30-10:00, 18:00-20:00"
         assert Peer.bulk_saves == bulk_before + 3
         assert json.loads(Peer.weekly_file.read_text(encoding="utf-8"))["18419"] == [
             0x50482822,
@@ -5709,6 +5788,137 @@ async def representative_refresh(hass, entry, registry, directory, button):
         async with asyncio.timeout(60):
             await native_monitoring_lifecycle(hass, entry, registry)
             await native_hqm_fallback(hass, entry, registry)
+        async with asyncio.timeout(90):
+            await native_configuration_change_lifecycle(hass, entry, registry)
+
+
+async def native_configuration_change_lifecycle(hass, entry, registry, request=None):
+    """Actual native saves, durable original, reviewed undo/restore and acceptance."""
+    from homeassistant.config_entries import ConfigEntryState
+    from homeassistant.exceptions import HomeAssistantError
+
+    from custom_components.deltasol.configuration import configuration_change_view
+
+    uid = "isolated-gateway_7112_SDKarte_Logging_Intervall_configuration"
+    entity_id = registry.async_get_entity_id("number", "deltasol", uid)
+    assert entity_id
+    relay = entry.runtime_data.relay_coordinator
+    cap = relay.data.configuration[uid]
+    original = cap.value
+    assert uid not in entry.runtime_data.configuration_changes
+    before = Peer.saves
+
+    async def set_value(value):
+        await hass.services.async_call(
+            "number",
+            "set_value",
+            {"entity_id": entity_id, "value": value},
+            blocking=True,
+        )
+
+    def view():
+        return configuration_change_view(
+            entry.runtime_data.configuration_changes.get(uid),
+            entry.runtime_data.relay_coordinator.data.configuration[uid],
+        )
+
+    async def change(action, token, *, rejected=False):
+        if request is not None:
+            result = await request(entity_id, action, token)
+            assert result["success"] is not rejected, result
+            return
+        try:
+            await entry.runtime_data.relay_coordinator.async_set_configuration(
+                uid, None, change_action=action, change_token=token
+            )
+        except HomeAssistantError:
+            assert rejected
+        else:
+            assert not rejected
+
+    await set_value(original + 1)
+    first = view()
+    assert first["original"] == original and first["current"] == original + 1
+    await set_value(original + 2)
+    second = view()
+    assert second["original"] == original and second["previous"] == original + 1
+    assert second["current"] == original + 2 and second["restore"] and second["undo"]
+    await set_value(original + 2)
+    assert Peer.saves == before + 2 and view() == second
+    await change("restore", first["token"], rejected=True)
+    assert Peer.saves == before + 2
+    stored = await entry.runtime_data.capture_store.async_load()
+    assert stored["configuration_changes"][uid]["original"]["raw"] == cap.raw
+
+    if request is None:
+        # Use a real HA reload, not merely a JSON round trip.
+        assert await hass.config_entries.async_reload(entry.entry_id)
+        await await_parameter_start(entry)
+        assert entry.runtime_data.relay_coordinator is not relay
+        # HA can schedule another reload after registry re-enables. Follow
+        # the currently installed owner, never wait on an unloaded instance.
+        # Require autonomous recovery within the same deadline, with no
+        # forced refresh, invalidation or suppression of registry events.
+        try:
+            async with asyncio.timeout(45):
+                while True:
+                    runtime = getattr(entry, "runtime_data", None)
+                    current = runtime.relay_coordinator if runtime else None
+                    state = hass.states.get(entity_id)
+                    if (
+                        entry.state == ConfigEntryState.LOADED
+                        and runtime is not None
+                        and not runtime.closing
+                        and current is not None
+                        and not current.closing
+                        and current.last_update_success
+                        and current.data is not None
+                        and uid in current.data.configuration
+                        and state is not None
+                        and state.state not in ("unknown", "unavailable")
+                    ):
+                        break
+                    await asyncio.sleep(0.1)
+        except TimeoutError as error:
+            reason = getattr(current, "last_exception", None)
+            raise AssertionError(
+                f"Configuration reload did not recover: {entry.state}, {reason}"
+            ) from error
+        persisted = stored["configuration_changes"][uid]
+        assert runtime.configuration_changes[uid] == persisted
+        assert registry.async_get_entity_id("number", "deltasol", uid) == entity_id
+        assert view()["original"] == original
+        assert view()["current"] == original + 2
+        assert Peer.saves == before + 2
+
+    # An external edit between display and command must be detected on
+    # the live grant, not just against the cached token. No mutation.
+    reviewed = view()
+    Peer.settings[18234] += 1
+    await change("restore", reviewed["token"], rejected=True)
+    assert Peer.saves == before + 2
+    assert entry.runtime_data.relay_coordinator.last_update_success
+    external = view()
+    assert external["status"] == "change_external"
+    assert external["current"] == original + 3
+    assert external["original"] == original
+    assert external["previous"] == original + 1
+    assert external["token"] != reviewed["token"]
+    await change("undo", external["token"])
+    assert view()["current"] == original + 1 and Peer.saves == before + 3
+    await change("restore", view()["token"])
+    assert uid not in entry.runtime_data.configuration_changes
+    assert float(hass.states.get(entity_id).state) == original
+    assert Peer.saves == before + 4
+    await set_value(original + 1)
+    await change("accept", view()["token"])
+    assert uid not in entry.runtime_data.configuration_changes
+    assert Peer.saves == before + 5
+    await set_value(original)
+    await change("accept", view()["token"])
+    assert Peer.saves == before + 6
+    assert uid not in entry.runtime_data.configuration_changes
+    print("NATIVE_CONTRACT configuration undo/restore/accept PASS", flush=True)
 
 
 async def native_hqm_fallback(hass, entry, registry):

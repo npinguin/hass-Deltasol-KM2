@@ -58,7 +58,12 @@ from .catalog import (
     load_catalog,
     source_for,
 )
-from .configuration import encode_action, is_operating_control
+from .configuration import (
+    change_observation,
+    configuration_change_view,
+    encode_action,
+    is_operating_control,
+)
 from .const import (
     CONF_DASHBOARD,
     CONF_KEEP_CONNECTED,
@@ -155,6 +160,7 @@ class RuntimeData:
     capture_wakeup: asyncio.Event = dataclass_field(default_factory=asyncio.Event)
     capture_listeners: set = dataclass_field(default_factory=set)
     capture_store: Store | None = None
+    configuration_changes: dict = dataclass_field(default_factory=dict)
     storage_lock: asyncio.Lock = dataclass_field(default_factory=asyncio.Lock)
     observation_task: asyncio.Task | None = None
     last_observation_save: float = 0.0
@@ -592,6 +598,9 @@ async def _async_restore_observations(hass, runtime, *, telemetry_only=False):
             return
         telemetry = runtime.coordinator
         if telemetry_only:
+            changes = stored.get("configuration_changes", {})
+            if isinstance(changes, dict):
+                runtime.configuration_changes = changes
             historical = restore_telemetry(
                 stored.get("telemetry_observations"), telemetry.api.product_details
             )
@@ -2618,15 +2627,41 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
         ):
             await self.async_refresh()
 
-    async def async_set_configuration(self, unique_id, value, *, review=None):
+    async def async_set_configuration(
+        self, unique_id, value, *, review=None, change_action=None, change_token=None
+    ):
         """Native entities and reviewed actions use one validated owner."""
         try:
-            await self._async_set_configuration(unique_id, value, review=review)
+            await self._async_set_configuration(
+                unique_id,
+                value,
+                review=review,
+                change_action=change_action,
+                change_token=change_token,
+            )
         except VBusError as error:
             await self._async_action_failed(error)
             raise HomeAssistantError(str(error)) from error
 
-    async def _async_set_configuration(self, unique_id, value, *, review=None):
+    async def _async_save_change(self, unique_id, record):
+        changes = dict(self.runtime.configuration_changes)
+        if record is None:
+            changes.pop(unique_id, None)
+        else:
+            changes[unique_id] = record
+        try:
+            await _async_merge_checkpoint(
+                self.runtime, {"configuration_changes": changes}
+            )
+        except (OSError, ValueError, HomeAssistantError) as error:
+            raise VBusError(
+                "Configuration change baseline could not be saved"
+            ) from error
+        self.runtime.configuration_changes = changes
+
+    async def _async_set_configuration(
+        self, unique_id, value, *, review=None, change_action=None, change_token=None
+    ):
         async with self._lock:
             if (
                 self.closing
@@ -2642,10 +2677,70 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                     review.validate(capability)
                 except ValueError as error:
                     raise HomeAssistantError(str(error)) from error
+            record = self.runtime.configuration_changes.get(unique_id)
+            expected = None
+            if change_action is not None:
+                view = configuration_change_view(record, capability)
+                if (
+                    not capability.setting.save
+                    or view is None
+                    or view["token"] != change_token
+                    or change_action not in ("undo", "restore", "accept")
+                    or (change_action != "accept" and not view[change_action])
+                ):
+                    raise HomeAssistantError("Configuration changed; review again")
+                expected = change_observation(capability)
+                target = (
+                    expected
+                    if change_action == "accept"
+                    else record[
+                        "original" if change_action == "restore" else "previous"
+                    ]
+                )
+                value = target["value"]
+                raw = target["raw"]
+                if encode_action(capability.setting, value) != (
+                    tuple(raw) if isinstance(raw, list) else raw
+                ):
+                    raise HomeAssistantError("Configuration changed; review again")
             try:
                 encode_action(capability.setting, value)
             except VBusError as error:
                 raise HomeAssistantError(str(error)) from error
+
+            loop = asyncio.get_running_loop()
+            prepared = None
+
+            def prepare(current, wanted):
+                nonlocal prepared
+                observed = change_observation(current)
+                if expected is not None and observed != expected:
+                    # Reuse the rejected-constraint path: no mutation was
+                    # attempted, and only the affected inputs need revalidation.
+                    raise ConfigurationConstraintRejected(
+                        "Configuration changed; review again"
+                    )
+                if not current.setting.save or current.raw == wanted:
+                    return
+                # Preserve the first original across edits, and the actual
+                # preceding value even when an external change was observed.
+                prepared = {
+                    "original": (
+                        record["original"]
+                        if isinstance(record, dict)
+                        and isinstance(record.get("original"), dict)
+                        else observed
+                    ),
+                    "previous": observed,
+                    "confirmed": observed,
+                    "pending": True,
+                }
+                # The worker already owns the live verified grant. Persist via
+                # HA's existing Store lock before any physical mutation.
+                asyncio.run_coroutine_threadsafe(
+                    self._async_save_change(unique_id, prepared), loop
+                ).result()
+
             await self.telemetry.async_refresh()
             if not self.telemetry.last_update_success:
                 raise HomeAssistantError("Controller telemetry is unavailable")
@@ -2657,6 +2752,7 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                     capability,
                     value,
                     self._configuration_catalog(),
+                    prepare,
                 )
             except ConfigurationConstraintRejected:
                 # No command was sent and the bus was released. Revalidate
@@ -2687,8 +2783,28 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                 if changed
                 else (set(), set(), set())
             )
-            self._publish_action(self.data.after_action(verified, dependents))
-            await self._async_confirm_action_dependencies(dependents, owners)
+            # The pre-write journal remains pending on any uncertain outcome.
+            # Only independently verified readback can complete it.
+            try:
+                if change_action == "accept":
+                    await self._async_save_change(unique_id, None)
+                elif prepared is not None:
+                    observed = change_observation(verified)
+                    await self._async_save_change(
+                        unique_id,
+                        None
+                        if observed == prepared["original"]
+                        else {**prepared, "confirmed": observed, "pending": False},
+                    )
+            except VBusError as error:
+                # A confirmed physical write must not be reported as rejected
+                # merely because updating its historical record failed.
+                raise HomeAssistantError(
+                    "Configuration readback confirmed; change record pending"
+                ) from error
+            finally:
+                self._publish_action(self.data.after_action(verified, dependents))
+                await self._async_confirm_action_dependencies(dependents, owners)
 
     async def async_set_mode(self, unique_id, option):
         """Do not accept calls that bypass entity availability."""

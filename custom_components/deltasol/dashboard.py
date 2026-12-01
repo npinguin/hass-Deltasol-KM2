@@ -32,6 +32,7 @@ from .configuration import (
     ActorReferences,
     WeeklyReview,
     capability_device_key,
+    configuration_change_view,
     format_weekly_day,
     is_operating_control,
     parse_weekly_day,
@@ -265,12 +266,16 @@ def weekly_owner_label(name):
     return f"{label} {number}" + (f" / Room thermostat {room}" if room else "")
 
 
-def capability_access(registered, setting, state, user, engineering, *, relay=False):
+def capability_access(
+    registered, setting, state, user, engineering, *, relay=False, command=False
+):
     """UI eligibility is additional to, never a substitute for, HA permissions."""
     domain = registered.entity_id.split(".", 1)[0]
-    if (
+    if relay:
+        depth = "outputs"
+    elif (
         domain == "button"
-        or relay
+        or command
         or registered.entity_category == "diagnostic"
         or (setting and not setting.save)
     ):
@@ -291,6 +296,7 @@ def capability_access(registered, setting, state, user, engineering, *, relay=Fa
         and state
         and state.state != "unavailable"
         and (domain == "button" or state.state != "unknown")
+        and (not relay or engineering)
         and user.permissions.check_entity(registered.entity_id, POLICY_CONTROL)
     )
     return depth, control
@@ -404,8 +410,23 @@ def dashboard_objects(hass, user):
                 and row.unique_id.endswith("_mode")
                 and setting is None
             )
+            routes = observations.get(row.unique_id, ())
+            identities = [
+                telemetry.capability_identities.get(key, "") for key, _, _ in routes
+            ]
+            command = (
+                row.entity_id.startswith("sensor.")
+                and bool(identities)
+                and all("/command/" in identity for identity in identities)
+            )
             access = capability_access(
-                row, setting, state, user, engineering, relay=relay_control
+                row,
+                setting,
+                state,
+                user,
+                engineering,
+                relay=relay_control,
+                command=command,
             )
             if access is None:
                 continue
@@ -509,6 +530,27 @@ def dashboard_objects(hass, user):
                 setting, state, confirmed=bool(cap and availability == "available")
             )
             role, priority = capability_role(setting, state, depth)
+            output_number = None
+            if relay_control and known is not None:
+                section, role = "outputs", "relay_mode"
+                output_number = known.number
+            elif (
+                row.entity_id.startswith("sensor.")
+                and (routes := observations.get(row.unique_id, ()))
+                and all(
+                    telemetry.capability_identities.get(key, "").endswith(
+                        "/actual_speed"
+                    )
+                    for key, _, _ in routes
+                )
+            ):
+                numbers = {
+                    telemetry.capability_identities[key].split("/")[-2]
+                    for key, _, _ in routes
+                }
+                if len(numbers) == 1:
+                    output_number = int(next(iter(numbers)).removeprefix("R"))
+                    section, role = "outputs", "actual_speed"
             device = canonical_dashboard_device(
                 row,
                 device,
@@ -556,6 +598,7 @@ def dashboard_objects(hass, user):
                     "section": section,
                     "depth": depth,
                     "role": role,
+                    "output_number": output_number,
                     "priority": priority,
                     "linked_program": (
                         cap.program_reference
@@ -598,6 +641,21 @@ def dashboard_objects(hass, user):
                     ),
                     **(telemetry_evidence(state) if engineering else {}),
                     "control": control,
+                    **(
+                        {"change": change}
+                        if user.is_admin
+                        and setting
+                        and setting.save
+                        and (
+                            change := configuration_change_view(
+                                entry.runtime_data.configuration_changes.get(
+                                    row.unique_id
+                                ),
+                                cap if availability == "available" else None,
+                            )
+                        )
+                        else {}
+                    ),
                     "schedule": bool(setting and setting.weekly_slot is not None),
                     "program": setting.weekly_slot if setting else None,
                     "day": (
@@ -656,6 +714,7 @@ def dashboard_objects(hass, user):
                             snapshot.selector_coverage["observed"] if snapshot else 0
                         ),
                         "refresh_incomplete": bool(snapshot and snapshot.incomplete),
+                        "refresh_failed": bool(snapshot and snapshot.failed_objects),
                         "selectors_total": snapshot.selector_total if snapshot else 0,
                         "checkpoint": entry.runtime_data.checkpoint_error,
                     },
@@ -981,6 +1040,8 @@ def action_error_code(error, dispatched):
         "Weekly program configuration is not permitted",
         "Weekly program is no longer available",
         "Configuration conditional constraint rejected",
+        "Configuration changed; review again",
+        "Configuration change baseline could not be saved",
         "Configuration parameter is no longer supported",
         "Invalid configuration value",
         "Unsupported relay mode",
@@ -999,6 +1060,8 @@ def action_error_code(error, dispatched):
         vol.Optional("expected"): str,
         vol.Optional("references"): [str],
         vol.Optional("reference_token"): str,
+        vol.Optional("change_action"): vol.In(("undo", "restore", "accept")),
+        vol.Optional("change_token"): str,
     }
 )
 @websocket_api.async_response
@@ -1007,6 +1070,31 @@ async def ws_action(hass, connection, msg):
     dispatched = False
     try:
         row = scoped_control(hass, connection.user, msg["entry_id"], msg["entity_id"])
+        if change_action := msg.get("change_action"):
+            if not connection.user.is_admin or not row.get("change"):
+                raise HomeAssistantError("Control is unavailable or not permitted")
+            entry = hass.config_entries.async_get_entry(msg["entry_id"])
+            registered = er.async_get(hass).async_get(row["entity_id"])
+            if (
+                not enabled(entry)
+                or registered is None
+                or registered.config_entry_id != entry.entry_id
+                or not entry.runtime_data.relay_coordinator
+            ):
+                raise HomeAssistantError("Configuration capability is unavailable")
+            dispatched = True
+            await entry.runtime_data.relay_coordinator.async_set_configuration(
+                registered.unique_id,
+                None,
+                change_action=change_action,
+                change_token=msg.get("change_token"),
+            )
+            state = hass.states.get(row["entity_id"])
+            connection.send_result(
+                msg["id"],
+                {"outcome": "observed", "value": state.state if state else None},
+            )
+            return
         kind, service, data = service_request(row, msg["value"])
         if msg["preview"]:
             if not row["schedule"]:

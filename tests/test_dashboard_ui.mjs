@@ -7,7 +7,7 @@ import {gzipSync} from "node:zlib";
 
 let Panel;
 const scope = {
-  atob, Uint8Array, Blob, Response, DecompressionStream,
+  atob, Uint8Array, Blob, Response, DecompressionStream, CustomEvent,
   HTMLElement: class {},
   customElements: {get:()=>undefined,define:(_name,cls)=>{Panel=cls;}},
 };
@@ -181,12 +181,17 @@ test("historical property value and time are explicit and never enable controls"
   assert.equal(p.allowed(row),false);
   assert.ok(!p.attentionItems().some(item=>item.reason==="inactive"));
 });
-test("recorded numeric trends preserve gaps and do not invent readings",()=>{
-  const p=model(true,true),items=[{lu:1,s:"42"},{lu:2,s:"unavailable"},{lu:3,s:"44"},{lu:4,s:"45"}];
-  assert.equal(p.historyPoints(items).filter(x=>Number.isFinite(x.value)).length,3);
-  const chart=p.historyChart(p.historyPoints(items),"°C");
-  assert.equal((chart.match(/<polyline/g)||[]).length,2);
-  assert.equal(p.historyChart(p.historyPoints([{lu:1,s:"Auto"},{lu:2,s:"Off"}]),""),"");
+test("native inspection delegates the scoped entity to HA",()=>{
+  const p=model(true,true);let event;
+  p.dispatchEvent=e=>{event=e;};
+  p.inspect(p.row("sensor.temperature"));
+  assert.equal(event.type,"hass-more-info");
+  assert.equal(event.detail.entityId,"sensor.temperature");
+  assert.equal(event.bubbles,true);
+  assert.equal(event.composed,true);
+  assert.ok(p.detail(p.row("sensor.temperature"),false).includes('data-inspect="sensor.temperature"'));
+  assert.ok(!p.detail(p.row("sensor.temperature"),false).includes("data-history"));
+  event=null;p.inspect({entity_id:"sensor.foreign"});assert.equal(event,null);
 });
 
 test("object relations use a readable source object and do not fabricate sensor readings",()=>{
@@ -375,16 +380,6 @@ print(json.dumps({"labels": labels, "options": options}))
 });
 
 
-test("Recorder charts never mix historical units or infer missing units from current state",()=>{
-  const p=model(true,true),items=[{lu:1,s:"42",a:{unit_of_measurement:"°C"}},{lu:2,s:"44",a:{unit_of_measurement:"°C"}},{lu:3,s:"111",a:{unit_of_measurement:"°F"}},{lu:4,s:"99"},{lu:5,s:"43",a:{unit_of_measurement:"°C"}}];
-  const chart=p.historyCharts(items);
-  assert.equal((chart.match(/<svg /g)||[]).length,2);
-  assert.equal((chart.match(/<polyline/g)||[]).length,3);
-  assert.ok(chart.includes("°C")&&chart.includes("°F"));
-  assert.equal(p.historyCharts([{lu:1,s:"99"}]),"");
-  assert.equal((p.historyCharts([{lu:1,s:"10",a:{}}]).match(/<svg /g)||[]).length,1);
-});
-
 test("compressed Engineering metadata is lossless for details and full export",async()=>{
   const p=model(true,true);
   const metadata={unit:"°C",value_text:[{value:"1",label:"Auto"}],menu_refs:[{menu:"Heating"}]};
@@ -399,4 +394,37 @@ test("compressed Engineering metadata is lossless for details and full export",a
   assert.equal(JSON.stringify(exported.configuration_discovery.parameters.Schema.metadata),JSON.stringify(metadata));
   assert.equal(exported.metadata_pool,undefined);
   assert.equal(p.report.reference_inventory.Schema.metadata_ref,0);
+});
+
+test("outputs remain visible without granting relay control and pending is not failure",()=>{
+  const p=model(false,false),asset=p.current().objects[0];
+  const relay={entity_id:"select.relay",kind:"select",name:"R1",depth:"outputs",section:"outputs",role:"relay_mode",output_number:1,control:false};
+  asset.capabilities.push(relay);
+  p._hass.states[relay.entity_id]={state:"Auto",attributes:{options:["Auto","Off","On"]}};
+  p.current().health={telemetry:true,refresh_incomplete:true,refresh_failed:false};
+  assert.ok(p.tabs().includes("outputs"));
+  assert.equal(p.attentionItems().length,0);
+  p.tab="outputs";
+  assert.ok(p.cards().includes("R1"));
+  assert.ok(!p.cards().includes('data-input="select.relay"'));
+  p._hass.states[relay.entity_id].state="Off";
+  assert.ok(p.attentionItems().some(item=>item.reason==="override"));
+  p.current().health.refresh_failed=true;
+  assert.ok(p.attentionItems().some(item=>item.reason==="refresh_incomplete"));
+});
+test("configuration review is scoped and delegates only reviewed change tokens",async()=>{
+  const p=model(true,true),row=p.row("select.heating");
+  row.change={original:"Auto",current:"Day",previous:"Night",status:"change_confirmed",restore:true,undo:true,token:"reviewed"};
+  p.render=()=>{};p.load=async()=>{};
+  let request;
+  p._hass.callWS=async msg=>{request=msg;return {outcome:"observed"};};
+  assert.ok(p.changesView().includes("Auto"));
+  assert.ok(p.changesView().includes('data-change-action="restore"'));
+  await p.changeSetting(row,"restore");
+  assert.equal(request.change_token,"reviewed");
+  assert.equal(request.change_action,"restore");
+  assert.equal(request.value,null);
+  p.current().settings=false;
+  assert.equal(p.changesView(),"");
+  request=null;await p.changeSetting(row,"accept");assert.equal(request,null);
 });
