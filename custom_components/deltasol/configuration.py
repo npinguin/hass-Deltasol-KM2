@@ -505,22 +505,10 @@ class FunctionSelection:
         return tuple((f"{prefix}{n + 1}", base + stride * n) for n in range(count))
 
     @property
-    def headers(self):
-        """Every live Type is necessary to validate the native registry."""
-        return {
-            self.name: self.index,
-            **{root + "_Type": base for root, base in self.slots},
-        }
-
-    def detail_layout(self, values=None):
-        """Full binding layout, or details of positively observed matching types."""
-        result = {}
+    def expected(self):
+        result = {self.name: self.index}
         for root, base in self.slots:
-            if values is not None and values.get(root + "_Type") != (
-                1 if self.heating else 6
-            ):
-                continue
-            result[root + "_Nr"] = base + 1
+            result.update({root + "_Type": base, root + "_Nr": base + 1})
             if self.heating:
                 result.update(
                     {
@@ -530,10 +518,6 @@ class FunctionSelection:
                     }
                 )
         return result
-
-    @property
-    def expected(self):
-        return {**self.headers, **self.detail_layout()}
 
     def matches(self, values):
         mask = values.get(self.name)
@@ -564,26 +548,13 @@ class FunctionSelection:
         return mask & available == mask
 
     def context(self, values):
-        active = self.headers.keys() | self.detail_layout(values).keys()
-        return tuple(
-            (name, values.get(name) if name in active else None)
-            for name in sorted(self.expected)
-        )
+        return tuple((name, values.get(name)) for name in sorted(self.expected))
 
 
-def _dependency_layout(dependencies, *, function_headers=False):
+def _dependency_layout(dependencies):
     result = {}
     for dep in dependencies:
-        if function_headers and isinstance(dep, FunctionSelection):
-            result.update(dep.headers)
-        elif function_headers and isinstance(dep, AnyDependencies):
-            result.update(
-                _dependency_layout(
-                    (item for group in dep.groups for item in group),
-                    function_headers=True,
-                )
-            )
-        elif isinstance(
+        if isinstance(
             dep,
             (
                 PeerComparison,
@@ -960,20 +931,11 @@ class Setting:
         # The frozen profile contract contains no live controller evidence.
         return tuple(self._expected_layout().items())
 
-    @cached_property
-    def _observation_expected_items(self):
-        return tuple(self._expected_layout(function_headers=True).items())
-
     @property
     def expected(self):
         return dict(self._expected_items)
 
-    @property
-    def observation_expected(self):
-        """First read of a refresh; function details follow the live Types."""
-        return dict(self._observation_expected_items)
-
-    def _expected_layout(self, *, function_headers=False):
+    def _expected_layout(self):
         result = {self.name: self.index}
         installed = (self.installed_by,) if self.installed_by else ()
         for dependency in (*installed, *self.dependencies, *self.relative_constraints):
@@ -981,20 +943,14 @@ class Setting:
                 dependency,
                 (SolarSelection, AnyDependencies, ActorReferences, FunctionSelection),
             ):
-                result.update(
-                    _dependency_layout((dependency,), function_headers=function_headers)
-                )
+                result.update(dependency.expected)
             else:
                 result[dependency.name] = dependency.index
         for parent, index, child, child_index in self.compound_mirrors:
             result[parent] = index
             result[child] = child_index
         for condition in self.requested_conditions:
-            result.update(
-                _dependency_layout(
-                    condition.alternatives, function_headers=function_headers
-                )
-            )
+            result.update(_dependency_layout(condition.alternatives))
         if self.optional_role:
             result[self.optional_role.name] = self.optional_role.index
         return result

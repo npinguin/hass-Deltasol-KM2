@@ -1738,32 +1738,13 @@ def _read_settings(
             expected[name] = index
     if not expected:
         return {}
-    # Ordinary refresh needs the complete native Type registry, but details
-    # of nonmatching function slots have no assignment meaning. Independent
-    # action validation still reads the complete static contract.
-    selections = (
-        {
-            reference
-            for setting in settings
-            for reference in setting.function_selections()
-        }
-        if reasons is not None
-        else set()
-    )
-    first = (
-        {
-            name: index
-            for setting in settings
-            for name, index in setting.observation_expected.items()
-        }
-        if selections
-        else expected
-    )
+    # Keep the complete native function assignment context for both
+    # observation and independent action validation.
     observed = session.read_parameter_observations(
         profile.address,
-        first,
+        expected,
         changeset,
-        expected=first,
+        expected=expected,
         schema=profile.schema_index,
     )
     values = _observed_values(observed, expected)
@@ -1771,22 +1752,6 @@ def _read_settings(
     # Later read-only phases retain their own live changeset and semantic
     # index checks. Independent actions continue to verify Schema each time.
     followup_schema = profile.schema_index if reasons is None else None
-    details = {
-        name: index
-        for reference in selections
-        for name, index in reference.detail_layout(values).items()
-        if name not in observed
-    }
-    if details:
-        rows = session.read_parameter_observations(
-            profile.address,
-            details,
-            changeset,
-            expected=details,
-            schema=followup_schema,
-        )
-        observed.update(rows)
-        values.update(_observed_values(rows, expected))
     _read_actor_dependencies(
         session,
         profile,

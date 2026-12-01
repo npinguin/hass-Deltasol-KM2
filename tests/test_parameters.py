@@ -281,18 +281,14 @@ class ParameterTests(unittest.TestCase):
             setting.native_slot, ("Heizung_Heizkreis1", "Heizung_Heizkreis", 1)
         )
         expected = setting.expected
-        observed = setting.observation_expected
         contract = setting.observation_contract
         expected.clear()
-        observed["Other"] = 999
         self.assertEqual(
             setting.expected,
             {"Heizung_Heizkreis1_Test": 100, "Heizung_Heizkreis1_Type": 90},
         )
-        self.assertEqual(setting.expected, setting.observation_expected)
         changed = replace(setting, index=101, installed_by=None)
         self.assertEqual(changed.expected, {setting.name: 101})
-        self.assertEqual(changed.observation_expected, changed.expected)
         self.assertIsNone(changed.native_slot)
         self.assertNotEqual(changed.observation_contract, contract)
         self.assertEqual(
@@ -749,7 +745,7 @@ class ParameterTests(unittest.TestCase):
         self.assertFalse(setting.accepts(values, 2))
         self.assertTrue(setting.accepts(values, 0))
 
-    def test_function_selection_refresh_reads_only_matching_type_details(self):
+    def test_function_selection_refresh_preserves_complete_assignment_context(self):
         c = parameters_configuration
         for heating in (False, True):
             with self.subTest(heating=heating):
@@ -764,7 +760,7 @@ class ParameterTests(unittest.TestCase):
                     True,
                     dependencies=(reference,),
                 )
-                # Independently needed details must not be pruned.
+                # Independently needed details must remain available.
                 sibling = c.Setting(
                     "B_Sibling",
                     200,
@@ -827,33 +823,38 @@ class ParameterTests(unittest.TestCase):
                         call.kwargs.get("schema")
                         for call in self.session.read_parameter_observations.call_args_list
                     ],
-                    [profile.schema_index, None],
+                    [profile.schema_index],
                 )
                 self.assertEqual(observed, complete)
                 self.assertEqual(len(observed), 2)
-                expected_names = (
-                    first.observation_expected.keys()
-                    | sibling.expected.keys()
-                    | reference.detail_layout(
-                        {name: value for name, (_, value) in self.values.items()}
-                    ).keys()
-                )
+                expected_names = first.expected.keys() | sibling.expected.keys()
                 self.assertEqual(set(selected_names), expected_names)
                 self.assertEqual(len(selected_names), len(expected_names))
-                self.assertLess(len(selected_names), len(full_names))
-                self.assertIn(inactive_root + "_Nr", selected_names)
-                self.assertTrue(set(reference.headers) <= set(selected_names))
-                self.assertNotIn(reference.slots[-1][0] + "_Nr", selected_names)
+                self.assertEqual(selected_names, full_names)
+                self.assertTrue(set(reference.expected) <= set(selected_names))
                 capability = next(
                     cap for cap in observed.values() if cap.setting == first
                 )
-                self.assertIsNone(
-                    dict(capability.reference_context)[inactive_root + "_Nr"]
+                self.assertEqual(
+                    dict(capability.reference_context)[inactive_root + "_Nr"], 1
                 )
                 with patch.object(parameters, "PROFILES", (profile,)):
-                    # Full action path sees equivalent active assignment context.
+                    # Full action path sees the same complete assignment context.
                     self.api.set_configuration(telemetry(), capability, False)
                     self.session.write_verified.assert_not_called()
+                    # Even a nonmatching slot is part of the original context.
+                    detail = inactive_root + "_Nr"
+                    original_detail = self.values[detail]
+                    self.values[detail] = (inactive_base + 1, 2)
+                    self.assertTrue(
+                        reference.matches(
+                            {name: raw for name, (_, raw) in self.values.items()}
+                        )
+                    )
+                    with self.assertRaises(parameters.VBusError):
+                        self.api.set_configuration(telemetry(), capability, True)
+                    self.session.write_verified.assert_not_called()
+                    self.values[detail] = original_detail
                     # A still-valid but changed native assignment must reject
                     # the stale context before any write.
                     if heating:
@@ -863,7 +864,9 @@ class ParameterTests(unittest.TestCase):
                         changed_root, changed_base = reference.slots[-1]
                         changed_name = changed_root + "_Type"
                         changed_value = (changed_base, 6)
-                        self.values[changed_root + "_Nr"] = (changed_base + 1, 3)
+                        changed_detail = changed_root + "_Nr"
+                        original_changed_detail = self.values[changed_detail]
+                        self.values[changed_detail] = (changed_base + 1, 3)
                     original = self.values[changed_name]
                     self.values[changed_name] = changed_value
                     self.assertTrue(
@@ -875,6 +878,8 @@ class ParameterTests(unittest.TestCase):
                         self.api.set_configuration(telemetry(), capability, True)
                     self.session.write_verified.assert_not_called()
                     self.values[changed_name] = original
+                    if not heating:
+                        self.values[changed_detail] = original_changed_detail
 
                     def write(address, index, value, changeset, *, save):
                         self.assertTrue(save)
@@ -899,7 +904,7 @@ class ParameterTests(unittest.TestCase):
                 self.assertEqual(
                     {cap.setting.name for cap in missing.values()}, {sibling.name}
                 )
-                self.assertNotIn(reference.slots[-1][0] + "_Nr", missing_names)
+                self.assertTrue(set(reference.expected) <= set(missing_names))
 
     def test_function_selection_uses_native_number_not_slot(self):
         c = parameters_configuration
