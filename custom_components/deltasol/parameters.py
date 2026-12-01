@@ -21,18 +21,24 @@ from time import monotonic, sleep
 from .bx_plus import (
     SETTINGS,
     WEEKLY_OWNERS,
+    bx_plus_telemetry_binding,
+    bx_plus_telemetry_parameter_candidates,
+    bx_plus_temperature_parameter_binding,
     native_menu_review_reason,
     weekly_settings_for,
 )
-from .catalog import CatalogError
+from .catalog import CatalogError, decoded_value
 from .configuration import (
     ActorReferences,
     ConfigurationCapability,
+    DeviceIdentity,
     Setting,
     WeeklyOwner,
     WeeklyProgram,
     bind_setting,
     encode_action,
+    find_device,
+    http_field_identity,
     is_operating_control,
     observed_function_assignments,
 )
@@ -83,6 +89,9 @@ class ControllerProfile:
     weekly_owners: tuple[WeeklyOwner, ...] = ()
     weekly_factory: Callable | None = None
     menu_review: Callable[[str], str] | None = None
+    telemetry_binding: Callable | None = None
+    temperature_parameter_binding: Callable | None = None
+    telemetry_parameter_candidates: Callable | None = None
 
     @cached_property
     def _dependency_index(self):
@@ -149,6 +158,30 @@ class ControllerProfile:
         }
 
 
+def telemetry_parameter_candidates(
+    key, endpoint, controller, changeset, catalog, inventory
+):
+    """Resolve reviewed read candidates through the matching controller profile."""
+    if (
+        controller is None
+        or catalog is None
+        or not catalog.matches(controller.address, changeset)
+    ):
+        return ()
+    profiles = [
+        profile
+        for profile in PROFILES
+        if profile.address == controller.address
+        and profile.configuration_changeset == changeset
+        and profile.telemetry_parameter_candidates is not None
+    ]
+    if len(profiles) != 1:
+        return ()
+    return profiles[0].telemetry_parameter_candidates(
+        key, endpoint, controller, catalog, inventory
+    )
+
+
 PROFILES = (
     ControllerProfile(
         "BX Plus 2.08",
@@ -181,52 +214,26 @@ PROFILES = (
         weekly_owners=WEEKLY_OWNERS,
         weekly_factory=weekly_settings_for,
         menu_review=native_menu_review_reason,
+        telemetry_binding=bx_plus_telemetry_binding,
+        temperature_parameter_binding=bx_plus_temperature_parameter_binding,
+        telemetry_parameter_candidates=bx_plus_telemetry_parameter_candidates,
         settings=SETTINGS,
     ),
 )
 
 
-@dataclass(frozen=True)
-class DeviceIdentity:
-    """Identity from the existing telemetry, not the user-facing device name."""
-
-    channel: int
-    address: int
-    source: str
-    serial: str
-
-    @property
-    def native_key(self):
-        """Physical identity independent of localized or repeated source labels."""
-        return f"{self.serial}/{self.channel:02X}/{self.address:04X}"
-
-
-def http_field_identity(key, endpoint):
-    """Exact native packet/field route; never infer property equivalence by label.
-
-    DLx JSON converter omits protocol 10 from ordinary VBus packet IDs.
-    Treat only that documented representation difference as an alias.
-    """
-    header, separator, field_id = key.partition("__")
-    parts = header.split("_")
-    if not separator or not field_id or len(parts) not in (4, 5):
+def http_route_alias(key, endpoint):
+    """The documented alternative spelling of the same protocol-10 field."""
+    identity = http_field_identity(key, endpoint)
+    if identity is None or identity[1][1] != 0x10:
         return None
+    header, _, field_id = key.partition("__")
+    parts = header.split("_")
     if len(parts) == 4:
         parts.insert(3, "10")
-    if any(
-        len(value) != width for value, width in zip(parts, (2, 4, 4, 2, 4), strict=True)
-    ):
-        return None
-    if any(char not in "0123456789abcdefABCDEF" for value in parts for char in value):
-        return None
-    serial = (endpoint.product_details or {}).get("serial")
-    if not serial or not endpoint.bus_src:
-        return None
-    channel, destination, address, protocol, command = (
-        int(value, 16) for value in parts
-    )
-    device = DeviceIdentity(channel, address, endpoint.bus_src, serial)
-    return device, (destination, protocol, command, field_id)
+    else:
+        parts.pop(3)
+    return "_".join(parts) + "__" + field_id
 
 
 def http_property_identity(key, endpoint):
@@ -241,52 +248,350 @@ def http_property_identity(key, endpoint):
     )
 
 
-def temperature_binding(key, endpoint, controller, changeset, catalog):
-    """Exact BX Plus controller S1–S9 broadcast and pinned RPT scalar route.
+def telemetry_device_owner(key, endpoint, inventory, profile, controller):
+    """Choose the observed logical physical owner, or retain the packet source."""
+    identity = http_field_identity(key, endpoint)
+    if identity is None:
+        return None
+    source = identity[0]
+    if profile and profile.telemetry_binding:
+        binding = profile.telemetry_binding(key, endpoint, controller)
+        if binding:
+            owner = find_device(inventory, binding[0])
+            if (
+                owner is not None
+                and owner.serial == source.serial
+                and owner.channel == source.channel
+            ):
+                return owner
+    return source
 
-    No EM ownership, alternative sensor type, arbitrary field or write binding
-    is inferred. The caller additionally requires live lookup/read evidence.
+
+def telemetry_structure_signature(endpoints):
+    """Only fields that can change the native physical/semantic structure."""
+    return frozenset(
+        (
+            key,
+            (endpoint.product_details or {}).get("serial"),
+            endpoint.bus_src,
+            endpoint.bus_dest,
+            endpoint.name,
+            endpoint.unit,
+        )
+        for key, endpoint in endpoints.items()
+    )
+
+
+def telemetry_capability_identities(current, historical):
+    """Describe verified packet semantics independently of HA entity identity.
+
+    Historical packet evidence can explain a binding, but cannot establish
+    current installation, availability, or write authority.
+    """
+    known = {**historical, **current}
+    profile, controller = find_profile(device_inventory(known))
+    if not profile or not profile.telemetry_binding:
+        return {}
+    identities = {}
+    for key, endpoint in known.items():
+        binding = profile.telemetry_binding(key, endpoint, controller)
+        if binding:
+            address, capability = binding
+            identities[key] = f"{controller.key_for_address(address)}/{capability}"
+    return identities
+
+
+def temperature_binding(key, endpoint, controller, changeset, catalog, inventory=None):
+    """Dispatch an exact read-only typed binding to the observed profile.
+
+    Module bindings require current physical inventory. Without it, only the
+    existing positively re-identified controller route can be considered.
+    The caller must additionally prove live lookup and read success.
     """
     if (
         controller is None
         or controller.channel != 0
-        or controller.address != 0x7112
-        or changeset != 0x2734DABC
         or catalog is None
-        or not catalog.matches(controller.address, changeset)
         or endpoint.unit not in ("°C", "°F")
+        or not catalog.matches(controller.address, changeset)
     ):
         return None
-    identity = http_field_identity(key, endpoint)
-    if identity is None or identity[0] != controller:
+    matches = [
+        profile
+        for profile in PROFILES
+        if profile.address == controller.address
+        and profile.configuration_changeset == changeset
+        and profile.temperature_parameter_binding is not None
+    ]
+    if len(matches) != 1:
         return None
-    destination, protocol, command, field = identity[1]
-    if (destination, protocol, command) != (0x0010, 0x10, 0x0100):
-        return None
-    for number in range(1, 10):
-        if field == f"{2 * (number - 1):03d}_2_0":
-            break
-    else:
-        return None
-    suffix = "C" if endpoint.unit == "°C" else "F"
-    parent = f"Sensor_Regler_S{number}_Wert"
-    name = f"{parent}_{suffix}"
-    index = 225 + 17 * (number - 1) + (suffix == "F")
-    row = catalog.by_name.get(name)
-    kind = (
-        "TemperatureCelsiusSensor" if suffix == "C" else "TemperatureFahrenheitSensor"
+    return matches[0].temperature_parameter_binding(
+        key, endpoint, controller, catalog, inventory
     )
-    if (
-        row is None
-        or row.index != index
-        or row.excluded is not None
-        or row.metadata.get("rpt_storage") != "volatile"
-        or row.metadata.get("compound_ref") != parent
-        or row.metadata.get("storeFactor") != "0.1"
-        or kind not in row.metadata.get("type_chain", ())
-    ):
+
+
+def valid_temperature_raw(value):
+    """Reject reserved extremes observed on the native input contract."""
+    return type(value) is int and -9999 < value < 9999 and abs(value) != 8888
+
+
+def exact_read_value(observations, component):
+    """Use only the positively correlated exact parameter observation."""
+    name, index = component
+    row = observations.get(name)
+    if row and row.status == "read" and row.index == index and type(row.value) is int:
+        return row.value
+    return None
+
+
+def temperature_proxy_codec_proven(catalog, observations, components):
+    """Corroborate the exact input's selected proxy codec from capture evidence.
+
+    The native input value and its min/max properties share the exact
+    TemperatureProxy and Sensor_TemperatureSensor type chain. The same
+    physical object's readable min/max parent and selected child must match;
+    raw capture values never become current measurements.
+    """
+    selector, parent = components
+    selected = exact_read_value(observations, selector)
+    if selected not in (0, 1) or exact_read_value(observations, parent) is None:
+        return False
+    name, index = parent
+    definition = catalog.by_name[name]
+    suffix = "C" if selected == 0 else "F"
+    child = catalog.by_name[f"{name}_{suffix}"]
+    for property_name, offset in (("MinimumWert", 7), ("MaximumWert", 10)):
+        related = f"{name.removesuffix('_Wert')}_{property_name}"
+        proxy = catalog.by_name.get(related)
+        typed = catalog.by_name.get(f"{related}_{suffix}")
+        if (
+            proxy is None
+            or typed is None
+            or proxy.index != index + offset
+            or typed.index != proxy.index + 1 + selected
+            or proxy.metadata.get("compound_parent_read_candidate") is not True
+            or proxy.metadata.get("selector_ref") != selector[0]
+            or proxy.metadata.get("struct_ref") != definition.metadata.get("struct_ref")
+            or typed.metadata.get("compound_ref") != related
+            or typed.metadata.get("storeFactor") != "0.1"
+            or typed.metadata.get("rpt_storage") != "persistent"
+            or tuple(proxy.metadata.get("type_chain", ()))[2:]
+            != tuple(definition.metadata.get("type_chain", ()))[2:]
+            or tuple(typed.metadata.get("type_chain", ()))[2:]
+            != tuple(child.metadata.get("type_chain", ()))[2:]
+        ):
+            continue
+        value = exact_read_value(observations, (related, proxy.index))
+        if (
+            valid_temperature_raw(value)
+            and value != 0
+            and value
+            == exact_read_value(observations, (f"{related}_{suffix}", typed.index))
+        ):
+            return True
+    return False
+
+
+def temperature_read_plan(
+    key, endpoint, controller, changeset, catalog, inventory=None, capture=None
+):
+    """Prefer the corroborated parent when the exact direct child is unresolved."""
+    direct = temperature_binding(
+        key, endpoint, controller, changeset, catalog, inventory
+    )
+    if direct is None:
         return None
-    return name, index
+    scalar = ("temperature_scalar", (direct,))
+    if (
+        capture is None
+        or capture.status != "complete"
+        or capture.controller != controller
+        or capture.changeset != changeset
+        or capture.catalog.digest != catalog.digest
+    ):
+        return scalar
+    prior = capture.results.get(direct[0])
+    if prior is None or prior.status not in ("not_resolved", "read_refused"):
+        return scalar
+    for kind, components in telemetry_parameter_candidates(
+        key, endpoint, controller, changeset, catalog, inventory or {controller: []}
+    ):
+        if kind == "temperature_proxy" and temperature_proxy_codec_proven(
+            catalog, capture.results, components
+        ):
+            return kind, components
+    return scalar
+
+
+def temperature_read_observation(plan, observations, native_unit):
+    """Decode a fresh exact scalar or guarded proxy into its source unit."""
+    kind, components = plan
+    name, index = components[-1]
+    raw = exact_read_value(observations, (name, index))
+    if not valid_temperature_raw(raw):
+        return None
+    unit = native_unit
+    if kind == "temperature_proxy":
+        selected = exact_read_value(observations, components[0])
+        if selected not in (0, 1):
+            return None
+        unit = "°C" if selected == 0 else "°F"
+    return name, index, raw / 10, unit
+
+
+def telemetry_read_plan(
+    key, endpoint, controller, changeset, catalog, inventory=None, capture=None
+):
+    """Reuse the exact profile contract for read-only alternative measurements."""
+    if endpoint.unit in ("°C", "°F"):
+        return temperature_read_plan(
+            key, endpoint, controller, changeset, catalog, inventory, capture
+        )
+    candidates = telemetry_parameter_candidates(
+        key, endpoint, controller, changeset, catalog, inventory
+    )
+    if len(candidates) == 1 and candidates[0][0] in (
+        "energy_counter",
+        "volume_counter",
+        "power_scalar",
+    ):
+        return candidates[0]
+    return None
+
+
+def telemetry_read_guards(plans):
+    """Check selectors and counter rollover within the existing serialized grant."""
+    stable = {}
+    for kind, components in plans:
+        if kind == "temperature_scalar":
+            continue
+        selector = components[0][0]
+        stable.setdefault(selector, set()).update(name for name, _ in components[1:])
+        if kind == "energy_counter":
+            # The high word is read before the low word and rechecked after it.
+            high, low = components[2][0], components[1][0]
+            stable.setdefault(high, set()).add(low)
+    return stable
+
+
+def telemetry_read_observation(plan, observations, native_unit, catalog):
+    """Normalize an exact guarded measurement; incomplete evidence is unavailable."""
+    kind, components = plan
+    if kind in ("temperature_scalar", "temperature_proxy"):
+        return temperature_read_observation(plan, observations, native_unit)
+    if kind not in ("energy_counter", "volume_counter", "power_scalar"):
+        return None
+    if exact_read_value(observations, components[0]) not in (1, 2):
+        return None
+    quantities = []
+    for name, index in components[1:]:
+        definition = catalog.by_name.get(name)
+        raw = exact_read_value(observations, (name, index))
+        if definition is None or definition.index != index or raw is None:
+            return None
+        value = decoded_value(definition, raw)
+        if type(value) not in (int, float):
+            return None
+        quantities.append(value)
+    if kind == "energy_counter":
+        low, high = quantities
+        if not (0 <= low < 10**9 and high >= 0):
+            return None
+        value, unit = high * 10**9 + low, "Wh"
+    elif kind == "volume_counter":
+        (value,) = quantities
+        if value < 0:
+            return None
+        unit = native_unit  # Both supported spellings represent litres.
+    else:
+        (value,) = quantities
+        unit = "W"
+    name, index = components[-1]
+    return name, index, value, unit
+
+
+def module_temperature_groups(current, historical, *, historical_bindings=False):
+    """Project exact equivalent HTTP temperature routes for observed modules.
+
+    The native controller and physical module must actually be observed.
+    Aggregate values alone do not establish an installed device.
+    """
+    inventory = device_inventory(current)
+    profile, controller = find_profile(inventory)
+    if not profile or not profile.telemetry_binding:
+        return {}
+    groups = {}
+    # A fallback plan must also consider a historically bound route whose
+    # current metadata conflicts. Live selection must use current metadata.
+    routes = (
+        {**current, **historical} if historical_bindings else {**historical, **current}
+    )
+    for key, endpoint in routes.items():
+        binding = profile.telemetry_binding(key, endpoint, controller)
+        if binding is None:
+            continue
+        address, capability = binding
+        if address not in (0x6651, 0x6652) or not capability.endswith("/temperature"):
+            continue
+        device = find_device(inventory, address)
+        if device is None or device.serial != controller.serial:
+            continue
+        groups.setdefault(binding, []).append(key)
+    aliases = {}
+    for keys in groups.values():
+        # Keep a deterministic order, preferring the module-local broadcast.
+        ordered = tuple(
+            sorted(
+                keys,
+                key=lambda key: (
+                    http_field_identity(key, routes[key])[0].address == 0x7113,
+                    key,
+                ),
+            )
+        )
+        for key in ordered:
+            aliases[key] = ordered
+    return aliases
+
+
+def same_http_route_metadata(old, new):
+    """Require the same reported native metadata for a spelling-only alias."""
+    return (
+        old.name == new.name
+        and old.unit == new.unit
+        and old.bus_src == new.bus_src
+        and old.bus_dest == new.bus_dest
+    )
+
+
+def equivalent_packet_groups(known):
+    """Exact protocol-10 spellings, not similar display names or values."""
+    groups = {}
+    for key, endpoint in known.items():
+        alternate = http_route_alias(key, endpoint)
+        if (
+            alternate is None
+            or alternate not in known
+            or http_field_identity(key, endpoint)
+            != http_field_identity(alternate, known[alternate])
+            or not same_http_route_metadata(endpoint, known[alternate])
+        ):
+            continue
+        group = tuple(sorted((key, alternate)))
+        groups.update(dict.fromkeys(group, group))
+    return groups
+
+
+def telemetry_equivalence_groups(current, historical):
+    """Separate retained identity bindings from current physical authority."""
+    known = {**historical, **current}
+    exact = equivalent_packet_groups(known)
+    module_identity = module_temperature_groups(known, {})
+    # A retained module's aggregate packet must not establish live presence.
+    # Exact spellings of its routes use the same physical-presence requirement.
+    live = {key: group for key, group in exact.items() if key not in module_identity}
+    live.update(module_temperature_groups(current, historical))
+    return {**exact, **module_identity}, live
 
 
 def reconcile_http_routes(previous, current):
@@ -311,12 +616,7 @@ def reconcile_http_routes(previous, current):
         if new_key == old_key or old_key in current:
             continue
         old, new = previous[old_key], current[new_key]
-        if (
-            old.name != new.name
-            or old.unit != new.unit
-            or old.bus_src != new.bus_src
-            or old.bus_dest != new.bus_dest
-        ):
+        if not same_http_route_metadata(old, new):
             continue
         normalized[old_key] = normalized.pop(new_key)
         bindings[old_key] = bindings.pop(new_key)
@@ -331,12 +631,6 @@ def device_inventory(telemetry):
             device, _ = identity
             inventory.setdefault(device, []).append(key)
     return inventory
-
-
-def find_device(inventory, address):
-    """Require exactly one observed identity on the supported local bus."""
-    matches = [device for device in inventory if device.address == address]
-    return matches[0] if len(matches) == 1 and matches[0].channel == 0 else None
 
 
 def find_profile(inventory):
@@ -410,6 +704,8 @@ class RefreshScope:
     relays: bool = False
     recovery_relays: frozenset[str] = frozenset()
     rotate_inventory: bool = False
+    monitoring_disabled: frozenset[str] = frozenset()
+    routine: bool = False
 
 
 @dataclass(frozen=True)
@@ -675,12 +971,16 @@ class RelayDiscovery:
             remaining = min(remaining, (stamp + interval - lead - now).total_seconds())
         return max(0, remaining)
 
-    def due_scope(self, now, interval, static_interval, *, lead=NO_REFRESH_LEAD):
+    def due_scope(
+        self, now, interval, static_interval, *, lead=NO_REFRESH_LEAD, excluded_names=()
+    ):
         """Schedule observed properties by age, reserving capacity for static reads."""
         operational = {}
         static = {}
         for uid, capability in self.configuration.items():
             setting = capability.setting
+            if setting.name in excluded_names:
+                continue
             stamp = self.observation_times.get(uid, self.observed_at)
             urgent = is_operating_control(setting)
             deadline = interval - lead if urgent else static_interval
@@ -849,23 +1149,96 @@ SELECTORS_PER_REFRESH = 4
 INITIAL_SELECTORS_PER_REFRESH = 16
 SETTINGS_PER_GRANT = 32
 OPERATING_NAMES_PER_REFRESH = 8
+ROUTINE_NAMES_PER_GRANT = 12
 FAILED_OBJECTS_PER_REFRESH = 1
 
 
 def scheduled_setting_names(contracts, hints):
     """Select installed candidates; a hint never grants live write authority."""
+    eligible = set()
+    selectors = {}
+    for setting in contracts:
+        selector = setting.installed_by
+        if setting.weekly_slot is not None or selector is None:
+            eligible.add(setting.name)
+            continue
+        if selector not in selectors:
+            row = hints.get(selector.name)
+            selectors[selector] = (
+                row is not None
+                and row.status == "read"
+                and row.index == selector.index
+                and selector.matches({selector.name: row.value})
+            )
+        if selectors[selector]:
+            eligible.add(setting.name)
+    return eligible
+
+
+def inactive_rotation_names(contracts, hints, reasons):
+    """Exclude only retained, already disproved ordinary property variants.
+
+    A negative exact selector is scheduling evidence, never authority.
+    Unknown/refused/changed selectors and explicit recovery remain eligible.
+    """
+    variants = {}
+    for setting in contracts:
+        if reasons.get(setting.name) == "inactive":
+            variants.setdefault(setting.name, []).append(setting)
     return {
-        setting.name
-        for setting in contracts
-        if setting.weekly_slot is not None
-        or setting.installed_by is None
-        or (
-            (row := hints.get(setting.installed_by.name)) is not None
+        name
+        for name, candidates in variants.items()
+        if all(
+            setting.weekly_slot is None
+            and (selector := setting.installed_by) is not None
+            and (row := hints.get(selector.name)) is not None
             and row.status == "read"
-            and row.index == setting.installed_by.index
-            and setting.installed_by.matches({setting.installed_by.name: row.value})
+            and row.index == selector.index
+            and type(row.value) is int
+            and not selector.matches({selector.name: row.value})
+            for setting in candidates
         )
     }
+
+
+def weekly_reference(hints, name, index):
+    """Return an exact observed weekly reference, including unlinked zero."""
+    row = hints.get(name)
+    if (
+        row is not None
+        and row.status == "read"
+        and row.index == index
+        and type(row.value) is int
+        and 0 <= row.value <= 50
+    ):
+        return row.value
+    return None
+
+
+def weekly_rotation_slots(previous, owners, hints):
+    """Rotate linked or uncertain programs, not positively detached history."""
+    references = {
+        owner.name: weekly_reference(hints, owner.name, owner.index) for owner in owners
+    }
+    linked = {value for value in references.values() if value}
+    historical = {}
+    for cap in previous.known_settings.values():
+        if cap.setting.weekly_slot is not None:
+            historical.setdefault(cap.setting.weekly_slot, []).append(cap)
+    for slot, capabilities in historical.items():
+        known_owners = {name for cap in capabilities for name in cap.owners}
+        if (
+            slot not in linked
+            and known_owners
+            and all(
+                previous.property_reasons.get(cap.setting.name) == "inactive"
+                for cap in capabilities
+            )
+            and all(references.get(name) is not None for name in known_owners)
+        ):
+            continue
+        linked.add(slot)
+    return linked
 
 
 def setting_batches(settings, controller_address, isolated_objects=()):
@@ -885,6 +1258,31 @@ def setting_batches(settings, controller_address, isolated_objects=()):
     # fault cannot prevent unrelated objects from being observed.
     batch = []
     expected = {}
+    batch_keys = set()
+
+    def fits(key, group, indices):
+        shared = expected.keys() & indices.keys()
+        if any(expected[name] != indices[name] for name in shared):
+            return False
+        size = len(expected.keys() | indices.keys())
+        if size <= SETTINGS_PER_GRANT:
+            return True
+        # An indivisible contract can already exceed the normal bound.
+        # Reuse its exact layout without increasing that maximum or adding
+        # dynamic relay, actor or weekly dependency expansion.
+        return (
+            batch_keys == {key}
+            and bool(shared)
+            and size <= max(len(expected), len(indices))
+            and all(
+                setting.owner_relay is None
+                and setting.weekly_slot is None
+                and next(setting.weekly_references(), None) is None
+                and next(setting.actor_references(), None) is None
+                for setting in (*batch, *group)
+            )
+        )
+
     for key, groups in objects.items():
         isolated = key in isolated_objects or any(
             setting.object_key(controller_address) in isolated_objects
@@ -895,30 +1293,244 @@ def setting_batches(settings, controller_address, isolated_objects=()):
             yield tuple(batch)
             batch = []
             expected = {}
-        for group in groups:
-            indices = {
-                name: index
-                for setting in group
-                for name, index in setting.expected.items()
-            }
-            if batch and (
-                len(expected.keys() | indices.keys()) > SETTINGS_PER_GRANT
-                or any(
-                    expected[name] != indices[name]
-                    for name in expected.keys() & indices.keys()
+            batch_keys.clear()
+        pending = [
+            (
+                group,
+                {
+                    name: index
+                    for setting in group
+                    for name, index in setting.expected.items()
+                },
+            )
+            for group in groups
+        ]
+        while pending:
+            position = 0
+            if batch and not fits(key, *pending[0]):
+                # Prefer a later group with already selected dependencies
+                # before spending another grant. Do not mix recovery owners.
+                position = next(
+                    (
+                        index
+                        for index, (group, indices) in enumerate(pending[1:], 1)
+                        if expected.keys() & indices.keys()
+                        and fits(key, group, indices)
+                    ),
+                    None,
                 )
-            ):
-                yield tuple(batch)
-                batch = []
-                expected = {}
+                if position is None:
+                    yield tuple(batch)
+                    batch = []
+                    expected = {}
+                    batch_keys.clear()
+                    position = 0
+            group, indices = pending.pop(position)
             batch.extend(group)
             expected.update(indices)
+            batch_keys.add(key)
         if isolated and batch:
             yield tuple(batch)
             batch = []
             expected = {}
+            batch_keys.clear()
     if batch:
         yield tuple(batch)
+
+
+def inventory_rotation(
+    profile, contracts, candidates, previous, scope, hints, new_names
+):
+    """Select one background batch, without I/O or advancing live state."""
+    inactive = inactive_rotation_names(contracts, hints, previous.property_reasons)
+    ordinary = []
+    weekly = {}
+    linked = weekly_rotation_slots(previous, profile.weekly_owners, hints)
+    for setting in contracts:
+        if setting.weekly_slot is not None:
+            if setting.weekly_slot in linked:
+                weekly.setdefault(setting.weekly_slot, set()).add(setting.name)
+        elif (
+            setting.name in candidates
+            and setting.name not in inactive
+            and setting.name not in scope.monitoring_disabled
+        ):
+            ordinary.append(setting)
+    rotation = {}
+    for batch in setting_batches(ordinary, profile.address):
+        names = {setting.name for setting in batch}
+        rotation[min(names)] = names
+    for names in weekly.values():
+        rotation[min(names)] = names
+    cursor = previous.inventory_cursor
+    # Newly installed properties take one turn without consuming the cursor.
+    first = (
+        min((key for key, names in rotation.items() if names & new_names), default=None)
+        if new_names
+        else None
+    )
+    if first is not None:
+        return rotation[first], cursor
+    remaining = [key for key in rotation if cursor is None or key > cursor]
+    if not remaining:
+        return set(), None
+    first = min(remaining)
+    return rotation[first], first if len(remaining) > 1 else None
+
+
+def routine_settings_batch(
+    scope, settings, previous, controller_address, *, rotation_stable=False
+):
+    """Reuse the planning grant for bounded, dependency-complete due reads."""
+    if (
+        not scope.routine
+        or (scope.rotate_inventory and not rotation_stable)
+        or scope.objects
+        or scope.owners
+        or scope.recovery_relays
+        or previous.failed_objects
+        or not settings
+    ):
+        return None
+
+    def bounded_batch(candidates, limit):
+        if (
+            not candidates
+            or any(
+                setting.weekly_slot is not None
+                or setting.owner_relay is not None
+                or next(setting.weekly_references(), None) is not None
+                or next(setting.actor_references(), None) is not None
+                or next(setting.function_selections(), None) is not None
+                for setting in candidates
+            )
+            or len({name for setting in candidates for name in setting.expected})
+            > limit
+        ):
+            return None
+        batches = tuple(setting_batches(candidates, controller_address))
+        return batches[0] if len(batches) == 1 else None
+
+    if scope.rotate_inventory:
+        # Only the original due operating names are eligible; background
+        # rotation stays in its own normal grants.
+        if not scope.relays:
+            return None
+        live_names = {
+            cap.setting.name
+            for cap in previous.configuration.values()
+            if is_operating_control(cap.setting)
+        }
+        static_names = {
+            setting.name for setting in settings if not is_operating_control(setting)
+        }
+        operating = tuple(
+            setting
+            for setting in settings
+            if setting.name in scope.names & live_names
+            and setting.name not in static_names
+        )
+        return bounded_batch(operating, SETTINGS_PER_GRANT)
+
+    if scope.relays and any(is_operating_control(setting) for setting in settings):
+        # A due static property should not force another operational grant.
+        # Keep the whole mixed batch when it fits; otherwise retain all
+        # variants of operational names and leave the other work pending.
+        combined = bounded_batch(settings, SETTINGS_PER_GRANT)
+        if combined is not None:
+            return combined
+        static_names = {
+            setting.name for setting in settings if not is_operating_control(setting)
+        }
+        operating = tuple(
+            setting for setting in settings if setting.name not in static_names
+        )
+        return bounded_batch(operating, SETTINGS_PER_GRANT)
+    return bounded_batch(settings, ROUTINE_NAMES_PER_GRANT)
+
+
+def planned_setting_grants(
+    profile,
+    settings,
+    previous,
+    controller,
+    changeset,
+    physical_owners,
+    hints,
+    known_weekly_owners,
+    completed,
+    scoped,
+    scope,
+):
+    """Pack and order the existing property grants; never perform a read."""
+    completed_names = {setting.name for setting in completed[0]} if completed else set()
+    ordinary = []
+    weekly = {}
+    for setting in settings:
+        if setting.weekly_slot is not None:
+            weekly.setdefault(setting.weekly_slot, []).append(setting)
+        elif setting.name not in completed_names:
+            ordinary.append(setting)
+    prior_failures = (
+        previous.failed_objects
+        if previous
+        and previous.controller == controller
+        and previous.changeset == changeset
+        else ()
+    )
+    prior_failures = tuple(
+        key for key in prior_failures if key[0] != "device" or key[1] in physical_owners
+    )
+    grants = [
+        (batch, False)
+        for batch in setting_batches(ordinary, profile.address, prior_failures)
+    ]
+    linked_slots = {
+        weekly_reference(hints, owner.name, owner.index)
+        for owner in profile.weekly_owners
+    }
+    grants.extend(
+        (tuple(batch), True)
+        for slot, batch in weekly.items()
+        if known_weekly_owners.get(slot) or slot in linked_slots
+    )
+    priority = {key: index for index, key in enumerate(prior_failures)}
+    operating_stamps = {}
+    if scoped and scope.routine:
+        for uid, cap in previous.configuration.items():
+            if is_operating_control(cap.setting):
+                stamp = previous.last_observation(uid)[1]
+                operating_stamps[cap.setting.name] = (
+                    stamp.timestamp() if stamp is not None else float("-inf")
+                )
+
+    def rank(grant):
+        batch, _ = grant
+        return (
+            min(
+                priority.get(setting.object_key(profile.address), len(priority))
+                for setting in batch
+            ),
+            not any(is_operating_control(setting) for setting in batch),
+            min(
+                (operating_stamps.get(setting.name, float("inf")) for setting in batch),
+                default=float("inf"),
+            ),
+        )
+
+    grants.sort(key=rank)
+    if completed is not None:
+        grants.insert(0, (completed[0], False))
+    return grants, prior_failures
+
+
+def _observed_values(observed, expected):
+    """Project only positively read values with their exact semantic index."""
+    return {
+        name: row.value
+        for name, row in observed.items()
+        if row.status == "read" and row.index == expected[name]
+    }
 
 
 def _checked_parameters(session, profile, changeset, expected):
@@ -945,6 +1557,8 @@ def _read_actor_dependencies(
     values,
     controller,
     inventory,
+    *,
+    schema,
 ):
     """Resolve only referenced registry records and physical output evidence."""
     dependencies = {
@@ -964,20 +1578,14 @@ def _read_actor_dependencies(
             expected,
             changeset,
             expected=expected,
-            schema=profile.schema_index,
+            schema=schema,
         )
 
     def merge(observed, expected):
         for name in expected:
             values.pop(name, None)
             values.pop(name + "#verified", None)
-        values.update(
-            {
-                name: row.value
-                for name, row in observed.items()
-                if row.status == "read" and row.index == expected[name]
-            }
-        )
+        values.update(_observed_values(observed, expected))
 
     registry = {
         name: index
@@ -1130,6 +1738,8 @@ def _read_settings(
             expected[name] = index
     if not expected:
         return {}
+    # Keep the complete native function assignment context for both
+    # observation and independent action validation.
     observed = session.read_parameter_observations(
         profile.address,
         expected,
@@ -1137,11 +1747,11 @@ def _read_settings(
         expected=expected,
         schema=profile.schema_index,
     )
-    values = {
-        name: result.value
-        for name, result in observed.items()
-        if result.status == "read" and result.index == expected[name]
-    }
+    values = _observed_values(observed, expected)
+    # The first phase verified the exact live Schema in this grant.
+    # Later read-only phases retain their own live changeset and semantic
+    # index checks. Independent actions continue to verify Schema each time.
+    followup_schema = profile.schema_index if reasons is None else None
     _read_actor_dependencies(
         session,
         profile,
@@ -1150,6 +1760,7 @@ def _read_settings(
         values,
         controller,
         inventory,
+        schema=followup_schema,
     )
     # Resolve the native pool only after observing the owner's exact reference.
     # A read-only refresh needs allocation/initialization; actual enable or
@@ -1175,7 +1786,7 @@ def _read_settings(
             program_expected,
             changeset,
             expected=program_expected,
-            schema=profile.schema_index,
+            schema=followup_schema,
             packed=packed or None,
         )
         for name, row in programs.items():
@@ -1199,7 +1810,7 @@ def _read_settings(
             links,
             changeset,
             expected=links,
-            schema=profile.schema_index,
+            schema=followup_schema,
         )
         for name, index in links.items():
             row = observed_links.get(name)
@@ -1314,43 +1925,36 @@ def _read_weekly_settings(
         for owner in profile.weekly_owners
         if complete
         or owner.name in known_owners
-        or (
-            (row := hints.get(owner.name)) is not None
-            and row.status == "read"
-            and row.index == owner.index
-            and row.value in slots
-        )
+        or weekly_reference(hints, owner.name, owner.index) in slots
     )
     if not candidates:
         return {}
 
-    def read(expected, packed=None):
+    def read(expected, packed=None, *, first=False):
+        # The first phase verifies the live layout; every phase still
+        # validates the changeset and resolves its own exact semantic IDs.
+        # Complete action/readback keeps its independent checks unchanged.
         return session.read_parameter_observations(
             profile.address,
             expected,
             changeset,
             expected=expected,
-            schema=profile.schema_index,
+            schema=profile.schema_index if complete or first else None,
             packed=packed,
         )
 
-    refs = read({owner.name: owner.index for owner in candidates})
+    refs = read({owner.name: owner.index for owner in candidates}, first=True)
     links = {}
     unknown = []
     for owner in candidates:
-        row = refs.get(owner.name)
-        if (
-            row is None
-            or row.status != "read"
-            or row.index != owner.index
-            or type(row.value) is not int
-            or not 0 <= row.value <= 50
-        ):
+        slot = weekly_reference(refs, owner.name, owner.index)
+        if slot is None:
+            row = refs.get(owner.name)
             if complete and row is not None and row.status == "layout_mismatch":
                 raise VBusError("Configuration parameter is no longer supported")
             unknown.append(owner)
-        elif row.value in slots:
-            links.setdefault(row.value, []).append(owner)
+        elif slot in slots:
+            links.setdefault(slot, []).append(owner)
     # Previously linked owners must be reobserved, even when their current
     # reference cannot be resolved. Do not silently drop a shared effect.
     # This history selects reads only; it never authorizes a live capability.
@@ -1378,11 +1982,7 @@ def _read_weekly_settings(
         if name != owner.name
     }
     observations = read(conditions)
-    values = {
-        name: row.value
-        for name, row in observations.items()
-        if row.status == "read" and row.index == conditions[name]
-    }
+    values = _observed_values(observations, conditions)
     if complete:
         # An unresolved reference is safe only when the function is known
         # inactive. A positive shared link likewise needs a definite active
@@ -1424,11 +2024,7 @@ def _read_weekly_settings(
         for setting in eligible
     }
     observations = read(expected, packed)
-    values = {
-        name: row.value
-        for name, row in observations.items()
-        if row.status == "read" and row.index == expected[name]
-    }
+    values = _observed_values(observations, expected)
     if reasons is not None:
         reasons.update(dict.fromkeys(inactive_contracts(eligible, values), "inactive"))
         for setting in eligible:
@@ -1476,16 +2072,11 @@ def _read_weekly_settings(
     return result
 
 
-def _read_group(
-    session, profile, changeset, group, controller, device, numbers, module_flags=None
-):
-    """Read presence and registration before any module relay parameters."""
+def _group_registration(profile, changeset, group, controller, device, observed):
+    """Evaluate the same registration contract for one positively observed group."""
     registration_source = "controller"
+    evidence = {}
     if group.flags:
-        observed = session.read_parameter_observations(
-            profile.address, dict(group.flags), changeset, expected=dict(group.flags)
-        )
-        evidence = {}
         flags = {}
         for name, expected_index in group.flags:
             result = observed[name]
@@ -1497,10 +2088,8 @@ def _read_group(
                 else:
                     result = replace(result, value=None, status="invalid_value")
             evidence[name] = result
-        if module_flags is not None:
-            module_flags[group.key] = evidence
         if any(v == 0 for v in flags.values()):
-            return "not_registered_or_present", {}
+            return "not_registered_or_present", None, evidence
         if len(flags) == len(group.flags):
             registration_source = "controller_flags"
         else:
@@ -1516,15 +2105,22 @@ def _read_group(
                 or device.channel != controller.channel
                 or device.serial != controller.serial
             ):
-                return "registration_unknown", {}
+                return "registration_unknown", None, evidence
             registration_source = "activation_and_observed_module"
+    return "supported", registration_source, evidence
 
+
+def _relay_parameters(group, numbers):
     expected = {}
     for number in numbers:
         index = group.indices[number - 1]
         expected[group.parameter(number, "Handbetrieb")] = index
         expected[group.parameter(number, "ODrehzahl")] = index - 4
-    values = _checked_parameters(session, profile, changeset, expected)
+    return expected
+
+
+def _group_capabilities(group, controller, device, numbers, changeset, values, source):
+    expected = _relay_parameters(group, numbers)
     capabilities = {}
     for number in numbers:
         name = group.parameter(number, "Handbetrieb")
@@ -1541,10 +2137,37 @@ def _read_group(
             device,
             bool(speed),
             value,
-            registration_source,
+            source,
         )
         capabilities[cap.unique_id] = cap
     return ("supported" if capabilities else "no_supported_relays"), capabilities
+
+
+def _read_group(
+    session, profile, changeset, group, controller, device, numbers, module_flags=None
+):
+    """Read presence and registration before any module relay parameters."""
+    flags = dict(group.flags)
+    observed = (
+        session.read_parameter_observations(
+            profile.address, flags, changeset, expected=flags
+        )
+        if flags
+        else {}
+    )
+    status, source, evidence = _group_registration(
+        profile, changeset, group, controller, device, observed
+    )
+    if module_flags is not None and flags:
+        module_flags[group.key] = evidence
+    if source is None:
+        return status, {}
+    values = _checked_parameters(
+        session, profile, changeset, _relay_parameters(group, numbers)
+    )
+    return _group_capabilities(
+        group, controller, device, numbers, changeset, values, source
+    )
 
 
 async def run_parameter_job(hass, function, *args):
@@ -1948,25 +2571,65 @@ class RelayParameters:
         profile, controller = find_profile(inventory)
         if profile is None:
             return RelayDiscovery(None, {}, {})
+        # Physical ownership is structural evidence, not a live parameter
+        # value. Only a unique same-controller owner can project a setting.
+        physical_owners = {
+            device.address: device
+            for device in inventory
+            if device.serial == controller.serial
+            and find_device(inventory, device.address) == device
+        }
+
+        def observed_contracts(contracts):
+            return tuple(
+                setting
+                for setting in contracts
+                if (setting.owner_address or profile.address) in physical_owners
+            )
 
         def read_relays(session, changeset):
             capabilities = {}
             status = {}
             module_flags = {}
+            observed_groups = []
+            flags = {}
             for group in profile.groups:
                 device = find_device(inventory, group.address)
                 if device is None or device.serial != controller.serial:
                     status[group.key] = "not_observed_or_ambiguous"
                     continue
-                status[group.key], relays = _read_group(
-                    session,
-                    profile,
-                    changeset,
-                    group,
-                    controller,
-                    device,
-                    range(1, len(group.indices) + 1),
-                    module_flags,
+                observed_groups.append((group, device))
+                flags.update(group.flags)
+            observations = (
+                session.read_parameter_observations(
+                    profile.address, flags, changeset, expected=flags
+                )
+                if flags
+                else {}
+            )
+            confirmed = []
+            expected = {}
+            for group, device in observed_groups:
+                status[group.key], source, evidence = _group_registration(
+                    profile, changeset, group, controller, device, observations
+                )
+                if group.flags:
+                    module_flags[group.key] = evidence
+                if source is None:
+                    continue
+                numbers = range(1, len(group.indices) + 1)
+                confirmed.append((group, device, numbers, source))
+                expected.update(_relay_parameters(group, numbers))
+            # All groups share this same read-only grant and controller layout.
+            # Group registration and every exact mode/role still read live.
+            values = (
+                _checked_parameters(session, profile, changeset, expected)
+                if expected
+                else {}
+            )
+            for group, device, numbers, source in confirmed:
+                status[group.key], relays = _group_capabilities(
+                    group, controller, device, numbers, changeset, values, source
                 )
                 capabilities.update(relays)
             return capabilities, status, module_flags
@@ -2026,22 +2689,25 @@ class RelayParameters:
                             for i in range(count)
                         )
                         cursor = (cursor + count) % len(selectors)
+                    # Both planning paths have already positively checked
+                    # Schema in this same grant. Retain the live changeset
+                    # and exact selector index checks in the read primitive.
                     fresh_selectors = session.read_parameter_observations(
-                        profile.address,
-                        batch,
-                        changeset,
-                        expected=batch,
-                        schema=profile.schema_index,
+                        profile.address, batch, changeset, expected=batch
                     )
                     selector_hints.update(fresh_selectors)
             return selector_hints, fresh_selectors, batch, cursor, len(selectors)
 
         def read_scoped(session):
-            # The object scope is derived by the coordinator after verified
-            # readback. Recheck the controller layout before using it.
-            changeset = session.read(profile.address, 0)
-            if changeset != previous.changeset or "Schema" not in _checked_parameters(
-                session, profile, changeset, {"Schema": profile.schema_index}
+            # Named automatic work needs no bus I/O to select contracts.
+            # Its property grants independently verify live layout below.
+            changeset = previous.changeset
+            if session is not None and (
+                session.read(profile.address, 0) != changeset
+                or "Schema"
+                not in _checked_parameters(
+                    session, profile, changeset, {"Schema": profile.schema_index}
+                )
             ):
                 raise VBusError("Controller changeset changed during discovery")
             if scope.recovery_relays:
@@ -2088,10 +2754,13 @@ class RelayParameters:
                     ),
                     (),
                     {},
+                    None,
                 )
             objects = set(scope.objects)
             names = set(scope.names)
             owner_names = set(scope.owners)
+            known_settings = previous.known_settings
+            known_names = {cap.setting.name for cap in known_settings.values()}
             capabilities = previous.capabilities
             status = previous.group_status
             module_flags = previous.module_flags
@@ -2121,6 +2790,8 @@ class RelayParameters:
             inventory_cursor = previous.inventory_cursor
             invalidated = set()
             new_names = set()
+            fresh = {}
+            selectors_unchanged = False
             if scope.rotate_inventory:
                 selector_hints, fresh, _, selector_cursor, selector_total = (
                     read_selectors(session, changeset, contracts)
@@ -2130,21 +2801,26 @@ class RelayParameters:
                 }
                 for name, row in fresh.items():
                     prior = hints.get(name)
-                    if row == prior:
+                    if row == prior or (prior is None and row.status != "read"):
                         continue
                     dependents, _, affected_owners = previous.affected_configuration(
                         name
                     )
                     if prior is None:
-                        # A first observation is not a change. Do not fan
-                        # out reads for every uninstalled or unresolved slot.
-                        if row.status == "read":
-                            new_names.update(dependents - live_names)
+                        # First positive observations are discovery, not changes.
+                        new_names.update(dependents - live_names)
                         continue
                     invalidated.update(dependents)
                     invalidated.add(name)
                     names.update(dependents)
                     owner_names.update(affected_owners)
+                # First observations are discovery, not changes to prior
+                # evidence. They must not block already-live operating reads
+                # whose own exact conditions will be verified in this grant.
+                selectors_unchanged = all(
+                    name not in hints or hints[name] == row
+                    for name, row in fresh.items()
+                )
                 hints.update(selector_hints)
             owners = {
                 owner.name: owner.index
@@ -2153,104 +2829,62 @@ class RelayParameters:
             }
             # Include previously linked programs before replacing references.
             for name, index in owners.items():
-                row = previous.selector_hints.get(name)
-                if (
-                    row
-                    and row.status == "read"
-                    and row.index == index
-                    and type(row.value) is int
-                    and 1 <= row.value <= 50
-                ):
-                    objects.add(("weekly", row.value))
-            for cap in previous.known_settings.values():
-                if cap.setting.weekly_slot and owner_names.intersection(cap.owners):
-                    objects.add(("weekly", cap.setting.weekly_slot))
+                slot = weekly_reference(previous.selector_hints, name, index)
+                if slot:
+                    objects.add(("weekly", slot))
+            if owner_names:
+                for cap in known_settings.values():
+                    if cap.setting.weekly_slot and owner_names.intersection(cap.owners):
+                        objects.add(("weekly", cap.setting.weekly_slot))
             # Each selected property revalidates its own installed selector
             # in the grant. Only shared weekly links need a planning read.
-            observed = (
-                session.read_parameter_observations(
-                    profile.address,
-                    owners,
-                    changeset,
-                    expected=owners,
-                    schema=profile.schema_index,
+            observed = {name: fresh[name] for name in owners if name in fresh}
+            remaining_owners = {
+                name: index for name, index in owners.items() if name not in observed
+            }
+            if remaining_owners:
+                observed.update(
+                    session.read_parameter_observations(
+                        profile.address,
+                        remaining_owners,
+                        changeset,
+                        expected=remaining_owners,
+                    )
                 )
-                if owners
-                else {}
-            )
             hints.update(observed)
             for name, index in owners.items():
-                row = observed.get(name)
-                if (
-                    row
-                    and row.status == "read"
-                    and row.index == index
-                    and type(row.value) is int
-                    and 1 <= row.value <= 50
-                ):
-                    objects.add(("weekly", row.value))
+                slot = weekly_reference(observed, name, index)
+                if slot:
+                    objects.add(("weekly", slot))
             # An affected object is not necessarily installed. A global unit
             # change can touch every theoretical function slot in the profile.
             # Reuse the normal discovery selection, plus previously observed
             # properties invalidated by the action, so each is revalidated live.
+            available_contracts = observed_contracts(contracts)
+            unobserved_names = {setting.name for setting in contracts} - {
+                setting.name for setting in available_contracts
+            }
+            contracts = available_contracts
             candidates = scheduled_setting_names(contracts, hints)
-            candidates.update(
-                cap.setting.name for cap in previous.known_settings.values()
+            candidates.update(known_names)
+            rotation_stable = (
+                scope.rotate_inventory
+                and scope.relays
+                and selectors_unchanged
+                and not invalidated
+                and not (new_names & scope.names)
+                and not owner_names
+                and not objects
+                and names == set(scope.names)
+                and capabilities == previous.capabilities
+                and status == previous.group_status
+                and module_flags == previous.module_flags
             )
             if scope.rotate_inventory:
-                # Select one dependency-complete background grant by stable
-                # semantic key, not by a mutable positional list offset.
-                ordinary = (
-                    setting
-                    for setting in contracts
-                    if setting.name in candidates and setting.weekly_slot is None
+                rotating, inventory_cursor = inventory_rotation(
+                    profile, contracts, candidates, previous, scope, hints, new_names
                 )
-                rotation = {
-                    min(setting.name for setting in batch): {
-                        setting.name for setting in batch
-                    }
-                    for batch in setting_batches(ordinary, profile.address)
-                }
-                weekly_slots = {
-                    cap.setting.weekly_slot
-                    for cap in previous.known_settings.values()
-                    if cap.setting.weekly_slot is not None
-                }
-                weekly_slots.update(
-                    row.value
-                    for owner in profile.weekly_owners
-                    if (row := hints.get(owner.name)) is not None
-                    and row.status == "read"
-                    and row.index == owner.index
-                    and type(row.value) is int
-                    and 1 <= row.value <= 50
-                )
-                for slot in weekly_slots:
-                    batch_names = {
-                        setting.name
-                        for setting in contracts
-                        if setting.weekly_slot == slot
-                    }
-                    if batch_names:
-                        rotation[min(batch_names)] = batch_names
-                remaining = sorted(
-                    key
-                    for key in rotation
-                    if inventory_cursor is None or key > inventory_cursor
-                )
-                # Give a newly discovered installed property one bounded
-                # grant without advancing past the normal rotation cursor.
-                # Unchanged known controls retain their original timestamps.
-                priority = next(
-                    (key for key in sorted(rotation) if rotation[key] & new_names),
-                    None,
-                )
-                if priority is not None:
-                    names.update(rotation[priority])
-                else:
-                    if remaining:
-                        names.update(rotation[remaining[0]])
-                    inventory_cursor = remaining[0] if len(remaining) > 1 else None
+                names.update(rotating)
             selected_names = {
                 setting.name
                 for setting in contracts
@@ -2264,13 +2898,18 @@ class RelayParameters:
             settings = tuple(
                 setting for setting in contracts if setting.name in selected_names
             )
+            # Explicit dependency/recovery demand always wins over optional
+            # monitoring. Suspended leaves retain history, not live authority.
+            suspended = scope.monitoring_disabled - selected_names
             # Do not restamp or invalidate unrelated live observations.
             configuration = {
                 uid: cap
                 for uid, cap in previous.configuration.items()
-                if cap.setting.object_key(profile.address) not in objects
+                if physical_owners.get(cap.device.address) == cap.device
+                and cap.setting.object_key(profile.address) not in objects
                 and cap.setting.name not in selected_names
                 and cap.setting.name not in invalidated
+                and cap.setting.name not in suspended
             }
             times = {
                 uid: previous.last_observation(uid)[1]
@@ -2292,12 +2931,50 @@ class RelayParameters:
                 selector_total=selector_total,
                 inventory_cursor=inventory_cursor,
                 property_reasons={
-                    name: reason
-                    for name, reason in previous.property_reasons.items()
-                    if name not in selected_names and name not in invalidated
+                    **{
+                        name: reason
+                        for name, reason in previous.property_reasons.items()
+                        if name not in selected_names and name not in invalidated
+                    },
+                    **{
+                        name: "monitoring_disabled"
+                        for name in suspended
+                        if previous.property_reasons.get(name) != "inactive"
+                    },
+                    **dict.fromkeys(
+                        unobserved_names & known_names,
+                        "requirements_not_confirmed",
+                    ),
                 },
             )
-            return snapshot, settings, hints
+            completed = None
+            if (
+                session is not None
+                and not owner_names
+                and (names == set(scope.names) or rotation_stable)
+            ):
+                batch = routine_settings_batch(
+                    scope,
+                    settings,
+                    previous,
+                    profile.address,
+                    rotation_stable=rotation_stable,
+                )
+                if batch is not None:
+                    # Reuse the verified layout and the normal setting read
+                    # contract before releasing this same serialized grant.
+                    quality = {}
+                    observed = _read_settings(
+                        session,
+                        profile,
+                        changeset,
+                        batch,
+                        controller,
+                        inventory,
+                        reasons=quality,
+                    )
+                    completed = batch, observed, quality, datetime.now(UTC)
+            return snapshot, settings, hints, completed
 
         def read(session):
             changeset = session.read(profile.address, 0)
@@ -2318,6 +2995,7 @@ class RelayParameters:
             }
             # Historical/live hints never authorize writes. _read_settings
             # independently checks live conditions and identity.
+            contracts = observed_contracts(contracts)
             selected_names = scheduled_setting_names(contracts, effective_hints)
             settings = tuple(
                 setting for setting in contracts if setting.name in selected_names
@@ -2355,14 +3033,36 @@ class RelayParameters:
                 total,
                 property_reasons=reasons,
             )
-            return snapshot, settings, effective_hints
+            return snapshot, settings, effective_hints, None
 
         scoped = scope is not None and previous is not None
         if scoped and previous.controller != controller:
             raise VBusError("Controller identity changed during discovery")
-        snapshot, settings, hints = yield partial(
-            self._read_only_session, profile.address, read_scoped if scoped else read
+        local_plan = (
+            scoped
+            and scope.routine
+            and scope.names
+            and not scope.relays
+            and not scope.rotate_inventory
+            and not scope.objects
+            and not scope.owners
+            and not scope.recovery_relays
+            and not previous.failed_objects
+            and previous.profile == profile
+            and previous.changeset is not None
         )
+        # Reuse the executor and coordinator guard even for a pure plan.
+        # No grant or cooldown is consumed before the real property batch.
+        operation = (
+            partial(read_scoped, None)
+            if local_plan
+            else partial(
+                self._read_only_session,
+                profile.address,
+                read_scoped if scoped else read,
+            )
+        )
+        snapshot, settings, hints, completed = yield operation
         changeset = snapshot.changeset
         configuration = dict(snapshot.configuration)
         reasons = dict(snapshot.property_reasons)
@@ -2389,7 +3089,14 @@ class RelayParameters:
         def checked_read(session, batch, weekly=False):
             if session.read(profile.address, 0) != changeset:
                 raise VBusError("Controller changeset changed during discovery")
-            if "Schema" not in _checked_parameters(
+            # Ordinary non-relay settings already verify the exact schema
+            # before reading values in _read_settings. Relay-owned, weekly
+            # and explicit scopes retain their separate precondition checks.
+            if (
+                weekly
+                or (scoped and not scope.routine)
+                or any(setting.owner_relay is not None for setting in batch)
+            ) and "Schema" not in _checked_parameters(
                 session, profile, changeset, {"Schema": profile.schema_index}
             ):
                 raise VBusError("Unrecognized controller parameter layout")
@@ -2420,33 +3127,18 @@ class RelayParameters:
             )
             return observed, quality
 
-        ordinary = (setting for setting in settings if setting.weekly_slot is None)
-        weekly = {}
-        for setting in settings:
-            if setting.weekly_slot is not None:
-                weekly.setdefault(setting.weekly_slot, []).append(setting)
-        prior_failures = (
-            previous.failed_objects
-            if previous
-            and previous.controller == controller
-            and previous.changeset == changeset
-            else ()
-        )
-        grants = [
-            (batch, False)
-            for batch in setting_batches(ordinary, profile.address, prior_failures)
-        ]
-        grants.extend(
-            (tuple(batch), True)
-            for slot, batch in weekly.items()
-            if known_weekly_owners.get(slot)
-            or any(
-                (row := hints.get(owner.name)) is not None
-                and row.status == "read"
-                and row.index == owner.index
-                and row.value == slot
-                for owner in profile.weekly_owners
-            )
+        grants, prior_failures = planned_setting_grants(
+            profile,
+            settings,
+            previous,
+            controller,
+            changeset,
+            physical_owners,
+            hints,
+            known_weekly_owners,
+            completed,
+            scoped,
+            scope,
         )
 
         def grant_objects(batch):
@@ -2454,17 +3146,6 @@ class RelayParameters:
                 dict.fromkeys(setting.object_key(profile.address) for setting in batch)
             )
 
-        # Failed objects take priority on the next ordinary cycle; a full
-        # scan still visits the other objects to discover external changes.
-        priority = {key: index for index, key in enumerate(prior_failures)}
-        grants.sort(
-            key=lambda grant: (
-                min(
-                    priority.get(key, len(priority)) for key in grant_objects(grant[0])
-                ),
-                not any(is_operating_control(setting) for setting in grant[0]),
-            )
-        )
         known_names = (
             {cap.setting.name for cap in previous.known_settings.values()}
             if previous is not None
@@ -2513,7 +3194,8 @@ class RelayParameters:
             waiting = {
                 uid: cap
                 for uid, cap in (prior_live.configuration.items() if prior_live else ())
-                if cap.setting.name in pending_names
+                if physical_owners.get(cap.device.address) == cap.device
+                and cap.setting.name in pending_names
                 and cap.setting.name not in invalidated
                 and reasons.get(cap.setting.name) != "inactive"
             }
@@ -2534,16 +3216,21 @@ class RelayParameters:
                 ),
             )
 
-        if progressive and grants:
+        if progressive and grants and completed is None and not local_plan:
             yield checkpoint()
         for index, (batch, weekly_read) in enumerate(grants):
             pending_names.difference_update(setting.name for setting in batch)
             try:
-                observed, quality = yield partial(
-                    self._read_only_session,
-                    profile.address,
-                    partial(checked_read, batch=batch, weekly=weekly_read),
-                )
+                if completed is not None:
+                    _, observed, quality, stamp = completed
+                    completed = None
+                else:
+                    observed, quality = yield partial(
+                        self._read_only_session,
+                        profile.address,
+                        partial(checked_read, batch=batch, weekly=weekly_read),
+                    )
+                    stamp = datetime.now(UTC)
             except VBusTransientError as error:
                 # The failed grant has exhausted its own retries. Keep
                 # completed observations; unread controls remain historical.
@@ -2580,7 +3267,7 @@ class RelayParameters:
                             invalidate(cap.setting.name)
                 configuration.update(observed)
                 reasons.update(quality)
-                times.update(dict.fromkeys(observed, datetime.now(UTC)))
+                times.update(dict.fromkeys(observed, stamp))
                 # A correlated refusal of a previously confirmed property is
                 # a local failure, not proof of absence. Reuse the bounded
                 # object recovery queue, without discarding healthy siblings.
@@ -2604,7 +3291,7 @@ class RelayParameters:
         )
 
     def read_configuration_batch(
-        self, telemetry, controller, names, changeset, packed=None
+        self, telemetry, controller, names, changeset, packed=None, stable=None
     ):
         """One bounded read batch using the existing session and identity gates."""
         inventory = device_inventory(telemetry)
@@ -2633,6 +3320,7 @@ class RelayParameters:
                 expected=expected,
                 schema=profile.schema_index,
                 packed=packed,
+                **({"stable": stable} if stable else {}),
             )
 
         observations = self._read_only_session(profile.address, read)

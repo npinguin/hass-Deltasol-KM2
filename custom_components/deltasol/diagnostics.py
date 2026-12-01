@@ -2,8 +2,11 @@
 
 import re
 from collections import Counter
+from hashlib import sha256
+from math import isfinite
 
-from .const import CONF_VBUS_PASSWORD
+from .configuration import capability_device_key
+from .const import CONF_VBUS_PASSWORD, DOMAIN
 from .discovery import compare_captures
 from .parameters import (
     OBSERVED_MODES,
@@ -11,6 +14,10 @@ from .parameters import (
     device_inventory,
     find_device,
     find_profile,
+    http_field_identity,
+    telemetry_parameter_candidates,
+    temperature_binding,
+    temperature_proxy_codec_proven,
 )
 from .vbus import ERROR_CODES
 
@@ -38,8 +45,342 @@ def menu_parameter_reason(profile, definition):
     return None
 
 
+def candidate_read_evidence(candidates, capture):
+    """Classify exact cached component evidence without inventing a live value."""
+    result = []
+    for kind, components in candidates:
+        rows = []
+        for name, index in components:
+            observed = capture.results.get(name) if capture else None
+            status = observed.status if observed else "not_attempted"
+            if (
+                observed
+                and status == "read"
+                and (observed.index != index or type(observed.value) is not int)
+            ):
+                status = "layout_mismatch"
+            row = {"name": name, "index": index, "capture_status": status}
+            if status == "read":
+                row["raw_value"] = observed.value
+            rows.append(row)
+        statuses = {row["capture_status"] for row in rows}
+        if statuses == {"read"}:
+            status = "capture_readable"
+        elif "layout_mismatch" in statuses:
+            status = "layout_mismatch"
+        elif statuses == {"not_attempted"}:
+            status = "not_attempted"
+        elif statuses & {"not_resolved", "read_refused"}:
+            status = "capture_unresolved"
+        else:
+            status = "capture_incomplete"
+        result.append(
+            {
+                "kind": kind,
+                "components": rows,
+                "status": status,
+                "value_semantics": "capture_only_not_live",
+                "equivalence": "live_verification_required",
+                "runtime_eligible": kind != "review_only",
+            }
+        )
+    return result
+
+
+def telemetry_field_inventory(telemetry, discovery, capture, catalogue_identity):
+    """Export cached native field evidence, not gateway IDs or raw payloads."""
+    live = telemetry.data or {} if telemetry.last_update_success else {}
+    known = telemetry.telemetry_observations
+    fields = []
+    inventory = device_inventory(live)
+    fresh_inventory = device_inventory(
+        {
+            key: endpoint
+            for key, endpoint in live.items()
+            if key not in telemetry.stale_http_keys
+        }
+    )
+    profile, observed_controller = find_profile(inventory)
+    controller = discovery.controller if discovery else observed_controller
+    if profile is None and discovery:
+        profile = discovery.profile
+    changeset = discovery.changeset if discovery else None
+    owner, layout, catalog = catalogue_identity or (None, None, None)
+    if owner != controller or layout != changeset:
+        catalog = None
+    matching_capture = (
+        capture and capture.controller == controller and capture.changeset == changeset
+    )
+    if catalog is None and matching_capture:
+        catalog = capture.catalog
+    selected_routes = telemetry.equivalent_sensor_routes
+    for key in sorted(known.keys() | live.keys()):
+        previous, stamp = known.get(key, (None, None))
+        endpoint = live.get(key, previous)
+        if endpoint is None:
+            continue
+        route = http_field_identity(key, endpoint)
+        if route is None:
+            fields.append(
+                {
+                    "mapping_status": "unrecognized_packet",
+                    "reconciliation_status": "unmapped",
+                }
+            )
+            continue
+        device, (destination, protocol, command, field_id) = route
+        if not re.fullmatch(r"[0-9A-Fa-f_]+", field_id):
+            fields.append(
+                {
+                    "mapping_status": "unrecognized_field",
+                    "reconciliation_status": "unmapped",
+                }
+            )
+            continue
+        fallback = key in telemetry.fallback_keys and previous is not None
+        stale = key in telemetry.stale_http_keys
+        observed = previous if fallback else endpoint
+        value = observed.value
+        unit = observed.unit
+        # The gateway may contain arbitrary text. Export only native
+        # numerical evidence and a bounded set of measurement units.
+        if unit not in (
+            "°C",
+            "°F",
+            "%",
+            "Wh",
+            "kWh",
+            "MWh",
+            "GWh",
+            "W",
+            "kW",
+            "l",
+            "L",
+            "l/h",
+            "L/h",
+            "l/min",
+            "L/min",
+            "m³",
+            "m³/h",
+            "bar",
+            "Pa",
+            "kPa",
+            "psi",
+            "Ω",
+            "Ohm",
+            "s",
+            "h",
+            "W/m²",
+            "W/qm",
+            "V",
+            "mV",
+            "A",
+            "mA",
+            "Hz",
+            "%RH",
+        ):
+            unit = None
+        numeric = type(value) is int or (type(value) is float and isfinite(value))
+        row = {
+            "channel": f"{device.channel:02X}",
+            "source_address": f"{device.address:04X}",
+            "destination": f"{destination:04X}",
+            "protocol": f"{protocol:02X}",
+            "command": f"{command:04X}",
+            "field": field_id,
+            "unit": unit,
+            "value": value if unit and numeric else None,
+            "quality": (
+                "vbus_fallback"
+                if fallback
+                else "http_stale"
+                if stale
+                else "http_present"
+                if key in live
+                else "historical"
+            ),
+            "last_observed_at": stamp.isoformat() if stamp else None,
+            "mapping_status": "unmapped",
+        }
+        if key in selected_routes:
+            selected = selected_routes[key]
+            if selected:
+                selected = telemetry.source_routes.get(selected, selected)
+            row["equivalent_source_selected"] = (
+                selected
+                if selected and re.fullmatch(r"[0-9A-Fa-f_]+", selected)
+                else None
+            )
+        logical = (
+            profile.telemetry_binding(key, endpoint, controller)
+            if profile and profile.telemetry_binding
+            else None
+        )
+        if logical:
+            address, capability = logical
+            row["logical_device_address"] = f"{address:04X}"
+            row["capability"] = capability
+            row["mapping_status"] = "packet_semantics_verified"
+        candidates = telemetry_parameter_candidates(
+            key, endpoint, controller, changeset, catalog, fresh_inventory
+        )
+        row["vbus_candidates"] = candidate_read_evidence(
+            candidates, capture if matching_capture else None
+        )
+        for (kind, components), candidate in zip(
+            candidates, row["vbus_candidates"], strict=True
+        ):
+            if kind == "temperature_proxy":
+                candidate["encoding_evidence"] = (
+                    "same_input_typed_proxy_corroborated"
+                    if matching_capture
+                    and temperature_proxy_codec_proven(
+                        catalog, capture.results, components
+                    )
+                    else "not_verified"
+                )
+            name, index = components[-1]
+            if (
+                fallback
+                and getattr(observed, "parameter_mapping", None)
+                == f"{controller.address:04X}/{changeset & 0xFFFFFFFF:08X}/{name}/{index}"
+            ):
+                candidate["live_read"] = True
+        row["reconciliation_status"] = (
+            "candidate_readable"
+            if any(
+                candidate["status"] == "capture_readable"
+                for candidate in row["vbus_candidates"]
+            )
+            else "candidate_unresolved"
+            if any(
+                candidate["status"] in ("capture_unresolved", "layout_mismatch")
+                for candidate in row["vbus_candidates"]
+            )
+            else "candidate_incomplete"
+            if candidates
+            else "no_verified_parameter_candidate"
+            if logical
+            else "unmapped"
+        )
+        binding = temperature_binding(
+            key, endpoint, controller, changeset, catalog, fresh_inventory
+        )
+        if binding:
+            name, index = binding
+            result = capture.results.get(name) if matching_capture else None
+            mapping = (
+                f"{controller.address:04X}/{changeset & 0xFFFFFFFF:08X}/{name}/{index}"
+            )
+            read_status = (
+                "live_read"
+                if fallback and getattr(observed, "parameter_mapping", None) == mapping
+                else result.status
+                if result
+                else "not_attempted"
+            )
+            row["parameter_binding"] = {
+                "name": name,
+                "index": index,
+                "capture_status": result.status if result else "not_attempted",
+                "read_status": read_status,
+                "scale": "0.1",
+            }
+            row["mapping_status"] = "profile_bound"
+            if read_status == "live_read":
+                row["reconciliation_status"] = "verified_live_alternative"
+        if any(candidate.get("live_read") for candidate in row["vbus_candidates"]):
+            row["reconciliation_status"] = "verified_live_alternative"
+        fields.append(row)
+    return fields
+
+
+def telemetry_registry_inventory(telemetry, rows, devices, entry_id):
+    """Describe existing packet entities without publishing private identifiers."""
+    serial = (telemetry.api.product_details or {}).get("serial")
+    if not serial:
+        return []
+    known = telemetry.historical_data
+    live = telemetry.data or {} if telemetry.last_update_success else {}
+    identities = telemetry.capability_identities
+
+    def reference(kind, value):
+        # Entry-scoped, stable pseudonyms permit duplicate/device comparison
+        # without exposing custom names, unique IDs, serials or registry IDs.
+        return sha256(f"{entry_id}/{kind}/{value}".encode()).hexdigest()[:16]
+
+    rows = tuple(rows)
+    by_uid = {
+        row.unique_id: row
+        for row in rows
+        if row.config_entry_id == entry_id
+        and row.platform == DOMAIN
+        and row.entity_id.startswith("sensor.")
+    }
+    records = []
+    for row in rows:
+        if (
+            row.config_entry_id != entry_id
+            or row.platform != DOMAIN
+            or not row.entity_id.startswith("sensor.")
+        ):
+            continue
+        scoped = row.unique_id.startswith(f"{serial}_")
+        key = row.unique_id.removeprefix(f"{serial}_") if scoped else row.unique_id
+        if not re.fullmatch(
+            r"[0-9A-Fa-f]{2}_[0-9A-Fa-f]{4}_[0-9A-Fa-f]{4}_"
+            r"(?:[0-9A-Fa-f]{2}_)?[0-9A-Fa-f]{4}__[0-9A-Fa-f_]+",
+            key,
+        ):
+            continue
+        endpoint = live.get(key, known.get(key))
+        route = http_field_identity(key, endpoint) if endpoint else None
+        capability = identities.get(key)
+        device = devices.async_get(row.device_id) if row.device_id else None
+        binding = "unverified" if device else "no_device"
+        if device and capability:
+            logical_key = capability_device_key(capability)
+            if (DOMAIN, f"vbus:{logical_key}") in device.identifiers:
+                binding = "native_logical"
+        if device and route and binding == "unverified":
+            source = route[0]
+            if (DOMAIN, f"vbus:{source.native_key}") in device.identifiers:
+                binding = "native_source"
+            elif (DOMAIN, f"{source.serial}_{source.source}") in device.identifiers:
+                binding = "legacy_source"
+        primary = by_uid.get(
+            getattr(row, "options", {}).get(DOMAIN, {}).get("canonical_alias_of")
+        )
+        records.append(
+            {
+                "registered_route": key,
+                "identity_form": "scoped" if scoped else "legacy",
+                "entity_ref": reference("entity", row.entity_id),
+                "device_ref": reference("device", row.device_id)
+                if row.device_id
+                else None,
+                "device_binding": binding,
+                "compatibility_primary_ref": (
+                    reference("entity", primary.entity_id) if primary else None
+                ),
+                "capability": capability.removeprefix(f"{serial}/")
+                if capability
+                else None,
+                "raw_http_present": key in live,
+                "retained_observation": key in known,
+                "renamed": row.name is not None,
+                "disabled": row.disabled_by is not None,
+                "hidden": row.hidden_by is not None,
+            }
+        )
+    return sorted(records, key=lambda row: (row["registered_route"], row["entity_ref"]))
+
+
 async def async_get_config_entry_diagnostics(hass, entry):
     """Return a privacy-safe native diagnostics download for this config entry."""
+    from homeassistant.helpers import device_registry as dr
+    from homeassistant.helpers import entity_registry as er
+
     runtime = entry.runtime_data
     telemetry = runtime.coordinator
     relay = runtime.relay_coordinator
@@ -324,6 +665,9 @@ async def async_get_config_entry_diagnostics(hass, entry):
         coverage[item["write_access"]] += 1
     configuration["write_access_counts"] = dict(coverage)
     configuration["reference_contract_counts"] = dict(contract_coverage)
+    telemetry_fields = telemetry_field_inventory(
+        telemetry, discovery, capture, runtime.catalogue_identity
+    )
     return {
         "configuration_discovery": configuration,
         "configuration_controls": settings,
@@ -346,6 +690,16 @@ async def async_get_config_entry_diagnostics(hass, entry):
             if telemetry.last_update_success
             else len(telemetry.telemetry_observations),
             "last_error": None if telemetry.last_update_success else "telemetry_error",
+            "fields": telemetry_fields,
+            "reconciliation_counts": dict(
+                Counter(row["reconciliation_status"] for row in telemetry_fields)
+            ),
+            "registered_fields": telemetry_registry_inventory(
+                telemetry,
+                er.async_entries_for_config_entry(er.async_get(hass), entry.entry_id),
+                dr.async_get(hass),
+                entry.entry_id,
+            ),
         },
         "parameter_access": {
             "configured": configured,

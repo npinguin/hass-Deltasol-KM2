@@ -1,4 +1,4 @@
-"""Typed configuration capabilities; the existing parameter owner performs I/O.
+"""Native identity and typed configuration contracts; no runtime I/O ownership.
 
 Evidence for the first supported profile: BX Plus RPT 2.08, exact digest
 in catalog.py, live changeset 2734DABC, RESOL BX Plus manual Basic settings
@@ -11,6 +11,7 @@ import re
 import struct
 from dataclasses import dataclass, replace
 from decimal import Decimal
+from functools import cached_property
 from hashlib import sha256
 from operator import eq, ge, gt, le, lt, ne
 
@@ -24,6 +25,64 @@ from .catalog import (
     ordinal_options,
 )
 from .vbus import VBusError
+
+
+@dataclass(frozen=True)
+class DeviceIdentity:
+    """Identity from the existing telemetry, not the user-facing device name."""
+
+    channel: int
+    address: int
+    source: str
+    serial: str
+
+    @property
+    def native_key(self):
+        """Physical identity independent of localized or repeated source labels."""
+        return self.key_for_address(self.address)
+
+    def key_for_address(self, address):
+        """Semantic owner address on this same gateway and bus."""
+        return f"{self.serial}/{self.channel:02X}/{address:04X}"
+
+
+def http_field_identity(key, endpoint):
+    """Exact native packet/field route; never infer property equivalence by label.
+
+    DLx JSON converter omits protocol 10 from ordinary VBus packet IDs.
+    Treat only that documented representation difference as an alias.
+    """
+    header, separator, field_id = key.partition("__")
+    parts = header.split("_")
+    if not separator or not field_id or len(parts) not in (4, 5):
+        return None
+    if len(parts) == 4:
+        parts.insert(3, "10")
+    if any(
+        len(value) != width for value, width in zip(parts, (2, 4, 4, 2, 4), strict=True)
+    ):
+        return None
+    if any(char not in "0123456789abcdefABCDEF" for value in parts for char in value):
+        return None
+    serial = (endpoint.product_details or {}).get("serial")
+    if not serial or not endpoint.bus_src:
+        return None
+    channel, destination, address, protocol, command = (
+        int(value, 16) for value in parts
+    )
+    device = DeviceIdentity(channel, address, endpoint.bus_src, serial)
+    return device, (destination, protocol, command, field_id)
+
+
+def find_device(inventory, address):
+    """Require exactly one observed identity on the supported local bus."""
+    matches = [device for device in inventory if device.address == address]
+    return matches[0] if len(matches) == 1 and matches[0].channel == 0 else None
+
+
+def capability_device_key(capability):
+    """Physical owner prefix of an existing semantic capability identity."""
+    return "/".join(capability.split("/")[:3])
 
 
 def is_operating_control(setting):
@@ -720,7 +779,7 @@ class Setting:
     requested_conditions: tuple[RequestedCondition, ...] = ()
     native_options: tuple[int, ...] = ()
 
-    @property
+    @cached_property
     def observation_contract(self):
         """Identify the static historical binding, independent of display metadata."""
         static = replace(self, label="", value_definition=None)
@@ -777,7 +836,7 @@ class Setting:
         for condition in self.requested_conditions:
             yield from walk(condition.alternatives)
 
-    @property
+    @cached_property
     def native_slot(self):
         """The native function owning the setting, not the connected equipment."""
         if not self.installed_by or self.owner_relay is not None:
@@ -867,8 +926,16 @@ class Setting:
             return float(result)
         return None
 
+    @cached_property
+    def _expected_items(self):
+        # The frozen profile contract contains no live controller evidence.
+        return tuple(self._expected_layout().items())
+
     @property
     def expected(self):
+        return dict(self._expected_items)
+
+    def _expected_layout(self):
         result = {self.name: self.index}
         installed = (self.installed_by,) if self.installed_by else ()
         for dependency in (*installed, *self.dependencies, *self.relative_constraints):

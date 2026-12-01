@@ -48,6 +48,8 @@ def load_sensor_properties():
     methods = {
         "available",
         "_live_endpoint",
+        "_live_key",
+        "_observation_key",
         "native_value",
         "_value_from_endpoint",
         "device_class",
@@ -66,6 +68,8 @@ def load_sensor_properties():
     ]
     # The HA @callback decorator is an identity decorator for these tests.
     namespace = {
+        "DOMAIN": "deltasol",
+        "re": re,
         "callback": lambda function: function,
         "date": date,
         "dt_util": SimpleNamespace(now=lambda: UPDATE_TIME),
@@ -105,6 +109,14 @@ def load_sensor_properties():
             "normalized_unit",
             "measurement_value",
             "temperature_route_needs_fallback",
+            "temperature_fallback_candidates",
+            "telemetry_fallback_candidates",
+            "measurement_read_due",
+            "measurement_lookup_unresolved",
+            "disabled_temperature_routes",
+            "native_monitoring_disabled",
+            "disabled_static_setting_names",
+            "select_equivalent_sensor_routes",
             "packet_observation_order",
             "current_telemetry",
             "stale_packet_keys",
@@ -120,21 +132,57 @@ def load_sensor_properties():
     parameter_tree = ast.parse(
         SENSOR_SOURCE.with_name("parameters.py").read_text(encoding="utf-8")
     )
+    config_tree = ast.parse(
+        SENSOR_SOURCE.with_name("configuration.py").read_text(encoding="utf-8")
+    )
+    profile_tree = ast.parse(
+        SENSOR_SOURCE.with_name("bx_plus.py").read_text(encoding="utf-8")
+    )
     from dataclasses import dataclass
 
     namespace["dataclass"] = dataclass
     native_nodes = [
         node
-        for node in parameter_tree.body
+        for node in (*config_tree.body, *profile_tree.body, *parameter_tree.body)
         if (isinstance(node, ast.ClassDef) and node.name == "DeviceIdentity")
         or (
             isinstance(node, ast.FunctionDef)
-            and node.name in ("http_field_identity", "http_property_identity")
+            and node.name
+            in (
+                "http_field_identity",
+                "http_route_alias",
+                "http_property_identity",
+                "same_http_route_metadata",
+                "equivalent_packet_groups",
+                "telemetry_equivalence_groups",
+                "telemetry_structure_signature",
+                "bx_plus_telemetry_binding",
+                "module_temperature_groups",
+                "device_inventory",
+                "find_device",
+                "find_profile",
+            )
         )
     ]
     exec(  # noqa: S102
         compile(
             ast.Module(body=native_nodes, type_ignores=[]), str(SENSOR_SOURCE), "exec"
+        ),
+        namespace,
+    )
+    namespace["PROFILES"] = (
+        SimpleNamespace(
+            address=0x7112, telemetry_binding=namespace["bx_plus_telemetry_binding"]
+        ),
+    )
+    operating = next(
+        node
+        for node in config_tree.body
+        if isinstance(node, ast.FunctionDef) and node.name == "is_operating_control"
+    )
+    exec(  # noqa: S102
+        compile(
+            ast.Module(body=[operating], type_ignores=[]), str(SENSOR_SOURCE), "exec"
         ),
         namespace,
     )
@@ -151,17 +199,142 @@ def load_sensor_properties():
 
 
 class TelemetryContinuityTests(unittest.TestCase):
-    def test_sensor_identity_preserves_entry_ownership(self):
-        tree = ast.parse(SENSOR_SOURCE.read_text(encoding="utf-8"))
-        function = next(
+    def test_unresolved_measurement_retry_is_bounded_and_exact(self):
+        _, reconcile = load_sensor_properties()
+        ns = reconcile.__globals__
+        due = ns["measurement_read_due"]
+        unresolved = ns["measurement_lookup_unresolved"]
+        plan = ("power_scalar", (("Type", 1), ("Power", 2)))
+        sibling = ("temperature_scalar", (("Temperature", 3),))
+        context = ("controller", 123, False, "catalogue")
+        plans = {"power": plan, "temperature": sibling}
+        observations = {
+            "power": (None, INITIAL_TIME),
+            "temperature": (None, INITIAL_TIME),
+        }
+        retries = {"power": (context, plan, INITIAL_TIME, 30)}
+        self.assertEqual(
+            due(plans, retries, context, observations, 29), {"temperature": sibling}
+        )
+        self.assertEqual(due(plans, retries, context, observations, 30), plans)
+        self.assertFalse(retries)
+        for changed_context, changed_plan, changed_stamp in (
+            (("other", 123, False, "catalogue"), plan, INITIAL_TIME),
+            (("controller", 124, False, "catalogue"), plan, INITIAL_TIME),
+            (("controller", 123, True, "catalogue"), plan, INITIAL_TIME),
+            (("controller", 123, False, "new"), plan, INITIAL_TIME),
+            (context, sibling, INITIAL_TIME),
+            (context, plan, UPDATE_TIME),
+        ):
+            retry = {"power": (context, plan, INITIAL_TIME, 30)}
+            self.assertEqual(
+                due(
+                    {"power": changed_plan},
+                    retry,
+                    changed_context,
+                    {"power": (None, changed_stamp)},
+                    1,
+                ),
+                {"power": changed_plan},
+            )
+            self.assertFalse(retry)
+        retry = {"power": (context, plan, INITIAL_TIME, 30)}
+        self.assertEqual(due({}, retry, context, observations, 1), {})
+        self.assertFalse(retry)
+        self.assertTrue(
+            unresolved(
+                plan, {"Power": SimpleNamespace(status="not_resolved", index=None)}
+            )
+        )
+        for status, index in (
+            ("read_refused", 2),
+            ("layout_mismatch", 99),
+            ("read", 2),
+        ):
+            self.assertFalse(
+                unresolved(plan, {"Power": SimpleNamespace(status=status, index=index)})
+            )
+        self.assertFalse(unresolved(plan, {}))
+
+    def test_inventory_invalidation_requires_complete_revalidation(self):
+        tree = ast.parse(SENSOR_SOURCE.with_name("__init__.py").read_text())
+        relay = next(
             node
             for node in tree.body
-            if isinstance(node, ast.FunctionDef) and node.name == "sensor_identity"
+            if isinstance(node, ast.ClassDef)
+            and node.name == "DeltasolRelayCoordinator"
         )
+        methods = [
+            node
+            for node in relay.body
+            if isinstance(node, ast.FunctionDef)
+            and node.name == "invalidate_inventory_refresh"
+        ]
+        ns = {}
+        exec(  # noqa: S102
+            compile(
+                ast.Module(body=methods, type_ignores=[]), str(SENSOR_SOURCE), "exec"
+            ),
+            ns,
+        )
+        coordinator = SimpleNamespace(
+            _inventory_revision=0,
+            _measurement_retries={"old": ()},
+            _last_full_attempt=40,
+        )
+        invalidate = ns["invalidate_inventory_refresh"]
+        invalidate(coordinator)
+        self.assertIsNone(coordinator._last_full_attempt)
+        self.assertEqual(coordinator._inventory_revision, 1)
+        self.assertFalse(coordinator._measurement_retries)
+        coordinator._last_full_attempt = 100
+        invalidate(coordinator)
+        self.assertIsNone(coordinator._last_full_attempt)
+        self.assertEqual(coordinator._inventory_revision, 2)
+
+    def test_structure_signature_ignores_measurements_and_source_quality(self):
+        _, reconcile = load_sensor_properties()
+        signature = reconcile.__globals__["telemetry_structure_signature"]
+        endpoint = SimpleNamespace(
+            product_details={"serial": "serial"},
+            bus_src="Controller",
+            bus_dest="Broadcast",
+            name="Temperature",
+            unit="°C",
+            value=40,
+            packet_at=INITIAL_TIME,
+        )
+        original = signature({"route": endpoint})
+        endpoint.value = 42
+        endpoint.packet_at = UPDATE_TIME
+        endpoint.parameter_mapping = "vbus"
+        self.assertEqual(signature({"route": endpoint}), original)
+        self.assertNotEqual(signature({"new": endpoint}), original)
+        self.assertNotEqual(signature({}), original)
+        for attribute, changed in (
+            ("unit", "°F"),
+            ("name", "Other"),
+            ("bus_src", "Module"),
+            ("bus_dest", "Controller"),
+            ("product_details", {"serial": "other"}),
+        ):
+            previous = getattr(endpoint, attribute)
+            setattr(endpoint, attribute, changed)
+            self.assertNotEqual(signature({"route": endpoint}), original)
+            setattr(endpoint, attribute, previous)
+
+    def test_sensor_identity_preserves_entry_ownership(self):
+        tree = ast.parse(SENSOR_SOURCE.read_text(encoding="utf-8"))
+        functions = [
+            node
+            for node in tree.body
+            if isinstance(node, ast.FunctionDef)
+            and node.name in ("sensor_identity", "registered_sensor_ids")
+        ]
         ns = {"DOMAIN": "deltasol"}
         exec(  # noqa: S102
             compile(
-                ast.Module(body=[function], type_ignores=[]), str(SENSOR_SOURCE), "exec"
+                ast.Module(body=functions, type_ignores=[]), str(SENSOR_SOURCE), "exec"
             ),
             ns,
         )
@@ -182,6 +355,319 @@ class TelemetryContinuityTests(unittest.TestCase):
             identity(registry, "second", "serial", "field"), "serial_field"
         )
         self.assertIsNone(identity(registry, "third", "serial", "field"))
+        entries["serial_field"] = "first"
+        self.assertEqual(
+            ns["registered_sensor_ids"](registry, "first", "serial", "field"),
+            ("serial_field", "field"),
+        )
+        self.assertEqual(
+            ns["registered_sensor_ids"](registry, "other", "serial", "field"), ()
+        )
+
+    def test_canonical_presentation_preserves_and_reverses_native_aliases(self):
+        tree = ast.parse(SENSOR_SOURCE.read_text(encoding="utf-8"))
+        names = {
+            "canonical_sensor_groups",
+            "canonical_sensor_primary",
+            "reconcile_sensor_presentation",
+        }
+        ns = {
+            "DOMAIN": "deltasol",
+            "er": SimpleNamespace(
+                RegistryEntryHider=SimpleNamespace(INTEGRATION="integration")
+            ),
+        }
+        exec(  # noqa: S102
+            compile(
+                ast.Module(
+                    body=[
+                        node
+                        for node in tree.body
+                        if isinstance(node, ast.FunctionDef) and node.name in names
+                    ],
+                    type_ignores=[],
+                ),
+                str(SENSOR_SOURCE),
+                "exec",
+            ),
+            ns,
+        )
+
+        def row(uid, *, entry="entry", hidden=None, created="2026-01-02"):
+            return SimpleNamespace(
+                unique_id=uid,
+                entity_id=f"sensor.{uid}",
+                config_entry_id=entry,
+                platform="deltasol",
+                device_id="original_device",
+                name="Original name",
+                disabled_by=None,
+                hidden_by=hidden,
+                created_at=created,
+                options={"other": {"preserved": True}},
+            )
+
+        primary = row("direct", created="2026-01-01")
+        legacy = row("serial_direct")
+        aggregate = row("aggregate")
+        distinct = row("other")
+        user_hidden = row("serial_aggregate", hidden="user")
+        foreign = row("serial_other", entry="foreign")
+        registry_only = row("missing")
+        rows = [
+            aggregate,
+            legacy,
+            foreign,
+            user_hidden,
+            primary,
+            distinct,
+            registry_only,
+        ]
+        endpoint = SimpleNamespace(product_details={"serial": "serial"})
+        known = dict.fromkeys(("direct", "aggregate", "other"), endpoint)
+        equivalent = dict.fromkeys(("direct", "aggregate"), ("direct", "aggregate"))
+        group_rows = ns["canonical_sensor_groups"]
+        select = ns["canonical_sensor_primary"]
+        reconcile = ns["reconcile_sensor_presentation"]
+
+        def update(entity_id, **changes):
+            target = next(item for item in rows if item.entity_id == entity_id)
+            for key, value in changes.items():
+                setattr(target, key, value)
+
+        def update_options(entity_id, domain, options):
+            target = next(item for item in rows if item.entity_id == entity_id)
+            if options is None:
+                target.options.pop(domain, None)
+            else:
+                target.options[domain] = options
+
+        registry = SimpleNamespace(
+            async_update_entity=Mock(side_effect=update),
+            async_update_entity_options=Mock(side_effect=update_options),
+        )
+        groups = group_rows(rows, "entry", known, equivalent)
+        combined = next(group for group in groups if len(group) == 4)
+        self.assertIs(select(combined), primary)
+        reconcile(registry, groups)
+        for alias in (legacy, aggregate):
+            self.assertEqual(alias.hidden_by, "integration")
+            self.assertEqual(alias.options["deltasol"]["canonical_alias_of"], "direct")
+        self.assertEqual(user_hidden.hidden_by, "user")
+        self.assertIsNone(primary.hidden_by)
+        self.assertIsNone(distinct.hidden_by)
+        self.assertIsNone(foreign.hidden_by)
+        self.assertIsNone(registry_only.hidden_by)
+        self.assertTrue(all(item.disabled_by is None for item in rows))
+        self.assertTrue(all(item.device_id == "original_device" for item in rows))
+        self.assertTrue(all(item.name == "Original name" for item in rows))
+        self.assertTrue(all(item.options["other"]["preserved"] for item in rows))
+
+        registry.async_update_entity.reset_mock()
+        registry.async_update_entity_options.reset_mock()
+        reconcile(registry, group_rows(reversed(rows), "entry", known, equivalent))
+        registry.async_update_entity.assert_not_called()
+        registry.async_update_entity_options.assert_not_called()
+        self.assertIs(select(combined), primary)
+
+        # An explicit user unhide survives repeated reconciliation.
+        aggregate.hidden_by = None
+        reconcile(registry, groups)
+        self.assertIsNone(aggregate.hidden_by)
+        self.assertIs(select(combined), primary)
+        # Dashboard selects only from its permitted/visible subset.
+        self.assertIs(select((aggregate,)), aggregate)
+        self.assertIs(select((primary, aggregate)), primary)
+
+        # Loss of cross-route binding: undo only our own hidden marker.
+        reconcile(registry, group_rows(rows, "entry", known, {}))
+        self.assertIsNone(aggregate.hidden_by)
+        self.assertNotIn("canonical_alias_of", aggregate.options.get("deltasol", {}))
+        self.assertEqual(legacy.hidden_by, "integration")
+        self.assertEqual(user_hidden.hidden_by, "user")
+        self.assertIsNone(distinct.hidden_by)
+
+        # A lost checkpoint may leave only registry evidence of an alias.
+        # Undo integration visibility, but not a user's own hide or other
+        # registry options. No missing route is treated as a live binding.
+        reconcile(registry, group_rows(rows, "entry", {}, {}))
+        self.assertIsNone(legacy.hidden_by)
+        self.assertNotIn("canonical_alias_of", legacy.options.get("deltasol", {}))
+        self.assertNotIn("canonical_hidden", legacy.options.get("deltasol", {}))
+        self.assertEqual(user_hidden.hidden_by, "user")
+        self.assertNotIn("canonical_alias_of", user_hidden.options.get("deltasol", {}))
+        self.assertTrue(all(item.options["other"]["preserved"] for item in rows))
+        self.assertTrue(all(item.device_id == "original_device" for item in rows))
+        registry.async_update_entity.reset_mock()
+        registry.async_update_entity_options.reset_mock()
+        reconcile(registry, group_rows(rows, "entry", {}, {}))
+        registry.async_update_entity.assert_not_called()
+        registry.async_update_entity_options.assert_not_called()
+
+    def test_device_reuse_requires_all_attached_entities_and_unique_owner(self):
+        tree = ast.parse(SENSOR_SOURCE.read_text(encoding="utf-8"))
+        function = next(
+            node
+            for node in tree.body
+            if isinstance(node, ast.FunctionDef)
+            and node.name == "legacy_device_candidate"
+        )
+        ns = {"DOMAIN": "deltasol"}
+        exec(  # noqa: S102
+            compile(
+                ast.Module(body=[function], type_ignores=[]), str(SENSOR_SOURCE), "exec"
+            ),
+            ns,
+        )
+        select = ns["legacy_device_candidate"]
+        owner = "physical"
+        other = "other"
+        device = SimpleNamespace(
+            id="old",
+            config_entries={"entry"},
+            connections=set(),
+            identifiers={("deltasol", "historical_transport")},
+        )
+        row = SimpleNamespace(
+            entity_id="sensor.temperature",
+            unique_id="exact",
+            config_entry_id="entry",
+            platform="deltasol",
+            disabled_by="user",
+        )
+        attached = {"old": [row]}
+        bindings = {("sensor", "exact"): {owner}}
+        self.assertIs(select([device], attached.get, "entry", owner, bindings), device)
+        unknown = SimpleNamespace(
+            entity_id="sensor.unknown",
+            unique_id="unknown",
+            config_entry_id="entry",
+            platform="deltasol",
+        )
+        attached["old"].append(unknown)
+        self.assertIsNone(select([device], attached.get, "entry", owner, bindings))
+        bindings[("sensor", "unknown")] = {other}
+        self.assertIsNone(select([device], attached.get, "entry", owner, bindings))
+        bindings[("sensor", "unknown")] = {owner}
+        self.assertIs(select([device], attached.get, "entry", owner, bindings), device)
+        unknown.config_entry_id = "foreign"
+        self.assertIsNone(select([device], attached.get, "entry", owner, bindings))
+        unknown.config_entry_id = "entry"
+        duplicate = SimpleNamespace(**{**vars(device), "id": "second"})
+        attached["second"] = [row]
+        self.assertIsNone(
+            select([device, duplicate], attached.get, "entry", owner, bindings)
+        )
+        device.config_entries.add("foreign")
+        self.assertIsNone(select([device], attached.get, "entry", owner, bindings))
+        device.config_entries.remove("foreign")
+        device.identifiers.add(("deltasol", "vbus:another"))
+        self.assertIsNone(select([device], attached.get, "entry", owner, bindings))
+
+    def test_sensor_device_binding_preserves_historical_owner_and_name(self):
+        tree = ast.parse(SENSOR_SOURCE.read_text(encoding="utf-8"))
+        function = next(
+            node
+            for node in tree.body
+            if isinstance(node, ast.FunctionDef)
+            and node.name == "sensor_device_binding"
+        )
+        ns = {"DOMAIN": "deltasol", "physical_identifier": Mock()}
+        exec(  # noqa: S102
+            compile(
+                ast.Module(body=[function], type_ignores=[]), str(SENSOR_SOURCE), "exec"
+            ),
+            ns,
+        )
+        source = SimpleNamespace(
+            native_key="gateway/00/7E61", serial="gateway", source="Packet"
+        )
+        owner = SimpleNamespace(
+            native_key="gateway/00/6651", serial="gateway", source="Module"
+        )
+        old = SimpleNamespace(
+            id="old", identifiers={("deltasol", "gateway_Packet")}, name="Old device"
+        )
+        native = SimpleNamespace(
+            id="native",
+            identifiers={("deltasol", "vbus:gateway/00/6651")},
+            name="Module",
+        )
+        registry = SimpleNamespace(
+            async_get_entity_id=lambda platform, domain, uid: (
+                uid if uid == "old" else None
+            ),
+            async_get=lambda uid: SimpleNamespace(
+                config_entry_id="entry", device_id="old"
+            ),
+        )
+        resolve = ns["sensor_device_binding"]
+        inventory = {"old": old, "native": native}
+        self.assertEqual(
+            resolve(None, registry, inventory, "entry", "old", source, owner),
+            (("deltasol", "gateway_Packet"), "Old device"),
+        )
+        self.assertEqual(
+            resolve(None, registry, inventory, "entry", "new", source, owner),
+            (("deltasol", "vbus:gateway/00/6651"), "Module"),
+        )
+        ns["physical_identifier"].assert_not_called()
+
+    def test_registered_route_alias_reuses_only_exact_native_owner(self):
+        tree = ast.parse(SENSOR_SOURCE.with_name("__init__.py").read_text())
+        parameter_tree = ast.parse(SENSOR_SOURCE.with_name("parameters.py").read_text())
+        config_tree = ast.parse(SENSOR_SOURCE.with_name("configuration.py").read_text())
+        from dataclasses import dataclass
+
+        nodes = [
+            node
+            for node in (*config_tree.body, *parameter_tree.body)
+            if (isinstance(node, ast.ClassDef) and node.name == "DeviceIdentity")
+            or (
+                isinstance(node, ast.FunctionDef)
+                and node.name in ("http_field_identity", "http_route_alias")
+            )
+        ]
+        nodes.extend(
+            node
+            for node in tree.body
+            if isinstance(node, ast.FunctionDef)
+            and node.name == "registered_route_aliases"
+        )
+        ns = {"dataclass": dataclass, "DOMAIN": "deltasol"}
+        exec(  # noqa: S102
+            compile(ast.Module(body=nodes, type_ignores=[]), "<routes>", "exec"),
+            ns,
+        )
+        alias = ns["registered_route_aliases"]
+        old = "00_0010_7112_0100__000_2_0"
+        new = "00_0010_7112_10_0100__000_2_0"
+        endpoint = SimpleNamespace(
+            product_details={"serial": "serial"}, bus_src="Controller"
+        )
+        rows = {
+            old: SimpleNamespace(config_entry_id="entry", device_id="device"),
+        }
+        registry = SimpleNamespace(
+            async_get_entity_id=lambda platform, domain, uid: (
+                uid if uid in rows else None
+            ),
+            async_get=rows.get,
+        )
+        physical = SimpleNamespace(identifiers={("deltasol", "vbus:serial/00/7112")})
+        devices = SimpleNamespace(async_get=lambda _: physical)
+        self.assertEqual(
+            alias(registry, devices, "entry", {new: endpoint}, {}), {new: old}
+        )
+        self.assertEqual(alias(registry, devices, "other", {new: endpoint}, {}), {})
+        self.assertEqual(
+            alias(registry, devices, "entry", {new: endpoint, old: endpoint}, {}), {}
+        )
+        physical.identifiers = {("deltasol", "vbus:serial/00/6651")}
+        self.assertEqual(alias(registry, devices, "entry", {new: endpoint}, {}), {})
+        physical.identifiers = {("deltasol", "vbus:serial/00/7112")}
+        rows[new] = rows[old]
+        self.assertEqual(alias(registry, devices, "entry", {new: endpoint}, {}), {})
 
     def test_physical_identifier_preserves_existing_legacy_device(self):
         path = SENSOR_SOURCE.with_name("__init__.py")
@@ -661,9 +1147,30 @@ class DeltasolSensorRegressionTests(unittest.TestCase):
         sensor.data_key = "vbus-field-1"
         sensor.name = "test_sensor"
         sensor._attr_name = attr_name
-        sensor.coordinator = SimpleNamespace(
+        select_routes = self.reconcile.__globals__["select_equivalent_sensor_routes"]
+
+        class Telemetry(SimpleNamespace):
+            @property
+            def equivalent_sensor_routes(self):
+                return select_routes(
+                    self.data or {} if self.last_update_success else {},
+                    getattr(self, "equivalent_sensor_groups", {}),
+                    getattr(self, "stale_http_keys", ()),
+                    getattr(self, "fallback_keys", ()),
+                )
+
+            @property
+            def equivalent_sensor_history_routes(self):
+                history = {
+                    key: endpoint
+                    for key, (endpoint, _) in self.telemetry_observations.items()
+                }
+                return select_routes(history, getattr(self, "history_groups", {}), ())
+
+        sensor.coordinator = Telemetry(
             last_update_success=success,
             data=data,
+            capability_identities={},
         )
         endpoint_type = namedtuple(
             "Endpoint", "value unit product_details bus_src bus_dest"
@@ -719,6 +1226,161 @@ class DeltasolSensorRegressionTests(unittest.TestCase):
         )
         self.assertFalse(sensor.available)
         self.assertIsNone(sensor.native_value)
+
+    def test_module_temperature_alias_keeps_historical_entity_and_provenance(self):
+        sensor = self.make_sensor({}, unit="°C")
+        original = "00_0010_7E61_0100__000_2_0"
+        alternate = "00_0010_7113_0100__000_2_0"
+        sensor.data_key = original
+        live = SimpleNamespace(
+            value=39.6,
+            unit="°C",
+            product_details={"serial": "gateway"},
+            bus_src="Modules",
+            bus_dest="Broadcast",
+            packet_at=UPDATE_TIME,
+        )
+        sensor._endpoint = SimpleNamespace(**{**vars(live), "bus_src": "Module1"})
+        coordinator = sensor.coordinator
+        coordinator.equivalent_sensor_groups = {
+            original: (original, alternate),
+            alternate: (original, alternate),
+        }
+        coordinator.capability_identities = dict.fromkeys(
+            (original, alternate), "gateway/00/6651/input/S1/temperature"
+        )
+        coordinator.data = {alternate: live}
+        coordinator.telemetry_observations[alternate] = (live, UPDATE_TIME)
+        self.assertTrue(sensor.available)
+        self.assertEqual(sensor.native_value, 39.6)
+        self.assertEqual(sensor.extra_state_attributes["source_mapping"], alternate)
+        self.assertEqual(sensor._last_updated, UPDATE_TIME)
+        self.assertEqual(
+            sensor.extra_state_attributes["capability_identity"],
+            "gateway/00/6651/input/S1/temperature",
+        )
+        other = self.make_sensor({}, unit="°F")
+        other.coordinator = coordinator
+        other.data_key = alternate
+        other._endpoint = live
+        self.assertAlmostEqual(other.native_value, 103.28)
+        self.assertEqual(other._live_key, sensor._live_key)
+        self.assertEqual(
+            other.extra_state_attributes["capability_identity"],
+            sensor.extra_state_attributes["capability_identity"],
+        )
+        coordinator.stale_http_keys = {alternate}
+        self.assertFalse(sensor.available)
+        coordinator.stale_http_keys.clear()
+        coordinator.data[original] = SimpleNamespace(
+            **{**vars(sensor._endpoint), "value": 41}
+        )
+        self.assertFalse(sensor.available)
+        coordinator.data[original] = SimpleNamespace(
+            **{**vars(sensor._endpoint), "value": 103.28, "unit": "°F"}
+        )
+        self.assertTrue(sensor.available)
+        self.assertEqual(other._live_key, sensor._live_key)
+        coordinator.data[original] = SimpleNamespace(
+            **{**vars(sensor._endpoint), "value": 41, "packet_at": None}
+        )
+        self.assertFalse(sensor.available)
+        self.assertFalse(other.available)
+        coordinator.data.pop(original)
+        coordinator.data.clear()
+        fallback = SimpleNamespace(
+            **{
+                **vars(sensor._endpoint),
+                "parameter_mapping": "7112/2734DABC/Sensor_Modul1_S1_Wert_C/920",
+            }
+        )
+        coordinator.telemetry_observations[original] = (fallback, UPDATE_TIME)
+        coordinator.fallback_keys = {original}
+        self.assertTrue(sensor.available)
+        self.assertTrue(other.available)
+        self.assertEqual(sensor._live_key, other._live_key)
+        self.assertEqual(other.extra_state_attributes["source"], "vbus")
+        coordinator.fallback_keys.clear()
+        coordinator.data[alternate] = live
+        coordinator.telemetry_observations.pop(original)
+        coordinator.history_groups = dict(coordinator.equivalent_sensor_groups)
+        coordinator.equivalent_sensor_groups.clear()
+        coordinator.equivalent_sensor_identity_groups = coordinator.history_groups
+        # An aggregate packet alone cannot make a retained module live.
+        self.assertFalse(sensor.available)
+        self.assertFalse(other.available)
+        coordinator.last_update_success = False
+        self.assertFalse(sensor.available)
+        self.assertIsNone(sensor.native_value)
+        self.assertEqual(sensor._last_updated, UPDATE_TIME)
+        self.assertEqual(sensor._last_observed_value, 39.6)
+        attrs = sensor.extra_state_attributes
+        self.assertEqual(attrs["source_mapping"], alternate)
+        self.assertEqual(attrs["last_observed_at"], UPDATE_TIME.isoformat())
+        self.assertEqual(attrs["freshness"], "stale_last_known")
+        self.assertAlmostEqual(other._last_observed_value, 103.28)
+        self.assertEqual(other._last_updated, sensor._last_updated)
+
+    def test_exact_packet_spellings_share_observation_not_destination(self):
+        ns = self.reconcile.__globals__
+        short = "00_6651_7112_0200__000_1_0"
+        full = "00_6651_7112_10_0200__000_1_0"
+        distinct = "00_6654_7112_0200__000_1_0"
+        endpoint = SimpleNamespace(
+            name="Pump speed",
+            unit="%",
+            value=40,
+            product_details={"serial": "gateway"},
+            bus_src="Controller",
+            bus_dest="EM1",
+            packet_at=INITIAL_TIME,
+        )
+        other = SimpleNamespace(**{**vars(endpoint), "bus_dest": "EM4"})
+        current = {short: endpoint, full: endpoint, distinct: other}
+        identity, live = ns["telemetry_equivalence_groups"](current, {})
+        self.assertEqual(set(identity[short]), {short, full})
+        self.assertNotIn(distinct, identity)
+        select = ns["select_equivalent_sensor_routes"]
+        selected = select(current, live, ())
+        self.assertEqual(selected[short], selected[full])
+        current[full] = SimpleNamespace(**{**vars(endpoint), "value": 55})
+        self.assertIsNone(select(current, live, ())[short])
+        current[full].packet_at = UPDATE_TIME
+        self.assertEqual(select(current, live, ())[short], full)
+        self.assertEqual(select(current, live, {full})[short], short)
+        current[full].unit = "W"
+        self.assertNotIn(short, ns["telemetry_equivalence_groups"](current, {})[0])
+
+    def test_exact_temperature_spellings_request_one_fallback(self):
+        ns = self.reconcile.__globals__
+        short = "00_0010_7112_0100__000_2_0"
+        full = "00_0010_7112_10_0100__000_2_0"
+        endpoint = SimpleNamespace(
+            name="Temperature S1",
+            unit="°C",
+            value=42,
+            product_details={"serial": "gateway"},
+            bus_src="Controller",
+            bus_dest="Broadcast",
+        )
+        controller = ns["http_field_identity"](short, endpoint)[0]
+        previous = dict.fromkeys((short, full), (endpoint, INITIAL_TIME))
+        plan = ns["temperature_fallback_candidates"]
+        self.assertEqual(plan(previous, {full: endpoint}, set(), controller), ())
+        self.assertEqual(plan(previous, {}, set(), controller), (short,))
+        self.assertEqual(plan(previous, {full: endpoint}, {full}, controller), (short,))
+        conflict = SimpleNamespace(**{**vars(endpoint), "unit": "W"})
+        self.assertEqual(plan(previous, {full: conflict}, set(), controller), ())
+        # Both preserved identities see the same VBus observation even if
+        # the HTTP service is down.
+        identity, live = ns["telemetry_equivalence_groups"](
+            {}, dict.fromkeys((short, full), endpoint)
+        )
+        self.assertEqual(
+            ns["select_equivalent_sensor_routes"]({}, live, (), (short,)),
+            {short: short, full: short},
+        )
+        self.assertEqual(identity[short], identity[full])
 
     def test_verified_fallback_uses_original_sensor_and_source_mapping(self):
         sensor = self.make_sensor({}, unit="°C")
@@ -807,6 +1469,224 @@ class DeltasolSensorRegressionTests(unittest.TestCase):
                 key, endpoint, {"alias": endpoint}, set(), {route: ["alias"]}
             )
         )
+
+    def test_module_fallback_plan_suppresses_duplicate_reads_and_conflicts(self):
+        ns = self.reconcile.__globals__
+        plan = ns["temperature_fallback_candidates"]
+
+        def endpoint(source, destination="Broadcast", unit="°C", value=40):
+            return SimpleNamespace(
+                product_details={"serial": "gateway"},
+                bus_src=source,
+                bus_dest=destination,
+                unit=unit,
+                value=value,
+            )
+
+        controller_key = "00_0010_7112_0100__040_1_0"
+        module_key = "00_7112_6651_0100__000_4_0"
+        direct = "00_0010_7E61_0100__000_2_0"
+        aggregate = "00_0010_7113_0100__000_2_0"
+        core = {
+            controller_key: endpoint("Controller", unit="%", value=100),
+            module_key: endpoint("Module", "Controller", "Ω", 1200),
+        }
+        prior = {
+            direct: (endpoint("Module local"), INITIAL_TIME),
+            aggregate: (endpoint("Aggregate"), INITIAL_TIME),
+            controller_key: (core[controller_key], INITIAL_TIME),
+        }
+        controller = ns["http_field_identity"](controller_key, core[controller_key])[0]
+        self.assertEqual(plan(prior, core, set(), controller), (direct,))
+        self.assertEqual(plan(prior, {}, set(), controller), ())
+        self.assertEqual(plan(prior, core, {controller_key}, controller), (direct,))
+        self.assertEqual(plan(prior, core, {module_key}, controller), ())
+        self.assertEqual(
+            plan(prior, {**core, aggregate: prior[aggregate][0]}, set(), controller),
+            (),
+        )
+        self.assertEqual(
+            plan(
+                prior,
+                {**core, aggregate: endpoint("Aggregate", unit="bar")},
+                set(),
+                controller,
+            ),
+            (),
+        )
+        self.assertEqual(
+            plan(
+                prior,
+                {**core, aggregate: endpoint("Aggregate", value=None)},
+                set(),
+                controller,
+            ),
+            (direct,),
+        )
+        self.assertEqual(
+            plan(
+                prior,
+                {**core, aggregate: prior[aggregate][0]},
+                {aggregate},
+                controller,
+            ),
+            (direct,),
+        )
+
+    def test_hqm_fallback_uses_current_meter_and_one_exact_property(self):
+        ns = self.reconcile.__globals__
+        controller_key = "00_0010_7112_0100__000_2_0"
+        power = "00_0010_7131_0100__004_4_0"
+        energy = "00_0010_7131_0100__000_4_0"
+
+        def endpoint(name, unit, value, source):
+            return SimpleNamespace(
+                name=name,
+                unit=unit,
+                value=value,
+                product_details={"serial": "gateway"},
+                bus_src=source,
+                bus_dest="Broadcast",
+            )
+
+        controller_endpoint = endpoint("S1", "°C", 42, "Controller")
+        power_endpoint = endpoint("Power", "W", 1000, "HQM")
+        energy_endpoint = endpoint("Energy", "Wh", 2000, "HQM")
+        controller = ns["http_field_identity"](controller_key, controller_endpoint)[0]
+        previous = {
+            power: (power_endpoint, INITIAL_TIME),
+            energy: (energy_endpoint, INITIAL_TIME),
+        }
+        live = {controller_key: controller_endpoint, energy: energy_endpoint}
+        plan = ns["telemetry_fallback_candidates"]
+        self.assertEqual(plan(previous, live, set(), controller), (power,))
+        self.assertEqual(
+            plan(previous, {**live, power: power_endpoint}, set(), controller), ()
+        )
+        self.assertEqual(plan(previous, live, {energy}, controller), ())
+        self.assertEqual(plan(previous, {}, set(), controller), ())
+        invalid = endpoint("Power", "W", "invalid", "HQM")
+        self.assertEqual(
+            plan(previous, {**live, power: invalid}, set(), controller), (power,)
+        )
+        conflict = endpoint("Power", "bar", 1, "HQM")
+        self.assertEqual(
+            plan(previous, {**live, power: conflict}, set(), controller), ()
+        )
+        alternate = "00_0010_7131_10_0100__004_4_0"
+        self.assertEqual(
+            plan(previous, {**live, alternate: conflict}, set(), controller), ()
+        )
+
+    def test_disabled_temperature_demand_respects_all_native_aliases(self):
+        suppress = self.reconcile.__globals__["disabled_temperature_routes"]
+        direct = "00_0010_7E61_0100__000_2_0"
+        aggregate = "00_0010_7113_0100__000_2_0"
+        unrelated = "00_0010_7112_0100__002_2_0"
+        groups = dict.fromkeys((direct, aggregate), (direct, aggregate))
+        devices = SimpleNamespace(
+            async_get={
+                "disabled-device": SimpleNamespace(disabled_by="user"),
+                "enabled-device": SimpleNamespace(disabled_by=None),
+            }.get
+        )
+
+        def row(uid, **kwargs):
+            return SimpleNamespace(
+                **{
+                    "config_entry_id": "entry",
+                    "platform": "deltasol",
+                    "entity_id": "sensor.fixture",
+                    "unique_id": uid,
+                    "device_id": "enabled-device",
+                    "disabled_by": None,
+                    **kwargs,
+                }
+            )
+
+        def result(rows):
+            return suppress(
+                rows, devices, "entry", "gateway", (direct, unrelated), groups
+            )
+
+        self.assertEqual(result([]), set())
+        disabled = row(f"gateway_{direct}", disabled_by="user")
+        self.assertEqual(result([disabled]), {direct})
+        self.assertEqual(result([disabled, row(aggregate)]), set())
+        self.assertEqual(result([disabled, row(direct)]), set())
+        self.assertEqual(
+            result([disabled, row(aggregate, device_id="disabled-device")]),
+            {direct},
+        )
+        self.assertEqual(result([row(direct, device_id="disabled-device")]), {direct})
+        self.assertEqual(
+            result([row(direct, disabled_by="user", config_entry_id="other")]),
+            set(),
+        )
+        disabled.disabled_by = None
+        self.assertEqual(result([disabled]), set())
+
+    def test_disabled_static_monitoring_keeps_operating_and_dependency_reads(self):
+        suppress = self.reconcile.__globals__["disabled_static_setting_names"]
+
+        def setting(name, **kwargs):
+            return SimpleNamespace(
+                **{
+                    "name": name,
+                    "kind": "switch",
+                    "save": True,
+                    "weekly_slot": None,
+                    "owner_relay": None,
+                    "timer_reference": None,
+                    "actor_references": lambda: iter(()),
+                    "weekly_references": lambda: iter(()),
+                    "function_selections": lambda: iter(()),
+                    "requested_conditions": (),
+                    **kwargs,
+                }
+            )
+
+        settings = [
+            setting("Optional"),
+            setting("Dependency"),
+            setting("HC1_Betriebsart"),
+            setting("Weekly", weekly_slot=1),
+            setting("Relay", owner_relay=1),
+            setting("ActorReference", actor_references=lambda: iter((object(),))),
+            setting("WeeklyReference", weekly_references=lambda: iter((object(),))),
+            setting("FunctionReference", function_selections=lambda: iter((object(),))),
+            setting("RequestedCondition", requested_conditions=(object(),)),
+            setting("MissingRegistry"),
+        ]
+        snapshot = SimpleNamespace(
+            profile=True,
+            controller=True,
+            known_settings={
+                item.name: SimpleNamespace(setting=item, assignment_observations=())
+                for item in settings
+            },
+            affected_configuration=lambda name: (
+                ({"Other"}, set(), set())
+                if name == "Dependency"
+                else (set(), set(), set())
+            ),
+        )
+        rows = [
+            SimpleNamespace(
+                config_entry_id="entry",
+                platform="deltasol",
+                unique_id=item.name,
+                device_id="disabled",
+                disabled_by=None,
+            )
+            for item in settings[:-1]
+        ]
+        devices = SimpleNamespace(
+            async_get=lambda _: SimpleNamespace(disabled_by="user")
+        )
+        self.assertEqual(suppress(snapshot, rows, devices, "entry"), {"Optional"})
+        rows[0].device_id = None
+        self.assertEqual(suppress(snapshot, rows, devices, "entry"), set())
 
     def test_missing_field_is_unavailable_without_exception(self):
         sensor = self.make_sensor({})

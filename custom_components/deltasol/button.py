@@ -4,8 +4,7 @@ from homeassistant.components.button import ButtonEntity
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity import EntityCategory
 
-from . import async_toggle_configuration_capture
-from .const import DOMAIN
+from . import async_toggle_configuration_capture, physical_identifier
 from .parameters import device_inventory, find_profile
 
 
@@ -35,7 +34,11 @@ class DiscoveryButton(ButtonEntity):
         )
         if controller:
             self._attr_device_info = DeviceInfo(
-                identifiers={(DOMAIN, f"{controller.serial}_{controller.source}")}
+                identifiers={
+                    physical_identifier(
+                        hass, controller, "button", self._attr_unique_id
+                    )
+                }
             )
 
     async def async_press(self):

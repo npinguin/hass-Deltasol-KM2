@@ -58,7 +58,7 @@ from .catalog import (
     load_catalog,
     source_for,
 )
-from .configuration import encode_action
+from .configuration import encode_action, is_operating_control
 from .const import (
     CONF_DASHBOARD,
     CONF_KEEP_CONNECTED,
@@ -82,12 +82,21 @@ from .parameters import (
     RefreshScope,
     RelayDiscovery,
     device_inventory,
+    equivalent_packet_groups,
+    find_device,
     find_profile,
     http_field_identity,
+    http_route_alias,
+    module_temperature_groups,
     reconcile_http_routes,
     refresh_relay_modes,
     run_parameter_job,
-    temperature_binding,
+    telemetry_capability_identities,
+    telemetry_equivalence_groups,
+    telemetry_read_guards,
+    telemetry_read_observation,
+    telemetry_read_plan,
+    telemetry_structure_signature,
 )
 from .vbus import ERROR_CODES, VBusError, VBusTransientError
 
@@ -95,6 +104,7 @@ _LOGGER = logging.getLogger(__name__)
 DISCOVERY_BATCH_GAP_SECONDS = 1
 DISCOVERY_START_RETRY_SECONDS = 60
 OBSERVATION_SAVE_INTERVAL = 60
+UNRESOLVED_MEASUREMENT_RETRY_SECONDS = 30
 # Relay and operating-setting reads can need separate serialized grants.
 # Reserve two 1.5s cooldowns plus a small scheduling/wire margin, without
 # changing the physical grant cooldown or the five-second target.
@@ -246,6 +256,7 @@ async def _async_setup_coordinator(hass, config_entry, coordinator):
         )
     # Restore historical telemetry before native platforms register entities.
     await _async_restore_observations(hass, runtime, telemetry_only=True)
+    reconcile_registered_routes(hass, config_entry.entry_id, coordinator)
     await hass.config_entries.async_forward_entry_setups(config_entry, PLATFORMS)
     if not runtime.relay_coordinator:
         _listen_for_observation_saves(hass, config_entry, runtime)
@@ -676,6 +687,14 @@ async def _async_restore_observations(hass, runtime, *, telemetry_only=False):
             # Restoration runs before the first parameter refresh. Never
             # replace evidence already published by a concurrent live update.
             return
+        if (
+            catalog is not None
+            and telemetry.last_update_success
+            and find_profile(telemetry.observed_inventory)[1] == controller
+        ):
+            # The pinned static catalogue has already been parsed and bound.
+            # Retain it once; the next grant still verifies the live layout.
+            _remember_catalogue(runtime, controller, source, catalog)
         relay.async_update_listeners()
     except (CatalogError, OSError, ValueError, TypeError, KeyError, HomeAssistantError):
         _LOGGER.warning("Could not restore RESOL observation checkpoint")
@@ -827,6 +846,8 @@ async def _async_restore_capture(hass, runtime, *, catalog=None, historical=Fals
         runtime.capture = capture
         runtime.capture_needs_confirmation = historical
         if not historical and not catalogue_changed:
+            # Even a complete capture is historical evidence. Revalidate
+            # installed native controls before returning to routine rotation.
             runtime.relay_coordinator.invalidate_inventory_refresh()
         runtime.resume_on_load = (
             stored.get("resume") is True or capture.extension_pending
@@ -1077,6 +1098,73 @@ async def _start_capture(hass, entry, runtime):
     )
 
 
+def registered_route_aliases(registry, devices, entry_id, current, historical):
+    """Recover a verified registry route even without its old checkpoint.
+
+    Only the documented protocol-10 spelling may change. The existing
+    entity must belong to this entry and the exact native physical device.
+    Never choose between two already registered identities.
+    """
+    aliases = {}
+    known = {**historical, **current}
+
+    def entries(field, serial):
+        return [
+            row
+            for uid in (f"{serial}_{field}", field)
+            if (eid := registry.async_get_entity_id("sensor", DOMAIN, uid))
+            and (row := registry.async_get(eid))
+            and row.config_entry_id == entry_id
+        ]
+
+    for key, endpoint in current.items():
+        alternate = http_route_alias(key, endpoint)
+        if alternate is None or alternate in known:
+            continue
+        identity = http_field_identity(key, endpoint)[0]
+        if entries(key, identity.serial):
+            continue
+        candidates = entries(alternate, identity.serial)
+        if len(candidates) != 1 or not candidates[0].device_id:
+            continue
+        device = devices.async_get(candidates[0].device_id)
+        if device and (DOMAIN, f"vbus:{identity.native_key}") in device.identifiers:
+            aliases[key] = alternate
+    return aliases
+
+
+def reconcile_registered_routes(hass, entry_id, coordinator):
+    """Keep the original registry identity before native platform setup."""
+    if not coordinator.last_update_success:
+        return
+    aliases = registered_route_aliases(
+        er.async_get(hass),
+        dr.async_get(hass),
+        entry_id,
+        coordinator.data or {},
+        coordinator.historical_data,
+    )
+    for key, alternate in aliases.items():
+        # A usable observation is required to anchor subsequent route refresh.
+        if key not in coordinator.telemetry_observations:
+            continue
+        coordinator.data[alternate] = coordinator.data.pop(key)
+        coordinator.telemetry_observations[alternate] = (
+            coordinator.telemetry_observations.pop(key)
+        )
+        coordinator.source_routes[alternate] = coordinator.source_routes.pop(key, key)
+        if key in coordinator.stale_http_keys:
+            coordinator.stale_http_keys.remove(key)
+            coordinator.stale_http_keys.add(alternate)
+        if key in coordinator.packet_clock_candidates:
+            coordinator.packet_clock_candidates[alternate] = (
+                coordinator.packet_clock_candidates.pop(key)
+            )
+    if aliases:
+        coordinator._inventory_source = None
+        coordinator._module_groups_data = None
+
+
 def physical_identifier(hass, device, platform=None, unique_id=None):
     """Use the native physical alias without moving an existing legacy entity."""
     native = (DOMAIN, f"vbus:{device.native_key}")
@@ -1114,7 +1202,11 @@ def measurement_value(endpoint, target_unit):
     temperatures = (UnitOfTemperature.CELSIUS, UnitOfTemperature.FAHRENHEIT)
     if target in temperatures and type(value) not in (int, float):
         return None
-    if source == target:
+    if target in ("Wh", "kWh", "MWh", "GWh", "W", "kW", "l", "L") and type(
+        value
+    ) not in (int, float):
+        return None
+    if source == target or {source, target} == {"l", "L"}:
         return value
     if type(value) not in (int, float) or not source or not target:
         return None
@@ -1124,6 +1216,48 @@ def measurement_value(endpoint, target_unit):
         if source in converter.VALID_UNITS and target in converter.VALID_UNITS:
             return converter.convert(value, source, target)
     return None
+
+
+def select_equivalent_sensor_routes(current, groups, stale, fallback=()):
+    """Choose one observation per proven equivalent native property.
+
+    Temperature routes compare in Celsius; spelling-only aliases keep their
+    exact reported unit. Unknown packet timing cannot resolve conflicting values.
+    """
+    selected = {}
+    for group in dict.fromkeys(groups.values()):
+        candidates = [key for key in group if key in current and key not in stale]
+        if candidates:
+            unit = current[candidates[0]].unit
+            if unit in ("°C", "°F"):
+                unit = UnitOfTemperature.CELSIUS
+            values = {
+                key: value
+                for key in candidates
+                if (value := measurement_value(current[key], unit)) is not None
+            }
+            candidates = list(values)
+        if candidates:
+            stamps = [getattr(current[key], "packet_at", None) for key in candidates]
+            if all(stamp is not None for stamp in stamps):
+                latest = max(stamps)
+                candidates = [
+                    key for key in candidates if current[key].packet_at == latest
+                ]
+            comparable = [values[key] for key in candidates]
+            if all(type(value) in (int, float) for value in comparable):
+                agrees = max(comparable) - min(comparable) <= 1e-9
+            else:
+                agrees = all(
+                    type(value) is type(comparable[0]) and value == comparable[0]
+                    for value in comparable
+                )
+            chosen = candidates[0] if agrees else None
+        else:
+            alternatives = [key for key in group if key in fallback]
+            chosen = alternatives[0] if len(alternatives) == 1 else None
+        selected.update(dict.fromkeys(group, chosen))
+    return selected
 
 
 def temperature_route_needs_fallback(key, previous, current, stale, routes):
@@ -1140,6 +1274,242 @@ def temperature_route_needs_fallback(key, previous, current, stale, routes):
     if endpoint.unit not in ("°C", "°F") or endpoint.bus_dest != previous.bus_dest:
         return False
     return key in stale or measurement_value(endpoint, previous.unit) is None
+
+
+def temperature_fallback_candidates(previous, current, stale, controller):
+    """Plan one verified alternative read per missing temperature capability.
+
+    Current HTTP conflicts must not be hidden by a VBus read. Module presence
+    requires a current non-stale native device packet, not aggregate values or
+    historical topology. No module fallback during total HTTP loss.
+    """
+    if controller is None:
+        return ()
+    historical = {key: endpoint for key, (endpoint, _) in previous.items()}
+    live_routes = {}
+    known_routes = {}
+    for key, endpoint in current.items():
+        live_routes.setdefault(http_field_identity(key, endpoint), []).append(key)
+    for key, endpoint in historical.items():
+        route = http_field_identity(key, endpoint)
+        known_routes.setdefault(route, []).append(key)
+    exact = equivalent_packet_groups({**historical, **current})
+
+    def missing(key):
+        if key not in historical or historical[key].unit not in ("°C", "°F"):
+            return False
+        endpoint = historical[key]
+        route = http_field_identity(key, endpoint)
+        if route is None:
+            return False
+        if group := exact.get(key):
+            # All known spellings must represent the exact same route, and
+            # every live spelling must be absent, invalid or stale.
+            return (
+                set(known_routes[route]).issubset(group)
+                and set(live_routes.get(route, ())).issubset(group)
+                and all(
+                    alias not in current
+                    or (
+                        http_field_identity(alias, current[alias]) == route
+                        and current[alias].bus_dest == endpoint.bus_dest
+                        and current[alias].unit in ("°C", "°F")
+                        and (
+                            alias in stale
+                            or measurement_value(current[alias], endpoint.unit) is None
+                        )
+                    )
+                    for alias in group
+                )
+            )
+        return len(known_routes[route]) == 1 and temperature_route_needs_fallback(
+            key, endpoint, current, stale, live_routes
+        )
+
+    candidates = [
+        key
+        for key, endpoint in historical.items()
+        if missing(key)
+        and http_field_identity(key, endpoint)[0] == controller
+        and (
+            key not in exact
+            or key == next(alias for alias in exact[key] if alias in historical)
+        )
+    ]
+    fresh_inventory = device_inventory(
+        {key: endpoint for key, endpoint in current.items() if key not in stale}
+    )
+    groups = module_temperature_groups(current, historical, historical_bindings=True)
+    profile, actual = find_profile(device_inventory(current))
+    if actual != controller or not profile or not profile.telemetry_binding:
+        return tuple(sorted(candidates))
+    for group in dict.fromkeys(groups.values()):
+        if not all(missing(key) for key in group):
+            continue
+        key = group[0]
+        address, _ = profile.telemetry_binding(key, historical[key], controller)
+        device = find_device(fresh_inventory, address)
+        if device and device.serial == controller.serial:
+            candidates.append(key)
+    return tuple(sorted(candidates))
+
+
+def telemetry_fallback_candidates(previous, current, stale, controller):
+    """One demand plan for temperature and positively observed HQM properties."""
+    candidates = list(
+        temperature_fallback_candidates(previous, current, stale, controller)
+    )
+    if controller is None or not current:
+        return tuple(candidates)
+    inventory = device_inventory(current)
+    profile, actual = find_profile(inventory)
+    if actual != controller or not profile or not profile.telemetry_binding:
+        return tuple(candidates)
+    fresh_inventory = device_inventory(
+        {key: endpoint for key, endpoint in current.items() if key not in stale}
+    )
+    historical = {key: endpoint for key, (endpoint, _) in previous.items()}
+    known = {**historical, **current}
+    groups = {}
+    for key, endpoint in historical.items():
+        binding = profile.telemetry_binding(key, endpoint, controller)
+        if binding and 0x7131 <= binding[0] <= 0x7137:
+            groups.setdefault(binding, []).append(key)
+    for binding, keys in groups.items():
+        owner = find_device(fresh_inventory, binding[0])
+        if owner is None or owner.serial != controller.serial:
+            continue
+        # A conflicting current route must not be hidden by an alternative.
+        routes = set(keys)
+        native_routes = {http_field_identity(key, historical[key]) for key in keys}
+        for key, endpoint in known.items():
+            if (
+                http_field_identity(key, endpoint) in native_routes
+                or profile.telemetry_binding(key, endpoint, controller) == binding
+            ):
+                routes.add(key)
+        if any(
+            key in current
+            and (
+                profile.telemetry_binding(key, current[key], controller) != binding
+                or current[key].bus_dest != historical.get(key, current[key]).bus_dest
+                or (
+                    key not in stale
+                    and type(current[key].value) in (int, float)
+                    and isfinite(current[key].value)
+                )
+            )
+            for key in routes
+        ):
+            continue
+        # Only exact spellings of a single route are interchangeable. A
+        # different native route claiming the property needs separate proof.
+        if len(routes) > 1:
+            equivalent = equivalent_packet_groups(known)
+            if set(equivalent.get(keys[0], ())) != routes:
+                continue
+        candidates.append(min(keys))
+    return tuple(sorted(set(candidates)))
+
+
+def measurement_read_due(plans, retries, context, observations, now):
+    """Retry only still-identical unresolved measurement demand after its deadline."""
+    for key, (prior_context, plan, stamp, deadline) in tuple(retries.items()):
+        if (
+            key not in plans
+            or prior_context != context
+            or plan != plans[key]
+            or stamp != observations[key][1]
+            or now >= deadline
+        ):
+            retries.pop(key)
+    return {key: plan for key, plan in plans.items() if key not in retries}
+
+
+def measurement_lookup_unresolved(plan, observed):
+    """Only a correlated unresolved semantic lookup warrants slower retry."""
+    return any(
+        (row := observed.get(name)) is not None
+        and row.status == "not_resolved"
+        and row.index is None
+        for name, _ in plan[1]
+    )
+
+
+def native_monitoring_disabled(row, devices):
+    """Native registry state, not a second monitoring preference."""
+    device = devices.async_get(row.device_id) if row.device_id else None
+    return row.disabled_by is not None or (
+        device is not None and getattr(device, "disabled_by", None) is not None
+    )
+
+
+def disabled_static_setting_names(snapshot, rows, devices, entry_id):
+    """Suspend only optional static leaves with positive native disable evidence."""
+    if snapshot.profile is None or snapshot.controller is None:
+        return frozenset()
+    registry_states = {}
+    for row in rows:
+        if row.config_entry_id == entry_id and row.platform == DOMAIN:
+            registry_states.setdefault(row.unique_id, []).append(
+                native_monitoring_disabled(row, devices)
+            )
+    disabled = {uid for uid, states in registry_states.items() if all(states)}
+    if not disabled:
+        return frozenset()
+    by_name = {}
+    for uid, cap in snapshot.known_settings.items():
+        by_name.setdefault(cap.setting.name, []).append((uid, cap))
+    result = set()
+    for name, entries in by_name.items():
+        if not all(
+            uid in disabled
+            and cap.setting.save
+            and not is_operating_control(cap.setting)
+            and cap.setting.weekly_slot is None
+            and cap.setting.owner_relay is None
+            and not cap.setting.timer_reference
+            and not any(cap.setting.actor_references())
+            and not any(cap.setting.weekly_references())
+            and not any(cap.setting.function_selections())
+            and not cap.setting.requested_conditions
+            and not cap.assignment_observations
+            for uid, cap in entries
+        ):
+            continue
+        dependents, _, owners = snapshot.affected_configuration(name)
+        if not dependents and not owners:
+            result.add(name)
+    return frozenset(result)
+
+
+def disabled_temperature_routes(rows, devices, entry_id, serial, candidates, groups):
+    """Suppress optional reads only for positively disabled native projections.
+
+    A route may have both historical and scoped registry IDs, and a proven
+    module input may have multiple packet routes. One enabled alias is enough
+    to retain monitoring. Missing or foreign registry evidence is not disable.
+    """
+    projections = {}
+    for row in rows:
+        if (
+            row.config_entry_id != entry_id
+            or row.platform != DOMAIN
+            or not row.entity_id.startswith("sensor.")
+        ):
+            continue
+        key = row.unique_id.removeprefix(f"{serial}_")
+        projections.setdefault(key, []).append(native_monitoring_disabled(row, devices))
+    suppressed = set()
+    for key in candidates:
+        states = [
+            disabled
+            for route in groups.get(key, (key,))
+            for disabled in projections.get(route, ())
+        ]
+        if states and all(states):
+            suppressed.add(key)
+    return suppressed
 
 
 def packet_observation_order(previous, current):
@@ -1285,8 +1655,22 @@ class DeltasolCoordinator(DataUpdateCoordinator):
     def __init__(self, hass: HomeAssistant, config: DeltasolConfigEntry) -> None:
         """Initialize coordinator."""
         self.hass = hass
+        self.entry_id = config.entry_id
         self._inventory_source = None
         self._inventory = {}
+        self._module_groups_data = None
+        self._module_groups_observations = None
+        self._equivalent_groups = {}
+        self._equivalent_identity_groups = {}
+        self._equivalent_routes = {}
+        self._equivalent_history_routes = {}
+        self._capability_identities = {}
+        self._projection_success = None
+        self._projection_fallback = frozenset()
+        self._projection_stale = frozenset()
+        self._projection_structure = None
+        self._structure_revision = 0
+        self._history_groups = {}
         self.telemetry_observations = {}
         self.source_routes = {}
         # Live alternative-route authority is never restored from checkpoint.
@@ -1347,6 +1731,79 @@ class DeltasolCoordinator(DataUpdateCoordinator):
             self._inventory_source = self.data
         return self._inventory
 
+    def _refresh_telemetry_projection(self):
+        """Derive source selection and identities once per existing snapshot."""
+        fallback = frozenset(self.fallback_keys)
+        stale = frozenset(self.stale_http_keys)
+        if (
+            self._module_groups_data is self.data
+            and self._module_groups_observations is self.telemetry_observations
+            and self._projection_success == self.last_update_success
+            and self._projection_fallback == fallback
+            and self._projection_stale == stale
+        ):
+            return
+        current = self.data or {} if self.last_update_success else {}
+        historical = self.historical_data
+        structure = (
+            telemetry_structure_signature(current),
+            telemetry_structure_signature(historical),
+        )
+        if self._projection_structure != structure:
+            self._equivalent_identity_groups, self._equivalent_groups = (
+                telemetry_equivalence_groups(current, historical)
+            )
+            # Historical identity is not live observation or command authority.
+            _, self._history_groups = telemetry_equivalence_groups(historical, {})
+            self._capability_identities = telemetry_capability_identities(
+                current, historical
+            )
+            self._projection_structure = structure
+            self._structure_revision += 1
+        self._equivalent_routes = select_equivalent_sensor_routes(
+            current, self._equivalent_groups, stale, fallback
+        )
+        self._equivalent_history_routes = select_equivalent_sensor_routes(
+            historical, self._history_groups, ()
+        )
+        self._module_groups_data = self.data
+        self._module_groups_observations = self.telemetry_observations
+        self._projection_success = self.last_update_success
+        self._projection_fallback = fallback
+        self._projection_stale = stale
+
+    @property
+    def structure_revision(self):
+        """Revision of packet identity and metadata, not of measurement values."""
+        self._refresh_telemetry_projection()
+        return self._structure_revision
+
+    @property
+    def equivalent_sensor_groups(self):
+        self._refresh_telemetry_projection()
+        return self._equivalent_groups
+
+    @property
+    def equivalent_sensor_identity_groups(self):
+        """Retained verified identities, not current observation authority."""
+        self._refresh_telemetry_projection()
+        return self._equivalent_identity_groups
+
+    @property
+    def equivalent_sensor_routes(self):
+        self._refresh_telemetry_projection()
+        return self._equivalent_routes
+
+    @property
+    def equivalent_sensor_history_routes(self):
+        self._refresh_telemetry_projection()
+        return self._equivalent_history_routes
+
+    @property
+    def capability_identities(self):
+        self._refresh_telemetry_projection()
+        return self._capability_identities
+
     async def async_update_data(self):
         """Fetch data from the Resol KM1/KM2, DL2/DL2Plus/DL3, VBus/LAN, VBus/USB."""
         self.http_revision += 1
@@ -1374,28 +1831,14 @@ class DeltasolCoordinator(DataUpdateCoordinator):
                     )
                     _, controller = find_profile(device_inventory(data))
                     if self.fallback_keys:
-                        live_routes = {}
-                        for key, endpoint in data.items():
-                            route = http_field_identity(key, endpoint)
-                            live_routes.setdefault(route, []).append(key)
-                        self.fallback_keys = {
-                            key
-                            for key in self.fallback_keys
-                            if key in self.telemetry_observations
-                            and (
-                                route := http_field_identity(
-                                    key, self.telemetry_observations[key][0]
-                                )
-                            )
-                            and route[0] == controller
-                            and temperature_route_needs_fallback(
-                                key,
-                                self.telemetry_observations[key][0],
+                        self.fallback_keys.intersection_update(
+                            telemetry_fallback_candidates(
+                                self.telemetry_observations,
                                 data,
                                 self.stale_http_keys,
-                                live_routes,
+                                controller,
                             )
-                        }
+                        )
                     self.source_routes.update(
                         {key: route for key, route in routes.items() if key in data}
                     )
@@ -1440,6 +1883,7 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
         self._pending_weekly_owners = set()
         self._last_full_attempt = None
         self._inventory_revision = 0
+        self._measurement_retries = {}
         super().__init__(
             hass,
             _LOGGER,
@@ -1455,6 +1899,7 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
         """New selector evidence requires a fresh inventory plan."""
         self._inventory_revision += 1
         self._last_full_attempt = None
+        self._measurement_retries.clear()
 
     def _full_refresh_interval(self):
         return max(self.telemetry.update_interval, timedelta(seconds=60))
@@ -1488,6 +1933,7 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
         # clock. HA's async_set_updated_data cancels/restarts that clock.
         # Keep an already scheduled poll and any queued native refresh.
         self.data = snapshot
+        self._measurement_retries.clear()
         self.update_interval = self._next_refresh_interval(snapshot)
         self.async_update_listeners()
 
@@ -1667,7 +2113,7 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                 )
         return hints
 
-    async def _async_refresh_missing_temperatures(self, identity, *, http_failed=False):
+    async def _async_refresh_missing_measurements(self, identity, *, http_failed=False):
         """Use one read-only grant for missing or stale mapped HTTP fields."""
         telemetry = self.telemetry
         if (
@@ -1698,41 +2144,95 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
         else:
             catalog = self._configuration_catalog()
             live = telemetry.data or {}
-        # A spelling alias that could not be reconciled (e.g. conflicting
-        # metadata) is not evidence of a missing property. Never substitute
-        # an alternative over an ambiguous or incompatible current route.
-        live_routes = {}
-        for key, endpoint in live.items():
-            route = http_field_identity(key, endpoint)
-            live_routes.setdefault(route, []).append(key)
-        known_routes = {}
-        for key, (endpoint, _) in telemetry.telemetry_observations.items():
-            route = http_field_identity(key, endpoint)
-            known_routes[route] = known_routes.get(route, 0) + 1
-        missing = {}
-        for key, (endpoint, _) in telemetry.telemetry_observations.items():
-            route = http_field_identity(key, endpoint)
-            if (
-                temperature_route_needs_fallback(
-                    key, endpoint, live, telemetry.stale_http_keys, live_routes
-                )
-                and known_routes[route] == 1
-                and (
-                    binding := temperature_binding(
-                        key, endpoint, identity, self.data.changeset, catalog
+        # Reuse the same source eligibility plan for reads and HTTP recovery.
+        # The catalogue is a typed contract, not authority to assume a module.
+        inventory = (
+            None
+            if http_failed
+            else device_inventory(
+                {
+                    key: endpoint
+                    for key, endpoint in live.items()
+                    if key not in telemetry.stale_http_keys
+                }
+            )
+        )
+        capture = None
+        if not self.runtime.capture_needs_confirmation:
+            capture = next(
+                (
+                    candidate
+                    for candidate in (
+                        self.runtime.capture,
+                        self.runtime.previous_capture,
                     )
-                )
-            ):
+                    if candidate
+                    and candidate.status == "complete"
+                    and candidate.controller == identity
+                    and candidate.changeset == self.data.changeset
+                ),
+                None,
+            )
+        candidates = telemetry_fallback_candidates(
+            telemetry.telemetry_observations,
+            live,
+            telemetry.stale_http_keys,
+            identity,
+        )
+        suppressed = (
+            disabled_temperature_routes(
+                er.async_entries_for_config_entry(
+                    er.async_get(self.hass), telemetry.entry_id
+                ),
+                dr.async_get(self.hass),
+                telemetry.entry_id,
+                identity.serial,
+                candidates,
+                telemetry.equivalent_sensor_groups,
+            )
+            if candidates
+            else set()
+        )
+        missing = {}
+        for key in candidates:
+            if key in suppressed:
+                continue
+            endpoint = telemetry.telemetry_observations[key][0]
+            binding = telemetry_read_plan(
+                key,
+                endpoint,
+                identity,
+                self.data.changeset,
+                catalog,
+                inventory,
+                capture,
+            )
+            if binding:
                 missing[key] = binding
         obsolete = telemetry.fallback_keys.difference(missing)
         if obsolete:
             telemetry.fallback_keys.difference_update(obsolete)
             telemetry.async_update_listeners()
+        context = (
+            identity,
+            self.data.changeset,
+            http_failed,
+            getattr(catalog, "digest", None),
+        )
+        missing = measurement_read_due(
+            missing,
+            self._measurement_retries,
+            context,
+            telemetry.telemetry_observations,
+            monotonic(),
+        )
         if not missing:
             return
-        # All nine scalar channels fit a single bounded grant. Never
-        # acquire a second bus owner or read when HTTP evidence is current.
-        names = dict(missing.values())
+        # One bounded read grant for missing verified properties, no extra owner.
+        names = dict(
+            component for _, components in missing.values() for component in components
+        )
+        stable = telemetry_read_guards(missing.values())
         changeset = self.data.changeset
         try:
             async with self._lock:
@@ -1760,6 +2260,7 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                         names,
                         changeset,
                         catalog,
+                        stable or None,
                     )
                 else:
                     observed = await run_parameter_job(
@@ -1769,6 +2270,8 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                         identity,
                         names,
                         changeset,
+                        None,
+                        stable or None,
                     )
         except VBusError:
             observed = {}
@@ -1791,19 +2294,27 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
             return
         telemetry.fallback_keys.difference_update(missing)
         stamp = datetime.now(UTC)
-        for key, (name, index) in missing.items():
-            row = observed.get(name)
-            if (
-                row is None
-                or row.status != "read"
-                or row.index != index
-                or type(row.value) is not int
-                or not -9999 < row.value < 9999
-            ):
-                continue
+        observations = dict(telemetry.telemetry_observations)
+        for key, plan in missing.items():
             prior = telemetry.telemetry_observations[key][0]
+            decoded = telemetry_read_observation(plan, observed, prior.unit, catalog)
+            if decoded is None:
+                if measurement_lookup_unresolved(plan, observed):
+                    self._measurement_retries[key] = (
+                        context,
+                        plan,
+                        observations[key][1],
+                        monotonic() + UNRESOLVED_MEASUREMENT_RETRY_SECONDS,
+                    )
+                continue
+            name, index, value, unit = decoded
+            value = measurement_value(
+                prior._replace(value=value, unit=unit), prior.unit
+            )
+            if value is None:
+                continue
             endpoint = prior._replace(
-                value=row.value / 10,
+                value=value,
                 packet_at=None,
                 snapshot_at=None,
                 parameter_mapping=(
@@ -1811,8 +2322,9 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                 ),
                 http_packet_at=prior.packet_at or prior.http_packet_at,
             )
-            telemetry.telemetry_observations[key] = (endpoint, stamp)
+            observations[key] = (endpoint, stamp)
             telemetry.fallback_keys.add(key)
+        telemetry.telemetry_observations = observations
         telemetry.async_update_listeners()
 
     async def _async_update_data(self):
@@ -1823,7 +2335,7 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
             # endpoint and VBus. Keep controls unavailable; only positively
             # re-identified read-only temperatures can remain live.
             if self.data and self.data.controller:
-                await self._async_refresh_missing_temperatures(
+                await self._async_refresh_missing_measurements(
                     self.data.controller, http_failed=True
                 )
             self.update_interval = timedelta(
@@ -1877,11 +2389,25 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
             elif self._last_full_attempt is not None:
                 # Once startup/invalidation has been fully revalidated, periodic
                 # discovery rotates one background grant alongside due work.
+                disabled = disabled_static_setting_names(
+                    previous,
+                    er.async_entries_for_config_entry(
+                        er.async_get(self.hass), self.telemetry.entry_id
+                    ),
+                    dr.async_get(self.hass),
+                    self.telemetry.entry_id,
+                )
+                resumed = {
+                    name
+                    for name, reason in previous.property_reasons.items()
+                    if reason == "monitoring_disabled" and name not in disabled
+                }
                 due = previous.due_scope(
                     datetime.now(UTC),
                     timedelta(seconds=MIN_SCAN_INTERVAL),
                     self._full_refresh_interval(),
                     lead=OPERATIONAL_REFRESH_LEAD,
+                    excluded_names=disabled,
                 )
                 # Recover failed objects alongside ordinary due observations.
                 # A persistent object failure must not starve healthy relays.
@@ -1889,18 +2415,24 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                     objects=frozenset(
                         previous.failed_objects[:FAILED_OBJECTS_PER_REFRESH]
                     ),
-                    names=due.names,
+                    names=due.names | frozenset(resumed),
                     relays=due.relays
                     or (full_due and previous.inventory_cursor is None),
                     rotate_inventory=full_due,
+                    monitoring_disabled=disabled,
+                    routine=True,
                 )
                 if (
                     not scope.names
                     and not scope.relays
                     and not scope.objects
                     and not scope.rotate_inventory
+                    and not any(
+                        cap.setting.name in disabled
+                        for cap in previous.configuration.values()
+                    )
                 ):
-                    await self._async_refresh_missing_temperatures(identity)
+                    await self._async_refresh_missing_measurements(identity)
                     result = self.data
                     self.update_interval = self._next_refresh_interval(result)
                     return result
@@ -2004,7 +2536,7 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                 self.update_interval = timedelta(seconds=1)
             else:
                 if not names and not owners and not recovery:
-                    await self._async_refresh_missing_temperatures(identity)
+                    await self._async_refresh_missing_measurements(identity)
                     # Foreground actions may run during the extra read grant.
                     if self.data is not expected_snapshot:
                         return self.data

@@ -19,6 +19,7 @@ import xml.etree.ElementTree as ET
 import zipfile
 import zlib
 from collections import Counter
+from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -58,6 +59,165 @@ def menu():
 
 
 class DiscoveryTests(unittest.TestCase):
+    def test_telemetry_inventory_retains_routes_without_private_labels(self):
+        diagnostics = importlib.import_module(f"{PACKAGE}.diagnostics")
+        key = "00_0010_7112_0100__000_2_0"
+        historical = "00_6651_7112_0200__004_1_0"
+        endpoint = SimpleNamespace(
+            product_details={"serial": "private-serial"},
+            bus_src="private-name",
+            unit="°C",
+            value=20,
+        )
+        stamp = datetime.now(UTC)
+        telemetry = SimpleNamespace(
+            data={key: endpoint},
+            last_update_success=True,
+            telemetry_observations={
+                key: (endpoint, stamp),
+                historical: (endpoint, stamp),
+            },
+            fallback_keys=set(),
+            stale_http_keys=set(),
+            equivalent_sensor_routes={},
+        )
+        fields = diagnostics.telemetry_field_inventory(telemetry, None, None, None)
+        self.assertEqual(len(fields), 2)
+        self.assertEqual(fields[0]["quality"], "http_present")
+        self.assertEqual(fields[1]["quality"], "historical")
+        self.assertEqual(fields[1]["destination"], "6651")
+        self.assertEqual(fields[0]["mapping_status"], "packet_semantics_verified")
+        self.assertEqual(fields[0]["capability"], "input/S1/temperature")
+        self.assertEqual(
+            fields[0]["reconciliation_status"], "no_verified_parameter_candidate"
+        )
+        self.assertEqual(fields[0]["vbus_candidates"], [])
+        self.assertNotIn("private-", json.dumps(fields))
+
+    def test_candidate_read_evidence_requires_every_exact_component(self):
+        diagnostics = importlib.import_module(f"{PACKAGE}.diagnostics")
+        candidate = (
+            (
+                "energy_counter",
+                (("Wmz1_Type", 17260), ("Wh", 17279), ("GWh", 17280)),
+            ),
+        )
+        capture = SimpleNamespace(
+            results={
+                "Wmz1_Type": vbus.ParameterObservation(17260, 1, "read"),
+                "Wh": vbus.ParameterObservation(17279, 250, "read"),
+                "GWh": vbus.ParameterObservation(None, None, "not_resolved"),
+            }
+        )
+        evidence = diagnostics.candidate_read_evidence(candidate, capture)[0]
+        self.assertEqual(evidence["status"], "capture_unresolved")
+        self.assertEqual(evidence["equivalence"], "live_verification_required")
+        self.assertNotIn("raw_value", evidence["components"][-1])
+        capture.results["GWh"] = vbus.ParameterObservation(17281, 0, "read")
+        self.assertEqual(
+            diagnostics.candidate_read_evidence(candidate, capture)[0]["status"],
+            "layout_mismatch",
+        )
+        capture.results["GWh"] = vbus.ParameterObservation(17280, 0, "read")
+        evidence = diagnostics.candidate_read_evidence(candidate, capture)[0]
+        self.assertEqual(evidence["status"], "capture_readable")
+        self.assertEqual(evidence["value_semantics"], "capture_only_not_live")
+        self.assertNotIn("value", evidence)
+        self.assertEqual(
+            diagnostics.candidate_read_evidence(candidate, None)[0]["status"],
+            "not_attempted",
+        )
+
+    def test_registry_inventory_preserves_duplicate_and_registry_only_routes(self):
+        diagnostics = importlib.import_module(f"{PACKAGE}.diagnostics")
+        key = "00_0010_7112_0100__000_2_0"
+        missing = "00_6654_7112_0200__004_1_0"
+        endpoint = SimpleNamespace(
+            product_details={"serial": "private-serial"},
+            bus_src="private-controller",
+        )
+        telemetry = SimpleNamespace(
+            api=SimpleNamespace(product_details=endpoint.product_details),
+            data={key: endpoint},
+            last_update_success=True,
+            historical_data={key: endpoint},
+            capability_identities={key: "private-serial/00/7112/input/S1/temperature"},
+        )
+
+        def row(entity_id, uid, device_id, **kwargs):
+            fields = {
+                "config_entry_id": "private-entry",
+                "platform": "deltasol",
+                "entity_id": entity_id,
+                "unique_id": uid,
+                "device_id": device_id,
+                "name": None,
+                "disabled_by": None,
+                "hidden_by": None,
+            }
+            return SimpleNamespace(**{**fields, **kwargs})
+
+        rows = [
+            row("sensor.private_name", key, "private-old", name="custom"),
+            row(
+                "sensor.private_scoped",
+                f"private-serial_{key}",
+                "private-native",
+                disabled_by="user",
+                options={"deltasol": {"canonical_alias_of": key}},
+            ),
+            row("sensor.private_missing", missing, "private-old", hidden_by="user"),
+            row(
+                "sensor.other_entry",
+                key,
+                "private-old",
+                config_entry_id="other",
+            ),
+        ]
+        devices = SimpleNamespace(
+            async_get={
+                "private-old": SimpleNamespace(
+                    identifiers={("deltasol", "private-serial_private-controller")}
+                ),
+                "private-native": SimpleNamespace(
+                    identifiers={("deltasol", "vbus:private-serial/00/7112")}
+                ),
+            }.get
+        )
+        records = diagnostics.telemetry_registry_inventory(
+            telemetry, rows, devices, "private-entry"
+        )
+        self.assertEqual(len(records), 3)
+        same = [item for item in records if item["registered_route"] == key]
+        self.assertEqual(len({item["entity_ref"] for item in same}), 2)
+        legacy = next(item for item in same if item["identity_form"] == "legacy")
+        scoped = next(item for item in same if item["identity_form"] == "scoped")
+        self.assertEqual(scoped["compatibility_primary_ref"], legacy["entity_ref"])
+        self.assertIsNone(legacy["compatibility_primary_ref"])
+        self.assertEqual(
+            {item["device_binding"] for item in same},
+            {"native_logical", "legacy_source"},
+        )
+        self.assertEqual(
+            {item["capability"] for item in same}, {"00/7112/input/S1/temperature"}
+        )
+        registry_only = next(
+            item for item in records if item["registered_route"] == missing
+        )
+        self.assertFalse(registry_only["retained_observation"])
+        self.assertFalse(registry_only["raw_http_present"])
+        self.assertTrue(registry_only["hidden"])
+        self.assertEqual(registry_only["device_binding"], "unverified")
+        self.assertTrue(any(item["disabled"] for item in same))
+        self.assertTrue(any(item["renamed"] for item in same))
+        self.assertNotIn("private", json.dumps(records))
+        self.assertEqual(
+            diagnostics.telemetry_registry_inventory(
+                telemetry, rows, devices, "private-entry"
+            ),
+            records,
+        )
+
     def test_metadata_inheritance_and_redaction(self):
         parsed = catalog.parse_menu(menu(), "test")
         definitions = {d.name: d for d in parsed.definitions}
@@ -2107,19 +2267,212 @@ class DiscoveryTests(unittest.TestCase):
             or any(row.name.startswith(parent + "_") for parent in input_parents)
         ]
         print("RPT physical input children:", input_children, flush=True)
-        for number in range(1, 10):
-            for offset, suffix, kind in (
-                (0, "C", "TemperatureCelsiusSensor"),
-                (1, "F", "TemperatureFahrenheitSensor"),
+        for owner, base, count in (
+            ("Regler", 225, 9),
+            ("Modul1", 920, 6),
+            ("Modul2", 1022, 6),
+        ):
+            for number in range(1, count + 1):
+                for offset, suffix, kind in (
+                    (0, "C", "TemperatureCelsiusSensor"),
+                    (1, "F", "TemperatureFahrenheitSensor"),
+                ):
+                    parent = f"Sensor_{owner}_S{number}_Wert"
+                    row = definitions[f"{parent}_{suffix}"]
+                    self.assertEqual(row.index, base + 17 * (number - 1) + offset)
+                    self.assertIsNone(row.excluded)
+                    self.assertEqual(row.metadata["compound_ref"], parent)
+                    self.assertEqual(row.metadata["rpt_storage"], "volatile")
+                    self.assertEqual(row.metadata["storeFactor"], "0.1")
+                    self.assertIn(kind, row.metadata["type_chain"])
+        parameters = importlib.import_module(f"{PACKAGE}.parameters")
+        controller = parameters.DeviceIdentity(0, 0x7112, "Controller", "fixture")
+        inventory = {controller: []}
+        for address in (0x6651, 0x6652, *range(0x7131, 0x7138)):
+            inventory[parameters.DeviceIdentity(0, address, "Fixture", "fixture")] = []
+        for address, count in ((0x7112, 9), (0x7E61, 6), (0x7E62, 6)):
+            for number in range(count):
+                endpoint = SimpleNamespace(
+                    product_details={"serial": "fixture"},
+                    bus_src="Controller" if address == 0x7112 else "Fixture",
+                    unit="°C",
+                )
+                key = f"00_0010_{address:04X}_0100__{2 * number:03d}_2_0"
+                candidates = parameters.telemetry_parameter_candidates(
+                    key,
+                    endpoint,
+                    controller,
+                    catalog.BX_PLUS_CHANGESET,
+                    parsed,
+                    inventory,
+                )
+                self.assertEqual(
+                    [kind for kind, _ in candidates],
+                    ["temperature_scalar", "temperature_proxy"],
+                    key,
+                )
+        endpoint = SimpleNamespace(
+            product_details={"serial": "fixture"}, bus_src="Controller", unit="°C"
+        )
+        key = "00_0010_7112_0100__000_2_0"
+        plan = parameters.temperature_read_plan
+        capture = SimpleNamespace(
+            status="complete",
+            catalog=parsed,
+            controller=controller,
+            changeset=catalog.BX_PLUS_CHANGESET,
+            results={
+                "TemperatureHysteresisSelector": vbus.ParameterObservation(
+                    60, 0, "read"
+                ),
+                "Sensor_Regler_S1_Wert_C": vbus.ParameterObservation(
+                    None, None, "not_resolved"
+                ),
+                "Sensor_Regler_S1_Wert": vbus.ParameterObservation(224, 371, "read"),
+                "Sensor_Regler_S1_MinimumWert": vbus.ParameterObservation(
+                    231, 173, "read"
+                ),
+                "Sensor_Regler_S1_MinimumWert_C": vbus.ParameterObservation(
+                    232, 173, "read"
+                ),
+            },
+        )
+        args = (key, endpoint, controller, catalog.BX_PLUS_CHANGESET, parsed, inventory)
+        self.assertEqual(plan(*args)[0], "temperature_scalar")
+        proxy = plan(*args, capture)
+        self.assertEqual(
+            proxy,
+            (
+                "temperature_proxy",
+                (("TemperatureHysteresisSelector", 60), ("Sensor_Regler_S1_Wert", 224)),
+            ),
+        )
+        decode = parameters.temperature_read_observation
+        self.assertEqual(
+            decode(proxy, capture.results, "°C"),
+            ("Sensor_Regler_S1_Wert", 224, 37.1, "°C"),
+        )
+        capture.results["TemperatureHysteresisSelector"] = vbus.ParameterObservation(
+            60, 1, "read"
+        )
+        self.assertEqual(
+            decode(proxy, capture.results, "°C"),
+            ("Sensor_Regler_S1_Wert", 224, 37.1, "°F"),
+        )
+        for raw in (8888, -8888, 9999, -9999):
+            capture.results["Sensor_Regler_S1_Wert"] = vbus.ParameterObservation(
+                224, raw, "read"
+            )
+            self.assertIsNone(decode(proxy, capture.results, "°C"))
+        capture.results["Sensor_Regler_S1_Wert"] = vbus.ParameterObservation(
+            224, None, "read_refused"
+        )
+        self.assertIsNone(decode(proxy, capture.results, "°C"))
+        self.assertEqual(plan(*args, capture)[0], "temperature_scalar")
+        for address in range(0x7131, 0x7138):
+            for field, unit, expected in (
+                ("000_4_0", "Wh", "energy_counter"),
+                ("008_4_0", "Wh", "energy_counter"),
+                ("012_4_0", "Wh", "energy_counter"),
+                ("016_4_0", "l", "volume_counter"),
+                ("004_4_0", "W", "power_scalar"),
             ):
-                parent = f"Sensor_Regler_S{number}_Wert"
-                row = definitions[f"{parent}_{suffix}"]
-                self.assertEqual(row.index, 225 + 17 * (number - 1) + offset)
-                self.assertIsNone(row.excluded)
-                self.assertEqual(row.metadata["compound_ref"], parent)
-                self.assertEqual(row.metadata["rpt_storage"], "volatile")
-                self.assertEqual(row.metadata["storeFactor"], "0.1")
-                self.assertIn(kind, row.metadata["type_chain"])
+                endpoint = SimpleNamespace(
+                    product_details={"serial": "fixture"}, bus_src="Fixture", unit=unit
+                )
+                key = f"00_0010_{address:04X}_0100__{field}"
+                candidates = parameters.telemetry_parameter_candidates(
+                    key,
+                    endpoint,
+                    controller,
+                    catalog.BX_PLUS_CHANGESET,
+                    parsed,
+                    inventory,
+                )
+                self.assertEqual([kind for kind, _ in candidates], [expected], key)
+                self.assertEqual(
+                    len(candidates[0][1]), 3 if expected == "energy_counter" else 2
+                )
+                plan = candidates[0]
+                parts = plan[1]
+                raw = [1, 123, 2] if expected == "energy_counter" else [1, 123]
+                observed = {
+                    name: vbus.ParameterObservation(index, value, "read")
+                    for (name, index), value in zip(parts, raw, strict=True)
+                }
+                decoded = parameters.telemetry_read_observation(
+                    plan, observed, unit, parsed
+                )
+                expected_value = 2000000123 if expected == "energy_counter" else 123
+                self.assertIsNotNone(decoded, (key, plan))
+                self.assertEqual(decoded[2], expected_value, (key, plan))
+                guards = parameters.telemetry_read_guards((plan,))
+                self.assertEqual(guards[parts[0][0]], {name for name, _ in parts[1:]})
+                if expected == "energy_counter":
+                    self.assertEqual(guards[parts[2][0]], {parts[1][0]})
+                observed[parts[0][0]] = vbus.ParameterObservation(
+                    parts[0][1], 0, "read"
+                )
+                self.assertIsNone(
+                    parameters.telemetry_read_observation(plan, observed, unit, parsed)
+                )
+                observed[parts[0][0]] = vbus.ParameterObservation(
+                    parts[0][1], 1, "read"
+                )
+                observed[parts[-1][0]] = vbus.ParameterObservation(
+                    parts[-1][1], None, "read_refused"
+                )
+                self.assertIsNone(
+                    parameters.telemetry_read_observation(plan, observed, unit, parsed)
+                )
+                self.assertEqual(
+                    parameters.telemetry_parameter_candidates(
+                        key, endpoint, controller, catalog.BX_PLUS_CHANGESET, parsed, {}
+                    ),
+                    (),
+                )
+        # All review-only references must exist at their exact pinned
+        # indices, but may not be selected by the active read planner.
+        for address, field, unit, expected in (
+            (0x7112, "018_2_0", "W/m²", (682,)),
+            (0x7112, "024_4_0", "l/h", (582,)),
+            (0x7112, "028_4_0", "l/h", (647,)),
+            (0x7112, "032_4_0", "l/h", (660,)),
+            (0x7112, "036_2_0", "bar", (711,)),
+            (0x7112, "038_2_0", "bar", (722,)),
+            (0x7112, "020_2_0", "°C", (395, 396, 531, 532)),
+            (0x7112, "022_2_0", "°C", (412, 413, 548, 549)),
+            (0x7112, "040_1_0", "%", (1972,)),
+            (0x7E61, "012_1_0", "%", (2168,)),
+            (0x7E62, "012_1_0", "%", (2238,)),
+            (0x7121, "000_2_0", "°C", (13812, 13813)),
+            (0x7121, "002_1_0", "", (13686,)),
+            (0x7127, "002_1_0", "", (16656,)),
+        ):
+            if 0x7121 <= address <= 0x7127:
+                inventory[
+                    parameters.DeviceIdentity(0, address, "Fixture", "fixture")
+                ] = []
+            endpoint = SimpleNamespace(
+                product_details={"serial": "fixture"},
+                bus_src="Controller" if address == 0x7112 else "Fixture",
+                unit=unit,
+            )
+            key = f"00_0010_{address:04X}_0100__{field}"
+            args = (
+                key,
+                endpoint,
+                controller,
+                catalog.BX_PLUS_CHANGESET,
+                parsed,
+                inventory,
+            )
+            candidates = parameters.telemetry_parameter_candidates(*args)
+            self.assertEqual(
+                tuple(index for _, ((_, index),) in candidates), expected, key
+            )
+            self.assertTrue(all(kind == "review_only" for kind, _ in candidates))
+            self.assertIsNone(parameters.telemetry_read_plan(*args))
         self.assertEqual(
             Counter(row.metadata["rpt_storage"] for row in definitions.values()),
             {
@@ -3247,12 +3600,13 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
     async def test_native_observations_restore_without_capture(self):
         path = Path(package.__path__[0]) / "__init__.py"
         tree = ast.parse(path.read_text(encoding="utf-8"))
-        function = next(
+        functions = [
             node
             for node in tree.body
-            if isinstance(node, ast.AsyncFunctionDef)
-            and node.name == "_async_restore_observations"
-        )
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+            and node.name
+            in ("_async_restore_observations", "_async_catalog", "_remember_catalogue")
+        ]
         parameters = importlib.import_module(f"{PACKAGE}.parameters")
         profile = parameters.PROFILES[0]
         controller = parameters.DeviceIdentity(0, profile.address, "BX Plus", "gateway")
@@ -3294,29 +3648,49 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
                 data=None,
                 last_update_success=True,
                 async_update_listeners=MagicMock(),
+                invalidate_inventory_refresh=MagicMock(),
             ),
             capture_store=SimpleNamespace(async_load=AsyncMock(return_value=stored)),
+            catalogue_identity=None,
             closing=False,
         )
         ns = {
             "find_profile": lambda _: (profile, controller),
             "RelayDiscovery": parameters.RelayDiscovery,
-            "_async_catalog": AsyncMock(side_effect=catalog.CatalogError("missing")),
             "source_for": catalog.source_for,
             "CatalogError": catalog.CatalogError,
             "HomeAssistantError": RuntimeError,
             "_LOGGER": logging.getLogger(__name__),
         }
         exec(  # noqa: S102
-            compile(ast.Module(body=[function], type_ignores=[]), str(path), "exec"),
+            compile(ast.Module(body=functions, type_ignores=[]), str(path), "exec"),
             ns,
         )
+        real_catalog = ns["_async_catalog"]
+        ns["_async_catalog"] = AsyncMock(side_effect=catalog.CatalogError("missing"))
         await ns["_async_restore_observations"](None, runtime)
         relay = runtime.relay_coordinator
         self.assertFalse(relay.last_update_success)
         self.assertFalse(relay.data.capabilities)
         self.assertEqual(relay.data.known_relays, {cap.unique_id: cap})
         relay.async_update_listeners.assert_called_once()
+        # A successfully loaded exact catalogue survives into the next live
+        # refresh without a second parse; restored values remain historical.
+        relay.data = None
+        source = catalog.source_for(controller.address, profile.configuration_changeset)
+        vendor = catalog.Catalog(source.digest, (), source)
+        ns["_async_catalog"] = AsyncMock(return_value=vendor)
+        await ns["_async_restore_observations"](None, runtime)
+        self.assertEqual(
+            runtime.catalogue_identity, (controller, source.changeset, vendor)
+        )
+        self.assertFalse(relay.last_update_success)
+        self.assertFalse(relay.data.capabilities)
+        relay.invalidate_inventory_refresh.assert_called_once()
+        ns["_async_catalog"].assert_awaited_once()
+        # No HA config/path or executor is supplied: only the verified fast
+        # path can succeed for the same archive identity.
+        self.assertIs(await real_catalog(None, source, runtime=runtime), vendor)
         relay.data = None
         stored["native_observations"]["controller"][-1] = "different"
         await ns["_async_restore_observations"](None, runtime)
@@ -3355,7 +3729,10 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
             coordinator=SimpleNamespace(
                 api=SimpleNamespace(supports_parameter_access=True)
             ),
-            relay_coordinator=SimpleNamespace(invalidate_inventory_refresh=MagicMock()),
+            relay_coordinator=SimpleNamespace(
+                invalidate_inventory_refresh=MagicMock(),
+                data=SimpleNamespace(inventory_cursor=None),
+            ),
             capture_store=SimpleNamespace(
                 async_load=AsyncMock(return_value={"capture": {"identity": "old"}}),
                 async_save=AsyncMock(),
@@ -3437,9 +3814,17 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
         runtime.capture_store.async_save.assert_not_called()
         self.assertTrue(await ns["_async_restore_capture"](None, runtime))
         self.assertFalse(runtime.capture_needs_confirmation)
-        runtime.relay_coordinator.invalidate_inventory_refresh.assert_called_once()
+        # Catalogue confirmation already requested full revalidation.
+        # A completed capture must not replace that request with rotation.
+        invalidate = runtime.relay_coordinator.invalidate_inventory_refresh
+        invalidate.assert_called_once_with()
         self.assertIsNone(runtime.checkpoint_error)
         self.assertEqual(runtime.capture.started_at, historical.started_at)
+        # When the verified catalogue was already restored, the capture
+        # itself must still request a complete native inventory refresh.
+        invalidate.reset_mock()
+        self.assertTrue(await ns["_async_restore_capture"](None, runtime))
+        invalidate.assert_called_once_with()
 
     def runtime(self, operation):
         definitions = tuple(

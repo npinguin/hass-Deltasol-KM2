@@ -43,9 +43,9 @@ class DashboardTests(unittest.TestCase):
             "action_error_code",
             "scoped_control",
             "service_request",
-            "telemetry_sources",
             "telemetry_evidence",
             "device_belongs_to_entry",
+            "canonical_dashboard_device",
         }
         cls.ns = {
             "ConfigEntryState": SimpleNamespace(LOADED="loaded"),
@@ -70,9 +70,54 @@ class DashboardTests(unittest.TestCase):
         tree.body.extend(
             node
             for node in contract_tree.body
-            if isinstance(node, ast.FunctionDef) and node.name == "is_operating_control"
+            if isinstance(node, ast.FunctionDef)
+            and node.name in ("is_operating_control", "capability_device_key")
         )
         exec(compile(tree, str(PATH), "exec"), cls.ns)  # noqa: S102
+
+    def test_historical_sensor_projects_only_to_unique_visible_physical_owner(self):
+        project = self.ns["canonical_dashboard_device"]
+        row = SimpleNamespace(entity_id="sensor.old", unique_id="old")
+        old = SimpleNamespace(id="old")
+        native = SimpleNamespace(id="native")
+        duplicate = SimpleNamespace(id="duplicate")
+        identity = "gateway/00/6651/input/S1/temperature"
+        observations = {"old": [("route", None, None)]}
+        identities = {"route": identity}
+        key = ("deltasol", "vbus:gateway/00/6651")
+        self.assertIs(
+            project(row, old, observations, identities, {key: {"native": native}}),
+            native,
+        )
+        self.assertIs(project(row, old, observations, identities, {}), old)
+        self.assertIs(
+            project(
+                row,
+                old,
+                observations,
+                identities,
+                {key: {"native": native, "duplicate": duplicate}},
+            ),
+            old,
+        )
+        self.assertIs(
+            project(row, old, observations, {}, {key: {"native": native}}), old
+        )
+        observations["old"].append(("other", None, None))
+        self.assertIs(
+            project(row, old, observations, identities, {key: {"native": native}}),
+            old,
+        )
+        identities["other"] = "gateway/00/6652/input/S1/temperature"
+        self.assertIs(
+            project(row, old, observations, identities, {key: {"native": native}}),
+            old,
+        )
+        row.entity_id = "select.old"
+        self.assertIs(
+            project(row, old, observations, identities, {key: {"native": native}}),
+            old,
+        )
 
     def test_opt_in_and_admin_are_independent(self):
         entry = SimpleNamespace(
@@ -234,6 +279,18 @@ class DashboardTests(unittest.TestCase):
             "requirements_not_confirmed",
         )
         self.assertEqual(availability(state, None, None, True, False), "available")
+        state.entity_id = "sensor.temperature"
+        state.attributes = {
+            "source": "vbus",
+            "property_identity": "native",
+            "source_mapping": "verified",
+            "freshness": "unknown",
+        }
+        self.assertEqual(availability(state, None, None, False, False), "available")
+        state.attributes["freshness"] = "stale_last_known"
+        self.assertEqual(
+            availability(state, None, None, False, False), "telemetry_unavailable"
+        )
 
     def test_assignments_deduplicate_and_reject_conflicting_native_observations(self):
         project = self.ns["project_assignments"]
@@ -423,31 +480,33 @@ class DashboardTests(unittest.TestCase):
             access(registered, setting, state, user, False), ("settings", False)
         )
 
-    def test_telemetry_evidence_uses_exact_current_device_field(self):
-        self.ns["re"] = re
-        self.ns["sensor_identity"] = lambda _registry, _entry, serial, key: (
-            f"{serial}_{key}"
-        )
-        key = "00_0010_7112_0100__000_2_0"
-        endpoint = SimpleNamespace(
-            product_details={"serial": "private"}, bus_src="Controller"
-        )
-        coordinator = SimpleNamespace(last_update_success=True, data={key: endpoint})
-        sources = self.ns["telemetry_sources"](None, "entry", coordinator)
-        row = SimpleNamespace(entity_id="sensor.actual", unique_id=f"private_{key}")
-        device = SimpleNamespace(identifiers={("deltasol", "private_Controller")})
+    def test_telemetry_evidence_uses_selected_native_sensor_source(self):
         evidence = self.ns["telemetry_evidence"]
+        state = SimpleNamespace(
+            entity_id="sensor.actual",
+            state="42",
+            attributes={
+                "source": "http",
+                "source_mapping": "00_0010_7112_0100__000_2_0",
+            },
+        )
         self.assertEqual(
-            evidence(row, device, sources),
+            evidence(state),
             {"telemetry_packet": "00_0010_7112_0100", "telemetry_field": "000_2_0"},
         )
-        self.assertEqual(evidence(row, device, {}), {})
-        self.assertEqual(evidence(row, SimpleNamespace(identifiers=set()), sources), {})
-        coordinator.last_update_success = False
-        self.assertEqual(self.ns["telemetry_sources"](None, "entry", coordinator), {})
-        coordinator.last_update_success = True
-        sources[row.unique_id].append((key, "private_Controller"))
-        self.assertEqual(evidence(row, device, sources), {})
+        state.attributes["source_mapping"] = "00_0010_7E61_0100__000_2_0"
+        self.assertEqual(evidence(state)["telemetry_packet"], "00_0010_7E61_0100")
+        state.attributes = {
+            "source": "vbus",
+            "source_mapping": "7112/2734DABC/Sensor_Regler_S1_Wert_C/225",
+        }
+        self.assertEqual(evidence(state)["telemetry_source"], "vbus")
+        state.state = "unavailable"
+        self.assertEqual(evidence(state), {})
+        state.state = "42"
+        state.attributes["source_mapping"] = "private-secret"
+        self.assertEqual(evidence(state), {})
+        self.assertEqual(evidence(None), {})
 
     def test_every_static_profile_contract_has_an_authorized_dashboard_depth(self):
         package = types.ModuleType("_deltasol_dashboard_profile")
