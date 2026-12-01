@@ -6368,6 +6368,8 @@ async def native_temperature_fallback(hass, entry, registry):
                 Peer.snapshot_timestamp += 5
                 await telemetry.async_refresh()
                 assert SENSOR_UID in telemetry.stale_http_keys
+                assert telemetry.http_poll_evidence["sessions_before"] is not None
+                assert telemetry.http_packet_times[SENSOR_UID][0] is not None
             finally:
                 release.set()
                 await refresh
@@ -6392,6 +6394,20 @@ async def native_temperature_fallback(hass, entry, registry):
         assert float(hass.states.get(sensor).state) == 42
         assert hass.states.get(sensor).attributes["source"] == "http"
         assert SENSOR_UID not in telemetry.fallback_keys
+        from custom_components.deltasol.diagnostics import (
+            async_get_config_entry_diagnostics,
+        )
+
+        diagnostic = await async_get_config_entry_diagnostics(hass, entry)
+        report = diagnostic["telemetry"]
+        assert report["last_http_poll"]["received_at"]
+        assert report["poll_interval_seconds"] > 0
+        assert any(
+            row["source_address"] == "7112"
+            and row["command"] == "0100"
+            and row["http_packet_age_seconds"] == 0
+            for row in report["fields"]
+        )
         # The bulk service fails while its identity endpoint remains
         # reachable. Only the temperature may recover; no live controls.
         Peer.deny_http_data = True

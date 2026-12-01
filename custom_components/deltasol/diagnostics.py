@@ -181,9 +181,7 @@ def telemetry_field_inventory(telemetry, discovery, capture, catalogue_identity)
         ):
             unit = None
         numeric = type(value) is int or (type(value) is float and isfinite(value))
-        http = live.get(key)
-        packet_at = getattr(http, "packet_at", None)
-        snapshot_at = getattr(http, "snapshot_at", None)
+        packet_at, snapshot_at = telemetry.http_packet_times.get(key, (None, None))
         row = {
             "channel": f"{device.channel:02X}",
             "source_address": f"{device.address:04X}",
@@ -690,6 +688,7 @@ async def async_get_config_entry_diagnostics(hass, entry):
         "telemetry": {
             "available": telemetry.last_update_success,
             "poll_interval_seconds": telemetry.update_interval.total_seconds(),
+            "last_http_poll": telemetry.http_poll_evidence,
             "cached_sensor_count": len(telemetry.data or {}),
             "known_sensor_count": len(telemetry.telemetry_observations),
             "current_sensor_count": len(telemetry.data or {})

@@ -2297,6 +2297,9 @@ class RelayParameters:
             "last_failure": None,
             "last_acquisition": None,
             "last_failed_acquisition": None,
+            "active_session_started_at": None,
+            "last_session_started_at": None,
+            "last_session_finished_at": None,
         }
 
     def transport_health(self):
@@ -2388,6 +2391,9 @@ class RelayParameters:
         )
         self._health = {
             **previous,
+            "active_session_started_at": None,
+            "last_session_started_at": previous["active_session_started_at"],
+            "last_session_finished_at": datetime.now(UTC).isoformat(),
             "last_acquisition": acquisition or previous["last_acquisition"],
             "last_failed_acquisition": (
                 acquisition
@@ -2439,6 +2445,10 @@ class RelayParameters:
             if delay > 0:
                 sleep(delay)
             started = monotonic()
+            self._health = {
+                **self._health,
+                "active_session_started_at": datetime.now(UTC).isoformat(),
+            }
             connect_seconds = None
             session = None
             failure = None

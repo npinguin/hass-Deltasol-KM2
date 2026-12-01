@@ -1716,6 +1716,8 @@ class DeltasolCoordinator(DataUpdateCoordinator):
         self.fallback_keys = set()
         self.stale_http_keys = set()
         self.http_revision = 0
+        self.http_packet_times = {}
+        self.http_poll_evidence = None
         # Ephemeral evidence only; never restore a pending lower clock epoch.
         self.packet_clock_candidates = {}
         self.api = DeltasolApi(
@@ -1846,6 +1848,10 @@ class DeltasolCoordinator(DataUpdateCoordinator):
     async def async_update_data(self):
         """Fetch data from the Resol KM1/KM2, DL2/DL2Plus/DL3, VBus/LAN, VBus/USB."""
         self.http_revision += 1
+        started = datetime.now(UTC)
+        before = self.api.parameter_transport_health() or {}
+        self.http_packet_times = {}
+        self.http_poll_evidence = None
         async with asyncio.timeout(DEFAULT_TIMEOUT):
             try:
                 data = await self.hass.async_add_executor_job(self.api.fetch_data)
@@ -1857,6 +1863,23 @@ class DeltasolCoordinator(DataUpdateCoordinator):
             else:
                 if data is not None and self.api.product_details:
                     data, routes = reconcile_http_routes(self.historical_data, data)
+                    # Preserve timing even when a cached packet is rejected by
+                    # the live projection. No additional poll or value cache.
+                    self.http_packet_times = {
+                        key: (endpoint.packet_at, endpoint.snapshot_at)
+                        for key, endpoint in data.items()
+                        if endpoint.packet_at is not None
+                    }
+                    after = self.api.parameter_transport_health() or {}
+                    self.http_poll_evidence = {
+                        "started_at": started.isoformat(),
+                        "received_at": datetime.now(UTC).isoformat(),
+                        "sessions_before": before.get("sessions"),
+                        "sessions_after": after.get("sessions"),
+                        "active_session_before": before.get("active_session_started_at"),
+                        "active_session_after": after.get("active_session_started_at"),
+                        "last_session_finished_at": after.get("last_session_finished_at"),
+                    }
                     rebased = set()
                     data = current_telemetry(
                         self.telemetry_observations,
@@ -2350,8 +2373,7 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                 key: plan
                 for key, plan in missing.items()
                 if current_plans.get(key) == plan
-                and telemetry.telemetry_observations.get(key)
-                == prior_observations[key]
+                and telemetry.telemetry_observations.get(key) == prior_observations[key]
             }
         if not missing:
             return
