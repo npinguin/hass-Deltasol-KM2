@@ -951,9 +951,8 @@ class DeltasolSensor(CoordinatorEntity, SensorEntity):
             if not self.coordinator.last_update_success:
                 attr["Measurement status"] = "telemetry_unavailable"
             elif (
-                (current := (self.coordinator.data or {}).get(self.data_key))
-                and reserved_temperature(current)
-            ):
+                current := (self.coordinator.data or {}).get(self.data_key)
+            ) and reserved_temperature(current):
                 attr["Measurement status"] = "sensor_fault"
             elif (
                 self.data_key in self.coordinator.equivalent_sensor_routes
