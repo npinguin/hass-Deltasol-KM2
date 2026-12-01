@@ -488,22 +488,17 @@ class DeltasolApi:
     def fetch_data_dlx(self):
         _LOGGER.debug("Retrieving data from dlx")
 
-        response = {}
-
         url = f"http://{self.host}:{self.port}/dlx/download/live"
-        debugMessage = f"DLX requesting sensor data url {url}"
-
+        params = {}
         if self.username is not None and self.password is not None:
-            auth = f"?sessionAuthUsername={self.username}&sessionAuthPassword={self.password}"
-            filter = f"&filter={self.api_key}" if self.api_key else ""
-            url = f"{url}{auth}{filter}"
-            debugMessage = (
-                f"DLX requesting sensor data url {url.replace(self.password, '***')}"
-            )
+            params["sessionAuthUsername"] = self.username
+            params["sessionAuthPassword"] = self.password
+        if self.api_key:
+            params["filter"] = self.api_key
 
-        _LOGGER.debug(debugMessage)
-
-        response = self._http_request("GET", url, timeout=HTTP_TIMEOUT)
+        response = self._http_request(
+            "GET", url, params=params, timeout=HTTP_TIMEOUT
+        )
 
         if response.status_code == 200:
             response = response.json()

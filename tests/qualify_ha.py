@@ -23,6 +23,7 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import ClassVar
 from unittest.mock import patch
+from urllib.parse import parse_qs, urlsplit
 
 ADDRESS = 0x7112
 RELAY = 2019
@@ -531,6 +532,8 @@ class Peer:
 
     temperature = (42.0, "°C")
     secondary_unknown = False
+    secondary_product = "KM2"
+    secondary_filtered_reads = 0
     temperature_missing = False
     temperature_refused = False
     refuse_after_save = None
@@ -1384,18 +1387,62 @@ class VBusServer(socketserver.ThreadingTCPServer):
 
 class HttpHandler(BaseHTTPRequestHandler):
     def do_GET(self):
-        assert self.path == "/cgi-bin/get_resol_device_information"
         if Peer.deny_http:
             self.send_error(503)
             return
-        serial = (
-            "isolated-secondary"
-            if self.server.server_port == 18081
-            else Peer.gateway_serial
-        )
+        secondary = self.server.server_port == 18081
+        product = Peer.secondary_product if secondary else "KM2"
+        request = urlsplit(self.path)
+        if request.path == "/dlx/download/live":
+            assert secondary and product in ("DL2", "DL3")
+            query = parse_qs(request.query)
+            if product == "DL3" and query.get("sessionAuthPassword") != ["http-test"]:
+                self.send_error(401)
+                return
+            if product == "DL3":
+                assert query["sessionAuthUsername"] == ["admin"]
+            else:
+                assert "sessionAuthUsername" not in query
+                assert "sessionAuthPassword" not in query
+            if "filter" in query:
+                assert query["filter"] == ["qualification & scope"]
+                Peer.secondary_filtered_reads += 1
+            result = {
+                "headers": [
+                    {
+                        "id": "00_0010_7FFE_0100",
+                        "description": "Unprofiled peer",
+                        "destination_name": "Broadcast",
+                        "source_name": "Unprofiled peer",
+                        "fields": [
+                            {
+                                "id": "000_2_0",
+                                "name": "Temperature S1",
+                                "unit": "°C",
+                            }
+                        ],
+                    }
+                ],
+                "headersets": [
+                    {
+                        "packets": [
+                            {
+                                "header_index": 0,
+                                "field_values": [
+                                    {"field_index": 0, "raw_value": 42.0}
+                                ],
+                            }
+                        ]
+                    }
+                ],
+            }
+            self.send(json.dumps(result).encode(), "application/json")
+            return
+        assert request.path == "/cgi-bin/get_resol_device_information"
+        serial = "isolated-secondary" if secondary else Peer.gateway_serial
         data = (
-            f'product = "KM2"\nvendor = "RESOL"\nserial = "{serial}"\n'
-            'version = "2.0"\nbuild = "test"\nname = "KM2"\nfeatures = "VBus"\n'
+            f'product = "{product}"\nvendor = "RESOL"\nserial = "{serial}"\n'
+            f'version = "2.0"\nbuild = "test"\nname = "{product}"\nfeatures = "VBus"\n'
         )
         self.send(data.encode())
 
@@ -1964,8 +2011,8 @@ async def qualify_native_browser(
                 await cdp("Page.navigate", url="about:blank")
 
 
-async def native_generic_controller(hass, primary, admin):
-    """Exercise an unprofiled controller alongside the existing installation."""
+async def native_generic_controller(hass, primary, admin, product="KM2"):
+    """Exercise an unprofiled controller through an original gateway path."""
     from homeassistant.config_entries import ConfigEntryState
     from homeassistant.helpers import entity_registry as er
 
@@ -1976,6 +2023,9 @@ async def native_generic_controller(hass, primary, admin):
 
     registry = er.async_get(hass)
     Peer.secondary_unknown = True
+    Peer.secondary_product = product
+    dlx = product in ("DL2", "DL3")
+    filtered_before = Peer.secondary_filtered_reads
     second = None
     try:
         flow = hass.config_entries.flow
@@ -1984,15 +2034,23 @@ async def native_generic_controller(hass, primary, admin):
             context={"source": "user"},
             data={"host": "127.0.0.1", "port": 18081},
         )
-        assert result["step_id"] == "auth"
-        result = await flow.async_configure(
-            result["flow_id"], {"username": "admin", "password": "http-test"}
-        )
-        assert result["step_id"] == "options"
-        result = await flow.async_configure(result["flow_id"], {"scan_interval": 60})
+        if product != "DL2":
+            assert result["step_id"] == "auth"
+            result = await flow.async_configure(
+                result["flow_id"], {"username": "admin", "password": "http-test"}
+            )
+        assert result["step_id"] == ("dl23options" if dlx else "options")
+        data = {"scan_interval": 60}
+        if dlx:
+            data["api_key"] = "qualification & scope"
+        result = await flow.async_configure(result["flow_id"], data)
         assert result["type"] == "create_entry"
         second = result["result"]
         await hass.async_block_till_done()
+        if dlx:
+            assert second.data["api_key"] == data["api_key"]
+            assert Peer.secondary_filtered_reads > filtered_before
+            filtered_before = Peer.secondary_filtered_reads
         uid = "isolated-secondary_00_0010_7FFE_0100__000_2_0"
         sensor = registry.async_get_entity_id("sensor", "deltasol", uid)
         assert sensor and float(hass.states.get(sensor).state) == 42
@@ -2018,8 +2076,13 @@ async def native_generic_controller(hass, primary, admin):
             assert second.state == ConfigEntryState.LOADED
             runtime = second.runtime_data
             relay = runtime.relay_coordinator
-            assert relay.last_update_success and relay.data.controller is None
-            assert not relay.data.capabilities and not relay.data.configuration
+            if dlx:
+                assert relay is None
+                assert Peer.secondary_filtered_reads > filtered_before
+                filtered_before = Peer.secondary_filtered_reads
+            else:
+                assert relay.last_update_success and relay.data.controller is None
+                assert not relay.data.capabilities and not relay.data.configuration
             transport = runtime.coordinator.api.parameter_transport_health()
             assert transport["sessions"] == 0
             assert runtime.checkpoint_error is None
@@ -2041,18 +2104,22 @@ async def native_generic_controller(hass, primary, admin):
             assert all(not row["control"] for row in rows)
             diagnostic = await async_get_config_entry_diagnostics(hass, second)
             assert diagnostic["parameter_access"]["status"] == (
-                "unsupported_or_ambiguous_controller"
+                "unsupported_gateway" if dlx else "unsupported_or_ambiguous_controller"
             )
             button = registry.async_get_entity_id(
                 "button", "deltasol", f"{second.entry_id}_configuration_discovery"
             )
-            assert button and hass.states.get(button).state == "unavailable"
+            if dlx:
+                assert button is None
+            else:
+                assert button and hass.states.get(button).state == "unavailable"
         assert primary.state == ConfigEntryState.LOADED
-        print("NATIVE_CONTRACT generic controller coexistence PASS", flush=True)
+        print(f"NATIVE_CONTRACT generic controller {product} coexistence PASS", flush=True)
     finally:
         if second is not None:
             assert await hass.config_entries.async_remove(second.entry_id)
         Peer.secondary_unknown = False
+        Peer.secondary_product = "KM2"
 
 
 async def qualify(directory, phase):
@@ -3534,7 +3601,8 @@ async def qualify(directory, phase):
         assert "resol" in hass.data[DATA_PANELS]
         assert len(dashboard_objects(hass, admin)) == 1
         assert registry.async_get(sensor).config_entry_id == entry.entry_id
-        await native_generic_controller(hass, entry, admin)
+        for product in ("KM2", "DL2Plus", "DL2", "DL3"):
+            await native_generic_controller(hass, entry, admin, product)
         for user, ident in ((resident, entry.entry_id), (admin, "other-entry")):
             try:
                 scoped_control(hass, user, ident, select)
@@ -7526,7 +7594,8 @@ async def developer_smoke(directory, phase):
             admin = await hass.auth.async_create_user(
                 "Generic smoke administrator", group_ids=[GROUP_ID_ADMIN]
             )
-            await native_generic_controller(hass, entry, admin)
+            for product in ("KM2", "DL2Plus", "DL2", "DL3"):
+                await native_generic_controller(hass, entry, admin, product)
         hass.states.async_set("sensor.qualification_history_excluded", "17")
         await hass.async_block_till_done()
         await get_instance(hass).async_block_till_done()
