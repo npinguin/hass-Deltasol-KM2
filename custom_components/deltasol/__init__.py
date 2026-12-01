@@ -2375,11 +2375,7 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
             raise UpdateFailed("Controller telemetry is unavailable")
         # A replaced controller or temporarily missing local archive can
         # recover on normal polling. No additional VBus session is opened.
-        if (
-            self.data
-            and self.data.controller
-            and self._configuration_catalog() is None
-        ):
+        if self.data and self.data.controller and self._configuration_catalog() is None:
             try:
                 controller, source = _catalog_identity(self.runtime)
                 catalog = await _async_catalog(self.hass, source, runtime=self.runtime)

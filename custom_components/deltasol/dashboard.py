@@ -370,9 +370,7 @@ def dashboard_objects(hass, user):
         profile, controller = find_profile(telemetry.observed_inventory)
         # Previously supported controls still need outage reporting. An
         # installation with no verified profile has no parameter fault.
-        parameter_access = bool(
-            relay and (profile or snapshot and snapshot.controller)
-        )
+        parameter_access = bool(relay and (profile or snapshot and snapshot.controller))
         parameter_current = bool(
             parameter_access
             and relay.last_update_success
@@ -544,8 +542,10 @@ def dashboard_objects(hass, user):
                 setting, state, confirmed=bool(cap and availability == "available")
             )
             role, priority = capability_role(setting, state, depth)
-            if identities and all(
-                identity.endswith("/volume/total") for identity in identities
+            routes = observations.get(row.unique_id, ())
+            if routes and all(
+                telemetry.capability_identities.get(key, "").endswith("/volume/total")
+                for key, _, _ in routes
             ):
                 section = "energy"
             output_number = None
@@ -554,7 +554,7 @@ def dashboard_objects(hass, user):
                 output_number = known.number
             elif (
                 row.entity_id.startswith("sensor.")
-                and (routes := observations.get(row.unique_id, ()))
+                and routes
                 and all(
                     telemetry.capability_identities.get(key, "").endswith(
                         "/actual_speed"
