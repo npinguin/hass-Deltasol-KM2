@@ -2154,37 +2154,8 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                 )
         return hints
 
-    async def _async_refresh_missing_measurements(self, identity, *, http_failed=False):
-        """Use one read-only grant for missing or stale mapped HTTP fields."""
+    def _measurement_plans(self, identity, live, catalog, *, http_failed):
         telemetry = self.telemetry
-        if (
-            identity is None
-            or telemetry.last_update_success == http_failed
-            or not self.data
-            or self.data.controller != identity
-            or (
-                not http_failed
-                and (
-                    self._pending_names
-                    or self._pending_weekly_owners
-                    or self._pending_relay_recovery
-                )
-            )
-        ):
-            return
-        revision = telemetry.http_revision
-        if http_failed:
-            owner, layout, catalog = self.runtime.catalogue_identity or (
-                None,
-                None,
-                None,
-            )
-            if owner != identity or layout != self.data.changeset:
-                return
-            live = {}
-        else:
-            catalog = self._configuration_catalog()
-            live = telemetry.data or {}
         # Reuse the same source eligibility plan for reads and HTTP recovery.
         # The catalogue is a typed contract, not authority to assume a module.
         inventory = (
@@ -2250,6 +2221,42 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
             )
             if binding:
                 missing[key] = binding
+        return missing
+
+    async def _async_refresh_missing_measurements(self, identity, *, http_failed=False):
+        """Use one read-only grant for missing or stale mapped HTTP fields."""
+        telemetry = self.telemetry
+        if (
+            identity is None
+            or telemetry.last_update_success == http_failed
+            or not self.data
+            or self.data.controller != identity
+            or (
+                not http_failed
+                and (
+                    self._pending_names
+                    or self._pending_weekly_owners
+                    or self._pending_relay_recovery
+                )
+            )
+        ):
+            return
+        revision = telemetry.http_revision
+        if http_failed:
+            owner, layout, catalog = self.runtime.catalogue_identity or (
+                None,
+                None,
+                None,
+            )
+            if owner != identity or layout != self.data.changeset:
+                return
+            live = {}
+        else:
+            catalog = self._configuration_catalog()
+            live = telemetry.data or {}
+        missing = self._measurement_plans(
+            identity, live, catalog, http_failed=http_failed
+        )
         obsolete = telemetry.fallback_keys.difference(missing)
         if obsolete:
             telemetry.fallback_keys.difference_update(obsolete)
@@ -2275,6 +2282,9 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
         )
         stable = telemetry_read_guards(missing.values())
         changeset = self.data.changeset
+        prior_observations = {
+            key: telemetry.telemetry_observations[key] for key in missing
+        }
         try:
             async with self._lock:
                 self._check_open()
@@ -2316,22 +2326,34 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                     )
         except VBusError:
             observed = {}
-        # Discard results superseded by a new HTTP snapshot or controller.
+        # A newer poll is not necessarily a newer measurement. A long grant
+        # can span several identical cached HTTP packets.
         if (
             self.runtime.closing
             or telemetry.last_update_success == http_failed
-            or telemetry.http_revision != revision
-            or (
-                not http_failed
-                and (
-                    telemetry.data is not live
-                    or find_profile(telemetry.observed_inventory)[1] != identity
-                )
-            )
+            or (http_failed and telemetry.http_revision != revision)
             or not self.data
             or self.data.controller != identity
             or self.data.changeset != changeset
         ):
+            return
+        if not http_failed:
+            if (
+                find_profile(telemetry.observed_inventory)[1] != identity
+                or self._configuration_catalog() is not catalog
+            ):
+                return
+            current_plans = self._measurement_plans(
+                identity, telemetry.data or {}, catalog, http_failed=False
+            )
+            missing = {
+                key: plan
+                for key, plan in missing.items()
+                if current_plans.get(key) == plan
+                and telemetry.telemetry_observations.get(key)
+                == prior_observations[key]
+            }
+        if not missing:
             return
         telemetry.fallback_keys.difference_update(missing)
         stamp = datetime.now(UTC)

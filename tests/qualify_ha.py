@@ -6348,17 +6348,50 @@ async def native_temperature_fallback(hass, entry, registry):
         assert SENSOR_UID in telemetry.data
         assert SENSOR_UID in telemetry.stale_http_keys
         before = Peer.temperature_reads
-        await relay.async_refresh()
+        original_read = relay.api.read_configuration_batch
+        ready = threading.Event()
+        release = threading.Event()
+
+        def held_measurement(*args, **kwargs):
+            result = original_read(*args, **kwargs)
+            if "Sensor_Regler_S1_Wert_C" in args[2]:
+                ready.set()
+                if not release.wait(10):
+                    raise AssertionError("Overlapping HTTP poll did not complete")
+            return result
+
+        # The real VBus response must survive an intervening stale HTTP poll.
+        with patch.object(relay.api, "read_configuration_batch", held_measurement):
+            refresh = asyncio.create_task(relay.async_refresh())
+            try:
+                assert await hass.async_add_executor_job(ready.wait, 10)
+                Peer.snapshot_timestamp += 5
+                await telemetry.async_refresh()
+                assert SENSOR_UID in telemetry.stale_http_keys
+            finally:
+                release.set()
+                await refresh
         assert Peer.temperature_reads > before
         assert float(hass.states.get(sensor).state) == 43.7
         assert hass.states.get(sensor).attributes["source"] == "vbus"
         assert not any(
             key.startswith("00_0010_7112_") for key in telemetry.action_telemetry
         )
-        Peer.packet_timestamp = Peer.snapshot_timestamp
-        await telemetry.async_refresh()
+        # The same race must prefer an HTTP packet that actually recovered.
+        ready.clear()
+        release.clear()
+        with patch.object(relay.api, "read_configuration_batch", held_measurement):
+            refresh = asyncio.create_task(relay.async_refresh())
+            try:
+                assert await hass.async_add_executor_job(ready.wait, 10)
+                Peer.packet_timestamp = Peer.snapshot_timestamp
+                await telemetry.async_refresh()
+            finally:
+                release.set()
+                await refresh
         assert float(hass.states.get(sensor).state) == 42
         assert hass.states.get(sensor).attributes["source"] == "http"
+        assert SENSOR_UID not in telemetry.fallback_keys
         # The bulk service fails while its identity endpoint remains
         # reachable. Only the temperature may recover; no live controls.
         Peer.deny_http_data = True
