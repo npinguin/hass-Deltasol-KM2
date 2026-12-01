@@ -2906,7 +2906,8 @@ class RelayParameters:
             changeset = previous.changeset
             if session is not None and (
                 session.read(profile.address, 0) != changeset
-                or "Schema" not in _checked_parameters(
+                or "Schema"
+                not in _checked_parameters(
                     session, profile, changeset, {"Schema": profile.schema_index}
                 )
             ):
@@ -3263,7 +3264,9 @@ class RelayParameters:
             partial(read_scoped, None)
             if local_plan
             else partial(
-                self._read_only_session, profile.address, read_scoped if scoped else read
+                self._read_only_session,
+                profile.address,
+                read_scoped if scoped else read,
             )
         )
         snapshot, settings, hints, completed = yield operation

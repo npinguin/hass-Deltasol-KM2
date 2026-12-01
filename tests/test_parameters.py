@@ -4770,7 +4770,11 @@ class ParameterTests(unittest.TestCase):
             # test-double schema bypass and no cross-grant lookup cache.
             vbus = importlib.import_module(f"{PACKAGE}.vbus")
             session = vbus.VBusSession(Mock())
-            indices = {"Schema": profile.schema_index, first.name: 100, second.name: 200}
+            indices = {
+                "Schema": profile.schema_index,
+                first.name: 100,
+                second.name: 200,
+            }
             session.resolve = Mock(side_effect=lambda address, name: indices[name])
             values = {0: changeset, profile.schema_index: 0, 100: 1, 200: 1}
             session.read = Mock(side_effect=lambda address, index: values[index])
