@@ -5117,9 +5117,7 @@ class ParameterTests(unittest.TestCase):
                 telemetry(), previous=initial, scope=mixed
             ).reconcile(initial)
             self.assertEqual(self.api.transport_health()["sessions"], before + 1)
-            self.assertEqual(
-                mixed_result.configuration[by_name[sibling.name]].raw, 1
-            )
+            self.assertEqual(mixed_result.configuration[by_name[sibling.name]].raw, 1)
             # With the exact 22-name operational bound, the static property
             # stays pending and receives its own normal grant.
             with patch.object(parameters, "SETTINGS_PER_GRANT", 22):
@@ -5167,9 +5165,7 @@ class ParameterTests(unittest.TestCase):
                     batches.close()
             # A dynamically expanding static property remains a separate
             # grant; all operational variants stay together.
-            dynamic = replace(
-                sibling, dependencies=(c.WeeklyProgram("Weekly", 800),)
-            )
+            dynamic = replace(sibling, dependencies=(c.WeeklyProgram("Weekly", 800),))
             self.assertEqual(
                 parameters.routine_settings_batch(
                     mixed, (first, second, dynamic), initial, profile.address
