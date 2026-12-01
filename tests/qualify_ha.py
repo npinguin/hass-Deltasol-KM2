@@ -5851,6 +5851,14 @@ async def native_monitoring_lifecycle(hass, entry, registry):
     original = registry.async_get(sensor)
     assert original.disabled_by is None
     mutations = (Peer.writes, Peer.saves, Peer.bulk_saves)
+    static_uid = "isolated-gateway_7112_Display_Invertiert_configuration"
+    unit_uid = "isolated-gateway_7112_TemperatureHysteresisSelector_configuration"
+    static = registry.async_get_entity_id("switch", "deltasol", static_uid)
+    unit = registry.async_get_entity_id("select", "deltasol", unit_uid)
+    assert static and unit
+    original_static = registry.async_get(static)
+    original_unit = registry.async_get(unit)
+    assert original_static.disabled_by is None and original_unit.disabled_by is None
 
     async def reload_healthy():
         Peer.temperature_missing = False
@@ -5874,6 +5882,8 @@ async def native_monitoring_lifecycle(hass, entry, registry):
     Peer.extra_lookups[semantic_hash("Sensor_Regler_S1_Wert_C")] = 225
     try:
         registry.async_update_entity(sensor, disabled_by=er.RegistryEntryDisabler.USER)
+        registry.async_update_entity(static, disabled_by=er.RegistryEntryDisabler.USER)
+        registry.async_update_entity(unit, disabled_by=er.RegistryEntryDisabler.USER)
         telemetry, relay = await reload_healthy()
         assert registry.async_get(sensor).disabled_by == er.RegistryEntryDisabler.USER
         assert hass.states.get(sensor) is None
@@ -5885,10 +5895,46 @@ async def native_monitoring_lifecycle(hass, entry, registry):
         assert SENSOR_UID not in telemetry.fallback_keys
         assert (Peer.temperature_reads, Peer.temperature_parent_reads) == before
 
+        # A completed capture still requires a full refresh on reload.
+        # Only subsequent routine polling may suspend an optional leaf.
+        await relay.async_refresh()
+        assert relay.last_update_success
+        assert static_uid not in relay.data.configuration
+        assert relay.data.property_quality(static_uid) == "monitoring_disabled"
+        retained, stamp = relay.data.last_observation(static_uid)
+        assert retained is not None and stamp is not None
+        assert unit_uid in relay.data.configuration
+        assert hass.states.get(static) is None and hass.states.get(unit) is None
+        await relay.async_refresh()
+        assert relay.data.last_observation(static_uid) == (retained, stamp)
+        assert unit_uid in relay.data.configuration
+
+        # The registry change must resume ordinary property demand even
+        # before a reload recreates the native entity. No explicit scope.
+        registry.async_update_entity(static, disabled_by=None)
+        registry.async_update_entity(unit, disabled_by=None)
+        await relay.async_refresh()
+        assert relay.last_update_success
+        assert static_uid in relay.data.configuration
+        assert relay.data.last_observation(static_uid)[1] > stamp
+        assert relay.data.configuration[static_uid].raw == Peer.settings[18260]
+
         registry.async_update_entity(sensor, disabled_by=None)
         telemetry, relay = await reload_healthy()
         assert registry.async_get(sensor).disabled_by is None
         assert float(hass.states.get(sensor).state) == 42
+        await relay.async_refresh()
+        for uid, kind, entity_id, original_row in (
+            (static_uid, "switch", static, original_static),
+            (unit_uid, "select", unit, original_unit),
+        ):
+            assert uid in relay.data.configuration
+            assert registry.async_get_entity_id(kind, "deltasol", uid) == entity_id
+            row = registry.async_get(entity_id)
+            assert row.device_id == original_row.device_id
+            assert row.name == original_row.name and row.disabled_by is None
+            state = hass.states.get(entity_id)
+            assert state is not None and state.state not in ("unknown", "unavailable")
         Peer.temperature_missing = True
         before = Peer.temperature_reads
         await telemetry.async_refresh()
@@ -5903,8 +5949,9 @@ async def native_monitoring_lifecycle(hass, entry, registry):
     finally:
         Peer.temperature_missing = False
         Peer.extra_lookups.pop(semantic_hash("Sensor_Regler_S1_Wert_C"), None)
-        if registry.async_get(sensor).disabled_by is not None:
-            registry.async_update_entity(sensor, disabled_by=None)
+        for entity_id in (sensor, static, unit):
+            if registry.async_get(entity_id).disabled_by is not None:
+                registry.async_update_entity(entity_id, disabled_by=None)
 
 
 async def native_temperature_fallback(hass, entry, registry):
@@ -6281,6 +6328,10 @@ async def keep_connected_lifecycle(hass, entry, registry):
             assert current[uid].raw == cap.raw, uid
             entity_id = registry.async_get_entity_id(cap.setting.kind, "deltasol", uid)
             assert entity_id == entity_ids[uid], uid
+            if live and registry.async_get(entity_id).disabled_by is None:
+                state = hass.states.get(entity_id)
+                assert state is not None, uid
+                assert state.state not in ("unknown", "unavailable"), uid
 
     async def set_connection_mode(enabled):
         previous = entry.runtime_data.relay_coordinator.data
@@ -6817,6 +6868,13 @@ async def paired_performance(hass, entry, directory, phase, started, before):
         json.dumps(metrics, sort_keys=True), encoding="utf-8"
     )
     print("DEVELOPER_PAIRED_PERFORMANCE " + json.dumps(metrics), flush=True)
+    if phase == "restored":
+        # Reuse the packaged lifecycle on both exact artifacts, separately
+        # from the read-only benchmark. Unlike refresh_external_inventory,
+        # this journey must not explicitly invalidate the restored inventory.
+        from homeassistant.helpers import entity_registry as er
+
+        await keep_connected_lifecycle(hass, entry, er.async_get(hass))
 
 
 async def developer_smoke(directory, phase):
