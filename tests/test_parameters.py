@@ -4828,6 +4828,122 @@ class ParameterTests(unittest.TestCase):
                 session.resolve.assert_not_called()
             self.session.write_verified.assert_not_called()
 
+    def test_property_grants_require_observed_physical_owner_and_recover(self):
+        setting = parameters_configuration.Setting
+        shared = parameters_configuration.Dependency("Shared", 400, (1,))
+        meter = setting(
+            "A_Meter",
+            100,
+            "Meter",
+            "switch",
+            True,
+            dependencies=(shared,),
+            owner_address=0x7131,
+        )
+        main = setting(
+            "Z_Controller", 200, "Controller", "switch", True, dependencies=(shared,)
+        )
+        profile = replace(parameters.PROFILES[0], settings=(meter, main))
+        self.session.read.return_value = profile.configuration_changeset
+        self.values.update(
+            {meter.name: (100, 0), main.name: (200, 1), shared.name: (400, 1)}
+        )
+        present = {
+            **telemetry(),
+            **telemetry(address="7131", source="DeltaSol BX Plus [HQM #1]"),
+        }
+        ambiguous = {
+            **present,
+            "00_0010_7131_0100__002_2_0": Mock(
+                bus_src="Other meter", product_details={"serial": "gateway"}
+            ),
+        }
+        foreign = {
+            **telemetry(),
+            "00_0010_7131_0100__000_2_0": Mock(
+                bus_src="DeltaSol BX Plus [HQM #1]",
+                product_details={"serial": "foreign"},
+            ),
+        }
+
+        def read_names():
+            return {
+                name
+                for call in self.session.read_parameter_observations.call_args_list
+                for name in call.args[1]
+            }
+
+        with (
+            patch.object(parameters, "PROFILES", (profile,)),
+            patch.object(parameters, "SETTINGS_PER_GRANT", 2),
+        ):
+            initial = self.api.discover(present)
+            by_name = {
+                cap.setting.name: uid for uid, cap in initial.configuration.items()
+            }
+            meter_uid, main_uid = by_name[meter.name], by_name[main.name]
+            self.assertEqual(len(by_name), 2)
+            for data in (telemetry(), ambiguous, foreign):
+                with self.subTest(data=data):
+                    self.session.read_parameter_observations.reset_mock()
+                    before = self.api.transport_health()["sessions"]
+                    fresh = self.api.discover(data)
+                    self.assertEqual(set(fresh.configuration), {main_uid})
+                    self.assertEqual(
+                        self.api.transport_health()["sessions"], before + 2
+                    )
+                    self.assertNotIn(meter.name, read_names())
+                    self.assertIn(shared.name, read_names())
+                    self.session.read_parameter_observations.reset_mock()
+                    before = self.api.transport_health()["sessions"]
+                    scope = parameters.RefreshScope(
+                        names=frozenset({meter.name}), routine=True
+                    )
+                    missing = self.api.discover(
+                        data, previous=initial, scope=scope
+                    ).reconcile(initial)
+                    self.assertEqual(self.api.transport_health()["sessions"], before)
+                    self.assertFalse(read_names())
+                    self.assertEqual(set(missing.configuration), {main_uid})
+                    self.assertEqual(
+                        missing.last_observation(meter_uid),
+                        initial.last_observation(meter_uid),
+                    )
+                    self.assertEqual(
+                        missing.last_observation(main_uid),
+                        initial.last_observation(main_uid),
+                    )
+                    self.assertEqual(
+                        missing.property_quality(meter_uid),
+                        "requirements_not_confirmed",
+                    )
+                    failed = replace(missing, failed_objects=(("device", 0x7131),))
+                    self.session.read_parameter_observations.reset_mock()
+                    recovered_queue = self.api.discover(
+                        data,
+                        previous=failed,
+                        scope=replace(scope, objects=frozenset(failed.failed_objects)),
+                    ).reconcile(failed)
+                    self.assertFalse(recovered_queue.failed_objects)
+                    self.assertNotIn(meter.name, read_names())
+                    self.values[meter.name] = (100, 1)
+                    self.session.read_parameter_observations.reset_mock()
+                    returned = self.api.discover(
+                        present,
+                        previous=recovered_queue,
+                        scope=parameters.RefreshScope(
+                            rotate_inventory=True, routine=True
+                        ),
+                    ).reconcile(recovered_queue)
+                    self.assertEqual(returned.configuration[meter_uid].raw, 1)
+                    self.assertIn(meter.name, read_names())
+                    self.assertIn(shared.name, read_names())
+                    self.assertEqual(
+                        returned.last_observation(main_uid),
+                        initial.last_observation(main_uid),
+                    )
+            self.session.write_verified.assert_not_called()
+
     def test_relay_scope_uses_one_grant_and_preserves_configuration(self):
         setting = parameters_configuration.Setting("Test_A", 100, "A", "switch", True)
         profile = replace(parameters.PROFILES[0], settings=(setting,))

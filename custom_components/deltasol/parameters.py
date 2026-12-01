@@ -2787,6 +2787,21 @@ class RelayParameters:
         profile, controller = find_profile(inventory)
         if profile is None:
             return RelayDiscovery(None, {}, {})
+        # Physical ownership is structural evidence, not a live parameter
+        # value. Only a unique same-controller owner can project a setting.
+        physical_owners = {
+            device.address: device
+            for device in inventory
+            if device.serial == controller.serial
+            and find_device(inventory, device.address) == device
+        }
+
+        def observed_contracts(contracts):
+            return tuple(
+                setting
+                for setting in contracts
+                if (setting.owner_address or profile.address) in physical_owners
+            )
 
         def read_relays(session, changeset):
             capabilities = {}
@@ -3054,6 +3069,11 @@ class RelayParameters:
             # change can touch every theoretical function slot in the profile.
             # Reuse the normal discovery selection, plus previously observed
             # properties invalidated by the action, so each is revalidated live.
+            available_contracts = observed_contracts(contracts)
+            unobserved_names = {setting.name for setting in contracts} - {
+                setting.name for setting in available_contracts
+            }
+            contracts = available_contracts
             candidates = scheduled_setting_names(contracts, hints)
             candidates.update(
                 cap.setting.name for cap in previous.known_settings.values()
@@ -3126,7 +3146,8 @@ class RelayParameters:
             configuration = {
                 uid: cap
                 for uid, cap in previous.configuration.items()
-                if cap.setting.object_key(profile.address) not in objects
+                if physical_owners.get(cap.device.address) == cap.device
+                and cap.setting.object_key(profile.address) not in objects
                 and cap.setting.name not in selected_names
                 and cap.setting.name not in invalidated
                 and cap.setting.name not in suspended
@@ -3161,6 +3182,13 @@ class RelayParameters:
                         for name in suspended
                         if previous.property_reasons.get(name) != "inactive"
                     },
+                    **dict.fromkeys(
+                        unobserved_names
+                        & {
+                            cap.setting.name for cap in previous.known_settings.values()
+                        },
+                        "requirements_not_confirmed",
+                    ),
                 },
             )
             completed = None
@@ -3203,6 +3231,7 @@ class RelayParameters:
             }
             # Historical/live hints never authorize writes. _read_settings
             # independently checks live conditions and identity.
+            contracts = observed_contracts(contracts)
             selected_names = scheduled_setting_names(contracts, effective_hints)
             settings = tuple(
                 setting for setting in contracts if setting.name in selected_names
@@ -3346,6 +3375,13 @@ class RelayParameters:
             and previous.changeset == changeset
             else ()
         )
+        # No retry can positively observe a property of a missing physical
+        # owner. Its historical identity remains eligible when it returns.
+        prior_failures = tuple(
+            key
+            for key in prior_failures
+            if key[0] != "device" or key[1] in physical_owners
+        )
         grants = [
             (batch, False)
             for batch in setting_batches(ordinary, profile.address, prior_failures)
@@ -3424,7 +3460,8 @@ class RelayParameters:
             waiting = {
                 uid: cap
                 for uid, cap in (prior_live.configuration.items() if prior_live else ())
-                if cap.setting.name in pending_names
+                if physical_owners.get(cap.device.address) == cap.device
+                and cap.setting.name in pending_names
                 and cap.setting.name not in invalidated
                 and reasons.get(cap.setting.name) != "inactive"
             }
