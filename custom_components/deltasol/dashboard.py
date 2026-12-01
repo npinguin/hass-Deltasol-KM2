@@ -40,7 +40,7 @@ from .configuration import (
 from .configuration_entity import configuration_name
 from .const import CONF_DASHBOARD, CONF_ENGINEERING, DOMAIN
 from .diagnostics import async_get_config_entry_diagnostics, menu_parameter_reason
-from .parameters import http_field_identity
+from .parameters import find_profile, http_field_identity
 from .sensor import (
     canonical_sensor_groups,
     canonical_sensor_primary,
@@ -362,8 +362,20 @@ def dashboard_objects(hass, user):
         engineering = engineering_enabled(entry, user)
         relay = entry.runtime_data.relay_coordinator
         snapshot = relay.data if relay else None
-        telemetry_current = entry.runtime_data.coordinator.last_update_success
-        parameter_current = bool(relay and relay.last_update_success)
+        telemetry = entry.runtime_data.coordinator
+        telemetry_current = telemetry.last_update_success
+        profile, controller = find_profile(telemetry.observed_inventory)
+        # Previously supported controls still need outage reporting. An
+        # installation with no verified profile has no parameter fault.
+        parameter_access = bool(
+            relay and (profile or snapshot and snapshot.controller)
+        )
+        parameter_current = bool(
+            parameter_access
+            and relay.last_update_success
+            and snapshot
+            and snapshot.controller == controller
+        )
         controls = snapshot.configuration if snapshot else {}
         relays = snapshot.capabilities if snapshot else {}
         static_settings = (
@@ -374,7 +386,6 @@ def dashboard_objects(hass, user):
         objects = {}
         assignments = {}
         visible_devices = {}
-        telemetry = entry.runtime_data.coordinator
         observations = {}
         for key, (endpoint, timestamp) in telemetry.telemetry_observations.items():
             serial = endpoint.product_details["serial"]
@@ -700,8 +711,13 @@ def dashboard_objects(hass, user):
                         "telemetry": bool(
                             entry.runtime_data.coordinator.last_update_success
                         ),
-                        "parameter_access": bool(relay),
+                        "parameter_access": parameter_access,
                         "parameter_current": parameter_current,
+                        "generic_controller": (
+                            telemetry_current
+                            and profile is None
+                            and not (snapshot and snapshot.controller)
+                        ),
                         "parameter_observed_at": (
                             snapshot.observed_at.isoformat()
                             if snapshot and snapshot.observed_at

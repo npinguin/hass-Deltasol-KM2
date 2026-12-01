@@ -215,6 +215,20 @@ test("attention is grouped by observed condition and gateway failure is not repe
   p.current().health.telemetry=false;
   assert.equal(p.attentionItems().length,1);assert.equal(p.attentionItems()[0].reason,"telemetry_unavailable");
 });
+test("unprofiled controller shows measurements, not advanced faults or empty tabs",()=>{
+  const p=model(true,true),asset=p.current().objects[0];
+  asset.capabilities=[p.row("sensor.temperature")];
+  p.current().health={telemetry:true,parameter_access:false,parameter_current:false,generic_controller:true};
+  assert.equal(p.attentionItems().length,0);
+  assert.ok(p.summary().includes(p.t("generic_controller")));
+  assert.ok(!p.summary().includes(p.t("parameter_pending")));
+  assert.ok(!p.tabs().includes("heating"));
+  assert.ok(!p.tabs().includes("energy"));
+  assert.ok(!p.tabs().includes("outputs"));
+  assert.equal(p.visibleRows(asset).length,1);
+  p.current().health.telemetry=false;
+  assert.equal(p.attentionItems()[0].reason,"telemetry_unavailable");
+});
 test("daily controls only use currently permitted native capabilities",()=>{
   const p=model(true,true),asset=p.current().objects[0];asset.name="Heating";
   assert.equal(p.routineControls().length,1);

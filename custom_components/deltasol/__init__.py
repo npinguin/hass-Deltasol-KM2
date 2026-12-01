@@ -309,6 +309,15 @@ async def _async_start_parameters(hass, entry, runtime):
                 runtime.notify_capture()
     if runtime.closing:
         return
+    if (
+        relay.last_update_success
+        and relay.data
+        and relay.data.controller is None
+        and runtime.checkpoint_error == "checkpoint_waiting_for_controller"
+        and runtime.capture is None
+    ):
+        # No controller profile is required for a telemetry-only installation.
+        runtime.checkpoint_error = None
 
     @callback
     def remove_recovery_listener():
@@ -1914,6 +1923,8 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
         return max(self.telemetry.update_interval, timedelta(seconds=60))
 
     def _next_refresh_interval(self, result):
+        if result.controller is None:
+            return timedelta(seconds=30)
         # HA schedules after refresh completion, not after its first grant.
         # Use actual observation deadlines so early grants do not incur
         # another full five-second sleep behind later background grants.
@@ -2353,7 +2364,11 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
             raise UpdateFailed("Controller telemetry is unavailable")
         # A replaced controller or temporarily missing local archive can
         # recover on normal polling. No additional VBus session is opened.
-        if self.data and self._configuration_catalog() is None:
+        if (
+            self.data
+            and self.data.controller
+            and self._configuration_catalog() is None
+        ):
             try:
                 controller, source = _catalog_identity(self.runtime)
                 catalog = await _async_catalog(self.hass, source, runtime=self.runtime)

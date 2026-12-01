@@ -530,6 +530,7 @@ class Peer:
     """Network-side test state; never connect to site devices."""
 
     temperature = (42.0, "°C")
+    secondary_unknown = False
     temperature_missing = False
     temperature_refused = False
     refuse_after_save = None
@@ -1502,6 +1503,15 @@ class HttpHandler(BaseHTTPRequestHandler):
                 result["headersets"][0]["packets"].append(
                     {"field_values": [{"raw_value": temperature[0]}]}
                 )
+            if Peer.secondary_unknown and self.server.server_port == 18081:
+                # A synthetic unprofiled address, not a vendor layout claim.
+                header = result["headers"][0]
+                header["id"] = "00_0010_7FFE_0100"
+                header["source_name"] = header["description"] = "Unprofiled peer"
+                result["headers"] = [header]
+                result["headersets"][0]["packets"] = [
+                    result["headersets"][0]["packets"][0]
+                ]
         self.send(json.dumps([{"result": result}]).encode(), "application/json")
 
     def send(self, data, content_type="text/plain"):
@@ -1952,6 +1962,97 @@ async def qualify_native_browser(
                     "if(location.protocol==='http:')localStorage.removeItem('hassTokens');true"
                 )
                 await cdp("Page.navigate", url="about:blank")
+
+
+async def native_generic_controller(hass, primary, admin):
+    """Exercise an unprofiled controller alongside the existing installation."""
+    from homeassistant.config_entries import ConfigEntryState
+    from homeassistant.helpers import entity_registry as er
+
+    from custom_components.deltasol.dashboard import dashboard_objects
+    from custom_components.deltasol.diagnostics import (
+        async_get_config_entry_diagnostics,
+    )
+
+    registry = er.async_get(hass)
+    Peer.secondary_unknown = True
+    second = None
+    try:
+        flow = hass.config_entries.flow
+        result = await flow.async_init(
+            "deltasol",
+            context={"source": "user"},
+            data={"host": "127.0.0.1", "port": 18081},
+        )
+        assert result["step_id"] == "auth"
+        result = await flow.async_configure(
+            result["flow_id"], {"username": "admin", "password": "http-test"}
+        )
+        assert result["step_id"] == "options"
+        result = await flow.async_configure(result["flow_id"], {"scan_interval": 60})
+        assert result["type"] == "create_entry"
+        second = result["result"]
+        await hass.async_block_till_done()
+        uid = "isolated-secondary_00_0010_7FFE_0100__000_2_0"
+        sensor = registry.async_get_entity_id("sensor", "deltasol", uid)
+        assert sensor and float(hass.states.get(sensor).state) == 42
+        native_device = registry.async_get(sensor).device_id
+        options = hass.config_entries.options
+        result = await options.async_init(second.entry_id)
+        result = await options.async_configure(
+            result["flow_id"],
+            {
+                "vbus_password": "local-test",
+                "enable_dashboard": True,
+                "show_engineering": True,
+            },
+        )
+        assert result["type"] == "create_entry"
+        await hass.async_block_till_done()
+        await await_parameter_start(second)
+        for reload in (False, True):
+            if reload:
+                assert await hass.config_entries.async_reload(second.entry_id)
+                await await_parameter_start(second)
+                await hass.async_block_till_done()
+            assert second.state == ConfigEntryState.LOADED
+            runtime = second.runtime_data
+            relay = runtime.relay_coordinator
+            assert relay.last_update_success and relay.data.controller is None
+            assert not relay.data.capabilities and not relay.data.configuration
+            transport = runtime.coordinator.api.parameter_transport_health()
+            assert transport["sessions"] == 0
+            assert runtime.checkpoint_error is None
+            assert registry.async_get_entity_id("sensor", "deltasol", uid) == sensor
+            assert registry.async_get(sensor).device_id == native_device
+            assert float(hass.states.get(sensor).state) == 42
+            assert hass.states.get(sensor).attributes["capability_identity"] is None
+            views = {view["id"]: view for view in dashboard_objects(hass, admin)}
+            assert primary.entry_id in views
+            generic = views[second.entry_id]
+            assert generic["health"]["telemetry"]
+            assert generic["health"]["generic_controller"]
+            assert not generic["health"]["parameter_access"]
+            assert not generic["health"]["checkpoint"]
+            rows = [
+                row for asset in generic["objects"] for row in asset["capabilities"]
+            ]
+            assert any(row["entity_id"] == sensor for row in rows)
+            assert all(not row["control"] for row in rows)
+            diagnostic = await async_get_config_entry_diagnostics(hass, second)
+            assert diagnostic["parameter_access"]["status"] == (
+                "unsupported_or_ambiguous_controller"
+            )
+            button = registry.async_get_entity_id(
+                "button", "deltasol", f"{second.entry_id}_configuration_discovery"
+            )
+            assert button and hass.states.get(button).state == "unavailable"
+        assert primary.state == ConfigEntryState.LOADED
+        print("NATIVE_CONTRACT generic controller coexistence PASS", flush=True)
+    finally:
+        if second is not None:
+            assert await hass.config_entries.async_remove(second.entry_id)
+        Peer.secondary_unknown = False
 
 
 async def qualify(directory, phase):
@@ -3433,6 +3534,7 @@ async def qualify(directory, phase):
         assert "resol" in hass.data[DATA_PANELS]
         assert len(dashboard_objects(hass, admin)) == 1
         assert registry.async_get(sensor).config_entry_id == entry.entry_id
+        await native_generic_controller(hass, entry, admin)
         for user, ident in ((resident, entry.entry_id), (admin, "other-entry")):
             try:
                 scoped_control(hass, user, ident, select)
@@ -7303,6 +7405,10 @@ async def developer_smoke(directory, phase):
             assert float(hass.states.get(sensor).state) == 42
             assert registry.async_get(sensor).config_entry_id == entry.entry_id
             await native_naming_continuity(hass, entry, registry, sensor, power)
+            admin = await hass.auth.async_create_user(
+                "Generic smoke administrator", group_ids=[GROUP_ID_ADMIN]
+            )
+            await native_generic_controller(hass, entry, admin)
         hass.states.async_set("sensor.qualification_history_excluded", "17")
         await hass.async_block_till_done()
         await get_instance(hass).async_block_till_done()
