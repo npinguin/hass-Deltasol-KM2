@@ -5043,10 +5043,19 @@ class ParameterTests(unittest.TestCase):
                 patch.object(parameters, "ROUTINE_NAMES_PER_GRANT", 1),
                 patch.object(parameters, "SETTINGS_PER_GRANT", 1),
             ):
-                self.assertIsNone(
+                self.assertEqual(
                     parameters.routine_settings_batch(
                         replace(scope, routine=True),
                         (first, sibling),
+                        initial,
+                        profile.address,
+                    ),
+                    (first,),
+                )
+                self.assertIsNone(
+                    parameters.routine_settings_batch(
+                        replace(scope, routine=True),
+                        (sibling, replace(sibling, name="Another", index=201)),
                         initial,
                         profile.address,
                     )
@@ -5163,6 +5172,37 @@ class ParameterTests(unittest.TestCase):
                         self.assertEqual(names.count(setting.name), 1)
                 finally:
                     batches.close()
+                # A superseding action can stop after publication of the
+                # completed operating grant. The unattempted static property
+                # retains its old observation and remains due on the next cycle.
+                stale = replace(
+                    initial,
+                    observation_times={
+                        **initial.observation_times,
+                        by_name[sibling.name]: initial.observed_at
+                        - timedelta(minutes=2),
+                    },
+                )
+                batches = self.api.discovery_batches(
+                    telemetry(), previous=stale, scope=mixed, progressive=True
+                )
+                try:
+                    planning = next(batches)
+                    partial = batches.send(planning()).reconcile(stale)
+                finally:
+                    batches.close()
+                self.assertEqual(
+                    partial.last_observation(by_name[sibling.name]),
+                    stale.last_observation(by_name[sibling.name]),
+                )
+                self.assertIn(
+                    sibling.name,
+                    partial.due_scope(
+                        datetime.now(UTC),
+                        timedelta(seconds=5),
+                        timedelta(minutes=1),
+                    ).names,
+                )
             # A dynamically expanding static property remains a separate
             # grant; all operational variants stay together.
             dynamic = replace(sibling, dependencies=(c.WeeklyProgram("Weekly", 800),))
