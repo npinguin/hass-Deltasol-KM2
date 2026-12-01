@@ -6699,8 +6699,7 @@ def performance_delta(before, started):
     return {
         "seconds": time.monotonic() - started,
         **{
-            name: value - before[name]
-            for name, value in performance_counters().items()
+            name: value - before[name] for name, value in performance_counters().items()
         },
     }
 
@@ -6754,9 +6753,7 @@ async def paired_performance(hass, entry, directory, phase, started, before):
             else operational_ids(relay.data)
         )
         assert ids and ids <= operational_ids(relay.data)
-        with patch(
-            "custom_components.deltasol.parameters.SESSION_GAP_SECONDS", 1.5
-        ):
+        with patch("custom_components.deltasol.parameters.SESSION_GAP_SECONDS", 1.5):
             metrics["cadence"] = await scheduled_cadence(relay, ids, 65)
         assert not metrics["cadence"]["unrenewed"], metrics["cadence"]
         assert Peer.writes == Peer.saves == Peer.bulk_saves == 0
@@ -6808,7 +6805,9 @@ async def developer_smoke(directory, phase):
     # Legacy HA still reads YAML on every boot. Current HA confirms the
     # initial trial and must reuse stable storage with no YAML on restart.
     if phase not in (
-        "smoke-restart-stored", "smoke-archive-stored", "smoke-performance-restored"
+        "smoke-restart-stored",
+        "smoke-archive-stored",
+        "smoke-performance-restored",
     ):
         config["http"] = {"server_host": "127.0.0.1", "server_port": 18123}
     sys.path.insert(0, str(directory))
