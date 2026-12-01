@@ -914,9 +914,7 @@ class Setting:
                 (SolarSelection, AnyDependencies, ActorReferences, FunctionSelection),
             ):
                 result.update(
-                    _dependency_layout(
-                        (dependency,), function_headers=function_headers
-                    )
+                    _dependency_layout((dependency,), function_headers=function_headers)
                 )
             else:
                 result[dependency.name] = dependency.index
