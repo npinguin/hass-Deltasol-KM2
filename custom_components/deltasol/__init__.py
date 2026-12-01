@@ -2715,7 +2715,11 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                 nonlocal prepared
                 observed = change_observation(current)
                 if expected is not None and observed != expected:
-                    raise VBusError("Configuration changed; review again")
+                    # Reuse the rejected-constraint path: no mutation was
+                    # attempted, and only the affected inputs need revalidation.
+                    raise ConfigurationConstraintRejected(
+                        "Configuration changed; review again"
+                    )
                 if not current.setting.save or current.raw == wanted:
                     return
                 # Preserve the first original across edits, and the actual

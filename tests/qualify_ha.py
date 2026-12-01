@@ -4875,13 +4875,32 @@ async def qualify(directory, phase):
         assert Peer.bulk_saves == bulk_before + 2
         assert Peer.weekly_words[18419] == [0x28241C18, -1, -1]
         assert hass.states.get(schedule).state == "06:00-07:00, 09:00-10:00"
-        # Explicit subsequent operator action, never an automatic retry.
-        await hass.services.async_call(
-            "text",
-            "set_value",
-            {"entity_id": schedule, "value": "08:30-10:00, 18:00-20:00"},
-            blocking=True,
+        # The persisted pre-write observation survives the partial outcome.
+        # Recover through the same reviewed Undo action; never replay blindly.
+        from custom_components.deltasol.configuration import configuration_change_view
+
+        schedule_uid = registry.async_get(schedule).unique_id
+        runtime = entry.runtime_data
+        record = runtime.configuration_changes[schedule_uid]
+        stored = await runtime.capture_store.async_load()
+        assert stored["configuration_changes"][schedule_uid] == record
+        assert record["pending"]
+        assert record["previous"]["value"] == "08:30-10:00, 18:00-20:00"
+        review = configuration_change_view(
+            record, runtime.relay_coordinator.data.configuration[schedule_uid]
         )
+        assert review["status"] == "change_uncertain" and review["undo"]
+        restored = await dashboard_request(
+            admin,
+            "deltasol/dashboard/action",
+            entry_id=entry.entry_id,
+            entity_id=schedule,
+            value=None,
+            change_action="undo",
+            change_token=review["token"],
+        )
+        assert restored["success"], restored
+        assert hass.states.get(schedule).state == "08:30-10:00, 18:00-20:00"
         assert Peer.bulk_saves == bulk_before + 3
         assert json.loads(Peer.weekly_file.read_text(encoding="utf-8"))["18419"] == [
             0x50482822,
@@ -5800,12 +5819,44 @@ async def native_configuration_change_lifecycle(hass, entry, registry, request=N
         assert await hass.config_entries.async_reload(entry.entry_id)
         await await_parameter_start(entry)
         relay = entry.runtime_data.relay_coordinator
-        await relay.async_refresh()
-        await hass.async_block_till_done()
+        assert entry.runtime_data.configuration_changes[uid] == (
+            stored["configuration_changes"][uid]
+        )
+        # Setup is intentionally nonblocking. Prove autonomous live recovery
+        # within a bounded interval without invalidation or a forced refresh.
+        try:
+            async with asyncio.timeout(45):
+                while (
+                    not relay.last_update_success
+                    or relay.data is None
+                    or uid not in relay.data.configuration
+                    or hass.states.get(entity_id) is None
+                    or hass.states.get(entity_id).state in ("unknown", "unavailable")
+                ):
+                    await asyncio.sleep(0.1)
+        except TimeoutError as error:
+            raise AssertionError(
+                f"Configuration reload did not recover: {relay.last_exception}"
+            ) from error
         assert registry.async_get_entity_id("number", "deltasol", uid) == entity_id
         assert view()["original"] == original
+        assert view()["current"] == original + 2
+        assert Peer.saves == before + 2
 
-    await change("undo", view()["token"])
+    # An external edit between display and command must be detected on
+    # the live grant, not just against the cached token. No mutation.
+    reviewed = view()
+    Peer.settings[18234] += 1
+    await change("restore", reviewed["token"], rejected=True)
+    assert Peer.saves == before + 2
+    assert entry.runtime_data.relay_coordinator.last_update_success
+    external = view()
+    assert external["status"] == "change_external"
+    assert external["current"] == original + 3
+    assert external["original"] == original
+    assert external["previous"] == original + 1
+    assert external["token"] != reviewed["token"]
+    await change("undo", external["token"])
     assert view()["current"] == original + 1 and Peer.saves == before + 3
     await change("restore", view()["token"])
     assert uid not in entry.runtime_data.configuration_changes
