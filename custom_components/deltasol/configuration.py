@@ -1286,10 +1286,10 @@ def configuration_change_view(record, capability):
         if not current
         else "change_uncertain"
         if record.get("pending")
-        else "change_external"
-        if not confirmed
         else "change_incompatible"
         if not compatible
+        else "change_external"
+        if not confirmed
         else "change_confirmed"
     )
     return {

@@ -7402,7 +7402,10 @@ class ConfigurationChangeTests(unittest.TestCase):
         self.assertEqual(result["status"], "change_confirmed")
         self.assertEqual(view(record, None)["status"], "change_unavailable")
         self.assertIsNone(view(record, None)["token"])
-        self.assertFalse(view(record, replace(current, changeset=124))["restore"])
+        incompatible = view(record, replace(current, changeset=124))
+        self.assertEqual(incompatible["status"], "change_incompatible")
+        self.assertFalse(incompatible["restore"])
+        self.assertFalse(incompatible["undo"])
         record["pending"] = True
         self.assertEqual(view(record, current)["status"], "change_uncertain")
         self.assertTrue(view(record, current)["restore"])

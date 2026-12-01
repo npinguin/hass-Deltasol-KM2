@@ -1641,6 +1641,7 @@ async def qualify_native_browser(
     numeric_peer_index=None,
     schedule_control=None,
     readonly_control=None,
+    relay_output=None,
 ):
     """Exercise the installed panel in a real HA frontend, not mocked callWS."""
     from aiohttp import ClientSession
@@ -1808,6 +1809,35 @@ async def qualify_native_browser(
                         "return !p.shadowRoot.querySelector('[data-tab=engineering]')"
                         " && !p.shadowRoot.querySelector('[data-tab=settings]');"
                     )
+                if relay_output:
+                    target = json.dumps(relay_output)
+                    selector = json.dumps(f'[data-input="{relay_output}"]')
+                    await panel(
+                        "p.shadowRoot.querySelector('[data-tab=outputs]').click();"
+                        "return true;"
+                    )
+                    await ready(f"return !!p?.row({target});")
+                    assert await panel(
+                        f"const row=p.row({target});"
+                        "return row.role==='relay_mode' && row.output_number===4;"
+                    )
+                    if user.is_admin:
+                        await ready(f"return !!p?.shadowRoot.querySelector({selector});")
+                        options = list(
+                            hass.states.get(relay_output).attributes["options"]
+                        )
+                        expected = json.dumps(options)
+                        assert await panel(
+                            f"const input=p.shadowRoot.querySelector({selector});"
+                            "return !input.disabled && "
+                            "JSON.stringify([...input.options].map(o=>o.value))"
+                            f"===JSON.stringify({expected});"
+                        )
+                    else:
+                        assert await panel(
+                            f"return !p.row({target}).control && "
+                            f"!p.shadowRoot.querySelector({selector});"
+                        )
                 if readonly_control:
                     await panel(
                         "p.shadowRoot.querySelector('[data-tab=heating]').click();"
@@ -3549,7 +3579,9 @@ async def qualify(directory, phase):
                 and "a" in row
                 for row in observations
             ), "Native predecessor history was not retained"
-        await qualify_native_browser(hass, admin, entry.entry_id, history_sensor=sensor)
+        await qualify_native_browser(
+            hass, admin, entry.entry_id, history_sensor=sensor, relay_output=select
+        )
         print(
             "ISOLATED_HA actual admin frontend browser and native inspection PASS",
             flush=True,
@@ -4375,6 +4407,7 @@ async def qualify(directory, phase):
             entry.entry_id,
             heating_mode=heating_mode,
             history_sensor=sensor,
+            relay_output=select,
         )
         assert Peer.saves == before + 1 and Peer.settings[14014] == 1
         print("ISOLATED_HA actual resident frontend action PASS", flush=True)
@@ -5759,6 +5792,7 @@ async def representative_refresh(hass, entry, registry, directory, button):
 
 async def native_configuration_change_lifecycle(hass, entry, registry, request=None):
     """Actual native saves, durable original, reviewed undo/restore and acceptance."""
+    from homeassistant.config_entries import ConfigEntryState
     from homeassistant.exceptions import HomeAssistantError
 
     from custom_components.deltasol.configuration import configuration_change_view
@@ -5818,27 +5852,38 @@ async def native_configuration_change_lifecycle(hass, entry, registry, request=N
         # Use a real HA reload, not merely a JSON round trip.
         assert await hass.config_entries.async_reload(entry.entry_id)
         await await_parameter_start(entry)
-        relay = entry.runtime_data.relay_coordinator
-        assert (
-            entry.runtime_data.configuration_changes[uid]
-            == (stored["configuration_changes"][uid])
-        )
-        # Setup is intentionally nonblocking. Prove autonomous live recovery
-        # within a bounded interval without invalidation or a forced refresh.
+        assert entry.runtime_data.relay_coordinator is not relay
+        # HA can schedule another reload after registry re-enables. Follow
+        # the currently installed owner, never wait on an unloaded instance.
+        # Require autonomous recovery within the same deadline, with no
+        # forced refresh, invalidation or suppression of registry events.
         try:
             async with asyncio.timeout(45):
-                while (
-                    not relay.last_update_success
-                    or relay.data is None
-                    or uid not in relay.data.configuration
-                    or hass.states.get(entity_id) is None
-                    or hass.states.get(entity_id).state in ("unknown", "unavailable")
-                ):
+                while True:
+                    runtime = getattr(entry, "runtime_data", None)
+                    current = runtime.relay_coordinator if runtime else None
+                    state = hass.states.get(entity_id)
+                    if (
+                        entry.state == ConfigEntryState.LOADED
+                        and runtime is not None
+                        and not runtime.closing
+                        and current is not None
+                        and not current.closing
+                        and current.last_update_success
+                        and current.data is not None
+                        and uid in current.data.configuration
+                        and state is not None
+                        and state.state not in ("unknown", "unavailable")
+                    ):
+                        break
                     await asyncio.sleep(0.1)
         except TimeoutError as error:
+            reason = getattr(current, "last_exception", None)
             raise AssertionError(
-                f"Configuration reload did not recover: {relay.last_exception}"
+                f"Configuration reload did not recover: {entry.state}, {reason}"
             ) from error
+        persisted = stored["configuration_changes"][uid]
+        assert runtime.configuration_changes[uid] == persisted
         assert registry.async_get_entity_id("number", "deltasol", uid) == entity_id
         assert view()["original"] == original
         assert view()["current"] == original + 2
