@@ -1761,6 +1761,44 @@ def setting_batches(settings, controller_address, isolated_objects=()):
         yield tuple(batch)
 
 
+def inventory_rotation(profile, contracts, candidates, previous, scope, hints, new_names):
+    """Select one background batch, without I/O or advancing live state."""
+    inactive = inactive_rotation_names(contracts, hints, previous.property_reasons)
+    ordinary = []
+    weekly = {}
+    linked = weekly_rotation_slots(previous, profile.weekly_owners, hints)
+    for setting in contracts:
+        if setting.weekly_slot is not None:
+            if setting.weekly_slot in linked:
+                weekly.setdefault(setting.weekly_slot, set()).add(setting.name)
+        elif (
+            setting.name in candidates
+            and setting.name not in inactive
+            and setting.name not in scope.monitoring_disabled
+        ):
+            ordinary.append(setting)
+    rotation = {}
+    for batch in setting_batches(ordinary, profile.address):
+        names = {setting.name for setting in batch}
+        rotation[min(names)] = names
+    for names in weekly.values():
+        rotation[min(names)] = names
+    cursor = previous.inventory_cursor
+    # Newly installed properties take one turn without consuming the cursor.
+    first = (
+        next((key for key in sorted(rotation) if rotation[key] & new_names), None)
+        if new_names
+        else None
+    )
+    if first is not None:
+        return rotation[first], cursor
+    remaining = sorted(key for key in rotation if cursor is None or key > cursor)
+    if not remaining:
+        return set(), None
+    first = remaining[0]
+    return rotation[first], first if len(remaining) > 1 else None
+
+
 def routine_settings_batch(
     scope, settings, previous, controller_address, *, rotation_stable=False
 ):
@@ -1830,6 +1868,83 @@ def routine_settings_batch(
         )
         return bounded_batch(operating, SETTINGS_PER_GRANT)
     return bounded_batch(settings, ROUTINE_NAMES_PER_GRANT)
+
+
+def planned_setting_grants(
+    profile,
+    settings,
+    previous,
+    controller,
+    changeset,
+    physical_owners,
+    hints,
+    known_weekly_owners,
+    completed,
+    scoped,
+    scope,
+):
+    """Pack and order the existing property grants; never perform a read."""
+    completed_names = {setting.name for setting in completed[0]} if completed else set()
+    ordinary = []
+    weekly = {}
+    for setting in settings:
+        if setting.weekly_slot is not None:
+            weekly.setdefault(setting.weekly_slot, []).append(setting)
+        elif setting.name not in completed_names:
+            ordinary.append(setting)
+    prior_failures = (
+        previous.failed_objects
+        if previous
+        and previous.controller == controller
+        and previous.changeset == changeset
+        else ()
+    )
+    prior_failures = tuple(
+        key
+        for key in prior_failures
+        if key[0] != "device" or key[1] in physical_owners
+    )
+    grants = [
+        (batch, False)
+        for batch in setting_batches(ordinary, profile.address, prior_failures)
+    ]
+    linked_slots = {
+        weekly_reference(hints, owner.name, owner.index)
+        for owner in profile.weekly_owners
+    }
+    grants.extend(
+        (tuple(batch), True)
+        for slot, batch in weekly.items()
+        if known_weekly_owners.get(slot) or slot in linked_slots
+    )
+    priority = {key: index for index, key in enumerate(prior_failures)}
+    operating_stamps = {}
+    if scoped and scope.routine:
+        for uid, cap in previous.configuration.items():
+            if is_operating_control(cap.setting):
+                stamp = previous.last_observation(uid)[1]
+                operating_stamps[cap.setting.name] = (
+                    stamp.timestamp() if stamp is not None else float("-inf")
+                )
+
+    def rank(grant):
+        batch, _ = grant
+        return (
+            min(
+                priority.get(setting.object_key(profile.address), len(priority))
+                for setting in batch
+            ),
+            not any(is_operating_control(setting) for setting in batch),
+            min(
+                (operating_stamps.get(setting.name, float("inf")) for setting in batch),
+                default=float("inf"),
+            ),
+        )
+
+    grants.sort(key=rank)
+    if completed is not None:
+        grants.insert(0, (completed[0], False))
+    return grants, prior_failures
 
 
 def _checked_parameters(session, profile, changeset, expected):
@@ -3155,16 +3270,14 @@ class RelayParameters:
                 }
                 for name, row in fresh.items():
                     prior = hints.get(name)
-                    if row == prior:
+                    if row == prior or (prior is None and row.status != "read"):
                         continue
                     dependents, _, affected_owners = previous.affected_configuration(
                         name
                     )
                     if prior is None:
-                        # A first observation is not a change. Do not fan
-                        # out reads for every uninstalled or unresolved slot.
-                        if row.status == "read":
-                            new_names.update(dependents - live_names)
+                        # First positive observations are discovery, not changes.
+                        new_names.update(dependents - live_names)
                         continue
                     invalidated.update(dependents)
                     invalidated.add(name)
@@ -3239,53 +3352,10 @@ class RelayParameters:
                 and module_flags == previous.module_flags
             )
             if scope.rotate_inventory:
-                # Select one dependency-complete background grant by stable
-                # semantic key, not by a mutable positional list offset.
-                inactive = inactive_rotation_names(
-                    contracts, hints, previous.property_reasons
+                rotating, inventory_cursor = inventory_rotation(
+                    profile, contracts, candidates, previous, scope, hints, new_names
                 )
-                ordinary = (
-                    setting
-                    for setting in contracts
-                    if setting.name in candidates
-                    and setting.name not in inactive
-                    and setting.name not in scope.monitoring_disabled
-                    and setting.weekly_slot is None
-                )
-                rotation = {
-                    min(setting.name for setting in batch): {
-                        setting.name for setting in batch
-                    }
-                    for batch in setting_batches(ordinary, profile.address)
-                }
-                for slot in weekly_rotation_slots(
-                    previous, profile.weekly_owners, hints
-                ):
-                    batch_names = {
-                        setting.name
-                        for setting in contracts
-                        if setting.weekly_slot == slot
-                    }
-                    if batch_names:
-                        rotation[min(batch_names)] = batch_names
-                remaining = sorted(
-                    key
-                    for key in rotation
-                    if inventory_cursor is None or key > inventory_cursor
-                )
-                # Give a newly discovered installed property one bounded
-                # grant without advancing past the normal rotation cursor.
-                # Unchanged known controls retain their original timestamps.
-                priority = next(
-                    (key for key in sorted(rotation) if rotation[key] & new_names),
-                    None,
-                )
-                if priority is not None:
-                    names.update(rotation[priority])
-                else:
-                    if remaining:
-                        names.update(rotation[remaining[0]])
-                    inventory_cursor = remaining[0] if len(remaining) > 1 else None
+                names.update(rotating)
             selected_names = {
                 setting.name
                 for setting in contracts
@@ -3531,44 +3601,18 @@ class RelayParameters:
             )
             return observed, quality
 
-        completed_names = (
-            {setting.name for setting in completed[0]} if completed else set()
-        )
-        ordinary = (
-            setting
-            for setting in settings
-            if setting.weekly_slot is None and setting.name not in completed_names
-        )
-        weekly = {}
-        for setting in settings:
-            if setting.weekly_slot is not None:
-                weekly.setdefault(setting.weekly_slot, []).append(setting)
-        prior_failures = (
-            previous.failed_objects
-            if previous
-            and previous.controller == controller
-            and previous.changeset == changeset
-            else ()
-        )
-        # No retry can positively observe a property of a missing physical
-        # owner. Its historical identity remains eligible when it returns.
-        prior_failures = tuple(
-            key
-            for key in prior_failures
-            if key[0] != "device" or key[1] in physical_owners
-        )
-        grants = [
-            (batch, False)
-            for batch in setting_batches(ordinary, profile.address, prior_failures)
-        ]
-        grants.extend(
-            (tuple(batch), True)
-            for slot, batch in weekly.items()
-            if known_weekly_owners.get(slot)
-            or any(
-                weekly_reference(hints, owner.name, owner.index) == slot
-                for owner in profile.weekly_owners
-            )
+        grants, prior_failures = planned_setting_grants(
+            profile,
+            settings,
+            previous,
+            controller,
+            changeset,
+            physical_owners,
+            hints,
+            known_weekly_owners,
+            completed,
+            scoped,
+            scope,
         )
 
         def grant_objects(batch):
@@ -3576,36 +3620,6 @@ class RelayParameters:
                 dict.fromkeys(setting.object_key(profile.address) for setting in batch)
             )
 
-        # Failed objects take priority on the next ordinary cycle; a full
-        # scan still visits the other objects to discover external changes.
-        priority = {key: index for index, key in enumerate(prior_failures)}
-        operating_stamps = {}
-        if scoped and scope.routine:
-            for uid, cap in previous.configuration.items():
-                if is_operating_control(cap.setting):
-                    stamp = previous.last_observation(uid)[1]
-                    operating_stamps[cap.setting.name] = (
-                        stamp.timestamp() if stamp is not None else float("-inf")
-                    )
-        grants.sort(
-            key=lambda grant: (
-                min(
-                    priority.get(key, len(priority)) for key in grant_objects(grant[0])
-                ),
-                not any(is_operating_control(setting) for setting in grant[0]),
-                min(
-                    (
-                        operating_stamps.get(setting.name, float("inf"))
-                        for setting in grant[0]
-                    ),
-                    default=float("inf"),
-                ),
-            )
-        )
-        if completed is not None:
-            # Process the exact already-read batch through the usual
-            # publication/recovery path before attempting remaining grants.
-            grants.insert(0, (completed[0], False))
         known_names = (
             {cap.setting.name for cap in previous.known_settings.values()}
             if previous is not None
