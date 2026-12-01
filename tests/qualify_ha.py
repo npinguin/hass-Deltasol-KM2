@@ -3552,27 +3552,6 @@ async def qualify(directory, phase):
         await qualify_native_browser(hass, admin, entry.entry_id, history_sensor=sensor)
         print("ISOLATED_HA actual admin frontend browser and native inspection PASS", flush=True)
 
-        async def change_request(entity_id, action, token):
-            payload = dict(
-                entry_id=entry.entry_id,
-                entity_id=entity_id,
-                value=None,
-                change_action=action,
-                change_token=token,
-            )
-            before = Peer.saves
-            denied = await dashboard_request(
-                resident, "deltasol/dashboard/action", **payload
-            )
-            assert not denied["success"] and Peer.saves == before
-            return await dashboard_request(
-                admin, "deltasol/dashboard/action", **payload
-            )
-
-        with patch("custom_components.deltasol.parameters.SESSION_GAP_SECONDS", 0.05):
-            await native_configuration_change_lifecycle(
-                hass, entry, registry, request=change_request
-            )
         response = await dashboard_request(
             admin,
             "deltasol/dashboard/action",
@@ -4073,6 +4052,28 @@ async def qualify(directory, phase):
         Peer.extra_values[13834] = 4
         Peer.extra_values[13978] = 1
         await refresh_external_inventory(entry.runtime_data.relay_coordinator)
+
+        async def change_request(entity_id, action, token):
+            payload = {
+                "entry_id": entry.entry_id,
+                "entity_id": entity_id,
+                "value": None,
+                "change_action": action,
+                "change_token": token,
+            }
+            before = Peer.saves
+            denied = await dashboard_request(
+                resident, "deltasol/dashboard/action", **payload
+            )
+            assert not denied["success"] and Peer.saves == before
+            return await dashboard_request(
+                admin, "deltasol/dashboard/action", **payload
+            )
+
+        with patch("custom_components.deltasol.parameters.SESSION_GAP_SECONDS", 0.05):
+            await native_configuration_change_lifecycle(
+                hass, entry, registry, request=change_request
+            )
 
         before_cooling = Peer.saves
         await number("Anlage_Wf1_Mischer_TZiel", 158)
