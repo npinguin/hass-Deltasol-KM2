@@ -5689,9 +5689,9 @@ async def native_hqm_fallback(hass, entry, registry):
                     for field in fields
                     if field not in Peer.hqm_fields
                 )
-                assert hass.states.get(entities["000_4_0"]).attributes[
-                    "source"
-                ] == "http"
+                assert (
+                    hass.states.get(entities["000_4_0"]).attributes["source"] == "http"
+                )
             Peer.hqm_power_missing = False
             Peer.hqm_fields.update(fields)
             await telemetry.async_refresh()
