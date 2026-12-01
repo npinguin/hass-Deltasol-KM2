@@ -2633,8 +2633,11 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
         """Native entities and reviewed actions use one validated owner."""
         try:
             await self._async_set_configuration(
-                unique_id, value, review=review,
-                change_action=change_action, change_token=change_token,
+                unique_id,
+                value,
+                review=review,
+                change_action=change_action,
+                change_token=change_token,
             )
         except VBusError as error:
             await self._async_action_failed(error)
@@ -2651,7 +2654,9 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                 self.runtime, {"configuration_changes": changes}
             )
         except (OSError, ValueError, HomeAssistantError) as error:
-            raise VBusError("Configuration change baseline could not be saved") from error
+            raise VBusError(
+                "Configuration change baseline could not be saved"
+            ) from error
         self.runtime.configuration_changes = changes
 
     async def _async_set_configuration(
@@ -2688,7 +2693,9 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                 target = (
                     expected
                     if change_action == "accept"
-                    else record["original" if change_action == "restore" else "previous"]
+                    else record[
+                        "original" if change_action == "restore" else "previous"
+                    ]
                 )
                 value = target["value"]
                 raw = target["raw"]
@@ -2785,6 +2792,12 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                         if observed == prepared["original"]
                         else {**prepared, "confirmed": observed, "pending": False},
                     )
+            except VBusError as error:
+                # A confirmed physical write must not be reported as rejected
+                # merely because updating its historical record failed.
+                raise HomeAssistantError(
+                    "Configuration readback confirmed; change record pending"
+                ) from error
             finally:
                 self._publish_action(self.data.after_action(verified, dependents))
                 await self._async_confirm_action_dependencies(dependents, owners)

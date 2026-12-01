@@ -28,7 +28,12 @@ const OUTPUT_COPY={
   nl:{outputs:"Relais & uitgangen",override:"Handbediening actief",override_help:"Handbediening kan actief blijven na verlies van Home Assistant. Keer na gecontroleerd gebruik terug naar Auto.",refresh_pending:"Geïnstalleerde instellingen controleren",inspect:"Entiteit inspecteren"},
   fr:{outputs:"Relais et sorties",override:"Commande manuelle active",override_help:"La commande manuelle peut persister après une déconnexion. Revenir en Auto après utilisation surveillée.",refresh_pending:"Vérification des réglages installés",inspect:"Inspecter l’entité"}
 };
-const TEXT_SOURCES=[OUTPUT_COPY,OBSERVATION_COPY,CONTRACT_COPY,EVIDENCE_COPY,TASK_COPY,RELATION_COPY,LIVE_COPY,OBJECT_COPY,WEEK_COPY,ENGINEERING_COPY,STATUS_COPY,COPY,UX_COPY];
+const CHANGE_COPY={
+  en:{changes:"Configuration changes",original:"Original",previous:"Previous",current_value:"Current",undo:"Undo",restore:"Restore original",accept:"Accept changes",change_confirmed:"Changed",change_external:"Changed outside this edit; review current value",change_uncertain:"Previous outcome uncertain; review current value",change_incompatible:"Original context changed",change_unavailable:"Current value unavailable",change_review:"Confirm this reviewed change?",actual_speed:"Actual speed",relay_mode:"Manual mode",actual_unconfirmed:"Actual output not confirmed"},
+  nl:{changes:"Configuratiewijzigingen",original:"Oorspronkelijk",previous:"Vorige",current_value:"Actueel",undo:"Ongedaan maken",restore:"Herstel origineel",accept:"Accepteer wijzigingen",change_confirmed:"Gewijzigd",change_external:"Extern gewijzigd; controleer actuele waarde",change_uncertain:"Vorige uitkomst onzeker; controleer actuele waarde",change_incompatible:"Oorspronkelijk contract gewijzigd",change_unavailable:"Actuele waarde niet beschikbaar",change_review:"Deze gecontroleerde wijziging bevestigen?",actual_speed:"Actueel toerental",relay_mode:"Handbediening",actual_unconfirmed:"Actuele uitgang niet bevestigd"},
+  fr:{changes:"Modifications de configuration",original:"Original",previous:"Précédent",current_value:"Actuel",undo:"Annuler la modification",restore:"Restaurer l’original",accept:"Accepter les modifications",change_confirmed:"Modifié",change_external:"Modifié ailleurs ; vérifier la valeur actuelle",change_uncertain:"Résultat incertain ; vérifier la valeur actuelle",change_incompatible:"Contexte original modifié",change_unavailable:"Valeur actuelle indisponible",change_review:"Confirmer cette modification vérifiée ?",actual_speed:"Vitesse réelle",relay_mode:"Commande manuelle",actual_unconfirmed:"Sortie réelle non confirmée"}
+};
+const TEXT_SOURCES=[CHANGE_COPY,OUTPUT_COPY,OBSERVATION_COPY,CONTRACT_COPY,EVIDENCE_COPY,TASK_COPY,RELATION_COPY,LIVE_COPY,OBJECT_COPY,WEEK_COPY,ENGINEERING_COPY,STATUS_COPY,COPY,UX_COPY];
 const TEXT=Object.fromEntries(["en","nl","fr"].map(lang=>[lang,Object.assign({},...TEXT_SOURCES.map(source=>source[lang]))]));
 const LABELS={
   en:{"anlage wf# activity":"Arrangement function # · Activity","anlage wf# weekly timer enabled":"Arrangement function # · Weekly timer enabled","anlauf mode":"Startup mode","drainback befuellzeit":"Drainback filling time","drainback drainimpuls_dauer":"Drainback drain pulse duration","drainback drainimpuls_verzoegerung":"Drainback drain pulse delay","drainback erholungszeit":"Drainback recovery time","drainback initialisierungszeit":"Drainback initialization time","feststoffkessel modulation rise":"Solid-fuel boiler modulation rise","feststoffkessel sink maximum temperature":"Solid-fuel boiler sink maximum temperature","feststoffkessel source minimum temperature":"Solid-fuel boiler source minimum temperature","feststoffkessel switch-off differential":"Solid-fuel boiler switch-off differential","feststoffkessel switch-on differential":"Solid-fuel boiler switch-on differential","feststoffkessel target differential":"Solid-fuel boiler target differential","feststoffkessel target temperature":"Solid-fuel boiler target temperature","funktionsblock switch-off differential":"Function block switch-off differential","funktionsblock switch-on differential":"Function block switch-on differential","funktionsblock target differential":"Function block target differential","heating pumpe # manual mode":"Heating pump # · Manual mode","heating ventil # manual mode":"Heating valve # · Manual mode","heizung heizkreis# activity":"Heating circuit # · Activity","heizung heizkreis# nachheizung activity":"Heating circuit # · Supplementary heating activity","heizung heizkreis# raumthermostat# temporary activation":"Heating circuit # · Room thermostat # · Temporary activation","heizung heizkreis# raumthermostat# weekly timer enabled":"Heating circuit # · Room thermostat # · Weekly timer enabled","heizung heizkreis# weekly timer enabled":"Heating circuit # · Weekly timer enabled","heizung wf# activity":"Heating function # · Activity","heizung wf# weekly timer enabled":"Heating function # · Weekly timer enabled","nachlauf mode":"Run-on mode","ruecklaufanhebung switch-off differential":"Return temperature boost switch-off differential","ruecklaufanhebung switch-on differential":"Return temperature boost switch-on differential","solar sp# activity":"Solar store # · Activity","solar wf# activity":"Solar function # · Activity","solar wf# bereitschaft activity":"Solar function # · Standby activity","solar wf# bypass activity":"Solar function # · Bypass activity","solar wf# csbypass activity":"Solar function # · CS bypass activity","solar wf# drainback activity":"Solar function # · Drainback activity","solar wf# roehrenkollektor activity":"Solar function # · Tube collector activity","solar wf# zieltemperatur activity":"Solar function # · Target temperature activity","waermeaustausch modulation rise":"Heat exchange modulation rise","waermeaustausch sink maximum temperature":"Heat exchange sink maximum temperature","waermeaustausch source minimum temperature":"Heat exchange source minimum temperature","waermeaustausch switch-off differential":"Heat exchange switch-off differential","waermeaustausch switch-on differential":"Heat exchange switch-on differential","waermeaustausch target differential":"Heat exchange target differential","wmz# activity":"Heat meter # · Activity"},
@@ -304,7 +309,7 @@ class ResolDashboard extends HTMLElement {
     const limits=control&&row.kind==="number"&&Number.isFinite(attrs.min)&&Number.isFinite(attrs.max)?'<small style="display:block">'+escape(this.t("range_limits")+": "+attrs.min+" – "+attrs.max+(attrs.unit_of_measurement?" "+attrs.unit_of_measurement:"")+(Number.isFinite(attrs.step)?" · "+this.t("increment")+" "+attrs.step:""))+'</small>':"";
     const access=control&&["number","select","switch","text"].includes(row.kind)&&!row.control&&this.valid(row)?'<small>'+escape(this.t("not_writable"))+'</small>':"";
     const evidence=this.tab==="engineering"?'<details><summary>'+escape(this.t("source"))+'</summary><pre>'+escape(JSON.stringify({entity_id:row.entity_id,parameter:row.parameter,index:row.reference_index,source_address:row.source_address,controller_address:row.controller_address,references:row.live_reference_context,telemetry_packet:row.telemetry_packet,telemetry_field:row.telemetry_field,telemetry_source:row.telemetry_source,telemetry_parameter_mapping:row.telemetry_parameter_mapping,availability:row.availability},null,2))+'</pre></details>':"";
-    return '<div class="line"><div class="grow"><button class="inspect" data-inspect="'+escape(row.entity_id)+'">'+escape(this.capabilityLabel(row))+'</button><div class="value'+(this.valid(row)||row.availability==="inactive"?"":" warning")+'">'+escape(this.value(row))+'</div>'+(reason?'<small class="warning">'+escape(reason)+'</small>':"")+(historical?'<div class="muted">'+escape(this.t("last_known")+": "+previous)+'</div>':"")+(updated?'<small style="display:block">'+escape(this.t("last_observed"))+': '+escape(updated)+'</small>':"")+limits+access+evidence+'</div><div class="actions">'+(control?this.control(row):"")+'</div></div>';
+    return '<div class="line"><div class="grow"><button class="inspect" title="'+escape(this.t("inspect"))+'" data-inspect="'+escape(row.entity_id)+'">'+escape(this.capabilityLabel(row))+'</button><div class="value'+(this.valid(row)||row.availability==="inactive"?"":" warning")+'">'+escape(this.value(row))+'</div>'+(reason?'<small class="warning">'+escape(reason)+'</small>':"")+(historical?'<div class="muted">'+escape(this.t("last_known")+": "+previous)+'</div>':"")+(updated?'<small style="display:block">'+escape(this.t("last_observed"))+': '+escape(updated)+'</small>':"")+limits+access+evidence+'</div><div class="actions">'+(control?this.control(row):"")+'</div></div>';
   }
   visibleRows(asset,tab=this.tab){
     const rows=asset.capabilities;
@@ -332,7 +337,8 @@ class ResolDashboard extends HTMLElement {
     for(const asset of current.objects){
       if(this.object&&asset.id!==this.object)continue;
       const groups=new Map();
-      for(const row of this.visibleRows(asset)){
+      const attentionRows=[...new Map([...this.visibleRows(asset),...asset.capabilities.filter(row=>row.role==="relay_mode")].map(row=>[row.entity_id,row])).values()];
+      for(const row of attentionRows){
         if(row.depth!=="status"&&row.depth!=="controls"&&row.role!=="configured_activity"&&row.role!=="relay_mode")continue;
         let reason;
         if(row.role==="relay_mode"&&this.valid(row)&&this.state(row)?.state!=="Auto")reason="override";
@@ -353,7 +359,7 @@ class ResolDashboard extends HTMLElement {
   attentionView(){
     const items=this.attentionItems();
     if(!items.length)return '<section class="card"><h2>'+escape(this.t("attention_title"))+'</h2><p class="muted">'+escape(this.t("all_clear"))+'</p></section>';
-    return '<section class="card"><h2>'+escape(this.t("attention_title"))+'</h2>'+items.map(item=>'<div class="line"><div class="grow"><strong class="warning">'+escape(item.asset?this.objectTitle(item.asset):this.t(item.reason))+'</strong>'+(item.rows.length?'<div>'+escape(([...new Set(item.rows.map(row=>this.capabilityLabel(row)))].slice(0,3).join(", ")+(item.rows.length>3?" (+"+(item.rows.length-3)+")":"")))+'</div>':"")+'<p class="muted">'+escape(this.t(item.action))+'</p></div>'+(item.asset&&this.object!==item.asset.id?'<button data-source-object="'+escape(item.asset.id)+'">'+escape(this.t("view_object"))+'</button>':"")+'</div>').join("")+'</section>';
+    return '<section class="card"><h2>'+escape(this.t("attention_title"))+'</h2>'+items.map(item=>'<div class="line"><div class="grow"><strong class="warning">'+escape(item.asset?this.objectTitle(item.asset)+(item.reason==="override"?" · "+this.t("override"):""):this.t(item.reason))+'</strong>'+(item.rows.length?'<div>'+escape(([...new Set(item.rows.map(row=>this.capabilityLabel(row)))].slice(0,3).join(", ")+(item.rows.length>3?" (+"+(item.rows.length-3)+")":"")))+'</div>':"")+'<p class="muted">'+escape(this.t(item.action))+'</p></div>'+(item.asset&&this.object!==item.asset.id?'<button data-source-object="'+escape(item.asset.id)+'">'+escape(this.t("view_object"))+'</button>':"")+'</div>').join("")+'</section>';
   }
   routineControls(){
     const assets=(this.current()?.objects||[]).filter(asset=>!this.object||asset.id===this.object);
@@ -369,7 +375,7 @@ class ResolDashboard extends HTMLElement {
     const h=this.current()?.health;
     if(!h)return "";
     if(this.tab!=="engineering"){
-      return '<section class="card" aria-label="'+escape(this.t("summary"))+'"><h2>'+escape(this.t("summary"))+'</h2><strong class="'+(h.telemetry?"":"warning")+'">'+escape(this.t(h.telemetry?"telemetry_ok":"telemetry_bad"))+'</strong></section>';
+      return '<section class="card" aria-label="'+escape(this.t("summary"))+'"><h2>'+escape(this.t("summary"))+'</h2><strong class="'+(h.telemetry?"":"warning")+'">'+escape(this.t(h.telemetry?"telemetry_ok":"telemetry_bad"))+'</strong>'+(h.refresh_incomplete&&!h.refresh_failed?'<p class="muted">'+escape(this.t("refresh_pending"))+'</p>':"")+'</section>';
     }
     const rows=this.rows().filter(row=>row.depth!=="engineering");
     const available=rows.filter(row=>this.valid(row)).length;
@@ -450,6 +456,40 @@ class ResolDashboard extends HTMLElement {
     const otherSources=this.tab!=="energy"&&(this.current()?.objects||[]).some(asset=>asset.capabilities.some(row=>row.depth==="status"&&row.section==="overview"));
     return '<section class="card"><h2>'+escape(this.t(this.tab))+'</h2><p>'+escape(this.t(this.tab+"_task"))+'</p>'+(this.tab==="energy"&&!energy?'<p class="muted">'+escape(this.t("no_energy_measurement"))+'</p>':"")+(otherSources?'<button data-all-sources>'+escape(this.t("source_measurements"))+'</button>':"")+'</section>'+this.attentionView();
   }
+  outputRows(rows){
+    const groups=new Map();
+    for(const row of rows){
+      const number=row.output_number;
+      if(!groups.has(number))groups.set(number,[]);
+      groups.get(number).push(row);
+    }
+    return [...groups].sort(([a],[b])=>(a||0)-(b||0)).map(([number,items])=>{
+      const modes=items.filter(row=>row.role==="relay_mode"),speeds=items.filter(row=>row.role==="actual_speed");
+      return '<section><h3>R'+escape(number??"?")+'</h3>'+modes.map(row=>this.detail(row,true)).join("")+speeds.map(row=>this.detail(row,false)).join("")+(!speeds.length?'<small>'+escape(this.t("actual_unconfirmed"))+'</small>':"")+'</section>';
+    }).join("");
+  }
+  changesView(){
+    if(!this.current()?.settings)return "";
+    const rows=(this.current()?.objects||[]).filter(asset=>!this.object||asset.id===this.object).flatMap(asset=>asset.capabilities.filter(row=>row.change).map(row=>({asset,row})));
+    if(!rows.length)return "";
+    const show=(value,unit)=>value==null?this.t("not_confirmed"):(typeof value==="boolean"?this.optionLabel(value?"On":"Off"):typeof value==="number"?this.formatNumber(value):String(value))+(unit?" "+unit:"");
+    return '<section class="card"><h2>'+escape(this.t("changes"))+' ('+rows.length+')</h2>'+rows.map(({asset,row})=>{
+      const c=row.change, permitted=this.allowed(row)&&Boolean(c.token);
+      return '<div class="line"><div class="grow"><small>'+escape(this.objectTitle(asset))+'</small><button class="inspect" data-inspect="'+escape(row.entity_id)+'">'+escape(this.capabilityLabel(row))+'</button><div>'+escape(this.t("original")+": "+show(c.original,c.original_unit))+' · '+escape(this.t("current_value")+": "+show(c.current,c.current_unit))+'</div><small>'+escape(this.t("previous")+": "+show(c.previous,c.previous_unit))+'</small><div class="'+(c.status==="change_confirmed"?"muted":"warning")+'">'+escape(this.t(c.status))+'</div></div><div class="actions">'+["undo","restore","accept"].filter(action=>action==="accept"||c[action]).map(action=>'<button data-change-action="'+action+'" data-change-entity="'+escape(row.entity_id)+'" '+(permitted?"":"disabled")+'>'+escape(this.t(action))+'</button>').join("")+'</div></div>';
+    }).join("")+'</section>';
+  }
+  async changeSetting(row,action){
+    if(!row?.change||!this.allowed(row)||!row.change.token||!this.current()?.settings)return;
+    if(action!=="accept"&&!row.change[action])return;
+    if(row.change.status!=="change_confirmed"&&!window.confirm(this.t("change_review")))return;
+    const context=this.context;
+    this.pending=true;this.notice=this.t("working");this.render();
+    try{
+      const result=await this._hass.callWS({type:"deltasol/dashboard/action",entry_id:context,entity_id:row.entity_id,value:null,change_action:action,change_token:row.change.token});
+      if(this.context===context)this.notice=this.t(result.outcome);
+    }catch(error){if(this.context===context)this.notice=this.t(error?.code==="action_rejected"?"action_rejected":"action_uncertain");}
+    finally{this.pending=false;await this.load();this.render();}
+  }
   cards(){
     const assets=(this.current()?.objects||[]).filter(asset=>!this.object||asset.id===this.object);
     const cards=assets.map(asset=>{
@@ -467,7 +507,7 @@ class ResolDashboard extends HTMLElement {
       const ordinary=this.tab!=="settings"&&this.tab!=="engineering"&&this.tab!=="outputs";
       const settingsLink=ordinary&&this.current()?.settings&&asset.capabilities.some(row=>row.depth==="settings"||row.linked_program)?'<button data-object-settings="'+escape(asset.id)+'">'+escape(this.t("domain_settings"))+'</button>':"";
       const scheduleLink=ordinary&&!this.object&&rows.some(row=>row.linked_program)?'<button data-object="'+escape(asset.id)+'">'+escape(this.t("domain_schedule"))+'</button>':"";
-      return '<article class="card">'+header+measurementNotice+(ordinary?this.objectDetail(rows,!this.object&&this.tab!=="energy"):rows.map(row=>this.detail(row,row.depth!=="status")).join(""))+(this.object?this.relationView(asset):"")+settingsLink+scheduleLink+'</article>';
+      return '<article class="card">'+header+measurementNotice+(this.tab==="outputs"?this.outputRows(rows):ordinary?this.objectDetail(rows,!this.object&&this.tab!=="energy"):rows.map(row=>this.detail(row,row.depth!=="status")).join(""))+(this.object?this.relationView(asset):"")+settingsLink+scheduleLink+'</article>';
     }).filter(Boolean);
     return cards.length?'<div class="grid">'+cards.join("")+'</div>':this.tab==="settings"&&this.weekPrograms().length?"":'<p class="muted">'+escape(this.t("empty"))+'</p>';
   }
@@ -480,7 +520,7 @@ class ResolDashboard extends HTMLElement {
     const count=this.attentionItems().length;
     const options=this.installations.map(item=>'<option value="'+escape(item.id)+'" '+(item.id===this.context?"selected":"")+'>'+escape(item.name)+'</option>').join("");
     const objects=assets.map(asset=>'<option value="'+escape(asset.id)+'" '+(asset.id===this.object?"selected":"")+'>'+escape(this.objectTitle(asset))+'</option>').join("");
-    this.shadowRoot.innerHTML='<style>'+style+'</style><main><header>'+(this.brandUrl?'<img class="brand" alt="" src="'+escape(this.brandUrl)+'">':"")+'<h1 class="grow">RESOL</h1><select id="installation" aria-label="'+escape(this.t("installation"))+'">'+options+'</select><button data-refresh>'+escape(this.t("refresh"))+'</button></header><nav aria-label="'+escape(this.t("navigation"))+'">'+tabs.map(tab=>'<button data-tab="'+tab+'" class="'+(this.tab===tab?"active":"")+'" aria-current="'+(this.tab===tab?"page":"false")+'">'+escape(this.t(tab))+'</button>').join("")+'</nav><div role="status" aria-live="polite" class="notice">'+escape(this.notice)+'</div>'+(!this.loaded?'<p>'+escape(this.t("loading"))+'</p>':!installation?'<p>'+escape(this.t("empty"))+'</p>':'<div class="toolbar"><select id="object" aria-label="'+escape(this.t("choose"))+'"><option value="">'+escape(this.t("all"))+'</option>'+objects+'</select>'+(this.tab==="overview"?'<span class="'+(count?"warning":"muted")+'">'+escape(count?this.t("attention")+": "+count:this.t("status"))+'</span>':"")+'</div>'+(this.tab==="settings"?'<section class="card"><h2>'+escape(this.t("configure"))+'</h2><p>'+escape(this.t("configure_help"))+'</p><p class="muted">'+escape(this.t("unsupported"))+'</p><a href="/config/integrations/integration/deltasol">'+escape(this.t("configure"))+'</a></section>':"")+(this.tab==="engineering"?this.summary()+this.engineeringView():"")+(this.tab==="overview"?this.summary()+this.attentionView()+(!this.object?this.routineView():""):"")+this.domainTask()+this.cards()+(this.tab==="settings"?this.weekView():this.object&&this.tab!=="engineering"?this.weekView(false):""))+(this.editor?this.editorView():"")+'</main>';
+    this.shadowRoot.innerHTML='<style>'+style+'</style><main><header>'+(this.brandUrl?'<img class="brand" alt="" src="'+escape(this.brandUrl)+'">':"")+'<h1 class="grow">RESOL</h1><select id="installation" aria-label="'+escape(this.t("installation"))+'">'+options+'</select><button data-refresh>'+escape(this.t("refresh"))+'</button></header><nav aria-label="'+escape(this.t("navigation"))+'">'+tabs.map(tab=>'<button data-tab="'+tab+'" class="'+(this.tab===tab?"active":"")+'" aria-current="'+(this.tab===tab?"page":"false")+'">'+escape(this.t(tab))+'</button>').join("")+'</nav><div role="status" aria-live="polite" class="notice">'+escape(this.notice)+'</div>'+(!this.loaded?'<p>'+escape(this.t("loading"))+'</p>':!installation?'<p>'+escape(this.t("empty"))+'</p>':'<div class="toolbar"><select id="object" aria-label="'+escape(this.t("choose"))+'"><option value="">'+escape(this.t("all"))+'</option>'+objects+'</select>'+(this.tab==="overview"?'<span class="'+(count?"warning":"muted")+'">'+escape(count?this.t("attention")+": "+count:this.t("status"))+'</span>':"")+'</div>'+(this.tab==="settings"?'<section class="card"><h2>'+escape(this.t("configure"))+'</h2><p>'+escape(this.t("configure_help"))+'</p><p class="muted">'+escape(this.t("unsupported"))+'</p><a href="/config/integrations/integration/deltasol">'+escape(this.t("configure"))+'</a></section>':"")+(this.tab==="engineering"?this.summary()+this.engineeringView():"")+(this.tab==="overview"?this.summary()+this.attentionView()+(!this.object?this.routineView():""):"")+this.domainTask()+(this.tab==="settings"?this.changesView():"")+this.cards()+(this.tab==="settings"?this.weekView():this.object&&this.tab!=="engineering"?this.weekView(false):""))+(this.editor?this.editorView():"")+'</main>';
     if(this.tab==="engineering")this.renderInventory();
     if(focusKey){
       const [key,value]=focusKey;
@@ -636,6 +676,7 @@ class ResolDashboard extends HTMLElement {
     else if(d.sourceObject){this.object=d.sourceObject;this.tab="overview";this.editor=null;this.render();}
     else if(d.object)this.selectObject(d.object);
     else if(d.inspect){this.inspect(this.row(d.inspect));}
+    else if(d.changeAction){this.changeSetting(this.row(d.changeEntity),d.changeAction);}
     else if(d.edit){this.edit(this.row(d.edit));}
     else if(d.action){this.action(this.row(d.action),JSON.parse(d.value));}
     else if(d.apply){const input=Array.from(this.shadowRoot.querySelectorAll("[data-input]")).find(node=>node.dataset.input===d.apply);const row=this.row(d.apply);if(input&&row&&input.value!==""&&input.reportValidity())this.action(row,row.kind==="number"?Number(input.value):input.value);}

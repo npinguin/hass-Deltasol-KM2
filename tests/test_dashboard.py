@@ -148,7 +148,22 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(access(row, setting, state, user, False), ("controls", True))
         check.return_value = False
         self.assertEqual(access(row, setting, state, user, False), ("controls", False))
-        self.assertIsNone(access(row, None, state, user, False, relay=True))
+        self.assertEqual(
+            access(row, None, state, user, False, relay=True), ("outputs", False)
+        )
+        check.return_value = True
+        self.assertEqual(
+            access(row, None, state, user, False, relay=True), ("outputs", False)
+        )
+        self.assertEqual(
+            access(row, None, state, user, True, relay=True), ("outputs", True)
+        )
+        sensor = SimpleNamespace(entity_id="sensor.command", entity_category=None)
+        self.assertIsNone(access(sensor, None, state, user, False, command=True))
+        self.assertEqual(
+            access(sensor, None, state, user, True, command=True),
+            ("engineering", False),
+        )
         state.state = "unavailable"
         check.return_value = True
         self.assertEqual(access(row, setting, state, user, False), ("controls", False))

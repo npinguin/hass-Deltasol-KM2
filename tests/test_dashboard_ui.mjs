@@ -395,3 +395,36 @@ test("compressed Engineering metadata is lossless for details and full export",a
   assert.equal(exported.metadata_pool,undefined);
   assert.equal(p.report.reference_inventory.Schema.metadata_ref,0);
 });
+
+test("outputs remain visible without granting relay control and pending is not failure",()=>{
+  const p=model(false,false),asset=p.current().objects[0];
+  const relay={entity_id:"select.relay",kind:"select",name:"R1",depth:"outputs",section:"outputs",role:"relay_mode",output_number:1,control:false};
+  asset.capabilities.push(relay);
+  p._hass.states[relay.entity_id]={state:"Auto",attributes:{options:["Auto","Off","On"]}};
+  p.current().health={telemetry:true,refresh_incomplete:true,refresh_failed:false};
+  assert.ok(p.tabs().includes("outputs"));
+  assert.equal(p.attentionItems().length,0);
+  p.tab="outputs";
+  assert.ok(p.cards().includes("R1"));
+  assert.ok(!p.cards().includes('data-input="select.relay"'));
+  p._hass.states[relay.entity_id].state="Off";
+  assert.ok(p.attentionItems().some(item=>item.reason==="override"));
+  p.current().health.refresh_failed=true;
+  assert.ok(p.attentionItems().some(item=>item.reason==="refresh_incomplete"));
+});
+test("configuration review is scoped and delegates only reviewed change tokens",async()=>{
+  const p=model(true,true),row=p.row("select.heating");
+  row.change={original:"Auto",current:"Day",previous:"Night",status:"change_confirmed",restore:true,undo:true,token:"reviewed"};
+  p.render=()=>{};p.load=async()=>{};
+  let request;
+  p._hass.callWS=async msg=>{request=msg;return {outcome:"observed"};};
+  assert.ok(p.changesView().includes("Auto"));
+  assert.ok(p.changesView().includes('data-change-action="restore"'));
+  await p.changeSetting(row,"restore");
+  assert.equal(request.change_token,"reviewed");
+  assert.equal(request.change_action,"restore");
+  assert.equal(request.value,null);
+  p.current().settings=false;
+  assert.equal(p.changesView(),"");
+  request=null;await p.changeSetting(row,"accept");assert.equal(request,null);
+});

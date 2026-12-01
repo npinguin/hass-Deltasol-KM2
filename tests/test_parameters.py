@@ -7375,6 +7375,40 @@ class ParameterTests(unittest.TestCase):
         self.session.write_verified.assert_not_called()
 
 
+class ConfigurationChangeTests(unittest.TestCase):
+    def test_exact_original_and_previous_context_survive_json_roundtrip(self):
+        setting = parameters_configuration.Setting(
+            "Example", 100, "Example", "switch", True
+        )
+        identity = parameters.DeviceIdentity(0, 0x7112, "controller", "gateway")
+        original = parameters_configuration.ConfigurationCapability(
+            setting, identity, identity, 123, 0
+        )
+        current = replace(original, raw=1)
+        observe = parameters_configuration.change_observation
+        view = parameters_configuration.configuration_change_view
+        record = {
+            "original": observe(original),
+            "previous": observe(original),
+            "confirmed": observe(current),
+            "pending": False,
+        }
+        record = json.loads(json.dumps(record))
+        result = view(record, current)
+        self.assertTrue(result["restore"])
+        self.assertTrue(result["undo"])
+        self.assertEqual(result["original"], False)
+        self.assertEqual(result["current"], True)
+        self.assertEqual(result["status"], "change_confirmed")
+        self.assertEqual(view(record, None)["status"], "change_unavailable")
+        self.assertIsNone(view(record, None)["token"])
+        self.assertFalse(view(record, replace(current, changeset=124))["restore"])
+        record["pending"] = True
+        self.assertEqual(view(record, current)["status"], "change_uncertain")
+        self.assertTrue(view(record, current)["restore"])
+        self.assertNotEqual(view(record, current)["token"], result["token"])
+
+
 class WeeklyReviewTests(unittest.IsolatedAsyncioTestCase):
     async def test_review_is_checked_inside_existing_coordinator_lock(self):
         path = (

@@ -1278,11 +1278,13 @@ def configuration_change_view(record, capability):
     previous = record.get("previous")
     if not isinstance(original, dict) or not isinstance(previous, dict):
         return None
-    current = change_observation(capability)
+    current = change_observation(capability) if capability is not None else {}
     confirmed = record.get("confirmed") == current and not record.get("pending")
-    compatible = original.get("context") == current["context"]
+    compatible = original.get("context") == current.get("context") and bool(current)
     status = (
-        "change_uncertain"
+        "change_unavailable"
+        if not current
+        else "change_uncertain"
         if record.get("pending")
         else "change_external"
         if not confirmed
@@ -1295,18 +1297,20 @@ def configuration_change_view(record, capability):
         "original_unit": original.get("unit"),
         "previous": previous.get("value"),
         "previous_unit": previous.get("unit"),
-        "current": current["value"],
-        "current_unit": current["unit"],
+        "current": current.get("value"),
+        "current_unit": current.get("unit"),
         "status": status,
-        "restore": (
-            confirmed and compatible and original.get("raw") != current["raw"]
-        ),
+        "restore": (compatible and original.get("raw") != current["raw"]),
         "undo": (
-            confirmed
-            and previous.get("context") == current["context"]
-            and previous.get("raw") != current["raw"]
+            bool(current)
+            and previous.get("context") == current.get("context")
+            and previous.get("raw") != current.get("raw")
         ),
-        "token": sha256(repr((record, current)).encode()).hexdigest(),
+        "token": (
+            sha256(repr((record, current)).encode()).hexdigest()
+            if current
+            else None
+        ),
     }
 
 

@@ -530,8 +530,10 @@ def dashboard_objects(hass, user):
                 setting, state, confirmed=bool(cap and availability == "available")
             )
             role, priority = capability_role(setting, state, depth)
-            if relay_control:
+            output_number = None
+            if relay_control and known is not None:
                 section, role = "outputs", "relay_mode"
+                output_number = known.number
             elif (
                 row.entity_id.startswith("sensor.")
                 and (routes := observations.get(row.unique_id, ()))
@@ -542,7 +544,13 @@ def dashboard_objects(hass, user):
                     for key, _, _ in routes
                 )
             ):
-                section, role = "outputs", "actual_speed"
+                numbers = {
+                    telemetry.capability_identities[key].split("/")[-2]
+                    for key, _, _ in routes
+                }
+                if len(numbers) == 1:
+                    output_number = int(next(iter(numbers)).removeprefix("R"))
+                    section, role = "outputs", "actual_speed"
             device = canonical_dashboard_device(
                 row,
                 device,
@@ -590,6 +598,7 @@ def dashboard_objects(hass, user):
                     "section": section,
                     "depth": depth,
                     "role": role,
+                    "output_number": output_number,
                     "priority": priority,
                     "linked_program": (
                         cap.program_reference
@@ -635,8 +644,6 @@ def dashboard_objects(hass, user):
                     **(
                         {"change": change}
                         if user.is_admin
-                        and control
-                        and cap
                         and setting
                         and setting.save
                         and (
@@ -644,7 +651,7 @@ def dashboard_objects(hass, user):
                                 entry.runtime_data.configuration_changes.get(
                                     row.unique_id
                                 ),
-                                cap,
+                                cap if availability == "available" else None,
                             )
                         )
                         else {}
@@ -1084,7 +1091,8 @@ async def ws_action(hass, connection, msg):
             )
             state = hass.states.get(row["entity_id"])
             connection.send_result(
-                msg["id"], {"outcome": "observed", "value": state.state if state else None}
+                msg["id"],
+                {"outcome": "observed", "value": state.state if state else None},
             )
             return
         kind, service, data = service_request(row, msg["value"])
