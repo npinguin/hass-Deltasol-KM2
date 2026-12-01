@@ -21,18 +21,31 @@ function journey(){
     {entity_id:"sensor.yield",name:"Heat yield",section:"energy",depth:"status",kind:"sensor",role:"energy"}
   ];
   let admin=true,engineering=true;
-  const hass={language:"en",states:{"sensor.temp":state("42",{unit_of_measurement:"°C"}),"select.mode":state("Auto",{options:["Auto","Off"]}),"text.week":state("08:00-10:00"),"button.discovery":state("unknown"),"number.solar":state("60",{min:30,max:85,step:1,unit_of_measurement:"°C"}),"number.dhw":state("45",{min:10,max:80,step:1,unit_of_measurement:"°C"}),"sensor.yield":state("1200",{unit_of_measurement:"Wh"})},callWS:async request=>{
+  const hass={language:"en",themes:{darkMode:document.body.style.color==="white"},states:{"sensor.temp":state("42",{unit_of_measurement:"°C"}),"select.mode":state("Auto",{options:["Auto","Off"]}),"text.week":state("08:00-10:00"),"button.discovery":state("unknown"),"number.solar":state("60",{min:30,max:85,step:1,unit_of_measurement:"°C"}),"number.dhw":state("45",{min:10,max:80,step:1,unit_of_measurement:"°C"}),"sensor.yield":state("1200",{unit_of_measurement:"Wh"})},callWS:async request=>{
     calls.push(request);
+    if(request.type==="brands/access_token")return {token:"test-brand"};
     if(request.type.endsWith("/list"))return [{id:"one",name:"System 1",settings:admin,engineering:admin&&engineering,health:{telemetry:true,parameter_access:true,catalogue:true,selectors_observed:12,selectors_total:16,checkpoint:"checkpoint_incompatible"},objects:[{id:"native",name:"RESOL Arrangement function 1",object_kind:"solid_fuel",object_number:1,capabilities:rows.filter(row=>admin||row.depth!=="engineering"&&row.depth!=="settings")}]},{id:"two",name:"System 2",settings:admin,engineering:false,objects:[]}];
     if(request.type.endsWith("/engineering"))return {configuration_discovery:{parameters:{Schema:{status:"read"}}}};
     if(request.type.endsWith("/action"))return request.preview?{value:request.value,expected:"08:00-10:00",references:["Heating"],reference_token:"known-links"}:{outcome:"observed",value:request.value};
     throw new Error("Unexpected request "+request.type);
   }};
   const root=panel.shadowRoot;
+  const nativeFetch=window.fetch;
+  let brandRequest;
+  window.fetch=(url,...args)=>{
+    if(String(url).startsWith("/api/brands/integration/deltasol/")){
+      brandRequest=String(url);
+      return Promise.resolve(new Response('<svg xmlns="http://www.w3.org/2000/svg" width="12" height="12"/>',{headers:{"Content-Type":"image/svg+xml"}}));
+    }
+    return nativeFetch(url,...args);
+  };
   const click=selector=>{const element=root.querySelector(selector);check(element,"Missing "+selector);element.click();};
   const choose=(selector,value)=>{const element=root.querySelector(selector);element.value=value;element.dispatchEvent(new Event("change",{bubbles:true}));};
   async function run(){
     panel.hass=hass;await tick();
+    for(let i=0;i<50&&!panel.brandUrl;i++)await tick();
+    check(brandRequest?.startsWith("/api/brands/integration/deltasol/"),"HA brand source not used");
+    check(root.querySelector("img.brand")?.src.startsWith("blob:"),"Native logo not rendered");
     check(root.textContent.includes("Solid-fuel heating"),"No native function object");
     check(root.textContent.includes("Gateway connected"),"Missing understandable connection status");
     check(!root.textContent.includes("Historical discovery needs attention"),"Technical checkpoint leaked into overview");

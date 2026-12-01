@@ -1307,9 +1307,7 @@ def configuration_change_view(record, capability):
             and previous.get("raw") != current.get("raw")
         ),
         "token": (
-            sha256(repr((record, current)).encode()).hexdigest()
-            if current
-            else None
+            sha256(repr((record, current)).encode()).hexdigest() if current else None
         ),
     }
 
