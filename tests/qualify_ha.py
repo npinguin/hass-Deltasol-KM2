@@ -5352,8 +5352,7 @@ async def scheduled_cadence(relay, ids, seconds):
     assert (Peer.writes, Peer.saves, Peer.bulk_saves) == mutations
     assert 0 < sampled_ticks <= expected_ticks
     assert all(
-        fresh[uid] + stale[uid] + unavailable_ticks[uid] == sampled_ticks
-        for uid in ids
+        fresh[uid] + stale[uid] + unavailable_ticks[uid] == sampled_ticks for uid in ids
     )
     missed_ticks = expected_ticks - sampled_ticks
     total_samples = expected_ticks * len(ids)

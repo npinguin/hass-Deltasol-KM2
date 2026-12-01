@@ -748,6 +748,13 @@ class ParameterTests(unittest.TestCase):
                 args = (profile, (first, sibling), controller, inventory)
                 complete, full_names = read(*args)
                 observed, selected_names = read(*args, reasons={})
+                self.assertEqual(
+                    [
+                        call.kwargs.get("schema")
+                        for call in self.session.read_parameter_observations.call_args_list
+                    ],
+                    [profile.schema_index, None],
+                )
                 self.assertEqual(observed, complete)
                 self.assertEqual(len(observed), 2)
                 expected_names = (
@@ -1495,6 +1502,85 @@ class ParameterTests(unittest.TestCase):
             if cap.setting.name == flag
         )
         self.assertTrue(cap.reference_context)
+        # Count actual semantic resolution and value reads through the real
+        # observation implementation, independently of the discovery mock.
+        inventory = parameters.device_inventory(telemetry())
+        profile, controller = parameters.find_profile(inventory)
+        vbus = importlib.import_module(f"{PACKAGE}.vbus")
+        session = vbus.VBusSession(Mock())
+        wire_values = {index: value for index, value in self.values.values()}
+
+        def resolve(address, name):
+            return self.values.get(name, (None, None))[0]
+
+        def read(address, index):
+            return cap.changeset if index == 0 else wire_values[index]
+
+        session.resolve = Mock(side_effect=resolve)
+        session.read = Mock(side_effect=read)
+
+        def observe(reasons=None):
+            return parameters._read_settings(
+                session,
+                profile,
+                cap.changeset,
+                (cap.setting,),
+                controller,
+                inventory,
+                reasons=reasons,
+            )
+
+        with session.read_only_lookup_cache():
+            refreshed = observe({})
+        self.assertEqual(refreshed[cap.unique_id], cap)
+        self.assertEqual(
+            [call.args[1] for call in session.resolve.call_args_list].count("Schema"),
+            1,
+        )
+        self.assertEqual(
+            [call.args[1] for call in session.read.call_args_list].count(
+                profile.schema_index
+            ),
+            1,
+        )
+        read_only_changeset_reads = [
+            call.args[1] for call in session.read.call_args_list
+        ].count(0)
+        session.resolve.reset_mock()
+        session.read.reset_mock()
+        self.assertEqual(observe()[cap.unique_id], cap)
+        self.assertEqual(
+            [call.args[1] for call in session.resolve.call_args_list].count("Schema"),
+            4,
+        )
+        self.assertEqual(
+            [call.args[1] for call in session.read.call_args_list].count(0),
+            read_only_changeset_reads,
+        )
+        # Neither an incorrect initial Schema nor a layout change during
+        # a later phase can produce a positively observed capability.
+        session.resolve.side_effect = lambda address, name: (
+            profile.schema_index + 1 if name == "Schema" else resolve(address, name)
+        )
+        with self.assertRaisesRegex(parameters.VBusError, "layout"):
+            with session.read_only_lookup_cache():
+                observe({})
+        session.resolve.side_effect = resolve
+        changeset_reads = 0
+
+        def changed_layout(address, index):
+            nonlocal changeset_reads
+            if index == 0:
+                changeset_reads += 1
+                if changeset_reads > 2:
+                    return cap.changeset + 1
+            return read(address, index)
+
+        session.read.side_effect = changed_layout
+        with self.assertRaisesRegex(parameters.VBusError, "changeset"):
+            with session.read_only_lookup_cache():
+                observe({})
+        self.assertEqual(changeset_reads, 3)
         # A different but otherwise valid reference must not inherit old intent.
         self.values[root + "_Bezugsrelais1_Nr"] = (6616, 259)
         with self.assertRaises(parameters.VBusError):
@@ -4808,9 +4894,7 @@ class ParameterTests(unittest.TestCase):
         last = replace(first, name="Last", index=300)
         profile = replace(parameters.PROFILES[0], settings=(first, middle, last))
         self.session.read.return_value = profile.configuration_changeset
-        self.values.update(
-            {dep.name: (dep.index, 1) for dep in (*shared, *separate)}
-        )
+        self.values.update({dep.name: (dep.index, 1) for dep in (*shared, *separate)})
         self.values.update({row.name: (row.index, 1) for row in profile.settings})
         self.assertEqual(
             list(parameters.setting_batches(profile.settings, profile.address)),
@@ -4848,9 +4932,7 @@ class ParameterTests(unittest.TestCase):
             list(parameters.setting_batches((big, last, extra), profile.address)),
             [(big, last), (extra,)],
         )
-        conflicting = replace(
-            last, dependencies=(replace(shared[0], index=999),)
-        )
+        conflicting = replace(last, dependencies=(replace(shared[0], index=999),))
         self.assertEqual(
             list(parameters.setting_batches((big, conflicting), profile.address)),
             [(big,), (conflicting,)],

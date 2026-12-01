@@ -1811,6 +1811,8 @@ def _read_actor_dependencies(
     values,
     controller,
     inventory,
+    *,
+    schema,
 ):
     """Resolve only referenced registry records and physical output evidence."""
     dependencies = {
@@ -1830,7 +1832,7 @@ def _read_actor_dependencies(
             expected,
             changeset,
             expected=expected,
-            schema=profile.schema_index,
+            schema=schema,
         )
 
     def merge(observed, expected):
@@ -2029,6 +2031,10 @@ def _read_settings(
         for name, result in observed.items()
         if result.status == "read" and result.index == expected[name]
     }
+    # The first phase verified the exact live Schema in this grant.
+    # Later read-only phases retain their own live changeset and semantic
+    # index checks. Independent actions continue to verify Schema each time.
+    followup_schema = profile.schema_index if reasons is None else None
     details = {
         name: index
         for reference in selections
@@ -2041,7 +2047,7 @@ def _read_settings(
             details,
             changeset,
             expected=details,
-            schema=profile.schema_index,
+            schema=followup_schema,
         )
         observed.update(rows)
         values.update(
@@ -2059,6 +2065,7 @@ def _read_settings(
         values,
         controller,
         inventory,
+        schema=followup_schema,
     )
     # Resolve the native pool only after observing the owner's exact reference.
     # A read-only refresh needs allocation/initialization; actual enable or
@@ -2084,7 +2091,7 @@ def _read_settings(
             program_expected,
             changeset,
             expected=program_expected,
-            schema=profile.schema_index,
+            schema=followup_schema,
             packed=packed or None,
         )
         for name, row in programs.items():
@@ -2108,7 +2115,7 @@ def _read_settings(
             links,
             changeset,
             expected=links,
-            schema=profile.schema_index,
+            schema=followup_schema,
         )
         for name, index in links.items():
             row = observed_links.get(name)
