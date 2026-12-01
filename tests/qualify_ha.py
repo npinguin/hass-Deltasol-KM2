@@ -6420,20 +6420,21 @@ async def native_temperature_fallback(hass, entry, registry):
         assert SENSOR_UID not in telemetry.fallback_keys
         # The same exact demand must survive a poll while waiting to acquire
         # the serialized grant, but HTTP recovery must prevent the read.
+        planned = asyncio.Event()
+        original_plans = relay._measurement_plans
+
+        def observe_plan(*args, **kwargs):
+            plans = original_plans(*args, **kwargs)
+            if SENSOR_UID in plans:
+                planned.set()
+            return plans
+
         for recover in (False, True):
             Peer.snapshot_timestamp += 30
             await telemetry.async_refresh()
             assert SENSOR_UID in telemetry.stale_http_keys
             before = Peer.temperature_reads
-            planned = asyncio.Event()
-            original_plans = relay._measurement_plans
-
-            def observe_plan(*args, **kwargs):
-                plans = original_plans(*args, **kwargs)
-                if SENSOR_UID in plans:
-                    planned.set()
-                return plans
-
+            planned.clear()
             with patch.object(relay, "_measurement_plans", observe_plan):
                 queued = None
                 try:
