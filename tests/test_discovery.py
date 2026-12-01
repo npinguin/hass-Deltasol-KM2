@@ -3814,13 +3814,17 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
         runtime.capture_store.async_save.assert_not_called()
         self.assertTrue(await ns["_async_restore_capture"](None, runtime))
         self.assertFalse(runtime.capture_needs_confirmation)
-        # Catalogue confirmation and completed capture revalidation are
-        # separate; the final request uses the existing bounded rotation.
+        # Catalogue confirmation already requested full revalidation.
+        # A completed capture must not replace that request with rotation.
         invalidate = runtime.relay_coordinator.invalidate_inventory_refresh
-        self.assertEqual(invalidate.call_count, 2)
-        invalidate.assert_called_with(rotate=True)
+        invalidate.assert_called_once_with()
         self.assertIsNone(runtime.checkpoint_error)
         self.assertEqual(runtime.capture.started_at, historical.started_at)
+        # When the verified catalogue was already restored, the capture
+        # itself must still request a complete native inventory refresh.
+        invalidate.reset_mock()
+        self.assertTrue(await ns["_async_restore_capture"](None, runtime))
+        invalidate.assert_called_once_with()
 
     def runtime(self, operation):
         definitions = tuple(

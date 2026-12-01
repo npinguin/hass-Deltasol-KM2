@@ -256,7 +256,7 @@ class TelemetryContinuityTests(unittest.TestCase):
             )
         self.assertFalse(unresolved(plan, {}))
 
-    def test_completed_capture_revalidation_uses_existing_rotation_deadline(self):
+    def test_inventory_invalidation_requires_complete_revalidation(self):
         tree = ast.parse(SENSOR_SOURCE.with_name("__init__.py").read_text())
         relay = next(
             node
@@ -270,7 +270,7 @@ class TelemetryContinuityTests(unittest.TestCase):
             if isinstance(node, ast.FunctionDef)
             and node.name == "invalidate_inventory_refresh"
         ]
-        ns = {"monotonic": lambda: 100}
+        ns = {}
         exec(  # noqa: S102
             compile(
                 ast.Module(body=methods, type_ignores=[]), str(SENSOR_SOURCE), "exec"
@@ -280,14 +280,14 @@ class TelemetryContinuityTests(unittest.TestCase):
         coordinator = SimpleNamespace(
             _inventory_revision=0,
             _measurement_retries={"old": ()},
-            _last_full_attempt=None,
-            _full_refresh_interval=lambda: timedelta(seconds=60),
+            _last_full_attempt=40,
         )
         invalidate = ns["invalidate_inventory_refresh"]
-        invalidate(coordinator, rotate=True)
-        self.assertEqual(coordinator._last_full_attempt, 40)
+        invalidate(coordinator)
+        self.assertIsNone(coordinator._last_full_attempt)
         self.assertEqual(coordinator._inventory_revision, 1)
         self.assertFalse(coordinator._measurement_retries)
+        coordinator._last_full_attempt = 100
         invalidate(coordinator)
         self.assertIsNone(coordinator._last_full_attempt)
         self.assertEqual(coordinator._inventory_revision, 2)
