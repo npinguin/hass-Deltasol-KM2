@@ -282,9 +282,7 @@ class ParameterTests(unittest.TestCase):
         selector = c.Dependency("Native_Type", 90, (1,))
         first = c.Setting("Test_A", 100, "A", "switch", True, installed_by=selector)
         second = replace(first, name="Test_B", index=101)
-        alternative = replace(
-            first, installed_by=c.Dependency("Native_Type", 90, (2,))
-        )
+        alternative = replace(first, installed_by=c.Dependency("Native_Type", 90, (2,)))
         contracts = (first, second, alternative)
         select = parameters.scheduled_setting_names
         row = parameters.ParameterObservation
