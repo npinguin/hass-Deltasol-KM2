@@ -675,6 +675,117 @@ class ParameterTests(unittest.TestCase):
         self.assertFalse(setting.accepts(values, 2))
         self.assertTrue(setting.accepts(values, 0))
 
+    def test_function_selection_refresh_reads_only_matching_type_details(self):
+        c = parameters_configuration
+        for heating in (False, True):
+            with self.subTest(heating=heating):
+                reference = c.FunctionSelection("Mask", 300, heating=heating)
+                active_root, active_base = reference.slots[1]
+                inactive_root, inactive_base = reference.slots[0]
+                first = c.Setting(
+                    "A_Selection",
+                    100,
+                    "Selection",
+                    "switch",
+                    True,
+                    dependencies=(reference,),
+                )
+                # Independently needed details must not be pruned.
+                sibling = c.Setting(
+                    "B_Sibling",
+                    200,
+                    "Sibling",
+                    "switch",
+                    True,
+                    dependencies=(
+                        c.Dependency(inactive_root + "_Nr", inactive_base + 1, (1,)),
+                    ),
+                )
+                profile = replace(parameters.PROFILES[0], settings=(first, sibling))
+                self.session.read.return_value = profile.configuration_changeset
+                self.values.update(
+                    {name: (index, 0) for name, index in reference.expected.items()}
+                )
+                self.values.update(
+                    {
+                        "Mask": (300, 2),
+                        first.name: (100, 0),
+                        sibling.name: (200, 1),
+                        active_root + "_Type": (active_base, 1 if heating else 6),
+                        active_root + "_Nr": (active_base + 1, 2),
+                        inactive_root + "_Nr": (inactive_base + 1, 1),
+                    }
+                )
+                if heating:
+                    self.values.update(
+                        {
+                            active_root + "_System": (active_base + 13, 0),
+                            active_root + "_Sensor1_Nr": (active_base + 112, 1),
+                            active_root + "_Relais1_Nr": (active_base + 80, 2),
+                        }
+                    )
+                inventory = parameters.device_inventory(telemetry())
+                controller = parameters.find_device(inventory, profile.address)
+
+                def read(reasons=None):
+                    self.session.read_parameter_observations.reset_mock()
+                    result = parameters._read_settings(
+                        self.session,
+                        profile,
+                        profile.configuration_changeset,
+                        (first, sibling),
+                        controller,
+                        inventory,
+                        reasons=reasons,
+                    )
+                    names = [
+                        name
+                        for call in self.session.read_parameter_observations.call_args_list
+                        for name in call.args[1]
+                    ]
+                    return result, names
+
+                complete, full_names = read()
+                observed, selected_names = read({})
+                self.assertEqual(observed, complete)
+                self.assertEqual(len(observed), 2)
+                expected_names = (
+                    first.observation_expected.keys()
+                    | sibling.expected.keys()
+                    | reference.detail_layout(
+                        {name: value for name, (_, value) in self.values.items()}
+                    ).keys()
+                )
+                self.assertEqual(set(selected_names), expected_names)
+                self.assertEqual(len(selected_names), len(expected_names))
+                self.assertLess(len(selected_names), len(full_names))
+                self.assertIn(inactive_root + "_Nr", selected_names)
+                self.assertTrue(set(reference.headers) <= set(selected_names))
+                self.assertNotIn(reference.slots[-1][0] + "_Nr", selected_names)
+                capability = next(
+                    cap for cap in observed.values() if cap.setting == first
+                )
+                self.assertIsNone(
+                    dict(capability.reference_context)[inactive_root + "_Nr"]
+                )
+                with patch.object(parameters, "PROFILES", (profile,)):
+                    # Full action path sees equivalent active assignment context.
+                    self.api.set_configuration(telemetry(), capability, False)
+                    self.session.write_verified.assert_not_called()
+                    # A different positive native assignment cannot use stale context.
+                    self.values[active_root + "_Nr"] = (active_base + 1, 3)
+                    with self.assertRaises(parameters.VBusError):
+                        self.api.set_configuration(telemetry(), capability, True)
+                    self.session.write_verified.assert_not_called()
+                self.values[active_root + "_Nr"] = (active_base + 1, 2)
+                # Unknown Type is not positive installation or assignment proof.
+                del self.values[reference.slots[-1][0] + "_Type"]
+                missing, missing_names = read({})
+                self.assertEqual(
+                    {cap.setting.name for cap in missing.values()}, {sibling.name}
+                )
+                self.assertNotIn(reference.slots[-1][0] + "_Nr", missing_names)
+
     def test_function_selection_uses_native_number_not_slot(self):
         c = parameters_configuration
         solid = c.FunctionSelection("mask", 1)

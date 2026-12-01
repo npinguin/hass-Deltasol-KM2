@@ -1952,11 +1952,32 @@ def _read_settings(
             expected[name] = index
     if not expected:
         return {}
+    # Ordinary refresh needs the complete native Type registry, but details
+    # of nonmatching function slots have no assignment meaning. Independent
+    # action validation still reads the complete static contract.
+    selections = (
+        {
+            reference
+            for setting in settings
+            for reference in setting.function_selections()
+        }
+        if reasons is not None
+        else set()
+    )
+    first = (
+        {
+            name: index
+            for setting in settings
+            for name, index in setting.observation_expected.items()
+        }
+        if selections
+        else expected
+    )
     observed = session.read_parameter_observations(
         profile.address,
-        expected,
+        first,
         changeset,
-        expected=expected,
+        expected=first,
         schema=profile.schema_index,
     )
     values = {
@@ -1964,6 +1985,28 @@ def _read_settings(
         for name, result in observed.items()
         if result.status == "read" and result.index == expected[name]
     }
+    details = {
+        name: index
+        for reference in selections
+        for name, index in reference.detail_layout(values).items()
+        if name not in observed
+    }
+    if details:
+        rows = session.read_parameter_observations(
+            profile.address,
+            details,
+            changeset,
+            expected=details,
+            schema=profile.schema_index,
+        )
+        observed.update(rows)
+        values.update(
+            {
+                name: row.value
+                for name, row in rows.items()
+                if row.status == "read" and row.index == expected[name]
+            }
+        )
     _read_actor_dependencies(
         session,
         profile,
