@@ -5819,8 +5819,9 @@ async def native_configuration_change_lifecycle(hass, entry, registry, request=N
         assert await hass.config_entries.async_reload(entry.entry_id)
         await await_parameter_start(entry)
         relay = entry.runtime_data.relay_coordinator
-        assert entry.runtime_data.configuration_changes[uid] == (
-            stored["configuration_changes"][uid]
+        assert (
+            entry.runtime_data.configuration_changes[uid]
+            == (stored["configuration_changes"][uid])
         )
         # Setup is intentionally nonblocking. Prove autonomous live recovery
         # within a bounded interval without invalidation or a forced refresh.
