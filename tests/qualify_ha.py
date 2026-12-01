@@ -1397,9 +1397,7 @@ def generic_snapshot():
                 "description": "Unprofiled peer",
                 "destination_name": "Broadcast",
                 "source_name": "Unprofiled peer",
-                "fields": [
-                    {"id": "000_2_0", "name": "Temperature S1", "unit": "°C"}
-                ],
+                "fields": [{"id": "000_2_0", "name": "Temperature S1", "unit": "°C"}],
             }
         ],
         "headersets": [
@@ -2213,9 +2211,12 @@ async def native_generic_controller(
                 key for key in result["data_schema"].schema if key.schema == "api_key"
             )
             assert filter_key.default() == data["api_key"]
-            result = await flow.async_configure(result["flow_id"], {"scan_interval": 60})
+            result = await flow.async_configure(
+                result["flow_id"], {"scan_interval": 60}
+            )
             assert (
-                result["type"] == "abort" and result["reason"] == "reconfigure_successful"
+                result["type"] == "abort"
+                and result["reason"] == "reconfigure_successful"
             )
             await hass.async_block_till_done()
             await await_parameter_start(second)
