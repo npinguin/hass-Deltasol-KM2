@@ -6686,6 +6686,86 @@ async def native_naming_continuity(hass, entry, registry, sensor, power):
     print("NATIVE_CONTRACT DS-UX-05 locale and identity continuity PASS", flush=True)
 
 
+def performance_counters():
+    return {
+        "grants": Peer.grants,
+        "connections": Peer.sessions,
+        "lookups": Peer.lookups,
+        "reads": Peer.reads,
+    }
+
+
+def performance_delta(before, started):
+    return {
+        "seconds": time.monotonic() - started,
+        **{
+            name: value - before[name]
+            for name, value in performance_counters().items()
+        },
+    }
+
+
+async def paired_performance(hass, entry, directory, phase, started, before):
+    """Same native workload on independent exact predecessor/candidate installs."""
+    await await_parameter_start(entry)
+    startup = performance_delta(before, started)
+    runtime = entry.runtime_data
+    if runtime.auto_start_task:
+        await runtime.auto_start_task
+    if runtime.capture_task:
+        await runtime.capture_task
+    assert runtime.capture is not None
+    assert runtime.capture.status == "complete", runtime.capture.status
+    assert runtime.capture.offset == len(qualification_fixture_names())
+    assert len(runtime.capture.catalog.definitions) == 15680
+    relay = runtime.relay_coordinator
+    capture_ready = performance_delta(before, started)
+    scan_before = performance_counters()
+    scan_started = time.monotonic()
+    await refresh_external_inventory(relay)
+    await hass.async_block_till_done()
+    archive = performance_delta(scan_before, scan_started)
+    initialized = performance_delta(before, started)
+    assert relay.last_update_success
+    assert relay._configuration_catalog().matches(ADDRESS, CHANGESET)
+    controls = set(relay.data.capabilities) | set(relay.data.configuration)
+    assert len(relay.data.configuration) >= 184
+    assert Peer.writes == Peer.saves == Peer.bulk_saves == 0
+    metrics = {
+        "phase": phase,
+        "pacing": "identical accelerated peer; not physical timing",
+        "startup": startup,
+        "capture_ready": capture_ready,
+        "archive": archive,
+        "initialized": initialized,
+        "controls": sorted(controls),
+        "operational": sorted(operational_ids(relay.data)),
+        "entry_id": entry.entry_id,
+    }
+    cold_path = directory / "performance-cold.json"
+    if phase == "restored":
+        cold = json.loads(cold_path.read_text(encoding="utf-8"))
+        assert cold["entry_id"] == entry.entry_id
+        assert set(cold["controls"]) <= controls
+        cohort = directory / "performance-cohort.json"
+        ids = (
+            set(json.loads(cohort.read_text(encoding="utf-8")))
+            if cohort.exists()
+            else operational_ids(relay.data)
+        )
+        assert ids and ids <= operational_ids(relay.data)
+        with patch(
+            "custom_components.deltasol.parameters.SESSION_GAP_SECONDS", 1.5
+        ):
+            metrics["cadence"] = await scheduled_cadence(relay, ids, 65)
+        assert not metrics["cadence"]["unrenewed"], metrics["cadence"]
+        assert Peer.writes == Peer.saves == Peer.bulk_saves == 0
+    (directory / f"performance-{phase}.json").write_text(
+        json.dumps(metrics, sort_keys=True), encoding="utf-8"
+    )
+    print("DEVELOPER_PAIRED_PERFORMANCE " + json.dumps(metrics), flush=True)
+
+
 async def developer_smoke(directory, phase):
     """Short real-HA startup/auth/panel check; not artifact qualification."""
     from datetime import UTC, datetime, timedelta
@@ -6700,6 +6780,12 @@ async def developer_smoke(directory, phase):
     from homeassistant.helpers import entity_registry as er
 
     phase_started = time.time()
+    performance = phase in ("smoke-performance-cold", "smoke-performance-restored")
+    cold = phase in ("smoke", "smoke-performance-cold")
+    if phase == "smoke-performance-cold":
+        archive = directory / "deltasol" / "BXPLUS_2.08.zip"
+        archive.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile("/reference/BXPLUS_2.08.zip", archive)
     hass = HomeAssistant(str(directory))
     loader.async_setup(hass)
     hass.config.skip_pip = True
@@ -6721,7 +6807,9 @@ async def developer_smoke(directory, phase):
     }
     # Legacy HA still reads YAML on every boot. Current HA confirms the
     # initial trial and must reuse stable storage with no YAML on restart.
-    if phase not in ("smoke-restart-stored", "smoke-archive-stored"):
+    if phase not in (
+        "smoke-restart-stored", "smoke-archive-stored", "smoke-performance-restored"
+    ):
         config["http"] = {"server_host": "127.0.0.1", "server_port": 18123}
     sys.path.insert(0, str(directory))
     initial_catalog = (
@@ -6732,7 +6820,18 @@ async def developer_smoke(directory, phase):
         if phase == "smoke-archive-stored"
         else nullcontext()
     )
+    pacing = ExitStack()
     try:
+        if performance:
+            pacing.enter_context(qualification_capture_filter())
+            pacing.enter_context(
+                patch("custom_components.deltasol.parameters.SESSION_GAP_SECONDS", 0.05)
+            )
+            pacing.enter_context(
+                patch("custom_components.deltasol.DISCOVERY_BATCH_GAP_SECONDS", 0.02)
+            )
+        started = time.monotonic()
+        before = performance_counters()
         with initial_catalog:
             assert await bootstrap.async_from_config_dict(config, hass) is hass
             await hass.async_start()
@@ -6740,8 +6839,8 @@ async def developer_smoke(directory, phase):
             if phase == "smoke-archive-stored":
                 (entry,) = hass.config_entries.async_entries("deltasol")
                 await await_parameter_start(entry)
-        await qualify_http_ready(hass, initial_boot=phase == "smoke")
-        if phase == "smoke":
+        await qualify_http_ready(hass, initial_boot=cold)
+        if cold:
             assert "resol" not in hass.data.get(DATA_PANELS, {})
             flow = hass.config_entries.flow
             result = await flow.async_init(
@@ -6766,6 +6865,27 @@ async def developer_smoke(directory, phase):
             "sensor", "deltasol", f"isolated-gateway_{SENSOR_UID}"
         )
         assert sensor and float(hass.states.get(sensor).state) == 42
+
+        if performance:
+            if cold:
+                options = hass.config_entries.options
+                result = await options.async_init(entry.entry_id)
+                assert result["step_id"] == "init", result
+                # Measure the actual native parameter initialization, not
+                # the unrelated initial HTTP onboarding form.
+                started = time.monotonic()
+                before = performance_counters()
+                result = await options.async_configure(
+                    result["flow_id"],
+                    {"vbus_password": "local-test", "keep_connected": False},
+                )
+                assert result["type"] == "create_entry", result
+                await hass.async_block_till_done()
+            assert entry.state == ConfigEntryState.LOADED
+            await paired_performance(
+                hass, entry, directory, "cold" if cold else "restored", started, before
+            )
+            return
 
         if phase == "smoke-archive-stored":
             identity = json.loads(
@@ -7260,7 +7380,10 @@ async def developer_smoke(directory, phase):
                 assert await hass.config_entries.async_remove(entry.entry_id)
                 assert "resol" not in hass.data.get(DATA_PANELS, {})
     finally:
-        await hass.async_stop(force=True)
+        try:
+            await hass.async_stop(force=True)
+        finally:
+            pacing.close()
 
 
 def main():
