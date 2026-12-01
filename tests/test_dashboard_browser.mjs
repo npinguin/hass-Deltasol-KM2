@@ -24,7 +24,7 @@ function journey(){
   const hass={language:"en",themes:{darkMode:getComputedStyle(document.body).getPropertyValue("--primary-text-color").trim()==="white"},states:{"sensor.temp":state("42",{unit_of_measurement:"°C"}),"select.mode":state("Auto",{options:["Auto","Off"]}),"text.week":state("08:00-10:00"),"button.discovery":state("unknown"),"number.solar":state("60",{min:30,max:85,step:1,unit_of_measurement:"°C"}),"number.dhw":state("45",{min:10,max:80,step:1,unit_of_measurement:"°C"}),"sensor.yield":state("1200",{unit_of_measurement:"Wh"})},callWS:async request=>{
     calls.push(request);
     if(request.type==="brands/access_token")return {token:"test-brand"};
-    if(request.type.endsWith("/list"))return [{id:"one",name:"System 1",settings:admin,engineering:admin&&engineering,health:{telemetry:true,parameter_access:true,catalogue:true,selectors_observed:12,selectors_total:16,checkpoint:"checkpoint_incompatible"},objects:[{id:"native",name:"RESOL Arrangement function 1",object_kind:"solid_fuel",object_number:1,capabilities:rows.filter(row=>admin||row.depth!=="engineering"&&row.depth!=="settings")}]},{id:"two",name:"System 2",settings:admin,engineering:false,objects:[]}];
+    if(request.type.endsWith("/list"))return [{id:"one",name:"System 1",settings:admin,engineering:admin&&engineering,health:{telemetry:true,parameter_access:true,catalogue:true,selector_coverage:{total:16,attempted:16,observed:12,unresolved:3,refused:1,layout_mismatch:0,pending:0},checkpoint:"checkpoint_incompatible"},objects:[{id:"native",name:"RESOL Arrangement function 1",object_kind:"solid_fuel",object_number:1,capabilities:rows.filter(row=>admin||row.depth!=="engineering"&&row.depth!=="settings")}]},{id:"two",name:"System 2",settings:admin,engineering:false,objects:[]}];
     if(request.type.endsWith("/engineering"))return {configuration_discovery:{parameters:{Schema:{status:"read"}}}};
     if(request.type.endsWith("/action"))return request.preview?{value:request.value,expected:"08:00-10:00",references:["Heating"],reference_token:"known-links"}:{outcome:"observed",value:request.value};
     throw new Error("Unexpected request "+request.type);
@@ -69,14 +69,15 @@ function journey(){
     click('[data-tab="energy"]');
     check(root.textContent.includes("Energy and power"),"Heat yield group missing");
     check(root.textContent.includes("1200 Wh"),"Observed heat yield missing");
-    check(root.textContent.includes("Other measurements"),"Non-energy measurements missing");
+    check(!root.querySelector('[data-inspect="sensor.temp"]'),"Non-energy measurement leaked into energy");
+    check(!root.querySelector('[data-input="select.mode"]'),"Unrelated heating control in energy view");
+    click('[data-all-sources]');
     let inspected;
     panel.addEventListener("hass-more-info",event=>{inspected=event.detail.entityId;},{once:true});
     click('[data-inspect="sensor.temp"]');
     check(inspected==="sensor.temp","Native entity inspection not delegated");
     check(!root.querySelector("[data-history],svg[role=img]"),"Duplicate history UI remains");
-    check(root.textContent.includes("Buffer temperature"),"Native temperature missing from history view");
-    check(!root.querySelector('[data-input="select.mode"]'),"Unrelated heating control in energy view");
+    check(root.textContent.includes("Buffer temperature"),"Native temperature missing from source overview");
     click('[data-tab="heating"]');
     const nav=root.querySelector('[data-tab="heating"]');nav.focus();panel.render();
     check(root.activeElement?.dataset.tab==="heating","Lost keyboard focus on rerender");

@@ -464,3 +464,14 @@ test("configuration review is scoped and delegates only reviewed change tokens",
   assert.equal(p.changesView(),"");
   request=null;await p.changeSetting(row,"accept");assert.equal(request,null);
 });
+
+test("selector progress counts attempts separately from successful reads",()=>{
+  const p=model(true,true);p.tab="engineering";
+  p.current().health={telemetry:true,parameter_access:true,catalogue:true,parameter_current:true,selector_coverage:{total:169,attempted:169,observed:156,unresolved:12,refused:1,layout_mismatch:0,pending:0}};
+  const summary=p.summary();
+  assert.ok(summary.includes('value="169"'));
+  assert.ok(summary.includes(p.t("selectors_read")+": 156"));
+  assert.ok(summary.includes(p.t("selectors_unresolved")+": 12"));
+  assert.ok(summary.includes(p.t("selectors_refused")+": 1"));
+  assert.ok(summary.includes(p.t("selectors_pending")+": 0"));
+});

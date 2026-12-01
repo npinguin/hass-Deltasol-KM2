@@ -738,12 +738,11 @@ def dashboard_objects(hass, user):
                         "catalogue": bool(
                             relay and relay._configuration_catalog() is not None
                         ),
-                        "selectors_observed": (
-                            snapshot.selector_coverage["observed"] if snapshot else 0
+                        "selector_coverage": (
+                            snapshot.selector_coverage if snapshot else {}
                         ),
                         "refresh_incomplete": bool(snapshot and snapshot.incomplete),
                         "refresh_failed": bool(snapshot and snapshot.failed_objects),
-                        "selectors_total": snapshot.selector_total if snapshot else 0,
                         "checkpoint": entry.runtime_data.checkpoint_error,
                     },
                     "objects": sorted(
