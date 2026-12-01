@@ -6279,6 +6279,47 @@ class ParameterTests(unittest.TestCase):
                 )
             finally:
                 batches.close()
+            # Bootstrap a previously unobserved, now installed static
+            # property. Do not wait for global selector coverage before
+            # renewing the already-live operating property.
+            self.values[selector.name] = (selector.index, 0)
+            bootstrap = self.api.discover(telemetry())
+            bootstrap = replace(bootstrap, selector_total=1)
+            self.assertEqual(bootstrap.selector_coverage["pending"], 1)
+            self.assertNotIn(by_name[static.name], bootstrap.configuration)
+            self.assertIn(by_name[operating.name], bootstrap.configuration)
+            self.values[operating.name] = (operating.index, 0)
+            self.values[selector.name] = (selector.index, 1)
+            before = self.api.transport_health()["sessions"]
+            batches = self.api.discovery_batches(
+                telemetry(),
+                catalog=catalog,
+                previous=bootstrap,
+                scope=scope,
+                progressive=True,
+            )
+            try:
+                planning = next(batches)
+                partial = batches.send(planning())
+                self.assertEqual(self.api.transport_health()["sessions"], before + 1)
+                self.assertEqual(partial.configuration[by_name[operating.name]].raw, 0)
+                self.assertNotIn(by_name[static.name], partial.configuration)
+                self.assertEqual(partial.inventory_cursor, bootstrap.inventory_cursor)
+                operation = batches.send(None)
+                with self.assertRaises(StopIteration) as done:
+                    batches.send(operation())
+                result = done.exception.value.reconcile(bootstrap)
+                self.assertEqual(self.api.transport_health()["sessions"], before + 2)
+                self.assertEqual(result.selector_coverage["pending"], 0)
+                self.assertEqual(result.configuration[by_name[static.name]].raw, 1)
+                self.assertEqual(result.configuration[by_name[operating.name]].raw, 0)
+                self.assertEqual(
+                    result.last_observation(by_name[later.name]),
+                    bootstrap.last_observation(by_name[later.name]),
+                )
+            finally:
+                batches.close()
+            self.values[operating.name] = (operating.index, 1)
             # A changed relay is not stable rotation, even without affected
             # settings. Its normal separate grants still run.
             self.values[NAME] = (2019, 0)

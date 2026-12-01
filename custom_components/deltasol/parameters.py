@@ -1797,15 +1797,21 @@ def routine_settings_batch(
     if scope.rotate_inventory:
         # Only the original due operating names are eligible; background
         # rotation stays in its own normal grants.
-        if not scope.relays or previous.selector_coverage["pending"] != 0:
+        if not scope.relays:
             return None
+        live_names = {
+            cap.setting.name
+            for cap in previous.configuration.values()
+            if is_operating_control(cap.setting)
+        }
         static_names = {
             setting.name for setting in settings if not is_operating_control(setting)
         }
         operating = tuple(
             setting
             for setting in settings
-            if setting.name in scope.names and setting.name not in static_names
+            if setting.name in scope.names & live_names
+            and setting.name not in static_names
         )
         return bounded_batch(operating, SETTINGS_PER_GRANT)
 
@@ -3164,8 +3170,12 @@ class RelayParameters:
                     invalidated.add(name)
                     names.update(dependents)
                     owner_names.update(affected_owners)
+                # First observations are discovery, not changes to prior
+                # evidence. They must not block already-live operating reads
+                # whose own exact conditions will be verified in this grant.
                 selectors_unchanged = all(
-                    hints.get(name) == row for name, row in fresh.items()
+                    name not in hints or hints[name] == row
+                    for name, row in fresh.items()
                 )
                 hints.update(selector_hints)
             owners = {
@@ -3220,7 +3230,7 @@ class RelayParameters:
                 and scope.relays
                 and selectors_unchanged
                 and not invalidated
-                and not new_names
+                and not (new_names & scope.names)
                 and not owner_names
                 and not objects
                 and names == set(scope.names)
