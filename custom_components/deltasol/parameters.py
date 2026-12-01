@@ -1953,6 +1953,15 @@ def planned_setting_grants(
     return grants, prior_failures
 
 
+def _observed_values(observed, expected):
+    """Project only positively read values with their exact semantic index."""
+    return {
+        name: row.value
+        for name, row in observed.items()
+        if row.status == "read" and row.index == expected[name]
+    }
+
+
 def _checked_parameters(session, profile, changeset, expected):
     """Resolve dynamically and verify the reference layout."""
     found = session.read_parameter_observations(
@@ -2005,13 +2014,7 @@ def _read_actor_dependencies(
         for name in expected:
             values.pop(name, None)
             values.pop(name + "#verified", None)
-        values.update(
-            {
-                name: row.value
-                for name, row in observed.items()
-                if row.status == "read" and row.index == expected[name]
-            }
-        )
+        values.update(_observed_values(observed, expected))
 
     registry = {
         name: index
@@ -2192,11 +2195,7 @@ def _read_settings(
         expected=first,
         schema=profile.schema_index,
     )
-    values = {
-        name: result.value
-        for name, result in observed.items()
-        if result.status == "read" and result.index == expected[name]
-    }
+    values = _observed_values(observed, expected)
     # The first phase verified the exact live Schema in this grant.
     # Later read-only phases retain their own live changeset and semantic
     # index checks. Independent actions continue to verify Schema each time.
@@ -2216,13 +2215,7 @@ def _read_settings(
             schema=followup_schema,
         )
         observed.update(rows)
-        values.update(
-            {
-                name: row.value
-                for name, row in rows.items()
-                if row.status == "read" and row.index == expected[name]
-            }
-        )
+        values.update(_observed_values(rows, expected))
     _read_actor_dependencies(
         session,
         profile,
@@ -2401,17 +2394,20 @@ def _read_weekly_settings(
     if not candidates:
         return {}
 
-    def read(expected, packed=None):
+    def read(expected, packed=None, *, first=False):
+        # The first phase verifies the live layout; every phase still
+        # validates the changeset and resolves its own exact semantic IDs.
+        # Complete action/readback keeps its independent checks unchanged.
         return session.read_parameter_observations(
             profile.address,
             expected,
             changeset,
             expected=expected,
-            schema=profile.schema_index,
+            schema=profile.schema_index if complete or first else None,
             packed=packed,
         )
 
-    refs = read({owner.name: owner.index for owner in candidates})
+    refs = read({owner.name: owner.index for owner in candidates}, first=True)
     links = {}
     unknown = []
     for owner in candidates:
@@ -2450,11 +2446,7 @@ def _read_weekly_settings(
         if name != owner.name
     }
     observations = read(conditions)
-    values = {
-        name: row.value
-        for name, row in observations.items()
-        if row.status == "read" and row.index == conditions[name]
-    }
+    values = _observed_values(observations, conditions)
     if complete:
         # An unresolved reference is safe only when the function is known
         # inactive. A positive shared link likewise needs a definite active
@@ -2496,11 +2488,7 @@ def _read_weekly_settings(
         for setting in eligible
     }
     observations = read(expected, packed)
-    values = {
-        name: row.value
-        for name, row in observations.items()
-        if row.status == "read" and row.index == expected[name]
-    }
+    values = _observed_values(observations, expected)
     if reasons is not None:
         reasons.update(dict.fromkeys(inactive_contracts(eligible, values), "inactive"))
         for setting in eligible:
@@ -3165,12 +3153,11 @@ class RelayParameters:
                             for i in range(count)
                         )
                         cursor = (cursor + count) % len(selectors)
+                    # Both planning paths have already positively checked
+                    # Schema in this same grant. Retain the live changeset
+                    # and exact selector index checks in the read primitive.
                     fresh_selectors = session.read_parameter_observations(
-                        profile.address,
-                        batch,
-                        changeset,
-                        expected=batch,
-                        schema=profile.schema_index,
+                        profile.address, batch, changeset, expected=batch
                     )
                     selector_hints.update(fresh_selectors)
             return selector_hints, fresh_selectors, batch, cursor, len(selectors)
@@ -3326,7 +3313,6 @@ class RelayParameters:
                         remaining_owners,
                         changeset,
                         expected=remaining_owners,
-                        schema=profile.schema_index,
                     )
                 )
             hints.update(observed)

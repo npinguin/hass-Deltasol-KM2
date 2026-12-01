@@ -2071,6 +2071,96 @@ class ParameterTests(unittest.TestCase):
         self.assertEqual(self.values[ref], (6620, 1))
         self.assertEqual(day_words[day], original)
 
+    def test_weekly_observation_reuses_schema_only_within_the_read_grant(self):
+        c = parameters_configuration
+        profile, controller = parameters.find_profile(
+            parameters.device_inventory(telemetry())
+        )
+        changeset = profile.configuration_changeset
+        owner = c.WeeklyOwner("Timer", 90, (c.Dependency("Enabled", 91, (1,)),))
+        profile = replace(profile, weekly_owners=(owner,))
+        setting = c.Setting(
+            "Day",
+            100,
+            "Day",
+            "text",
+            True,
+            installed_by=c.Dependency("Allocated", 101, (1,)),
+            dependencies=(c.Dependency("Initialized", 102, (1,)),),
+            weekly_slot=1,
+        )
+        indices = {
+            "Schema": profile.schema_index,
+            "Timer": 90,
+            "Enabled": 91,
+            "Day": 100,
+            "Allocated": 101,
+            "Initialized": 102,
+        }
+        words = c.parse_weekly_day("08:00-10:00")
+        values = {0: changeset, profile.schema_index: 0, 90: 1, 91: 1, 101: 1, 102: 1}
+        session = importlib.import_module(f"{PACKAGE}.vbus").VBusSession(Mock())
+        session.resolve = Mock(side_effect=lambda address, name: indices.get(name))
+
+        def read(address, index, *, subindex=0):
+            return words[subindex] if index == 100 else values[index]
+
+        session.read = Mock(side_effect=read)
+        hints = {owner.name: parameters.ParameterObservation(owner.index, 1, "read")}
+
+        def observe(complete=False):
+            return parameters._read_weekly_settings(
+                session,
+                profile,
+                changeset,
+                (setting,),
+                controller,
+                hints,
+                complete=complete,
+                reasons={} if not complete else None,
+            )
+
+        with session.read_only_lookup_cache():
+            ordinary = observe()
+        self.assertEqual(len(ordinary), 1)
+        self.assertEqual(next(iter(ordinary.values())).value, "08:00-10:00")
+        self.assertEqual(
+            [call.args[1] for call in session.resolve.call_args_list].count("Schema"),
+            1,
+        )
+        self.assertEqual(
+            [call.args[1] for call in session.read.call_args_list].count(0), 6
+        )
+        session.resolve.reset_mock()
+        session.read.reset_mock()
+        self.assertEqual(observe(complete=True), ordinary)
+        self.assertEqual(
+            [call.args[1] for call in session.resolve.call_args_list].count("Schema"),
+            3,
+        )
+        self.assertEqual(
+            [call.args[1] for call in session.read.call_args_list].count(0), 6
+        )
+
+        # A new grant independently verifies Schema again.
+        indices["Schema"] += 1
+        with self.assertRaisesRegex(parameters.VBusError, "layout"):
+            observe()
+        indices["Schema"] -= 1
+        checks = 0
+
+        def changed(address, index, *, subindex=0):
+            nonlocal checks
+            if index == 0:
+                checks += 1
+                if checks > 2:
+                    return changeset + 1
+            return read(address, index, subindex=subindex)
+
+        session.read.side_effect = changed
+        with self.assertRaisesRegex(parameters.VBusError, "changeset"):
+            observe()
+
     def test_weekly_schedule_uses_existing_owner_and_reconciles_partial_write(self):
         config = parameters_configuration
         self.session.read.return_value = 0x2734DABC
