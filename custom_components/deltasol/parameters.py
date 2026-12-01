@@ -2901,11 +2901,14 @@ class RelayParameters:
             return selector_hints, fresh_selectors, batch, cursor, len(selectors)
 
         def read_scoped(session):
-            # The object scope is derived by the coordinator after verified
-            # readback. Recheck the controller layout before using it.
-            changeset = session.read(profile.address, 0)
-            if changeset != previous.changeset or "Schema" not in _checked_parameters(
-                session, profile, changeset, {"Schema": profile.schema_index}
+            # Named automatic work needs no bus I/O to select contracts.
+            # Its property grants independently verify live layout below.
+            changeset = previous.changeset
+            if session is not None and (
+                session.read(profile.address, 0) != changeset
+                or "Schema" not in _checked_parameters(
+                    session, profile, changeset, {"Schema": profile.schema_index}
+                )
             ):
                 raise VBusError("Controller changeset changed during discovery")
             if scope.recovery_relays:
@@ -3160,7 +3163,7 @@ class RelayParameters:
                 },
             )
             completed = None
-            if names == set(scope.names) and not owner_names:
+            if session is not None and names == set(scope.names) and not owner_names:
                 batch = routine_settings_batch(
                     scope, settings, previous, profile.address
                 )
@@ -3241,9 +3244,29 @@ class RelayParameters:
         scoped = scope is not None and previous is not None
         if scoped and previous.controller != controller:
             raise VBusError("Controller identity changed during discovery")
-        snapshot, settings, hints, completed = yield partial(
-            self._read_only_session, profile.address, read_scoped if scoped else read
+        local_plan = (
+            scoped
+            and scope.routine
+            and scope.names
+            and not scope.relays
+            and not scope.rotate_inventory
+            and not scope.objects
+            and not scope.owners
+            and not scope.recovery_relays
+            and not previous.failed_objects
+            and previous.profile == profile
+            and previous.changeset is not None
         )
+        # Reuse the executor and coordinator guard even for a pure plan.
+        # No grant or cooldown is consumed before the real property batch.
+        operation = (
+            partial(read_scoped, None)
+            if local_plan
+            else partial(
+                self._read_only_session, profile.address, read_scoped if scoped else read
+            )
+        )
+        snapshot, settings, hints, completed = yield operation
         changeset = snapshot.changeset
         configuration = dict(snapshot.configuration)
         reasons = dict(snapshot.property_reasons)
@@ -3270,7 +3293,14 @@ class RelayParameters:
         def checked_read(session, batch, weekly=False):
             if session.read(profile.address, 0) != changeset:
                 raise VBusError("Controller changeset changed during discovery")
-            if "Schema" not in _checked_parameters(
+            # Ordinary non-relay settings already verify the exact schema
+            # before reading values in _read_settings. Relay-owned, weekly
+            # and explicit scopes retain their separate precondition checks.
+            if (
+                weekly
+                or (scoped and not scope.routine)
+                or any(setting.owner_relay is not None for setting in batch)
+            ) and "Schema" not in _checked_parameters(
                 session, profile, changeset, {"Schema": profile.schema_index}
             ):
                 raise VBusError("Unrecognized controller parameter layout")
@@ -3412,7 +3442,7 @@ class RelayParameters:
                 ),
             )
 
-        if progressive and grants and completed is None:
+        if progressive and grants and completed is None and not local_plan:
             yield checkpoint()
         for index, (batch, weekly_read) in enumerate(grants):
             pending_names.difference_update(setting.name for setting in batch)

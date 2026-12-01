@@ -4747,6 +4747,83 @@ class ParameterTests(unittest.TestCase):
                     )
                 )
 
+    def test_named_routine_plan_uses_only_live_property_grants(self):
+        setting = parameters_configuration.Setting
+        first = setting("HC1_Betriebsart", 100, "A", "switch", True)
+        second = replace(first, name="Test_B", index=200)
+        sibling = replace(first, name="Test_C", index=300)
+        profile = replace(parameters.PROFILES[0], settings=(first, second, sibling))
+        changeset = profile.configuration_changeset
+        self.session.read.return_value = changeset
+        self.values.update(
+            {setting.name: (setting.index, 0) for setting in profile.settings}
+        )
+        with patch.object(parameters, "PROFILES", (profile,)):
+            initial = self.api.discover(telemetry())
+            by_name = {
+                cap.setting.name: uid for uid, cap in initial.configuration.items()
+            }
+            scope = parameters.RefreshScope(
+                names=frozenset({first.name, second.name}), routine=True
+            )
+            # Exercise the real protocol observation implementation; no
+            # test-double schema bypass and no cross-grant lookup cache.
+            vbus = importlib.import_module(f"{PACKAGE}.vbus")
+            session = vbus.VBusSession(Mock())
+            indices = {"Schema": profile.schema_index, first.name: 100, second.name: 200}
+            session.resolve = Mock(side_effect=lambda address, name: indices[name])
+            values = {0: changeset, profile.schema_index: 0, 100: 1, 200: 1}
+            session.read = Mock(side_effect=lambda address, index: values[index])
+
+            def run_grant(address, operation):
+                with session.read_only_lookup_cache():
+                    return operation(session)
+
+            with (
+                patch.object(
+                    self.api, "_read_only_session", side_effect=run_grant
+                ) as grants,
+                patch.object(parameters, "SETTINGS_PER_GRANT", 1),
+            ):
+                current = self.api.discover(
+                    telemetry(), previous=initial, scope=scope
+                ).reconcile(initial)
+                self.assertEqual(grants.call_count, 2)
+                self.assertEqual(
+                    [call.args[1] for call in session.resolve.call_args_list],
+                    ["Schema", first.name, "Schema", second.name],
+                )
+                self.assertEqual(session.read.call_count, 10)
+                for name in (first.name, second.name):
+                    self.assertEqual(current.configuration[by_name[name]].raw, 1)
+                self.assertEqual(
+                    current.last_observation(by_name[sibling.name]),
+                    initial.last_observation(by_name[sibling.name]),
+                )
+                # Nonroutine requests keep the original planning grant.
+                grants.reset_mock()
+                explicit = self.api.discover(
+                    telemetry(), previous=initial, scope=replace(scope, routine=False)
+                ).reconcile(initial)
+                self.assertEqual(grants.call_count, 3)
+                self.assertEqual(current.configuration, explicit.configuration)
+                # Independent live schema check fails before reading a
+                # property even though planning uses the prior layout.
+                session.read.reset_mock()
+                indices["Schema"] = profile.schema_index + 1
+                with self.assertRaisesRegex(parameters.VBusError, "layout"):
+                    self.api.discover(telemetry(), previous=initial, scope=scope)
+                self.assertEqual(
+                    [call.args[1] for call in session.read.call_args_list], [0]
+                )
+                indices["Schema"] = profile.schema_index
+                session.resolve.reset_mock()
+                values[0] = changeset + 1
+                with self.assertRaisesRegex(parameters.VBusError, "changeset"):
+                    self.api.discover(telemetry(), previous=initial, scope=scope)
+                session.resolve.assert_not_called()
+            self.session.write_verified.assert_not_called()
+
     def test_relay_scope_uses_one_grant_and_preserves_configuration(self):
         setting = parameters_configuration.Setting("Test_A", 100, "A", "switch", True)
         profile = replace(parameters.PROFILES[0], settings=(setting,))
