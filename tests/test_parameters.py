@@ -5125,7 +5125,8 @@ class ParameterTests(unittest.TestCase):
                     initial,
                     observation_times={
                         **initial.observation_times,
-                        by_name[second.name]: initial.observed_at - timedelta(seconds=10),
+                        by_name[second.name]: initial.observed_at
+                        - timedelta(seconds=10),
                     },
                 )
                 self.session.read_parameter_observations.reset_mock()
