@@ -34,6 +34,8 @@ EM_UID = "isolated-gateway_7112_M1_R1_mode"
 EM_RELAY = 2173
 EM_SENSOR_UID = "00_7112_6651_0100__000_4_0"
 HQM_SENSOR_UID = "00_0010_7131_0100__004_4_0"
+GENERIC_GATEWAYS = {18082: "KM2", 18083: "DL2Plus", 18084: "DL2", 18085: "DL3"}
+GENERIC_SENSOR_UID = "00_0010_7FFE_0100__000_2_0"
 
 # Independent wire fixtures: exact 2.08 reference positions, not imported
 # production Setting objects. Persistent state belongs to the protocol peer.
@@ -534,6 +536,7 @@ class Peer:
     secondary_unknown = False
     secondary_product = "KM2"
     secondary_filtered_reads = 0
+    generic_filtered_reads: ClassVar[Counter] = Counter()
     temperature_missing = False
     temperature_refused = False
     refuse_after_save = None
@@ -1385,16 +1388,44 @@ class VBusServer(socketserver.ThreadingTCPServer):
     daemon_threads = True
 
 
+def generic_snapshot():
+    """Independent observed-only gateway packet, not a vendor profile claim."""
+    return {
+        "headers": [
+            {
+                "id": "00_0010_7FFE_0100",
+                "description": "Unprofiled peer",
+                "destination_name": "Broadcast",
+                "source_name": "Unprofiled peer",
+                "fields": [
+                    {"id": "000_2_0", "name": "Temperature S1", "unit": "°C"}
+                ],
+            }
+        ],
+        "headersets": [
+            {
+                "packets": [
+                    {
+                        "header_index": 0,
+                        "field_values": [{"field_index": 0, "raw_value": 42.0}],
+                    }
+                ]
+            }
+        ],
+    }
+
+
 class HttpHandler(BaseHTTPRequestHandler):
     def do_GET(self):
         if Peer.deny_http:
             self.send_error(503)
             return
-        secondary = self.server.server_port == 18081
-        product = Peer.secondary_product if secondary else "KM2"
+        port = self.server.server_port
+        secondary = port == 18081
+        product = Peer.secondary_product if secondary else GENERIC_GATEWAYS.get(port, "KM2")
         request = urlsplit(self.path)
         if request.path == "/dlx/download/live":
-            assert secondary and product in ("DL2", "DL3")
+            assert product in ("DL2", "DL3")
             query = parse_qs(request.query)
             if product == "DL3" and query.get("sessionAuthPassword") != ["http-test"]:
                 self.send_error(401)
@@ -1405,39 +1436,22 @@ class HttpHandler(BaseHTTPRequestHandler):
                 assert "sessionAuthUsername" not in query
                 assert "sessionAuthPassword" not in query
             if "filter" in query:
-                assert query["filter"] == ["qualification & scope"]
-                Peer.secondary_filtered_reads += 1
-            result = {
-                "headers": [
-                    {
-                        "id": "00_0010_7FFE_0100",
-                        "description": "Unprofiled peer",
-                        "destination_name": "Broadcast",
-                        "source_name": "Unprofiled peer",
-                        "fields": [
-                            {
-                                "id": "000_2_0",
-                                "name": "Temperature S1",
-                                "unit": "°C",
-                            }
-                        ],
-                    }
-                ],
-                "headersets": [
-                    {
-                        "packets": [
-                            {
-                                "header_index": 0,
-                                "field_values": [{"field_index": 0, "raw_value": 42.0}],
-                            }
-                        ]
-                    }
-                ],
-            }
-            self.send(json.dumps(result).encode(), "application/json")
+                if secondary:
+                    assert query["filter"] == ["qualification & scope"]
+                    Peer.secondary_filtered_reads += 1
+                else:
+                    assert query["filter"] == ["qualification-scope"]
+                    Peer.generic_filtered_reads[port] += 1
+            self.send(json.dumps(generic_snapshot()).encode(), "application/json")
             return
         assert request.path == "/cgi-bin/get_resol_device_information"
-        serial = "isolated-secondary" if secondary else Peer.gateway_serial
+        serial = (
+            "isolated-secondary"
+            if secondary
+            else f"isolated-generic-{port}"
+            if port in GENERIC_GATEWAYS
+            else Peer.gateway_serial
+        )
         data = (
             f'product = "{product}"\nvendor = "RESOL"\nserial = "{serial}"\n'
             f'version = "2.0"\nbuild = "test"\nname = "{product}"\nfeatures = "VBus"\n'
@@ -1548,15 +1562,10 @@ class HttpHandler(BaseHTTPRequestHandler):
                 result["headersets"][0]["packets"].append(
                     {"field_values": [{"raw_value": temperature[0]}]}
                 )
-            if Peer.secondary_unknown and self.server.server_port == 18081:
-                # A synthetic unprofiled address, not a vendor layout claim.
-                header = result["headers"][0]
-                header["id"] = "00_0010_7FFE_0100"
-                header["source_name"] = header["description"] = "Unprofiled peer"
-                result["headers"] = [header]
-                result["headersets"][0]["packets"] = [
-                    result["headersets"][0]["packets"][0]
-                ]
+            if self.server.server_port in GENERIC_GATEWAYS or (
+                Peer.secondary_unknown and self.server.server_port == 18081
+            ):
+                result = generic_snapshot()
         self.send(json.dumps([{"result": result}]).encode(), "application/json")
 
     def send(self, data, content_type="text/plain"):
@@ -1697,6 +1706,7 @@ async def qualify_native_browser(
     schedule_control=None,
     readonly_control=None,
     relay_output=None,
+    generic=False,
 ):
     """Exercise the installed panel in a real HA frontend, not mocked callWS."""
     from aiohttp import ClientSession
@@ -1791,9 +1801,14 @@ async def qualify_native_browser(
             )
             try:
                 await cdp("Page.navigate", url=origin + "/resol")
-                await ready(
-                    "return !!p?.loaded && !!p.shadowRoot && "
-                    f"p.current()?.id==={json.dumps(entry_id)};"
+                await ready("return !!p?.loaded && !!p.shadowRoot && !!p.current();")
+                assert await panel(
+                    "const input=p.shadowRoot.querySelector('#installation');"
+                    f"const id={json.dumps(entry_id)};"
+                    "if(![...input.options].some(o=>o.value===id))return false;"
+                    "if(input.value!==id){input.value=id;"
+                    "input.dispatchEvent(new Event('change',{bubbles:true}));}"
+                    "return p.current()?.id===id;"
                 )
                 assert await panel(
                     "return p.current().engineering==="
@@ -1815,45 +1830,59 @@ async def qualify_native_browser(
                         "return p.shadowRoot.querySelector('main').scrollWidth"
                         "<=p.getBoundingClientRect().width+2;"
                     ), f"Native HA panel overflows at width {width}"
-                assert await panel(
-                    "return !!p.shadowRoot.querySelector('[data-tab=energy]');"
-                )
-                await panel(
-                    "p.shadowRoot.querySelector('[data-tab=energy]').click();"
-                    "return true;"
-                )
-                assert await panel(
-                    "return p.tab==='energy' && "
-                    "!!p.shadowRoot.querySelector('[data-inspect]') && "
-                    "!p.shadowRoot.querySelector('[data-history],svg[role=img]');"
-                )
-                if history_sensor:
-                    from homeassistant.helpers import entity_registry as er
-
-                    energy_sensor = er.async_get(hass).async_get_entity_id(
-                        "sensor", "deltasol", f"isolated-gateway_{HQM_SENSOR_UID}"
-                    )
-                    assert energy_sensor
-                    energy = json.dumps(energy_sensor)
-                    energy_button = json.dumps(f'[data-inspect="{energy_sensor}"]')
+                if generic:
+                    assert history_sensor
                     assert await panel(
-                        f"return p.row({energy})?.section==='energy' && "
-                        f"p.row({energy})?.role==='power' && "
-                        f"!!p.shadowRoot.querySelector({energy_button});"
-                    ), "Native power entity missing from Energy"
+                        "return p.tab==='overview' && "
+                        "p.current().health.generic_controller && "
+                        "!p.current().health.parameter_access && "
+                        "!p.attentionItems().length && "
+                        "!['solar','heating','hot_water','outputs','energy'].some("
+                        "tab=>p.tabs().includes(tab)) && "
+                        "p.rows().every(row=>!row.control);"
+                    ), "Generic controller must show observed-only native capabilities"
+                else:
+                    assert await panel(
+                        "return !!p.shadowRoot.querySelector('[data-tab=energy]');"
+                    )
+                    await panel(
+                        "p.shadowRoot.querySelector('[data-tab=energy]').click();"
+                        "return true;"
+                    )
+                    assert await panel(
+                        "return p.tab==='energy' && "
+                        "!!p.shadowRoot.querySelector('[data-inspect]') && "
+                        "!p.shadowRoot.querySelector('[data-history],svg[role=img]');"
+                    )
+                if history_sensor:
+                    if not generic:
+                        from homeassistant.helpers import entity_registry as er
+
+                        energy_sensor = er.async_get(hass).async_get_entity_id(
+                            "sensor", "deltasol", f"isolated-gateway_{HQM_SENSOR_UID}"
+                        )
+                        assert energy_sensor
+                        energy = json.dumps(energy_sensor)
+                        energy_button = json.dumps(f'[data-inspect="{energy_sensor}"]')
+                        assert await panel(
+                            f"return p.row({energy})?.section==='energy' && "
+                            f"p.row({energy})?.role==='power' && "
+                            f"!!p.shadowRoot.querySelector({energy_button});"
+                        ), "Native power entity missing from Energy"
                     target = json.dumps(history_sensor)
                     inspect_button = json.dumps(f'[data-inspect="{history_sensor}"]')
                     # Energy is an energy-only view. Follow the actual source
                     # navigation and native object filter to inspect temperature.
-                    assert await panel(
-                        f"return p.row({target})?.section==='overview' && "
-                        f"!p.shadowRoot.querySelector({inspect_button}) && "
-                        "!!p.shadowRoot.querySelector('[data-all-sources]');"
-                    )
-                    await panel(
-                        "p.shadowRoot.querySelector('[data-all-sources]').click();"
-                        "return true;"
-                    )
+                    if not generic:
+                        assert await panel(
+                            f"return p.row({target})?.section==='overview' && "
+                            f"!p.shadowRoot.querySelector({inspect_button}) && "
+                            "!!p.shadowRoot.querySelector('[data-all-sources]');"
+                        )
+                        await panel(
+                            "p.shadowRoot.querySelector('[data-all-sources]').click();"
+                            "return true;"
+                        )
                     assert await panel("return p.tab==='overview';")
                     assert await panel(
                         "const asset=p.current().objects.find(a=>"
@@ -2059,7 +2088,7 @@ async def qualify_native_browser(
                 await cdp("Page.navigate", url="about:blank")
 
 
-async def native_generic_controller(hass, primary, admin, product="KM2"):
+async def native_generic_controller(hass, primary, admin, product="KM2", *, browser_users=()):
     """Exercise an unprofiled controller through an original gateway path."""
     from homeassistant.config_entries import ConfigEntryState
     from homeassistant.helpers import entity_registry as er
@@ -2099,7 +2128,7 @@ async def native_generic_controller(hass, primary, admin, product="KM2"):
             assert second.data["api_key"] == data["api_key"]
             assert Peer.secondary_filtered_reads > filtered_before
             filtered_before = Peer.secondary_filtered_reads
-        uid = "isolated-secondary_00_0010_7FFE_0100__000_2_0"
+        uid = f"isolated-secondary_{GENERIC_SENSOR_UID}"
         sensor = registry.async_get_entity_id("sensor", "deltasol", uid)
         assert sensor and float(hass.states.get(sensor).state) == 42
         native_device = registry.async_get(sensor).device_id
@@ -2161,6 +2190,39 @@ async def native_generic_controller(hass, primary, admin, product="KM2"):
                 assert button is None
             else:
                 assert button and hass.states.get(button).state == "unavailable"
+        if dlx:
+            result = await flow.async_init(
+                "deltasol", context={"source": "reconfigure", "entry_id": second.entry_id}
+            )
+            assert result["step_id"] == "user"
+            result = await flow.async_configure(
+                result["flow_id"], {"host": "127.0.0.1", "port": 18081}
+            )
+            if product == "DL3":
+                assert result["step_id"] == "auth"
+                result = await flow.async_configure(
+                    result["flow_id"], {"username": "admin", "password": "http-test"}
+                )
+            assert result["step_id"] == "dl23options"
+            filter_key = next(
+                key for key in result["data_schema"].schema if key.schema == "api_key"
+            )
+            assert filter_key.default() == data["api_key"]
+            result = await flow.async_configure(
+                result["flow_id"], {"scan_interval": 60}
+            )
+            assert result["type"] == "abort" and result["reason"] == "reconfigure_successful"
+            await hass.async_block_till_done()
+            await await_parameter_start(second)
+            assert second.data["api_key"] == data["api_key"]
+            assert Peer.secondary_filtered_reads > filtered_before
+            assert registry.async_get_entity_id("sensor", "deltasol", uid) == sensor
+            assert registry.async_get(sensor).device_id == native_device
+        for user in browser_users:
+            await qualify_native_browser(
+                hass, user, second.entry_id, history_sensor=sensor, generic=True
+            )
+            print(f"NATIVE_CONTRACT generic browser {product} admin={user.is_admin} PASS", flush=True)
         assert primary.state == ConfigEntryState.LOADED
         print(
             f"NATIVE_CONTRACT generic controller {product} coexistence PASS", flush=True
@@ -2170,6 +2232,141 @@ async def native_generic_controller(hass, primary, admin, product="KM2"):
             assert await hass.config_entries.async_remove(second.entry_id)
         Peer.secondary_unknown = False
         Peer.secondary_product = "KM2"
+
+
+async def persisted_generic_lifecycle(hass, directory, phase, phase_started, *, create=False):
+    """Preserve real imported entries, native names and Recorder across boots."""
+    from datetime import UTC, datetime, timedelta
+
+    from aiohttp import ClientSession
+    from homeassistant.auth.const import GROUP_ID_ADMIN
+    from homeassistant.components.recorder import get_instance
+    from homeassistant.config_entries import ConfigEntryState
+    from homeassistant.helpers import device_registry as dr, entity_registry as er
+
+    registry = er.async_get(hass)
+    devices = dr.async_get(hass)
+    flow = hass.config_entries.flow
+    checkpoint = directory / "qualification-generic-identities.json"
+    previous = {} if create else json.loads(checkpoint.read_text(encoding="utf-8"))
+    identities = {}
+    entries = []
+    for port, product in GENERIC_GATEWAYS.items():
+        dlx = product in ("DL2", "DL3")
+        if create:
+            # Import an existing upstream-compatible filter, without inventing
+            # support in the predecessor's older interactive config flow.
+            result = await flow.async_init(
+                "deltasol",
+                context={"source": "import"},
+                data={
+                    "host": f"127.0.0.1:{port}",
+                    "username": "" if product == "DL2" else "admin",
+                    "password": "" if product == "DL2" else "http-test",
+                    "scan_interval": 60,
+                    "api_key": "qualification-scope" if dlx else "",
+                },
+            )
+            assert result["type"] == "create_entry", result["type"]
+            entry = result["result"]
+            await hass.async_block_till_done()
+            result = await hass.config_entries.options.async_init(entry.entry_id)
+            result = await hass.config_entries.options.async_configure(
+                result["flow_id"],
+                {
+                    "vbus_password": "local-test" if not dlx else "",
+                    "enable_dashboard": False,
+                    "show_engineering": False,
+                },
+            )
+            assert result["type"] == "create_entry"
+            await hass.async_block_till_done()
+        else:
+            (entry,) = [
+                item
+                for item in hass.config_entries.async_entries("deltasol")
+                if int(item.data["port"]) == port
+            ]
+        entries.append(entry)
+        await await_parameter_start(entry)
+        assert entry.state == ConfigEntryState.LOADED
+        uid = f"isolated-generic-{port}_{GENERIC_SENSOR_UID}"
+        sensor = registry.async_get_entity_id("sensor", "deltasol", uid)
+        assert sensor and float(hass.states.get(sensor).state) == 42
+        row = registry.async_get(sensor)
+        device = devices.async_get(row.device_id)
+        if create:
+            registry.async_update_entity(sensor, name=f"Owner {product} temperature")
+            devices.async_update_device(device.id, name_by_user=f"Owner {product}")
+            row = registry.async_get(sensor)
+            device = devices.async_get(row.device_id)
+        assert row.name == f"Owner {product} temperature"
+        assert device.name_by_user == f"Owner {product}"
+        assert row.config_entry_id == entry.entry_id
+        runtime = entry.runtime_data
+        transport = runtime.coordinator.api.parameter_transport_health()
+        assert transport is None or transport["sessions"] == 0
+        relay = runtime.relay_coordinator
+        assert relay is None or (
+            relay.data and not relay.data.capabilities and not relay.data.configuration
+        )
+        if dlx:
+            assert entry.data["api_key"] == "qualification-scope"
+            assert Peer.generic_filtered_reads[port] > 0
+        identities[str(port)] = {
+            "entry": entry.entry_id,
+            "unique_id": row.unique_id,
+            "sensor": sensor,
+            "device": device.id,
+            "data": dict(entry.data),
+            "options": dict(entry.options),
+        }
+    if create:
+        checkpoint.write_text(json.dumps(identities), encoding="utf-8")
+    else:
+        assert identities == previous, "Generic installation identity/options changed"
+    await hass.async_block_till_done()
+    await get_instance(hass).async_block_till_done()
+    # Read actual native history, not the integration's observation checkpoint.
+    origin = qualification_origin(hass)
+    user = await hass.auth.async_create_user(
+        "Generic lifecycle verifier", group_ids=[GROUP_ID_ADMIN]
+    )
+    token = await hass.auth.async_create_refresh_token(user, client_id=origin + "/")
+    try:
+        async with ClientSession() as session:
+            async with session.ws_connect(origin + "/api/websocket") as ws:
+                assert (await ws.receive_json())["type"] == "auth_required"
+                await ws.send_json(
+                    {"type": "auth", "access_token": hass.auth.async_create_access_token(token)}
+                )
+                assert (await ws.receive_json())["type"] == "auth_ok"
+                now = datetime.now(UTC)
+                await ws.send_json(
+                    {
+                        "id": 1,
+                        "type": "history/history_during_period",
+                        "entity_ids": [item["sensor"] for item in identities.values()],
+                        "start_time": (now - timedelta(days=1)).isoformat(),
+                        "end_time": now.isoformat(),
+                        "include_start_time_state": False,
+                        "minimal_response": False,
+                        "no_attributes": False,
+                        "significant_changes_only": False,
+                    }
+                )
+                response = await ws.receive_json(timeout=15)
+                assert response["success"]
+                for item in identities.values():
+                    assert any(
+                        row["s"] in ("42", "42.0")
+                        and (create or row.get("lu", row.get("lc", phase_started)) < phase_started)
+                        for row in response["result"][item["sensor"]]
+                    ), f"Generic native history missing after {phase}"
+    finally:
+        hass.auth.async_remove_refresh_token(token)
+    print(f"NATIVE_CONTRACT persisted four generic gateways {phase} PASS", flush=True)
+    return entries
 
 
 async def qualify(directory, phase):
@@ -2336,7 +2533,10 @@ async def qualify(directory, phase):
                 # Rollback must observe completed live startup, not LOADED
                 # with historical/unavailable controls. Never force a read or
                 # write to make the rollback assertion pass.
-                (initial_entry,) = hass.config_entries.async_entries("deltasol")
+                (initial_entry,) = [
+                    item for item in hass.config_entries.async_entries("deltasol")
+                    if int(item.data["port"]) == 18080
+                ]
                 await await_parameter_start(initial_entry)
             if phase == "upgrade":
                 initial = initial_entry.runtime_data
@@ -2363,7 +2563,12 @@ async def qualify(directory, phase):
             )
             assert result["type"] == "create_entry", result
         await hass.async_block_till_done()
-        (entry,) = hass.config_entries.async_entries("deltasol")
+        (entry,) = [
+            item for item in hass.config_entries.async_entries("deltasol")
+            if int(item.data["port"]) == 18080
+        ]
+        if phase != "baseline":
+            await persisted_generic_lifecycle(hass, directory, phase, phase_started)
         assert entry.state == ConfigEntryState.LOADED, entry
         registry = er.async_get(hass)
         sensor = registry.async_get_entity_id(
@@ -2513,6 +2718,7 @@ async def qualify(directory, phase):
                 )
         if phase == "baseline":
             baseline.write_text(json.dumps(identity), encoding="utf-8")
+            await persisted_generic_lifecycle(hass, directory, phase, phase_started, create=True)
             assert Peer.writes == 0
             return
         assert json.loads(baseline.read_text(encoding="utf-8")) == identity
@@ -3652,7 +3858,9 @@ async def qualify(directory, phase):
         assert len(dashboard_objects(hass, admin)) == 1
         assert registry.async_get(sensor).config_entry_id == entry.entry_id
         for product in ("KM2", "DL2Plus", "DL2", "DL3"):
-            await native_generic_controller(hass, entry, admin, product)
+            await native_generic_controller(
+                hass, entry, admin, product, browser_users=(admin, resident)
+            )
         for user, ident in ((resident, entry.entry_id), (admin, "other-entry")):
             try:
                 scoped_control(hass, user, ident, select)
@@ -7529,6 +7737,12 @@ async def developer_smoke(directory, phase):
             )
             assert result["type"] == "create_entry"
         await hass.async_block_till_done()
+        if phase == "smoke-restart-stored":
+            generic_entries = await persisted_generic_lifecycle(
+                hass, directory, phase, phase_started
+            )
+            for generic_entry in generic_entries:
+                assert await hass.config_entries.async_remove(generic_entry.entry_id)
         (entry,) = hass.config_entries.async_entries("deltasol")
         assert entry.state == ConfigEntryState.LOADED
         registry = er.async_get(hass)
@@ -7654,8 +7868,16 @@ async def developer_smoke(directory, phase):
             admin = await hass.auth.async_create_user(
                 "Generic smoke administrator", group_ids=[GROUP_ID_ADMIN]
             )
+            browser_users = ()
+            if phase == "smoke-browser":
+                resident = await hass.auth.async_create_user(
+                    "Generic smoke resident", group_ids=[GROUP_ID_USER]
+                )
+                browser_users = (admin, resident)
             for product in ("KM2", "DL2Plus", "DL2", "DL3"):
-                await native_generic_controller(hass, entry, admin, product)
+                await native_generic_controller(
+                    hass, entry, admin, product, browser_users=browser_users
+                )
         hass.states.async_set("sensor.qualification_history_excluded", "17")
         await hass.async_block_till_done()
         await get_instance(hass).async_block_till_done()
@@ -7760,6 +7982,8 @@ async def developer_smoke(directory, phase):
                         f"DEVELOPER_NATIVE_BROWSER {group} inspection PASS",
                         flush=True,
                     )
+        if phase == "smoke-browser":
+            await persisted_generic_lifecycle(hass, directory, phase, phase_started, create=True)
         assert Peer.sessions == 0 and Peer.writes == 0 and Peer.saves == 0
         if not initial_smoke:
             await options(False)
@@ -8097,8 +8321,13 @@ def main():
         ThreadingHTTPServer(("127.0.0.1", 18080), HttpHandler) as http,
         ThreadingHTTPServer(("127.0.0.1", 18081), HttpHandler) as secondary,
         VBusServer(("127.0.0.1", 7053), VBusHandler) as vbus,
+        ExitStack() as servers,
     ):
-        for server in (http, secondary, vbus):
+        generic_servers = [
+            servers.enter_context(ThreadingHTTPServer(("127.0.0.1", port), HttpHandler))
+            for port in GENERIC_GATEWAYS
+        ]
+        for server in (http, secondary, vbus, *generic_servers):
             threading.Thread(target=server.serve_forever, daemon=True).start()
         if phase.startswith("smoke"):
             asyncio.run(developer_smoke(directory, phase))
