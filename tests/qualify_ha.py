@@ -5272,40 +5272,91 @@ def operational_ids(snapshot):
 async def scheduled_cadence(relay, ids, seconds):
     """Measure ordinary native scheduling, without synthetic timestamps or reads."""
     from datetime import UTC, datetime
+    from math import ceil
 
+    from custom_components.deltasol.parameters import find_device
+
+    assert ids and seconds > 0
     stamps = {uid: relay.data.last_observation(uid)[1] for uid in ids}
     gaps = {uid: [] for uid in sorted(ids)}
     peak_ages = {}
     unavailable = set()
+    sample_interval = 0.25
+    expected_ticks = ceil(seconds / sample_interval)
+    sampled_ticks = 0
+    fresh = dict.fromkeys(sorted(ids), 0)
+    stale = dict.fromkeys(sorted(ids), 0)
+    unavailable_ticks = dict.fromkeys(sorted(ids), 0)
     before = (Peer.grants, Peer.sessions, Peer.reads, Peer.lookups)
     mutations = (Peer.writes, Peer.saves, Peer.bulk_saves)
 
-    def sample():
+    def sample(*, count_age=False):
+        nonlocal sampled_ticks
         snapshot = relay.data
-        live = snapshot.capabilities.keys() | snapshot.configuration.keys()
+        live = {**snapshot.capabilities, **snapshot.configuration}
+        telemetry = relay.telemetry
+        inventory = telemetry.observed_inventory
         now = datetime.now(UTC)
+        if count_age:
+            sampled_ticks += 1
         for uid in ids:
             stamp = snapshot.last_observation(uid)[1]
             old = stamps[uid]
             if stamp is not None and old is not None and stamp > old:
                 gaps[uid].append((stamp - old).total_seconds())
             stamps[uid] = stamp
-            if uid not in live or not relay.last_update_success or stamp is None:
+            cap = live.get(uid)
+            available = (
+                cap is not None
+                and stamp is not None
+                and relay.last_update_success
+                and telemetry.last_update_success
+                and find_device(inventory, cap.controller.address) == cap.controller
+                and find_device(inventory, cap.device.address) == cap.device
+            )
+            if not available:
                 unavailable.add(uid)
-            if stamp is not None:
-                age = (now - stamp).total_seconds()
+            age = (now - stamp).total_seconds() if stamp is not None else None
+            if age is not None:
                 peak_ages[uid] = max(age, peak_ages.get(uid, 0))
+            if count_age:
+                if not available:
+                    unavailable_ticks[uid] += 1
+                elif 0 <= age <= 5:
+                    fresh[uid] += 1
+                else:
+                    stale[uid] += 1
 
+    # Listener events retain the original renewal/peak-age evidence, but
+    # never contribute extra observations to the fixed-time age denominator.
     unsubscribe = relay.async_add_listener(sample)
     started = time.monotonic()
+    next_slot = 0
     try:
+        while next_slot < expected_ticks:
+            delay = started + next_slot * sample_interval - time.monotonic()
+            if delay > 0:
+                await asyncio.sleep(delay)
+            elapsed = time.monotonic() - started
+            if elapsed >= seconds:
+                break
+            # A delayed event loop may miss slots. Never backfill those with
+            # the newest value or silently reduce the freshness denominator.
+            next_slot = max(next_slot + 1, int(elapsed / sample_interval) + 1)
+            sample(count_age=True)
+        if (remaining := seconds - (time.monotonic() - started)) > 0:
+            await asyncio.sleep(remaining)
         sample()
-        while (remaining := seconds - (time.monotonic() - started)) > 0:
-            await asyncio.sleep(min(0.25, remaining))
-            sample()
     finally:
         unsubscribe()
     assert (Peer.writes, Peer.saves, Peer.bulk_saves) == mutations
+    assert 0 < sampled_ticks <= expected_ticks
+    assert all(
+        fresh[uid] + stale[uid] + unavailable_ticks[uid] == sampled_ticks
+        for uid in ids
+    )
+    missed_ticks = expected_ticks - sampled_ticks
+    total_samples = expected_ticks * len(ids)
     intervals = [gap for values in gaps.values() for gap in values]
     after = (Peer.grants, Peer.sessions, Peer.reads, Peer.lookups)
     now = datetime.now(UTC)
@@ -5318,6 +5369,22 @@ async def scheduled_cadence(relay, ids, seconds):
         "intervals": len(intervals),
         "within_5s": sum(gap <= 5 for gap in intervals),
         "max_gap": max(intervals, default=None),
+        "observation_age": {
+            "threshold_seconds": 5,
+            "sample_interval_seconds": sample_interval,
+            "expected_ticks": expected_ticks,
+            "sampled_ticks": sampled_ticks,
+            "missed_ticks": missed_ticks,
+            "total_property_samples": total_samples,
+            "fresh_samples": sum(fresh.values()),
+            "stale_samples": sum(stale.values()),
+            "unavailable_samples": sum(unavailable_ticks.values()),
+            "missed_property_samples": missed_ticks * len(ids),
+            "fresh_fraction": sum(fresh.values()) / total_samples,
+            "fresh_by_uid": fresh,
+            "stale_by_uid": stale,
+            "unavailable_by_uid": unavailable_ticks,
+        },
         "max_gap_by_uid": {
             uid: max(values, default=None) for uid, values in gaps.items()
         },

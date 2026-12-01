@@ -4797,6 +4797,77 @@ class ParameterTests(unittest.TestCase):
             batches = list(parameters.setting_batches((first, second, variant), 0x7112))
         self.assertEqual(batches, [(first, variant), (second,)])
 
+    def test_shared_property_dependencies_fill_existing_grant(self):
+        c = parameters_configuration
+        shared = tuple(c.Dependency(f"Shared_{i}", 400 + i, (1,)) for i in range(19))
+        separate = tuple(c.Dependency(f"Other_{i}", 600 + i, (1,)) for i in range(19))
+        first = c.Setting("First", 100, "First", "switch", True, dependencies=shared)
+        middle = c.Setting(
+            "Middle", 200, "Middle", "switch", True, dependencies=separate
+        )
+        last = replace(first, name="Last", index=300)
+        profile = replace(parameters.PROFILES[0], settings=(first, middle, last))
+        self.session.read.return_value = profile.configuration_changeset
+        self.values.update(
+            {dep.name: (dep.index, 1) for dep in (*shared, *separate)}
+        )
+        self.values.update({row.name: (row.index, 1) for row in profile.settings})
+        self.assertEqual(
+            list(parameters.setting_batches(profile.settings, profile.address)),
+            [(first, last), (middle,)],
+        )
+        with patch.object(parameters, "PROFILES", (profile,)):
+            before = self.api.transport_health()["sessions"]
+            result = self.api.discover(telemetry())
+            self.assertEqual(self.api.transport_health()["sessions"] - before, 3)
+            self.assertEqual(
+                {cap.setting.name for cap in result.configuration.values()},
+                {first.name, middle.name, last.name},
+            )
+            names = [
+                name
+                for call in self.session.read_parameter_observations.call_args_list
+                for name in call.args[1]
+            ]
+            self.assertEqual(names.count(shared[0].name), 1)
+            self.assertEqual(names.count(separate[0].name), 1)
+            self.session.write_verified.assert_not_called()
+
+        # An oversized indivisible layout can absorb a subset, but never
+        # increase its original full static footprint.
+        big = replace(
+            first,
+            dependencies=(
+                *shared,
+                *separate,
+                c.Dependency(last.name, last.index, (1,)),
+            ),
+        )
+        extra = replace(last, name="Extra", index=301)
+        self.assertEqual(
+            list(parameters.setting_batches((big, last, extra), profile.address)),
+            [(big, last), (extra,)],
+        )
+        conflicting = replace(
+            last, dependencies=(replace(shared[0], index=999),)
+        )
+        self.assertEqual(
+            list(parameters.setting_batches((big, conflicting), profile.address)),
+            [(big,), (conflicting,)],
+        )
+        # A failed physical object remains isolated from its healthy peers.
+        isolated = replace(last, owner_address=0x7131)
+        self.assertEqual(
+            list(
+                parameters.setting_batches(
+                    (first, middle, isolated),
+                    profile.address,
+                    (isolated.object_key(profile.address),),
+                )
+            ),
+            [(first,), (middle,), (isolated,)],
+        )
+
     def test_small_automatic_due_scope_reuses_planning_grant(self):
         setting = parameters_configuration.Setting
         first = setting("HC1_Betriebsart", 100, "A", "switch", True)

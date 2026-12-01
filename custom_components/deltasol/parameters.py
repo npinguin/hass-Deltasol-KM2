@@ -1681,6 +1681,31 @@ def setting_batches(settings, controller_address, isolated_objects=()):
     # fault cannot prevent unrelated objects from being observed.
     batch = []
     expected = {}
+    batch_keys = set()
+
+    def fits(key, group, indices):
+        shared = expected.keys() & indices.keys()
+        if any(expected[name] != indices[name] for name in shared):
+            return False
+        size = len(expected.keys() | indices.keys())
+        if size <= SETTINGS_PER_GRANT:
+            return True
+        # An indivisible contract can already exceed the normal bound.
+        # Reuse its exact layout without increasing that maximum or adding
+        # dynamic relay, actor or weekly dependency expansion.
+        return (
+            batch_keys == {key}
+            and bool(shared)
+            and size <= max(len(expected), len(indices))
+            and all(
+                setting.owner_relay is None
+                and setting.weekly_slot is None
+                and next(setting.weekly_references(), None) is None
+                and next(setting.actor_references(), None) is None
+                for setting in (*batch, *group)
+            )
+        )
+
     for key, groups in objects.items():
         isolated = key in isolated_objects or any(
             setting.object_key(controller_address) in isolated_objects
@@ -1691,28 +1716,47 @@ def setting_batches(settings, controller_address, isolated_objects=()):
             yield tuple(batch)
             batch = []
             expected = {}
-        for group in groups:
-            indices = {
-                name: index
-                for setting in group
-                for name, index in setting.expected.items()
-            }
-            if batch and (
-                len(expected.keys() | indices.keys()) > SETTINGS_PER_GRANT
-                or any(
-                    expected[name] != indices[name]
-                    for name in expected.keys() & indices.keys()
+            batch_keys.clear()
+        pending = [
+            (
+                group,
+                {
+                    name: index
+                    for setting in group
+                    for name, index in setting.expected.items()
+                },
+            )
+            for group in groups
+        ]
+        while pending:
+            position = 0
+            if batch and not fits(key, *pending[0]):
+                # Prefer a later group with already selected dependencies
+                # before spending another grant. Do not mix recovery owners.
+                position = next(
+                    (
+                        index
+                        for index, (group, indices) in enumerate(pending[1:], 1)
+                        if expected.keys() & indices.keys()
+                        and fits(key, group, indices)
+                    ),
+                    None,
                 )
-            ):
-                yield tuple(batch)
-                batch = []
-                expected = {}
+                if position is None:
+                    yield tuple(batch)
+                    batch = []
+                    expected = {}
+                    batch_keys.clear()
+                    position = 0
+            group, indices = pending.pop(position)
             batch.extend(group)
             expected.update(indices)
+            batch_keys.add(key)
         if isolated and batch:
             yield tuple(batch)
             batch = []
             expected = {}
+            batch_keys.clear()
     if batch:
         yield tuple(batch)
 
