@@ -3550,7 +3550,10 @@ async def qualify(directory, phase):
                 for row in observations
             ), "Native predecessor history was not retained"
         await qualify_native_browser(hass, admin, entry.entry_id, history_sensor=sensor)
-        print("ISOLATED_HA actual admin frontend browser and native inspection PASS", flush=True)
+        print(
+            "ISOLATED_HA actual admin frontend browser and native inspection PASS",
+            flush=True,
+        )
 
         response = await dashboard_request(
             admin,
