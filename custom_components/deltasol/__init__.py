@@ -2303,32 +2303,61 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
         )
         if not missing:
             return
-        # One bounded read grant for missing verified properties, no extra owner.
-        names = dict(
-            component for _, components in missing.values() for component in components
-        )
-        stable = telemetry_read_guards(missing.values())
         changeset = self.data.changeset
         prior_observations = {
             key: telemetry.telemetry_observations[key] for key in missing
         }
+
+        def still_missing(plans, current):
+            if (
+                find_profile(telemetry.observed_inventory)[1] != identity
+                or self._configuration_catalog() is not catalog
+            ):
+                return {}
+            current_plans = self._measurement_plans(
+                identity, current, catalog, http_failed=False
+            )
+            return {
+                key: plan
+                for key, plan in plans.items()
+                if current_plans.get(key) == plan
+                and telemetry.telemetry_observations.get(key) == prior_observations[key]
+            }
+
         try:
             async with self._lock:
                 self._check_open()
                 if (
-                    telemetry.last_update_success == http_failed
-                    or telemetry.http_revision != revision
+                    self.runtime.closing
+                    or telemetry.last_update_success == http_failed
+                    or not self.data
+                    or self.data.controller != identity
+                    or self.data.changeset != changeset
+                    or (http_failed and telemetry.http_revision != revision)
                     or (
                         not http_failed
                         and (
-                            telemetry.data is not live
-                            or self._pending_names
+                            self._pending_names
                             or self._pending_weekly_owners
                             or self._pending_relay_recovery
                         )
                     )
                 ):
                     return
+                if not http_failed:
+                    # An unrelated HTTP poll while waiting for the bus does not
+                    # supersede this exact demand. Recovered routes do.
+                    live = telemetry.data or {}
+                    missing = still_missing(missing, live)
+                    if not missing:
+                        return
+                # One bounded read grant; never read superseded components.
+                names = dict(
+                    component
+                    for _, components in missing.values()
+                    for component in components
+                )
+                stable = telemetry_read_guards(missing.values())
                 if http_failed:
                     observed = await run_parameter_job(
                         self.hass,
@@ -2365,20 +2394,7 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
         ):
             return
         if not http_failed:
-            if (
-                find_profile(telemetry.observed_inventory)[1] != identity
-                or self._configuration_catalog() is not catalog
-            ):
-                return
-            current_plans = self._measurement_plans(
-                identity, telemetry.data or {}, catalog, http_failed=False
-            )
-            missing = {
-                key: plan
-                for key, plan in missing.items()
-                if current_plans.get(key) == plan
-                and telemetry.telemetry_observations.get(key) == prior_observations[key]
-            }
+            missing = still_missing(missing, telemetry.data or {})
         if not missing:
             return
         telemetry.fallback_keys.difference_update(missing)

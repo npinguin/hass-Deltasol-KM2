@@ -6418,6 +6418,50 @@ async def native_temperature_fallback(hass, entry, registry):
         assert float(hass.states.get(sensor).state) == 42
         assert hass.states.get(sensor).attributes["source"] == "http"
         assert SENSOR_UID not in telemetry.fallback_keys
+        # The same exact demand must survive a poll while waiting to acquire
+        # the serialized grant, but HTTP recovery must prevent the read.
+        for recover in (False, True):
+            Peer.snapshot_timestamp += 30
+            await telemetry.async_refresh()
+            assert SENSOR_UID in telemetry.stale_http_keys
+            before = Peer.temperature_reads
+            planned = asyncio.Event()
+            original_plans = relay._measurement_plans
+
+            def observe_plan(*args, **kwargs):
+                plans = original_plans(*args, **kwargs)
+                if SENSOR_UID in plans:
+                    planned.set()
+                return plans
+
+            with patch.object(relay, "_measurement_plans", observe_plan):
+                queued = None
+                try:
+                    async with relay._lock:
+                        queued = asyncio.create_task(
+                            relay._async_refresh_missing_measurements(
+                                relay.data.controller
+                            )
+                        )
+                        await asyncio.wait_for(planned.wait(), 10)
+                        Peer.snapshot_timestamp += 5
+                        if recover:
+                            Peer.packet_timestamp = Peer.snapshot_timestamp
+                        await telemetry.async_refresh()
+                finally:
+                    if queued is not None:
+                        await queued
+            if recover:
+                assert Peer.temperature_reads == before
+            else:
+                assert Peer.temperature_reads > before
+                assert float(hass.states.get(sensor).state) == 43.7
+                assert hass.states.get(sensor).attributes["source"] == "vbus"
+                Peer.packet_timestamp = Peer.snapshot_timestamp
+                await telemetry.async_refresh()
+            assert float(hass.states.get(sensor).state) == 42
+            assert hass.states.get(sensor).attributes["source"] == "http"
+            assert SENSOR_UID not in telemetry.fallback_keys
         from custom_components.deltasol.diagnostics import (
             async_get_config_entry_diagnostics,
         )
