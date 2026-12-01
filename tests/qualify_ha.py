@@ -1428,9 +1428,7 @@ class HttpHandler(BaseHTTPRequestHandler):
                         "packets": [
                             {
                                 "header_index": 0,
-                                "field_values": [
-                                    {"field_index": 0, "raw_value": 42.0}
-                                ],
+                                "field_values": [{"field_index": 0, "raw_value": 42.0}],
                             }
                         ]
                     }
@@ -2114,7 +2112,9 @@ async def native_generic_controller(hass, primary, admin, product="KM2"):
             else:
                 assert button and hass.states.get(button).state == "unavailable"
         assert primary.state == ConfigEntryState.LOADED
-        print(f"NATIVE_CONTRACT generic controller {product} coexistence PASS", flush=True)
+        print(
+            f"NATIVE_CONTRACT generic controller {product} coexistence PASS", flush=True
+        )
     finally:
         if second is not None:
             assert await hass.config_entries.async_remove(second.entry_id)

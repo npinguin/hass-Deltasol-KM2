@@ -496,9 +496,7 @@ class DeltasolApi:
         if self.api_key:
             params["filter"] = self.api_key
 
-        response = self._http_request(
-            "GET", url, params=params, timeout=HTTP_TIMEOUT
-        )
+        response = self._http_request("GET", url, params=params, timeout=HTTP_TIMEOUT)
 
         if response.status_code == 200:
             response = response.json()
