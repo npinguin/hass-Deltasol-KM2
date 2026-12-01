@@ -419,8 +419,13 @@ def dashboard_objects(hass, user):
                 and all("/command/" in identity for identity in identities)
             )
             access = capability_access(
-                row, setting, state, user, engineering,
-                relay=relay_control, command=command,
+                row,
+                setting,
+                state,
+                user,
+                engineering,
+                relay=relay_control,
+                command=command,
             )
             if access is None:
                 continue
@@ -526,11 +531,15 @@ def dashboard_objects(hass, user):
             role, priority = capability_role(setting, state, depth)
             if relay_control:
                 section, role = "outputs", "relay_mode"
-            elif row.entity_id.startswith("sensor.") and (
-                routes := observations.get(row.unique_id, ())
-            ) and all(
-                telemetry.capability_identities.get(key, "").endswith("/actual_speed")
-                for key, _, _ in routes
+            elif (
+                row.entity_id.startswith("sensor.")
+                and (routes := observations.get(row.unique_id, ()))
+                and all(
+                    telemetry.capability_identities.get(key, "").endswith(
+                        "/actual_speed"
+                    )
+                    for key, _, _ in routes
+                )
             ):
                 section, role = "outputs", "actual_speed"
             device = canonical_dashboard_device(
