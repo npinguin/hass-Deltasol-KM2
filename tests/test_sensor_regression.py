@@ -132,12 +132,18 @@ def load_sensor_properties():
     parameter_tree = ast.parse(
         SENSOR_SOURCE.with_name("parameters.py").read_text(encoding="utf-8")
     )
+    config_tree = ast.parse(
+        SENSOR_SOURCE.with_name("configuration.py").read_text(encoding="utf-8")
+    )
+    profile_tree = ast.parse(
+        SENSOR_SOURCE.with_name("bx_plus.py").read_text(encoding="utf-8")
+    )
     from dataclasses import dataclass
 
     namespace["dataclass"] = dataclass
     native_nodes = [
         node
-        for node in parameter_tree.body
+        for node in (*config_tree.body, *profile_tree.body, *parameter_tree.body)
         if (isinstance(node, ast.ClassDef) and node.name == "DeviceIdentity")
         or (
             isinstance(node, ast.FunctionDef)
@@ -168,9 +174,6 @@ def load_sensor_properties():
         SimpleNamespace(
             address=0x7112, telemetry_binding=namespace["bx_plus_telemetry_binding"]
         ),
-    )
-    config_tree = ast.parse(
-        SENSOR_SOURCE.with_name("configuration.py").read_text(encoding="utf-8")
     )
     operating = next(
         node
@@ -596,11 +599,12 @@ class TelemetryContinuityTests(unittest.TestCase):
     def test_registered_route_alias_reuses_only_exact_native_owner(self):
         tree = ast.parse(SENSOR_SOURCE.with_name("__init__.py").read_text())
         parameter_tree = ast.parse(SENSOR_SOURCE.with_name("parameters.py").read_text())
+        config_tree = ast.parse(SENSOR_SOURCE.with_name("configuration.py").read_text())
         from dataclasses import dataclass
 
         nodes = [
             node
-            for node in parameter_tree.body
+            for node in (*config_tree.body, *parameter_tree.body)
             if (isinstance(node, ast.ClassDef) and node.name == "DeviceIdentity")
             or (
                 isinstance(node, ast.FunctionDef)

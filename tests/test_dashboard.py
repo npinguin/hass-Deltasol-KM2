@@ -70,7 +70,8 @@ class DashboardTests(unittest.TestCase):
         tree.body.extend(
             node
             for node in contract_tree.body
-            if isinstance(node, ast.FunctionDef) and node.name == "is_operating_control"
+            if isinstance(node, ast.FunctionDef)
+            and node.name in ("is_operating_control", "capability_device_key")
         )
         exec(compile(tree, str(PATH), "exec"), cls.ns)  # noqa: S102
 
