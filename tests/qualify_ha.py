@@ -1422,7 +1422,9 @@ class HttpHandler(BaseHTTPRequestHandler):
             return
         port = self.server.server_port
         secondary = port == 18081
-        product = Peer.secondary_product if secondary else GENERIC_GATEWAYS.get(port, "KM2")
+        product = (
+            Peer.secondary_product if secondary else GENERIC_GATEWAYS.get(port, "KM2")
+        )
         request = urlsplit(self.path)
         if request.path == "/dlx/download/live":
             assert product in ("DL2", "DL3")
@@ -2088,7 +2090,9 @@ async def qualify_native_browser(
                 await cdp("Page.navigate", url="about:blank")
 
 
-async def native_generic_controller(hass, primary, admin, product="KM2", *, browser_users=()):
+async def native_generic_controller(
+    hass, primary, admin, product="KM2", *, browser_users=()
+):
     """Exercise an unprofiled controller through an original gateway path."""
     from homeassistant.config_entries import ConfigEntryState
     from homeassistant.helpers import entity_registry as er
@@ -2192,7 +2196,8 @@ async def native_generic_controller(hass, primary, admin, product="KM2", *, brow
                 assert button and hass.states.get(button).state == "unavailable"
         if dlx:
             result = await flow.async_init(
-                "deltasol", context={"source": "reconfigure", "entry_id": second.entry_id}
+                "deltasol",
+                context={"source": "reconfigure", "entry_id": second.entry_id},
             )
             assert result["step_id"] == "user"
             result = await flow.async_configure(
@@ -2208,10 +2213,10 @@ async def native_generic_controller(hass, primary, admin, product="KM2", *, brow
                 key for key in result["data_schema"].schema if key.schema == "api_key"
             )
             assert filter_key.default() == data["api_key"]
-            result = await flow.async_configure(
-                result["flow_id"], {"scan_interval": 60}
+            result = await flow.async_configure(result["flow_id"], {"scan_interval": 60})
+            assert (
+                result["type"] == "abort" and result["reason"] == "reconfigure_successful"
             )
-            assert result["type"] == "abort" and result["reason"] == "reconfigure_successful"
             await hass.async_block_till_done()
             await await_parameter_start(second)
             assert second.data["api_key"] == data["api_key"]
@@ -2222,7 +2227,10 @@ async def native_generic_controller(hass, primary, admin, product="KM2", *, brow
             await qualify_native_browser(
                 hass, user, second.entry_id, history_sensor=sensor, generic=True
             )
-            print(f"NATIVE_CONTRACT generic browser {product} admin={user.is_admin} PASS", flush=True)
+            print(
+                f"NATIVE_CONTRACT generic browser {product} admin={user.is_admin} PASS",
+                flush=True,
+            )
         assert primary.state == ConfigEntryState.LOADED
         print(
             f"NATIVE_CONTRACT generic controller {product} coexistence PASS", flush=True
@@ -2234,7 +2242,9 @@ async def native_generic_controller(hass, primary, admin, product="KM2", *, brow
         Peer.secondary_product = "KM2"
 
 
-async def persisted_generic_lifecycle(hass, directory, phase, phase_started, *, create=False):
+async def persisted_generic_lifecycle(
+    hass, directory, phase, phase_started, *, create=False
+):
     """Preserve real imported entries, native names and Recorder across boots."""
     from datetime import UTC, datetime, timedelta
 
@@ -2242,7 +2252,8 @@ async def persisted_generic_lifecycle(hass, directory, phase, phase_started, *, 
     from homeassistant.auth.const import GROUP_ID_ADMIN
     from homeassistant.components.recorder import get_instance
     from homeassistant.config_entries import ConfigEntryState
-    from homeassistant.helpers import device_registry as dr, entity_registry as er
+    from homeassistant.helpers import device_registry as dr
+    from homeassistant.helpers import entity_registry as er
 
     registry = er.async_get(hass)
     devices = dr.async_get(hass)
@@ -2334,35 +2345,43 @@ async def persisted_generic_lifecycle(hass, directory, phase, phase_started, *, 
     )
     token = await hass.auth.async_create_refresh_token(user, client_id=origin + "/")
     try:
-        async with ClientSession() as session:
-            async with session.ws_connect(origin + "/api/websocket") as ws:
-                assert (await ws.receive_json())["type"] == "auth_required"
-                await ws.send_json(
-                    {"type": "auth", "access_token": hass.auth.async_create_access_token(token)}
-                )
-                assert (await ws.receive_json())["type"] == "auth_ok"
-                now = datetime.now(UTC)
-                await ws.send_json(
-                    {
-                        "id": 1,
-                        "type": "history/history_during_period",
-                        "entity_ids": [item["sensor"] for item in identities.values()],
-                        "start_time": (now - timedelta(days=1)).isoformat(),
-                        "end_time": now.isoformat(),
-                        "include_start_time_state": False,
-                        "minimal_response": False,
-                        "no_attributes": False,
-                        "significant_changes_only": False,
-                    }
-                )
-                response = await ws.receive_json(timeout=15)
-                assert response["success"]
-                for item in identities.values():
-                    assert any(
-                        row["s"] in ("42", "42.0")
-                        and (create or row.get("lu", row.get("lc", phase_started)) < phase_started)
-                        for row in response["result"][item["sensor"]]
-                    ), f"Generic native history missing after {phase}"
+        async with (
+            ClientSession() as session,
+            session.ws_connect(origin + "/api/websocket") as ws,
+        ):
+            assert (await ws.receive_json())["type"] == "auth_required"
+            await ws.send_json(
+                {
+                    "type": "auth",
+                    "access_token": hass.auth.async_create_access_token(token),
+                }
+            )
+            assert (await ws.receive_json())["type"] == "auth_ok"
+            now = datetime.now(UTC)
+            await ws.send_json(
+                {
+                    "id": 1,
+                    "type": "history/history_during_period",
+                    "entity_ids": [item["sensor"] for item in identities.values()],
+                    "start_time": (now - timedelta(days=1)).isoformat(),
+                    "end_time": now.isoformat(),
+                    "include_start_time_state": False,
+                    "minimal_response": False,
+                    "no_attributes": False,
+                    "significant_changes_only": False,
+                }
+            )
+            response = await ws.receive_json(timeout=15)
+            assert response["success"]
+            for item in identities.values():
+                assert any(
+                    row["s"] in ("42", "42.0")
+                    and (
+                        create
+                        or row.get("lu", row.get("lc", phase_started)) < phase_started
+                    )
+                    for row in response["result"][item["sensor"]]
+                ), f"Generic native history missing after {phase}"
     finally:
         hass.auth.async_remove_refresh_token(token)
     print(f"NATIVE_CONTRACT persisted four generic gateways {phase} PASS", flush=True)
@@ -2534,7 +2553,8 @@ async def qualify(directory, phase):
                 # with historical/unavailable controls. Never force a read or
                 # write to make the rollback assertion pass.
                 (initial_entry,) = [
-                    item for item in hass.config_entries.async_entries("deltasol")
+                    item
+                    for item in hass.config_entries.async_entries("deltasol")
                     if int(item.data["port"]) == 18080
                 ]
                 await await_parameter_start(initial_entry)
@@ -2564,7 +2584,8 @@ async def qualify(directory, phase):
             assert result["type"] == "create_entry", result
         await hass.async_block_till_done()
         (entry,) = [
-            item for item in hass.config_entries.async_entries("deltasol")
+            item
+            for item in hass.config_entries.async_entries("deltasol")
             if int(item.data["port"]) == 18080
         ]
         if phase != "baseline":
@@ -2718,7 +2739,9 @@ async def qualify(directory, phase):
                 )
         if phase == "baseline":
             baseline.write_text(json.dumps(identity), encoding="utf-8")
-            await persisted_generic_lifecycle(hass, directory, phase, phase_started, create=True)
+            await persisted_generic_lifecycle(
+                hass, directory, phase, phase_started, create=True
+            )
             assert Peer.writes == 0
             return
         assert json.loads(baseline.read_text(encoding="utf-8")) == identity
@@ -7983,7 +8006,9 @@ async def developer_smoke(directory, phase):
                         flush=True,
                     )
         if phase == "smoke-browser":
-            await persisted_generic_lifecycle(hass, directory, phase, phase_started, create=True)
+            await persisted_generic_lifecycle(
+                hass, directory, phase, phase_started, create=True
+            )
         assert Peer.sessions == 0 and Peer.writes == 0 and Peer.saves == 0
         if not initial_smoke:
             await options(False)
