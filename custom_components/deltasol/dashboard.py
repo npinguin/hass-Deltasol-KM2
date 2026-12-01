@@ -179,6 +179,9 @@ def capability_availability(state, setting, cap, telemetry_current, parameter_cu
     if state is None or state.state == "unknown":
         return "unknown"
     if state.state == "unavailable":
+        reason = getattr(state, "attributes", {}).get("Measurement status")
+        if reason in ("sensor_fault", "packet_stale", "field_missing"):
+            return reason
         return "unavailable"
     return "available"
 
@@ -541,6 +544,10 @@ def dashboard_objects(hass, user):
                 setting, state, confirmed=bool(cap and availability == "available")
             )
             role, priority = capability_role(setting, state, depth)
+            if identities and all(
+                identity.endswith("/volume/total") for identity in identities
+            ):
+                section = "energy"
             output_number = None
             if relay_control and known is not None:
                 section, role = "outputs", "relay_mode"

@@ -331,16 +331,18 @@ test("every supported entity depth is reachable in the shared dashboard navigati
   assert.ok(!p.tabs().includes("engineering"));
 });
 
-test("energy and history exposes actual readings from every operational source without inventing totals",()=>{
+test("energy shows related sources and other measurements remain in overview",()=>{
   const p=model(true,true),a=p.current().objects[0];a.name="Source";
   a.capabilities.push({entity_id:"sensor.yield",depth:"status",section:"energy",kind:"sensor",role:"energy"});
   p._hass.states["sensor.yield"]={state:"1200",attributes:{unit_of_measurement:"Wh"}};
   p.tab="energy";
   assert.ok(p.objectsForTab().includes(a));
-  assert.ok(p.visibleRows(a).some(row=>row.entity_id==="sensor.temperature"));
+  assert.ok(!p.visibleRows(a).some(row=>row.entity_id==="sensor.temperature"));
+  assert.ok(p.visibleRows(a,"overview").some(row=>row.entity_id==="sensor.temperature"));
   assert.ok(!p.visibleRows(a).some(row=>row.entity_id==="select.heating"));
   assert.ok(p.cards().includes(p.t("energy_measurements")));
-  assert.ok(p.cards().includes(p.t("other_measurements")));
+  assert.ok(!p.cards().includes(p.t("other_measurements")));
+  assert.ok(p.domainTask().includes(p.t("source_measurements")));
   assert.ok(p.cards().includes("1200 Wh"));
   assert.ok(!p.domainTask().includes(p.t("no_energy_measurement")));
   p.row("sensor.yield").availability="telemetry_unavailable";

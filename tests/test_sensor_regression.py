@@ -108,6 +108,7 @@ def load_sensor_properties():
         in (
             "normalized_unit",
             "measurement_value",
+            "reserved_temperature",
             "temperature_route_needs_fallback",
             "temperature_fallback_candidates",
             "telemetry_fallback_candidates",
@@ -1877,6 +1878,34 @@ class DeltasolSensorRegressionTests(unittest.TestCase):
         self.assertEqual(sensor.native_value, 43)
         self.assertEqual(sensor._last_updated, UPDATE_TIME)
         self.assertNotIn("Measurement status", sensor.extra_state_attributes)
+
+    def test_reserved_http_temperature_does_not_replace_valid_history(self):
+        sensor = self.make_sensor({}, unit="°C", initial_value=42)
+        for value in (888.8, 999.9000000000001, -888.8, -999.9):
+            with self.subTest(value=value):
+                sensor.coordinator.data = {
+                    "vbus-field-1": SimpleNamespace(value=value, unit="°C")
+                }
+                sensor._handle_coordinator_update()
+                self.assertFalse(sensor.available)
+                self.assertIsNone(sensor.native_value)
+                self.assertEqual(sensor._last_observed_value, 42)
+                self.assertEqual(sensor._last_updated, INITIAL_TIME)
+                self.assertEqual(
+                    sensor.extra_state_attributes["Measurement status"], "sensor_fault"
+                )
+        sensor.coordinator.data = {"vbus-field-1": SimpleNamespace(value=46)}
+        sensor._handle_coordinator_update()
+        self.assertTrue(sensor.available)
+        self.assertEqual(sensor.native_value, 46)
+        self.assertEqual(sensor._last_updated, UPDATE_TIME)
+
+    def test_temperature_error_codes_do_not_filter_other_quantities(self):
+        sensor = self.make_sensor(
+            {"vbus-field-1": SimpleNamespace(value=999.9)}, unit="Wh"
+        )
+        self.assertTrue(sensor.available)
+        self.assertEqual(sensor.native_value, 999.9)
 
     def test_none_data_is_handled(self):
         sensor = self.make_sensor(None)

@@ -1210,6 +1210,15 @@ def normalized_unit(unit):
     return unit
 
 
+def reserved_temperature(endpoint):
+    """RESOL error codes are not measured temperatures (scaled VBus values)."""
+    return (
+        endpoint.unit in ("°C", "°F")
+        and type(endpoint.value) in (int, float)
+        and any(abs(abs(endpoint.value) - code) < 1e-6 for code in (888.8, 999.9))
+    )
+
+
 def measurement_value(endpoint, target_unit):
     """Return valid evidence in the stable native unit, or no observation."""
     value = endpoint.value
@@ -1218,7 +1227,9 @@ def measurement_value(endpoint, target_unit):
     source = normalized_unit(endpoint.unit)
     target = normalized_unit(target_unit)
     temperatures = (UnitOfTemperature.CELSIUS, UnitOfTemperature.FAHRENHEIT)
-    if target in temperatures and type(value) not in (int, float):
+    if target in temperatures and (
+        type(value) not in (int, float) or reserved_temperature(endpoint)
+    ):
         return None
     if target in ("Wh", "kWh", "MWh", "GWh", "W", "kW", "l", "L") and type(
         value
