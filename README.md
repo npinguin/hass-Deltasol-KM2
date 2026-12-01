@@ -70,6 +70,16 @@ model over additional abstractions, schedulers or state stores.
 <details>
 <summary>Development scope and acceptance contracts</summary>
 
+### Community Ready — 1.3.0 (issue #19)
+
+Baseline: exact published 1.2.22 TEST. Preserve the original upstream gateway support and all qualified 1.2.22 capabilities. A controller without a verified profile is a normal installation, not an error.
+
+- DS-REL-01–07, DS-UX-01–05: generic installation, native telemetry, logical device identity, user names, entity IDs, registry settings, Recorder history, automations, dashboard and diagnostics remain usable with or without a matching controller profile. Recognize actual gateway/protocol capabilities independently of controller-specific access. Unknown or ambiguous semantics remain visible as exact source observations; never invent logical functions, aliases, output measurements or ownership.
+- DS-PAR-01–05, DS-REL-02: expose additional discovery, verified VBus reads, relay modes, settings and reversible configuration only through the existing verified contracts, applicable live layout, physical identity, permissions and sole writer. Distinguish unsupported, not configured, pending, incompatible and failed access. No guessed scan or writes; known/unknown or incompatible controllers must not disrupt unrelated valid observations. Preserve all supported BX Plus operations and safety.
+- DS-UX-01–05: the same optional dashboard adapts to native observed capabilities and verified semantic bindings; no empty controller-specific views or false operational alerts merely because a profile is absent. Generic telemetry, native inspection/history and permitted engineering diagnostics remain accessible. Keep controller-specific names and mapping knowledge in the owning profile, not in generic presentation or transport.
+- Maintainability: reuse ControllerProfile, exact packet identity, existing coordinators and native registry. Direct readable code, cohesive responsibilities, no speculative adapters, new framework, duplicated model, new store or unnecessary file split. New profiles use independent vendor/packet/layout evidence; no generated or inferred parameter claims. Preserve original licences; no vendor archive redistribution. Review upstream changes in small coherent contributions.
+- Extend existing tests for unknown controller, optional password/dashboard/engineering, unsupported or ambiguous layout, multiple observed sources, original upstream gateway paths, native setup/reload/restart, unchanged identities and history, permissions, no unverified physical mutations, and complete BX Plus parity. Existing full packaged upgrade/rollback gate with exact 1.2.22 predecessor; no claim of physical support without separate evidence. Publish only after complete scope.
+
 ### Native operation and reversible configuration — 1.2.22 (issue #19)
 
 Baseline: exact installed 1.2.21 TEST; field diagnostics confirm preserved identities but raw addressed command telemetry and progressive revalidation are presented as operational faults. Owner-approved corrective scope only; no protocol optimization or parallel dashboard.
