@@ -7449,6 +7449,15 @@ async def developer_smoke(directory, phase):
     hass = HomeAssistant(str(directory))
     loader.async_setup(hass)
     hass.config.skip_pip = True
+    if phase == "smoke-browser":
+        # The real browser must enter a commissioned isolated HA, just as
+        # during the packaged upgrade. Do not seed any integration state.
+        from homeassistant.components.onboarding.const import STEPS
+        from homeassistant.helpers.storage import Store
+
+        await Store(hass, 4, "onboarding", private=True).async_save(
+            {"done": list(STEPS)}
+        )
     config = {
         "homeassistant": {
             "name": "Isolated DeltaSol developer smoke",

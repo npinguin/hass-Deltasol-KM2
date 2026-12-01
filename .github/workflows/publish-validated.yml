@@ -178,6 +178,7 @@ jobs:
         shell: bash
         env:
           HA_IMAGE: ${{ matrix.python-version == '3.13' && 'ghcr.io/home-assistant/home-assistant:2025.5.0' || 'ghcr.io/home-assistant/home-assistant:2026.11.0' }}
+          PYTHON_VERSION: ${{ matrix.python-version }}
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
@@ -197,7 +198,7 @@ jobs:
               -v "$RUNNER_TEMP/BXPLUS_2.08.zip:/reference/BXPLUS_2.08.zip:ro" \
               "$HA_IMAGE" /qualify.py /qualification "$1"
           }
-          if [[ "$HA_IMAGE" == *:2026.11.0 ]]; then
+          if [[ "$PYTHON_VERSION" == 3.14 ]]; then
             trap 'bash tests/qualify_phase.sh browser-stop "$Q"' EXIT
             bash tests/qualify_phase.sh browser-start "$Q"
             run_smoke smoke-browser
