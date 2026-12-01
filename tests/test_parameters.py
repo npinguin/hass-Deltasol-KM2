@@ -5039,7 +5039,10 @@ class ParameterTests(unittest.TestCase):
                             profile.address,
                         )
                     )
-            with patch.object(parameters, "ROUTINE_NAMES_PER_GRANT", 1):
+            with (
+                patch.object(parameters, "ROUTINE_NAMES_PER_GRANT", 1),
+                patch.object(parameters, "SETTINGS_PER_GRANT", 1),
+            ):
                 self.assertIsNone(
                     parameters.routine_settings_batch(
                         replace(scope, routine=True),
@@ -5107,11 +5110,71 @@ class ParameterTests(unittest.TestCase):
             )
             for setting in (first, second):
                 self.assertEqual(combined.configuration[by_name[setting.name]].raw, 1)
-            # No expansion for mixed/static work or an oversized combined batch.
-            self.assertIsNone(
-                parameters.routine_settings_batch(
-                    scope, (first, second, sibling), initial, profile.address
+            # A small ordinary mixed batch fits the same existing bound.
+            mixed = replace(scope, names=scope.names | {sibling.name})
+            before = self.api.transport_health()["sessions"]
+            mixed_result = self.api.discover(
+                telemetry(), previous=initial, scope=mixed
+            ).reconcile(initial)
+            self.assertEqual(self.api.transport_health()["sessions"], before + 1)
+            self.assertEqual(
+                mixed_result.configuration[by_name[sibling.name]].raw, 1
+            )
+            # With the exact 22-name operational bound, the static property
+            # stays pending and receives its own normal grant.
+            with patch.object(parameters, "SETTINGS_PER_GRANT", 22):
+                self.assertEqual(
+                    parameters.routine_settings_batch(
+                        mixed, (first, second, sibling), initial, profile.address
+                    ),
+                    (first, second),
                 )
+                before = self.api.transport_health()["sessions"]
+                self.session.read_parameter_observations.reset_mock()
+                batches = self.api.discovery_batches(
+                    telemetry(), previous=initial, scope=mixed, progressive=True
+                )
+                try:
+                    planning = next(batches)
+                    partial = batches.send(planning())
+                    self.assertEqual(
+                        self.api.transport_health()["sessions"], before + 1
+                    )
+                    self.assertEqual(
+                        partial.last_observation(by_name[sibling.name]),
+                        initial.last_observation(by_name[sibling.name]),
+                    )
+                    for setting in (first, second):
+                        self.assertEqual(
+                            partial.configuration[by_name[setting.name]].raw, 1
+                        )
+                    operation = batches.send(None)
+                    with self.assertRaises(StopIteration) as done:
+                        batches.send(operation())
+                    result = done.exception.value.reconcile(initial)
+                    self.assertEqual(result.configuration, mixed_result.configuration)
+                    self.assertEqual(
+                        self.api.transport_health()["sessions"], before + 2
+                    )
+                    names = [
+                        name
+                        for call in self.session.read_parameter_observations.call_args_list
+                        for name in call.args[1]
+                    ]
+                    for setting in (first, second, sibling):
+                        self.assertEqual(names.count(setting.name), 1)
+                finally:
+                    batches.close()
+            # A dynamically expanding static property remains a separate
+            # grant; all operational variants stay together.
+            dynamic = replace(
+                sibling, dependencies=(c.WeeklyProgram("Weekly", 800),)
+            )
+            self.assertEqual(
+                parameters.routine_settings_batch(
+                    mixed, (first, second, dynamic), initial, profile.address
+                ),
+                (first, second),
             )
             with patch.object(parameters, "SETTINGS_PER_GRANT", 12):
                 self.assertIsNone(

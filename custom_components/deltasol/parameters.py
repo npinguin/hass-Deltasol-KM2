@@ -1763,14 +1763,6 @@ def setting_batches(settings, controller_address, isolated_objects=()):
 
 def routine_settings_batch(scope, settings, previous, controller_address):
     """Reuse the planning grant for bounded, dependency-complete due reads."""
-    # A saturated bus spends most of its time waiting between grants.
-    # Everyday controls can share the relay grant up to the existing
-    # ordinary property bound; mixed/static work keeps the smaller limit.
-    limit = (
-        SETTINGS_PER_GRANT
-        if scope.relays and all(is_operating_control(setting) for setting in settings)
-        else ROUTINE_NAMES_PER_GRANT
-    )
     if (
         not scope.routine
         or scope.rotate_inventory
@@ -1779,19 +1771,42 @@ def routine_settings_batch(scope, settings, previous, controller_address):
         or scope.recovery_relays
         or previous.failed_objects
         or not settings
-        or any(
-            setting.weekly_slot is not None
-            or setting.owner_relay is not None
-            or next(setting.weekly_references(), None) is not None
-            or next(setting.actor_references(), None) is not None
-            or next(setting.function_selections(), None) is not None
-            for setting in settings
-        )
-        or len({name for setting in settings for name in setting.expected}) > limit
     ):
         return None
-    batches = tuple(setting_batches(settings, controller_address))
-    return batches[0] if len(batches) == 1 else None
+
+    def bounded_batch(candidates, limit):
+        if (
+            not candidates
+            or any(
+                setting.weekly_slot is not None
+                or setting.owner_relay is not None
+                or next(setting.weekly_references(), None) is not None
+                or next(setting.actor_references(), None) is not None
+                or next(setting.function_selections(), None) is not None
+                for setting in candidates
+            )
+            or len({name for setting in candidates for name in setting.expected})
+            > limit
+        ):
+            return None
+        batches = tuple(setting_batches(candidates, controller_address))
+        return batches[0] if len(batches) == 1 else None
+
+    if scope.relays and any(is_operating_control(setting) for setting in settings):
+        # A due static property should not force another operational grant.
+        # Keep the whole mixed batch when it fits; otherwise retain all
+        # variants of operational names and leave the other work pending.
+        combined = bounded_batch(settings, SETTINGS_PER_GRANT)
+        if combined is not None:
+            return combined
+        static_names = {
+            setting.name for setting in settings if not is_operating_control(setting)
+        }
+        operating = tuple(
+            setting for setting in settings if setting.name not in static_names
+        )
+        return bounded_batch(operating, SETTINGS_PER_GRANT)
+    return bounded_batch(settings, ROUTINE_NAMES_PER_GRANT)
 
 
 def _checked_parameters(session, profile, changeset, expected):
@@ -3310,7 +3325,7 @@ class RelayParameters:
                         inventory,
                         reasons=quality,
                     )
-                    completed = observed, quality, datetime.now(UTC)
+                    completed = batch, observed, quality, datetime.now(UTC)
             return snapshot, settings, hints, completed
 
         def read(session):
@@ -3464,7 +3479,14 @@ class RelayParameters:
             )
             return observed, quality
 
-        ordinary = (setting for setting in settings if setting.weekly_slot is None)
+        completed_names = (
+            {setting.name for setting in completed[0]} if completed else set()
+        )
+        ordinary = (
+            setting
+            for setting in settings
+            if setting.weekly_slot is None and setting.name not in completed_names
+        )
         weekly = {}
         for setting in settings:
             if setting.weekly_slot is not None:
@@ -3528,6 +3550,10 @@ class RelayParameters:
                 ),
             )
         )
+        if completed is not None:
+            # Process the exact already-read batch through the usual
+            # publication/recovery path before attempting remaining grants.
+            grants.insert(0, (completed[0], False))
         known_names = (
             {cap.setting.name for cap in previous.known_settings.values()}
             if previous is not None
@@ -3604,7 +3630,7 @@ class RelayParameters:
             pending_names.difference_update(setting.name for setting in batch)
             try:
                 if completed is not None:
-                    observed, quality, stamp = completed
+                    _, observed, quality, stamp = completed
                     completed = None
                 else:
                     observed, quality = yield partial(
