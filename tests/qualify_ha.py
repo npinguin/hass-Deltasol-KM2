@@ -16,6 +16,7 @@ import struct
 import sys
 import threading
 import time
+from collections import Counter
 from contextlib import ExitStack, nullcontext
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -6704,6 +6705,51 @@ def performance_delta(before, started):
     }
 
 
+def archive_wire_summary(trace, finished):
+    """Report observed request repetition, not presumed redundant reads."""
+    lookup_names = {}
+    for name in sorted(qualification_fixture_names()):
+        lookup_names.setdefault(semantic_hash(name), []).append(name)
+
+    def repeated(field):
+        totals = Counter()
+        grants = Counter()
+        within_grant = Counter()
+        for row in trace:
+            counts = Counter(
+                value for stamp, value in row[field] if stamp <= finished
+            )
+            totals.update(counts)
+            grants.update(counts.keys())
+            within_grant.update(
+                {value: count - 1 for value, count in counts.items() if count > 1}
+            )
+        return [
+            {
+                "wire_id": value,
+                "requests": count,
+                "grants": grants[value],
+                "within_grant_repeats": within_grant[value],
+                **(
+                    {"fixture_names": lookup_names.get(value, [])}
+                    if field == "lookup_hashes"
+                    else {}
+                ),
+            }
+            for value, count in totals.most_common(20)
+            if count > 1
+        ]
+
+    return {
+        "traced_grants": len(trace),
+        "completed_grants": sum(
+            row["end"] is not None and row["end"] <= finished for row in trace
+        ),
+        "repeated_lookups": repeated("lookup_hashes"),
+        "repeated_scalar_reads": repeated("read_indices"),
+    }
+
+
 async def paired_performance(hass, entry, directory, phase, started, before):
     """Same native workload on independent exact predecessor/candidate installs."""
     await await_parameter_start(entry)
@@ -6721,10 +6767,21 @@ async def paired_performance(hass, entry, directory, phase, started, before):
     capture_ready = performance_delta(before, started)
     scan_before = performance_counters()
     scan_started = time.monotonic()
-    await refresh_external_inventory(relay)
-    await hass.async_block_till_done()
+    trace = []
+    initial_grant_active = Peer.owner.locked()
+    assert Peer.cadence_trace is None
+    Peer.cadence_trace = trace
+    try:
+        await refresh_external_inventory(relay)
+        await hass.async_block_till_done()
+    finally:
+        Peer.cadence_trace = None
+    finished = time.monotonic()
     archive = performance_delta(scan_before, scan_started)
     initialized = performance_delta(before, started)
+    archive_wire = archive_wire_summary(trace, finished)
+    archive_wire["initial_grant_active"] = initial_grant_active
+    archive_wire["untraced_grants"] = max(0, archive["grants"] - len(trace))
     assert relay.last_update_success
     assert relay._configuration_catalog().matches(ADDRESS, CHANGESET)
     controls = set(relay.data.capabilities) | set(relay.data.configuration)
@@ -6736,6 +6793,7 @@ async def paired_performance(hass, entry, directory, phase, started, before):
         "startup": startup,
         "capture_ready": capture_ready,
         "archive": archive,
+        "archive_wire": archive_wire,
         "initialized": initialized,
         "controls": sorted(controls),
         "operational": sorted(operational_ids(relay.data)),
