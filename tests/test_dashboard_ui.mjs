@@ -331,6 +331,26 @@ test("every supported entity depth is reachable in the shared dashboard navigati
   assert.ok(!p.tabs().includes("engineering"));
 });
 
+test("unconfirmed inputs stay in details without obscuring real sensor faults",()=>{
+  const p=model(true,true),a=p.current().objects[0];
+  const unused={entity_id:"sensor.input3",depth:"status",section:"overview",kind:"sensor",availability:"input_unconfirmed"};
+  const fault={entity_id:"sensor.input2",depth:"status",section:"overview",kind:"sensor",availability:"sensor_fault"};
+  a.capabilities.push(unused,fault);
+  p._hass.states[unused.entity_id]={state:"unavailable",attributes:{}};
+  p._hass.states[fault.entity_id]={state:"unavailable",attributes:{}};
+  assert.ok(!p.visibleRows(a).includes(unused));
+  assert.ok(p.visibleRows(a).includes(fault));
+  assert.ok(p.attentionItems().some(item=>item.reason==="sensor_fault"));
+  assert.ok(!p.attentionItems().some(item=>item.reason==="input_unconfirmed"));
+  p.object=a.id;
+  assert.ok(p.visibleRows(a).includes(unused));
+  p.object=null;p.tab="engineering";
+  assert.ok(p.visibleRows(a).includes(unused));
+  p.tab="overview";unused.renamed=true;
+  assert.ok(p.visibleRows(a).includes(unused));
+  assert.ok(p.attentionItems().some(item=>item.reason==="input_unconfirmed"));
+});
+
 test("energy shows related sources and other measurements remain in overview",()=>{
   const p=model(true,true),a=p.current().objects[0];a.name="Source";
   a.capabilities.push({entity_id:"sensor.yield",depth:"status",section:"energy",kind:"sensor",role:"energy"});

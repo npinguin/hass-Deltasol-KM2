@@ -819,7 +819,9 @@ class DeltasolSensor(CoordinatorEntity, SensorEntity):
     @property
     def _last_updated(self):
         observation = self.coordinator.telemetry_observations.get(self._observation_key)
-        return observation[1] if observation else None
+        if observation and measurement_value(observation[0], self._unit) is not None:
+            return observation[1]
+        return None
 
     @property
     def _last_observed_value(self):
@@ -953,7 +955,10 @@ class DeltasolSensor(CoordinatorEntity, SensorEntity):
             elif (
                 current := (self.coordinator.data or {}).get(self.data_key)
             ) and reserved_temperature(current):
-                attr["Measurement status"] = "sensor_fault"
+                # An error code alone does not establish a connected sensor.
+                attr["Measurement status"] = (
+                    "sensor_fault" if stamp is not None else "input_unconfirmed"
+                )
             elif (
                 self.data_key in self.coordinator.equivalent_sensor_routes
                 and self.coordinator.equivalent_sensor_routes[self.data_key] is None

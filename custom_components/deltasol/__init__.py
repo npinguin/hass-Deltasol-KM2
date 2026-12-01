@@ -1315,6 +1315,13 @@ def temperature_fallback_candidates(previous, current, stale, controller):
     if controller is None:
         return ()
     historical = {key: endpoint for key, (endpoint, _) in previous.items()}
+    # A retained error code from an older release is not evidence that an
+    # input ever measured anything. Do not probe it just because it exists.
+    measured = {
+        key
+        for key, endpoint in historical.items()
+        if measurement_value(endpoint, endpoint.unit) is not None
+    }
     live_routes = {}
     known_routes = {}
     for key, endpoint in current.items():
@@ -1358,11 +1365,12 @@ def temperature_fallback_candidates(previous, current, stale, controller):
     candidates = [
         key
         for key, endpoint in historical.items()
-        if missing(key)
+        if key in measured
+        and missing(key)
         and http_field_identity(key, endpoint)[0] == controller
         and (
             key not in exact
-            or key == next(alias for alias in exact[key] if alias in historical)
+            or key == next(alias for alias in exact[key] if alias in measured)
         )
     ]
     fresh_inventory = device_inventory(
@@ -1375,7 +1383,9 @@ def temperature_fallback_candidates(previous, current, stale, controller):
     for group in dict.fromkeys(groups.values()):
         if not all(missing(key) for key in group):
             continue
-        key = group[0]
+        key = next((key for key in group if key in measured), None)
+        if key is None:
+            continue
         address, _ = profile.telemetry_binding(key, historical[key], controller)
         device = find_device(fresh_inventory, address)
         if device and device.serial == controller.serial:

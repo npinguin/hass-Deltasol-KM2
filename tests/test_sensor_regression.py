@@ -1471,6 +1471,26 @@ class DeltasolSensorRegressionTests(unittest.TestCase):
             )
         )
 
+    def test_reserved_history_does_not_schedule_temperature_fallback(self):
+        ns = self.reconcile.__globals__
+        key = "00_0010_7112_0100__000_2_0"
+        endpoint = SimpleNamespace(
+            value=999.9,
+            unit="°C",
+            product_details={"serial": "gateway"},
+            bus_src="Controller",
+            bus_dest="Broadcast",
+        )
+        controller = ns["http_field_identity"](key, endpoint)[0]
+        prior = {key: (endpoint, INITIAL_TIME)}
+        plan = ns["temperature_fallback_candidates"]
+        self.assertEqual(plan(prior, {key: endpoint}, set(), controller), ())
+        valid = SimpleNamespace(**{**vars(endpoint), "value": 42.7})
+        self.assertEqual(
+            plan({key: (valid, INITIAL_TIME)}, {key: endpoint}, set(), controller),
+            (key,),
+        )
+
     def test_module_fallback_plan_suppresses_duplicate_reads_and_conflicts(self):
         ns = self.reconcile.__globals__
         plan = ns["temperature_fallback_candidates"]
@@ -1898,6 +1918,26 @@ class DeltasolSensorRegressionTests(unittest.TestCase):
         sensor._handle_coordinator_update()
         self.assertTrue(sensor.available)
         self.assertEqual(sensor.native_value, 46)
+        self.assertEqual(sensor._last_updated, UPDATE_TIME)
+
+    def test_unconfirmed_input_from_old_checkpoint_recovers_without_false_history(self):
+        sensor = self.make_sensor({}, unit="°C", initial_value=999.9)
+        sensor.coordinator.data = {
+            "vbus-field-1": SimpleNamespace(value=888.8, unit="°C")
+        }
+        sensor._handle_coordinator_update()
+        self.assertFalse(sensor.available)
+        self.assertIsNone(sensor.native_value)
+        self.assertIsNone(sensor._last_updated)
+        self.assertIsNone(sensor._last_observed_value)
+        self.assertEqual(
+            sensor.extra_state_attributes["Measurement status"], "input_unconfirmed"
+        )
+        self.assertNotIn("last_observed_at", sensor.extra_state_attributes)
+        sensor.coordinator.data = {"vbus-field-1": SimpleNamespace(value=46.9)}
+        sensor._handle_coordinator_update()
+        self.assertTrue(sensor.available)
+        self.assertEqual(sensor.native_value, 46.9)
         self.assertEqual(sensor._last_updated, UPDATE_TIME)
 
     def test_temperature_error_codes_do_not_filter_other_quantities(self):

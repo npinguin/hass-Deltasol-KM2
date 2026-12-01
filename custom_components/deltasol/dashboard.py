@@ -180,7 +180,12 @@ def capability_availability(state, setting, cap, telemetry_current, parameter_cu
         return "unknown"
     if state.state == "unavailable":
         reason = getattr(state, "attributes", {}).get("Measurement status")
-        if reason in ("sensor_fault", "packet_stale", "field_missing"):
+        if reason in (
+            "sensor_fault",
+            "input_unconfirmed",
+            "packet_stale",
+            "field_missing",
+        ):
             return reason
         return "unavailable"
     return "available"
