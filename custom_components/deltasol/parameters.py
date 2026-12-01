@@ -1584,18 +1584,24 @@ FAILED_OBJECTS_PER_REFRESH = 1
 
 def scheduled_setting_names(contracts, hints):
     """Select installed candidates; a hint never grants live write authority."""
-    return {
-        setting.name
-        for setting in contracts
-        if setting.weekly_slot is not None
-        or setting.installed_by is None
-        or (
-            (row := hints.get(setting.installed_by.name)) is not None
-            and row.status == "read"
-            and row.index == setting.installed_by.index
-            and setting.installed_by.matches({setting.installed_by.name: row.value})
-        )
-    }
+    eligible = set()
+    selectors = {}
+    for setting in contracts:
+        selector = setting.installed_by
+        if setting.weekly_slot is not None or selector is None:
+            eligible.add(setting.name)
+            continue
+        if selector not in selectors:
+            row = hints.get(selector.name)
+            selectors[selector] = (
+                row is not None
+                and row.status == "read"
+                and row.index == selector.index
+                and selector.matches({selector.name: row.value})
+            )
+        if selectors[selector]:
+            eligible.add(setting.name)
+    return eligible
 
 
 def inactive_rotation_names(contracts, hints, reasons):
@@ -1606,12 +1612,12 @@ def inactive_rotation_names(contracts, hints, reasons):
     """
     variants = {}
     for setting in contracts:
-        variants.setdefault(setting.name, []).append(setting)
+        if reasons.get(setting.name) == "inactive":
+            variants.setdefault(setting.name, []).append(setting)
     return {
         name
         for name, candidates in variants.items()
-        if reasons.get(name) == "inactive"
-        and all(
+        if all(
             setting.weekly_slot is None
             and (selector := setting.installed_by) is not None
             and (row := hints.get(selector.name)) is not None
@@ -3230,6 +3236,8 @@ class RelayParameters:
             objects = set(scope.objects)
             names = set(scope.names)
             owner_names = set(scope.owners)
+            known_settings = previous.known_settings
+            known_names = {cap.setting.name for cap in known_settings.values()}
             capabilities = previous.capabilities
             status = previous.group_status
             module_flags = previous.module_flags
@@ -3301,9 +3309,10 @@ class RelayParameters:
                 slot = weekly_reference(previous.selector_hints, name, index)
                 if slot:
                     objects.add(("weekly", slot))
-            for cap in previous.known_settings.values():
-                if cap.setting.weekly_slot and owner_names.intersection(cap.owners):
-                    objects.add(("weekly", cap.setting.weekly_slot))
+            if owner_names:
+                for cap in known_settings.values():
+                    if cap.setting.weekly_slot and owner_names.intersection(cap.owners):
+                        objects.add(("weekly", cap.setting.weekly_slot))
             # Each selected property revalidates its own installed selector
             # in the grant. Only shared weekly links need a planning read.
             observed = {name: fresh[name] for name in owners if name in fresh}
@@ -3335,9 +3344,7 @@ class RelayParameters:
             }
             contracts = available_contracts
             candidates = scheduled_setting_names(contracts, hints)
-            candidates.update(
-                cap.setting.name for cap in previous.known_settings.values()
-            )
+            candidates.update(known_names)
             rotation_stable = (
                 scope.rotate_inventory
                 and scope.relays
@@ -3413,10 +3420,7 @@ class RelayParameters:
                         if previous.property_reasons.get(name) != "inactive"
                     },
                     **dict.fromkeys(
-                        unobserved_names
-                        & {
-                            cap.setting.name for cap in previous.known_settings.values()
-                        },
+                        unobserved_names & known_names,
                         "requirements_not_confirmed",
                     ),
                 },

@@ -245,6 +245,60 @@ class QualificationFixtureTests(unittest.TestCase):
 
 
 class ParameterTests(unittest.TestCase):
+    def test_static_contract_metadata_reused_without_sharing_mutable_layouts(self):
+        c = parameters_configuration
+        setting = c.Setting(
+            "Heizung_Heizkreis1_Test",
+            100,
+            "Test",
+            "switch",
+            True,
+            installed_by=c.Dependency("Heizung_Heizkreis1_Type", 90, (1,)),
+        )
+        self.assertEqual(
+            setting.native_slot, ("Heizung_Heizkreis1", "Heizung_Heizkreis", 1)
+        )
+        expected = setting.expected
+        observed = setting.observation_expected
+        contract = setting.observation_contract
+        expected.clear()
+        observed["Other"] = 999
+        self.assertEqual(
+            setting.expected,
+            {"Heizung_Heizkreis1_Test": 100, "Heizung_Heizkreis1_Type": 90},
+        )
+        self.assertEqual(setting.expected, setting.observation_expected)
+        changed = replace(setting, index=101, installed_by=None)
+        self.assertEqual(changed.expected, {setting.name: 101})
+        self.assertEqual(changed.observation_expected, changed.expected)
+        self.assertIsNone(changed.native_slot)
+        self.assertNotEqual(changed.observation_contract, contract)
+        self.assertEqual(
+            replace(setting, label="Renamed").observation_contract, contract
+        )
+
+    def test_scheduling_reuses_selector_evidence_but_not_across_refreshes(self):
+        c = parameters_configuration
+        selector = c.Dependency("Native_Type", 90, (1,))
+        first = c.Setting("Test_A", 100, "A", "switch", True, installed_by=selector)
+        second = replace(first, name="Test_B", index=101)
+        alternative = replace(
+            first, installed_by=c.Dependency("Native_Type", 90, (2,))
+        )
+        contracts = (first, second, alternative)
+        select = parameters.scheduled_setting_names
+        row = parameters.ParameterObservation
+        self.assertEqual(
+            select(contracts, {"Native_Type": row(90, 1, "read")}), {"Test_A", "Test_B"}
+        )
+        self.assertEqual(
+            select(contracts, {"Native_Type": row(90, 2, "read")}), {"Test_A"}
+        )
+        self.assertEqual(select(contracts, {"Native_Type": row(91, 1, "read")}), set())
+        self.assertEqual(
+            select(contracts, {"Native_Type": row(90, None, "read_refused")}), set()
+        )
+
     def test_verified_selector_supersedes_stale_scheduling_hint(self):
         setting = parameters_configuration.Setting(
             "selector", 100, "Selector", "switch", True

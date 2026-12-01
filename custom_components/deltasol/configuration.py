@@ -11,6 +11,7 @@ import re
 import struct
 from dataclasses import dataclass, replace
 from decimal import Decimal
+from functools import cached_property
 from hashlib import sha256
 from operator import eq, ge, gt, le, lt, ne
 
@@ -749,7 +750,7 @@ class Setting:
     requested_conditions: tuple[RequestedCondition, ...] = ()
     native_options: tuple[int, ...] = ()
 
-    @property
+    @cached_property
     def observation_contract(self):
         """Identify the static historical binding, independent of display metadata."""
         static = replace(self, label="", value_definition=None)
@@ -806,7 +807,7 @@ class Setting:
         for condition in self.requested_conditions:
             yield from walk(condition.alternatives)
 
-    @property
+    @cached_property
     def native_slot(self):
         """The native function owning the setting, not the connected equipment."""
         if not self.installed_by or self.owner_relay is not None:
@@ -896,14 +897,23 @@ class Setting:
             return float(result)
         return None
 
+    @cached_property
+    def _expected_items(self):
+        # The frozen profile contract contains no live controller evidence.
+        return tuple(self._expected_layout().items())
+
+    @cached_property
+    def _observation_expected_items(self):
+        return tuple(self._expected_layout(function_headers=True).items())
+
     @property
     def expected(self):
-        return self._expected_layout()
+        return dict(self._expected_items)
 
     @property
     def observation_expected(self):
         """First read of a refresh; function details follow the live Types."""
-        return self._expected_layout(function_headers=True)
+        return dict(self._observation_expected_items)
 
     def _expected_layout(self, *, function_headers=False):
         result = {self.name: self.index}
