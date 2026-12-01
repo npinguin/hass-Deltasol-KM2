@@ -265,12 +265,16 @@ def weekly_owner_label(name):
     return f"{label} {number}" + (f" / Room thermostat {room}" if room else "")
 
 
-def capability_access(registered, setting, state, user, engineering, *, relay=False):
+def capability_access(
+    registered, setting, state, user, engineering, *, relay=False, command=False
+):
     """UI eligibility is additional to, never a substitute for, HA permissions."""
     domain = registered.entity_id.split(".", 1)[0]
-    if (
+    if relay:
+        depth = "outputs"
+    elif (
         domain == "button"
-        or relay
+        or command
         or registered.entity_category == "diagnostic"
         or (setting and not setting.save)
     ):
@@ -291,6 +295,7 @@ def capability_access(registered, setting, state, user, engineering, *, relay=Fa
         and state
         and state.state != "unavailable"
         and (domain == "button" or state.state != "unknown")
+        and (not relay or engineering)
         and user.permissions.check_entity(registered.entity_id, POLICY_CONTROL)
     )
     return depth, control
@@ -404,8 +409,18 @@ def dashboard_objects(hass, user):
                 and row.unique_id.endswith("_mode")
                 and setting is None
             )
+            routes = observations.get(row.unique_id, ())
+            identities = [
+                telemetry.capability_identities.get(key, "") for key, _, _ in routes
+            ]
+            command = (
+                row.entity_id.startswith("sensor.")
+                and bool(identities)
+                and all("/command/" in identity for identity in identities)
+            )
             access = capability_access(
-                row, setting, state, user, engineering, relay=relay_control
+                row, setting, state, user, engineering,
+                relay=relay_control, command=command,
             )
             if access is None:
                 continue
@@ -509,6 +524,15 @@ def dashboard_objects(hass, user):
                 setting, state, confirmed=bool(cap and availability == "available")
             )
             role, priority = capability_role(setting, state, depth)
+            if relay_control:
+                section, role = "outputs", "relay_mode"
+            elif row.entity_id.startswith("sensor.") and (
+                routes := observations.get(row.unique_id, ())
+            ) and all(
+                telemetry.capability_identities.get(key, "").endswith("/actual_speed")
+                for key, _, _ in routes
+            ):
+                section, role = "outputs", "actual_speed"
             device = canonical_dashboard_device(
                 row,
                 device,
@@ -656,6 +680,7 @@ def dashboard_objects(hass, user):
                             snapshot.selector_coverage["observed"] if snapshot else 0
                         ),
                         "refresh_incomplete": bool(snapshot and snapshot.incomplete),
+                        "refresh_failed": bool(snapshot and snapshot.failed_objects),
                         "selectors_total": snapshot.selector_total if snapshot else 0,
                         "checkpoint": entry.runtime_data.checkpoint_error,
                     },

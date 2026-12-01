@@ -56,7 +56,12 @@ function journey(){
     click('[data-tab="energy"]');
     check(root.textContent.includes("Energy and power"),"Heat yield group missing");
     check(root.textContent.includes("1200 Wh"),"Observed heat yield missing");
-    check(root.textContent.includes("Other recorded measurements"),"History cannot find non-energy measurements");
+    check(root.textContent.includes("Other measurements"),"Non-energy measurements missing");
+    let inspected;
+    panel.addEventListener("hass-more-info",event=>{inspected=event.detail.entityId;},{once:true});
+    click('[data-inspect="sensor.temp"]');
+    check(inspected==="sensor.temp","Native entity inspection not delegated");
+    check(!root.querySelector("[data-history],svg[role=img]"),"Duplicate history UI remains");
     check(root.textContent.includes("Buffer temperature"),"Native temperature missing from history view");
     check(!root.querySelector('[data-input="select.mode"]'),"Unrelated heating control in energy view");
     click('[data-tab="heating"]');

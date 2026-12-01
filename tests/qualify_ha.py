@@ -1761,26 +1761,20 @@ async def qualify_native_browser(
                 )
                 assert await panel(
                     "return p.tab==='energy' && "
-                    "!!p.shadowRoot.querySelector('[data-history]');"
+                    "!!p.shadowRoot.querySelector('[data-inspect]') && "
+                    "!p.shadowRoot.querySelector('[data-history],svg[role=img]');"
                 )
                 if history_sensor:
-                    history_button = json.dumps(f'[data-history="{history_sensor}"]')
+                    inspect_button = json.dumps(f'[data-inspect="{history_sensor}"]')
                     await ready(
-                        f"return !!p?.shadowRoot.querySelector({history_button});"
-                    )
-                    await panel(
-                        f"p.shadowRoot.querySelector({history_button}).click();"
-                        "return true;"
-                    )
-                    await ready(
-                        "return !!p?.history && p.history.items!==null && "
-                        "!p.history.error && p.history.items.length>0;"
+                        f"return !!p?.shadowRoot.querySelector({inspect_button});"
                     )
                     assert await panel(
-                        "return p.history.id==="
-                        + json.dumps(history_sensor)
-                        + " && p.history.items.some(item=>Number(item.s??item.state)===42)"
-                        " && !!p.shadowRoot.querySelector('svg[role=img]');"
+                        "let inspected;const listener=e=>{inspected=e.detail.entityId;"
+                        "e.stopPropagation();};p.addEventListener('hass-more-info',"
+                        "listener,{once:true});"
+                        f"p.shadowRoot.querySelector({inspect_button}).click();"
+                        f"return inspected==={json.dumps(history_sensor)};"
                     )
                 if user.is_admin:
                     await panel(
