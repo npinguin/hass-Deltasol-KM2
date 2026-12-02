@@ -5736,6 +5736,10 @@ async def native_partial_weekly_write(hass, entry, registry, *, request=None):
             "control_recovery": relay._control_recovery,
             "pending_relays": sorted(relay._pending_relay_recovery),
             "pending_names": sorted(relay._pending_names),
+            "property_reason": relay.data.property_reasons.get(
+                "Wsu1_Schaltuhr_Woche_TagMo_Daten"
+            ),
+            "retained": uid in relay.data.retained_settings,
             "health": relay.api.parameter_transport_health(),
         }
         record = runtime.configuration_changes[uid]
@@ -6274,9 +6278,18 @@ async def representative_refresh(hass, entry, registry, directory, button):
             await native_monitoring_lifecycle(hass, entry, registry)
         async with asyncio.timeout(60):
             await native_hqm_fallback(hass, entry, registry)
-        # Use the same production-pacing uncertain-write contract as the
-        # packaged semantic matrix before the remaining lifecycle regressions.
-        await native_partial_weekly_write(hass, entry, registry)
+        # Match the packaged matrix's simultaneously active weekly programs.
+        # Exercise the existing native dependency and uncertain-write journeys.
+        await native_weekly_dependencies(hass, registry)
+        timer = registry.async_get_entity_id(
+            "switch", "deltasol", "isolated-gateway_7112_Anlage_Wf8_OSchaltuhr_configuration"
+        )
+        try:
+            await native_partial_weekly_write(hass, entry, registry)
+        finally:
+            await hass.services.async_call(
+                "switch", "turn_off", {"entity_id": timer}, blocking=True
+            )
         # Full multi-fault manual recovery is measured once on the exact
         # packaged upgrade. Keep the report/reload-to-configuration regression
         # here because this archive-specific sequence previously failed.
