@@ -3644,9 +3644,7 @@ async def qualify(directory, phase):
                 assert SELECT_UID in relay.data.capabilities, sorted(
                     relay.data.capabilities
                 )
-                assert (
-                    registry.async_get(display).unique_id in relay.data.configuration
-                )
+                assert registry.async_get(display).unique_id in relay.data.configuration
                 assert relay.last_update_success
                 assert relay.telemetry.last_update_success
             except AssertionError:
