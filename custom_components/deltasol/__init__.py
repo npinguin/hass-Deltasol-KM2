@@ -66,6 +66,7 @@ from .configuration import (
 )
 from .const import (
     CONF_DASHBOARD,
+    CONF_ENGINEERING,
     CONF_KEEP_CONNECTED,
     CONF_VBUS_PASSWORD,
     CONF_VBUS_PERFORMANCE,
@@ -178,6 +179,7 @@ class RuntimeData:
     parameter_start_task: asyncio.Task | None = None
     closing: bool = False
     dashboard_registered: bool = False
+    reload_config: tuple | None = dataclass_field(default=None, repr=False)
 
     def notify_capture(self):
         for listener in tuple(self.capture_listeners):
@@ -252,6 +254,7 @@ async def _async_setup_coordinator(hass, config_entry, coordinator):
     config_entry.runtime_data = RuntimeData(
         coordinator,
         capture_store=store,
+        reload_config=_reload_config(config_entry),
         performance_test=VBusPerformanceTest(
             periodic=config_entry.options.get(CONF_VBUS_PERFORMANCE, False),
             keep_connected=config_entry.options.get(CONF_KEEP_CONNECTED, True),
@@ -302,6 +305,17 @@ async def _async_start_parameters(hass, entry, runtime):
     await relay.async_refresh()
     if runtime.closing:
         return
+    if (
+        relay.last_update_success
+        and relay._control_recovery
+        and not relay._pending_relay_recovery
+    ):
+        # The first verified override is already published by HA. Restore
+        # the remaining operating controls before normal startup continues.
+        # A failed grant remains with the existing autonomous retry cadence.
+        await relay.async_refresh()
+        if runtime.closing:
+            return
     restore_pending = not (
         relay.last_update_success and relay.data and relay.data.controller
     )
@@ -387,8 +401,28 @@ async def _async_start_parameters(hass, entry, runtime):
     _listen_for_observation_saves(hass, entry, runtime)
 
 
+def _reload_config(entry):
+    """Compare only configuration that requires a new integration instance."""
+    options = {
+        CONF_VBUS_PASSWORD: "",
+        CONF_KEEP_CONNECTED: True,
+        CONF_DASHBOARD: False,
+        **entry.options,
+    }
+    options.pop(CONF_VBUS_PERFORMANCE, None)
+    options.pop(CONF_ENGINEERING, None)
+    return entry.data, options
+
+
 async def _async_reload_entry(hass, entry):
-    await hass.config_entries.async_reload(entry.entry_id)
+    runtime = entry.runtime_data
+    if runtime.closing or runtime.reload_config != _reload_config(entry):
+        await hass.config_entries.async_reload(entry.entry_id)
+        return
+    # Engineering permission is already resolved from the current entry.
+    # A recurrence toggle changes demand, not transport or native readiness.
+    runtime.performance_test.periodic = entry.options.get(CONF_VBUS_PERFORMANCE, False)
+    runtime.notify_capture()
 
 
 async def async_unload_entry(
@@ -724,6 +758,7 @@ async def _async_restore_observations(hass, runtime, *, telemetry_only=False):
         if relay.data is None:
             relay.last_update_success = False
             relay.data = inventory
+            relay._prioritize_restored_overrides()
         else:
             # Restoration runs before the first parameter refresh. Never
             # replace evidence already published by a concurrent live update.
@@ -2080,19 +2115,26 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
         )
         self.async_update_listeners()
 
+    def _known_manual_relays(self):
+        known = self.data.known_relays if self.data else {}
+        return {
+            uid for uid, cap in known.items() if cap.current_option not in (None, "Auto")
+        }
+
+    def _prioritize_restored_overrides(self):
+        """Historical overrides establish read demand, never live authority."""
+        self._pending_relay_recovery.update(self._known_manual_relays())
+        if self._pending_relay_recovery:
+            self._control_recovery = True
+
     def _prioritize_control_recovery(self):
         """Retain exact relay demands, independently of transport counters."""
         first_fault = not self._control_recovery
         self._control_recovery = True
         if first_fault or not self.last_update_success:
-            known = self.data.known_relays if self.data else {}
-            self._pending_relay_recovery.update(
-                uid
-                for uid, cap in known.items()
-                if cap.current_option not in (None, "Auto")
-            )
-            if not self._pending_relay_recovery:
-                self._pending_relay_recovery.update(known)
+            self._pending_relay_recovery.update(self._known_manual_relays())
+            if not self._pending_relay_recovery and self.data:
+                self._pending_relay_recovery.update(self.data.known_relays)
         # A later property-grant failure must not restart the manual pass
         # while the positively recovered observations are still current.
         self.update_interval = self._recovery_interval()
