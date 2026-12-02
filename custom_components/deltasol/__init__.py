@@ -435,6 +435,9 @@ async def async_unload_entry(
     # Unload platforms and return result
     runtime = config_entry.runtime_data
     runtime.closing = True
+    if runtime.relay_coordinator:
+        # Close admission before draining any existing operation or task.
+        runtime.relay_coordinator.closing = True
     # Signal discovery before waiting for startup/restore. A pending bus grant
     # may finish and commit, but unloading must not start another grant.
     if runtime.capture_task and not runtime.capture_task.done():
@@ -2698,6 +2701,8 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
     async def _async_update_data(self):
         # Planning and fault decisions use the completed action, not the
         # health of an intermediate transport session.
+        if self.runtime.closing:
+            raise UpdateFailed("Parameter owner is unloading")
         async with self._lock:
             if self.runtime.closing:
                 raise UpdateFailed("Parameter owner is unloading")
@@ -3140,6 +3145,8 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
 
     async def _async_action_failed(self, error):
         """Refresh capabilities, not the failed command; preserve real errors."""
+        if self.closing:
+            return
         if isinstance(error, ConfigurationConstraintRejected):
             # The rejected action already reconciles its affected scope under
             # the owner lock. Do not follow it with a redundant broad refresh.
@@ -3194,6 +3201,8 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
     async def _async_set_configuration(
         self, unique_id, value, *, review=None, change_action=None, change_token=None
     ):
+        if self.closing:
+            raise HomeAssistantError("Configuration capability is unavailable")
         async with self._lock:
             if (
                 self.closing
@@ -3274,6 +3283,8 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                 ).result()
 
             live = await self.telemetry.async_action_telemetry(capability, refresh=True)
+            if self.closing:
+                raise HomeAssistantError("Configuration capability is unavailable")
             uncertain = None
             try:
                 verified = await run_parameter_job(
@@ -3390,6 +3401,8 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
             raise HomeAssistantError(str(error)) from error
 
     async def _async_set_mode(self, unique_id, option):
+        if self.closing:
+            raise HomeAssistantError("Relay capability is unavailable")
         async with self._lock:
             if (
                 self.closing
@@ -3407,6 +3420,8 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                 refresh=capability.registration_source
                 == "activation_and_observed_module",
             )
+            if self.closing:
+                raise HomeAssistantError("Relay capability is unavailable")
             try:
                 capability = await run_parameter_job(
                     self.hass,

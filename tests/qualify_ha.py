@@ -1728,7 +1728,9 @@ async def native_reload_while_startup_waits(hass, entry, sensor, reload):
         Peer.offer_release.set()
     await await_parameter_start(entry)
     assert (Peer.writes, Peer.saves, Peer.bulk_saves) == mutations
-    print("NATIVE_CONTRACT replacement owner startup independent of HTTP PASS", flush=True)
+    print(
+        "NATIVE_CONTRACT replacement owner startup independent of HTTP PASS", flush=True
+    )
 
 
 async def qualify_http_ready(hass, *, initial_boot):
@@ -6530,7 +6532,10 @@ async def native_configuration_change_lifecycle(hass, entry, registry, request=N
         )
         assert sensor
         await native_reload_while_startup_waits(
-            hass, entry, sensor, lambda: hass.config_entries.async_reload(entry.entry_id)
+            hass,
+            entry,
+            sensor,
+            lambda: hass.config_entries.async_reload(entry.entry_id),
         )
         assert entry.runtime_data.relay_coordinator is not relay
         runtime = await ready_configuration_owner()
@@ -7675,18 +7680,39 @@ async def start_held_capture(hass, entry, button):
 
 async def native_active_capture_reload(hass, entry, registry, button):
     """Reload a real held grant, retaining the committed capture checkpoint."""
+    from homeassistant.exceptions import HomeAssistantError
+
     async with asyncio.timeout(120):
         active = await start_held_capture(hass, entry, button)
         started_at = active.started_at
+        retiring = entry.runtime_data.relay_coordinator
+        mutations = (Peer.writes, Peer.saves, Peer.bulk_saves)
         reload_task = asyncio.create_task(
             hass.config_entries.async_reload(entry.entry_id)
         )
         try:
-            await asyncio.sleep(0.1)
+            async with asyncio.timeout(5):
+                while not retiring.runtime.closing:
+                    await asyncio.sleep(0.01)
             assert not reload_task.done()
+            assert retiring.closing and retiring._lock.locked()
+            # Admission closes immediately, rather than queueing behind the
+            # held grant. Neither native owner entrypoint may mutate now.
+            for operation in (
+                retiring.async_set_mode(SELECT_UID, "Off"),
+                retiring.async_set_configuration("not-admitted", True),
+            ):
+                try:
+                    await asyncio.wait_for(operation, timeout=1)
+                except HomeAssistantError as error:
+                    assert "unavailable" in str(error), error
+                else:
+                    raise AssertionError("Retiring owner admitted a mutation")
+            assert (Peer.writes, Peer.saves, Peer.bulk_saves) == mutations
         finally:
             Peer.offer_release.set()
             assert await reload_task
+        assert (Peer.writes, Peer.saves, Peer.bulk_saves) == mutations
         await await_parameter_start(entry)
         resumed = entry.runtime_data.capture
         assert resumed.started_at == started_at and resumed.offset >= 1

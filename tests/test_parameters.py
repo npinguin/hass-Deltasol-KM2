@@ -7558,6 +7558,41 @@ class WeeklyReviewTests(unittest.IsolatedAsyncioTestCase):
 
 
 class ActionCompletionTests(unittest.IsolatedAsyncioTestCase):
+    async def test_retiring_owner_rejects_new_and_queued_actions(self):
+        path = (
+            Path(__file__).resolve().parents[1]
+            / "custom_components/deltasol/__init__.py"
+        )
+        names = {"_async_set_mode", "_async_set_configuration"}
+        methods = [
+            node
+            for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
+            if isinstance(node, ast.AsyncFunctionDef) and node.name in names
+        ]
+        namespace = {"HomeAssistantError": ValueError}
+        exec(  # noqa: S102
+            compile(ast.Module(body=methods, type_ignores=[]), str(path), "exec"),
+            namespace,
+        )
+        for name in sorted(names):
+            with self.subTest(method=name):
+                action = namespace[name]
+                owner = SimpleNamespace(
+                    closing=False,
+                    _lock=asyncio.Lock(),
+                    telemetry=Mock(),
+                )
+                async with owner._lock:
+                    queued = asyncio.create_task(action(owner, "uid", True))
+                    await asyncio.sleep(0)
+                    self.assertFalse(queued.done())
+                    owner.closing = True
+                    with self.assertRaisesRegex(ValueError, "unavailable"):
+                        await asyncio.wait_for(action(owner, "uid", True), 1)
+                with self.assertRaisesRegex(ValueError, "unavailable"):
+                    await queued
+                owner.telemetry.assert_not_called()
+
     async def test_configuration_readback_has_one_commit_boundary(self):
         path = (
             Path(__file__).resolve().parents[1]
