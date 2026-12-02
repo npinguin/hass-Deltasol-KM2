@@ -7534,9 +7534,12 @@ async def native_vbus_performance_test(hass, entry, registry):
         await await_parameter_start(entry)
         current = entry.runtime_data
         assert current.performance_test.periodic == enabled
-        assert registry.async_get_entity_id(
-            "button", "deltasol", f"{entry.entry_id}_vbus_performance_test"
-        ) == button
+        assert (
+            registry.async_get_entity_id(
+                "button", "deltasol", f"{entry.entry_id}_vbus_performance_test"
+            )
+            == button
+        )
         return current.relay_coordinator, current.performance_test
 
     with patch("custom_components.deltasol.parameters.SESSION_GAP_SECONDS", 0.05):
@@ -7686,25 +7689,18 @@ async def paired_control_recovery(hass, entry, registry, cohort):
                     and telemetry.last_update_success
                 ):
                     snapshot = relay.data
-                    live = operational_ids(snapshot)
-
-                    def verified(uid):
+                    verified = set()
+                    for uid in cohort & operational_ids(snapshot):
                         observed = snapshot.last_observation(uid)[1]
-                        return (
-                            uid in live
-                            and observed is not None
-                            and observed > stamp
-                        )
-
+                        if observed is not None and observed > stamp:
+                            verified.add(uid)
                     if (
                         first_verified is None
-                        and verified(MAIN_R1_UID)
+                        and MAIN_R1_UID in verified
                         and hass.states.get(manual).state == "Min"
                     ):
                         first_verified = time.monotonic() - started
-                    if first_verified is not None and all(
-                        verified(uid) for uid in cohort
-                    ):
+                    if first_verified is not None and cohort <= verified:
                         cohort_verified = time.monotonic() - started
                         break
                 await asyncio.sleep(0.1)
