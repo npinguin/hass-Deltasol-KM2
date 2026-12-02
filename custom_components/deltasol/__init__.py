@@ -501,6 +501,10 @@ def restore_telemetry(stored, product):
             endpoint = DeltasolEndpoint(
                 name, value, unit, description, destination, source, product
             )
+            # Retain exact identity/packet metadata, not a legacy fault code
+            # as a valid last-known temperature.
+            if reserved_temperature(endpoint):
+                endpoint = endpoint._replace(value=None)
             if row.get("packet_at"):
                 packet_at = datetime.fromisoformat(row["packet_at"])
                 if packet_at.tzinfo is None:
@@ -1946,6 +1950,7 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
         self.initial_refresh = True
         self._pending_names = set()
         self._pending_relay_recovery = set()
+        self._control_recovery = False
         self._pending_weekly_owners = set()
         self._last_full_attempt = None
         self._inventory_revision = 0
@@ -1969,6 +1974,10 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
 
     def _full_refresh_interval(self):
         return max(self.telemetry.update_interval, timedelta(seconds=60))
+
+    def _recovery_interval(self):
+        """Retry at the next safe bus opportunity, not a second fixed delay."""
+        return timedelta(seconds=max(1, self.api.parameter_cooldown_remaining()))
 
     def _next_refresh_interval(self, result):
         if result.controller is None:
@@ -2048,6 +2057,9 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
             if find_profile(self.telemetry.observed_inventory)[1] == identity:
                 self._pending_names.update(names)
                 self._pending_weekly_owners.update(owners)
+            if isinstance(error, VBusTransientError):
+                self._control_recovery = True
+                self.update_interval = self._recovery_interval()
             self.async_set_update_error(error)
             raise HomeAssistantError(
                 f"{outcome}; dependent reconciliation incomplete"
@@ -2264,6 +2276,7 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                     self._pending_names
                     or self._pending_weekly_owners
                     or self._pending_relay_recovery
+                    or self._control_recovery
                 )
             )
         ):
@@ -2478,14 +2491,50 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
         scope = None
         recovery = self._pending_relay_recovery.copy()
         self._pending_relay_recovery.clear()
+        if previous and previous.controller == identity:
+            if (
+                not was_current
+                and not self.initial_refresh
+                and isinstance(self.last_exception, VBusTransientError)
+            ):
+                self._control_recovery = True
+            if self._control_recovery and not was_current:
+                # A verified previous override is a recovery demand even
+                # when the write itself succeeded. Restore it before scans.
+                recovery.update(
+                    uid
+                    for uid, cap in previous.known_relays.items()
+                    if cap.current_option not in (None, "Auto")
+                )
+                if not recovery:
+                    recovery.update(previous.known_relays)
+        else:
+            self._control_recovery = False
+        recovering_controls = False
         if previous and previous.controller == identity and recovery:
             # An uncertain action is recovered before any broad scan. Do not
             # restore unrelated stale capabilities from the old snapshot.
+            recovering_controls = True
+            self._control_recovery = True
             scope = RefreshScope(recovery_relays=frozenset(recovery))
             self._pending_names.update(names)
             self._pending_weekly_owners.update(owners)
             names = set()
             owners = set()
+        elif (
+            previous and previous.controller == identity and self._control_recovery
+        ):
+            # The first verified relay read is already available. Restore
+            # other installed relays and operating settings before inventory.
+            recovering_controls = True
+            names.update(
+                cap.setting.name
+                for cap in previous.known_settings.values()
+                if is_operating_control(cap.setting)
+            )
+            scope = RefreshScope(
+                names=frozenset(names), owners=frozenset(owners), relays=True
+            )
         elif previous and was_current and previous.controller == identity:
             # An explicit action demand is not replaced by an overdue scan.
             # Keep failed-object recovery separate from the action's properties.
@@ -2573,7 +2622,7 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                 self.telemetry,
                 self._lock,
                 guard=guard,
-                initial=self.initial_refresh,
+                initial=self.initial_refresh or recovering_controls,
                 configuration_hints=self._configuration_hints(),
                 catalog=self._configuration_catalog(),
                 previous=previous,
@@ -2615,8 +2664,16 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
             if self.telemetry.fallback_keys:
                 self.telemetry.fallback_keys.clear()
                 self.telemetry.async_update_listeners()
-            self.update_interval = timedelta(seconds=30)
-            # Retry ordinary polling, never replay the command.
+            if isinstance(error, VBusTransientError) and previous and identity:
+                self._control_recovery = previous.controller == identity
+            elif not isinstance(error, RefreshSuperseded):
+                self._control_recovery = False
+            self.update_interval = (
+                self._recovery_interval()
+                if self._control_recovery
+                else timedelta(seconds=30)
+            )
+            # Retry read-only recovery, never replay the command.
             raise UpdateFailed(str(error)) from error
         else:
             if scope is None:
@@ -2644,8 +2701,22 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                 # Revalidate remaining historical capabilities on the next
                 # ordinary coordinator cycle.
                 self._last_full_attempt = None
-                self.update_interval = timedelta(seconds=1)
+                self.update_interval = self._recovery_interval()
+            elif recovering_controls:
+                health = self.api.parameter_transport_health() or {}
+                self._control_recovery = bool(
+                    health.get("consecutive_transport_failures", 0)
+                )
+                self._last_full_attempt = None
+                self.update_interval = self._recovery_interval()
             else:
+                # A partial routine refresh can report completed observations
+                # while a later grant failed. Recover controls before scans.
+                health = self.api.parameter_transport_health() or {}
+                if health.get("consecutive_transport_failures", 0):
+                    self._control_recovery = True
+                    self.update_interval = self._recovery_interval()
+                    return result
                 if not fallback_first and not names and not owners and not recovery:
                     await self._async_refresh_missing_measurements(identity)
                     # Foreground actions may run during the extra read grant.
@@ -2668,7 +2739,11 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
             pass
         if self.runtime.stop_capture:
             return None
-        if not self.last_update_success:
+        if (
+            not self.last_update_success
+            or self._control_recovery
+            or self._pending_relay_recovery
+        ):
             await self.async_refresh()
             if self.runtime.stop_capture:
                 return None
@@ -2683,6 +2758,10 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
             if self.runtime.stop_capture:
                 return None
             self._check_open()
+            if self._control_recovery or self._pending_relay_recovery:
+                raise VBusTransientError(
+                    "Controller parameter access is unavailable", "availability"
+                )
             if not self.telemetry.last_update_success:
                 raise VBusTransientError(
                     "Controller telemetry is unavailable", "telemetry"

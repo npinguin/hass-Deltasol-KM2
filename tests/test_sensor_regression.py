@@ -818,7 +818,8 @@ class TelemetryContinuityTests(unittest.TestCase):
             node
             for node in tree.body
             if isinstance(node, ast.FunctionDef)
-            and node.name in ("telemetry_checkpoint", "restore_telemetry")
+            and node.name
+            in ("telemetry_checkpoint", "restore_telemetry", "reserved_temperature")
         ]
         endpoint = namedtuple(
             "Endpoint",
@@ -855,6 +856,11 @@ class TelemetryContinuityTests(unittest.TestCase):
         stored = ns["telemetry_checkpoint"](observations, "gateway")
         self.assertEqual(ns["restore_telemetry"](stored, product), observations)
         self.assertEqual(ns["restore_telemetry"](stored, {"serial": "other"}), {})
+        for fault in (888.8, 999.9, -888.8, -999.9):
+            stored["fields"]["packet__field"]["value"] = fault
+            restored = ns["restore_telemetry"](stored, product)
+            self.assertIsNone(restored["packet__field"][0].value)
+            self.assertEqual(restored["packet__field"][1], INITIAL_TIME)
         stored["fields"]["packet__field"]["observed_at"] = "invalid"
         self.assertEqual(
             set(ns["restore_telemetry"](stored, product)), {"packet__date"}

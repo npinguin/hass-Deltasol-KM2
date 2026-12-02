@@ -950,7 +950,13 @@ class DeltasolSensor(CoordinatorEntity, SensorEntity):
         if stamp is not None:
             attr["Last Updated"] = stamp
         if not available:
-            if not self.coordinator.last_update_success:
+            if stamp is None and normalized_unit(self._unit) in (
+                UnitOfTemperature.CELSIUS,
+                UnitOfTemperature.FAHRENHEIT,
+            ):
+                # A never-confirmed input is not a failed measured sensor.
+                attr["Measurement status"] = "input_unconfirmed"
+            elif not self.coordinator.last_update_success:
                 attr["Measurement status"] = "telemetry_unavailable"
             elif (
                 current := (self.coordinator.data or {}).get(self.data_key)

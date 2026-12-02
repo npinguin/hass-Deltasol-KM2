@@ -27,6 +27,7 @@ from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
 
+from . import measurement_value
 from .catalog import CatalogError, configuration_evidence, is_sensitive
 from .configuration import (
     ActorReferences,
@@ -276,7 +277,8 @@ def weekly_owner_label(name):
 
 
 def capability_access(
-    registered, setting, state, user, engineering, *, relay=False, command=False
+    registered, setting, state, user, engineering, *, relay=False, command=False,
+    technical=False
 ):
     """UI eligibility is additional to, never a substitute for, HA permissions."""
     domain = registered.entity_id.split(".", 1)[0]
@@ -285,6 +287,7 @@ def capability_access(
     elif (
         domain == "button"
         or command
+        or technical
         or registered.entity_category == "diagnostic"
         or (setting and not setting.save)
     ):
@@ -437,6 +440,12 @@ def dashboard_objects(hass, user):
                 and bool(identities)
                 and all("/command/" in identity for identity in identities)
             )
+            resistance = (
+                row.entity_id.startswith("sensor.")
+                and not row.name
+                and bool(identities)
+                and all(identity.endswith("/resistance") for identity in identities)
+            )
             access = capability_access(
                 row,
                 setting,
@@ -445,6 +454,7 @@ def dashboard_objects(hass, user):
                 engineering,
                 relay=relay_control,
                 command=command,
+                technical=resistance,
             )
             if access is None:
                 continue
@@ -510,7 +520,10 @@ def dashboard_objects(hass, user):
                 ]
                 if len(matches) == 1:
                     endpoint, stamp = matches[0]
-                    value, unit = endpoint.value, endpoint.unit
+                    unit = endpoint.unit
+                    value = measurement_value(endpoint, unit)
+                    if value is None:
+                        stamp = None
                 attrs = getattr(state, "attributes", {})
                 # Native state is the selected observation authority, including
                 # equivalent HTTP routes and VBus fallback. Historical cache
@@ -530,6 +543,10 @@ def dashboard_objects(hass, user):
                         observed = None
                 else:
                     observed = None
+                if "observed_at" in attrs and observed is None:
+                    # Explicit native absence must not resurrect a raw
+                    # historical packet value as a valid observation.
+                    value = stamp = None
             else:
                 observed = None
             depth, control = access
