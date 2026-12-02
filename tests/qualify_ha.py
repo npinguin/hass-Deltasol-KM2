@@ -7680,15 +7680,14 @@ async def native_vbus_performance_test(hass, entry, registry):
                 first = first_observation[0]
                 assert set(first.capabilities) == expected
                 assert not first.configuration
-                assert all(
-                    first.last_observation(uid)[1] > started for uid in expected
-                )
+                assert all(first.last_observation(uid)[1] > started for uid in expected)
                 assert current.performance_test.latest == repeated
                 assert current.performance_test.previous == report
                 assert not current.performance_test.periodic
-                assert registry.async_get_entity_id(
-                    "select", "deltasol", MAIN_R1_UID
-                ) == manual
+                assert (
+                    registry.async_get_entity_id("select", "deltasol", MAIN_R1_UID)
+                    == manual
+                )
                 await await_native_control_recovery(
                     current.relay_coordinator, cohort, timeout=90
                 )
