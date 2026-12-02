@@ -227,8 +227,10 @@ class VBusPerformanceTest:
 
     def due(self, now):
         deadline = self.next_due()
-        return self.active or self.requested or (
-            self.periodic and (deadline is None or now >= deadline)
+        return (
+            self.active
+            or self.requested
+            or (self.periodic and (deadline is None or now >= deadline))
         )
 
     def request(self):
@@ -281,8 +283,7 @@ class VBusPerformanceTest:
             if (row := observations.get(name)) is not None
         )
         counters = {
-            key: after.get(key, 0) - before.get(key, 0)
-            for key in PERFORMANCE_COUNTERS
+            key: after.get(key, 0) - before.get(key, 0) for key in PERFORMANCE_COUNTERS
         }
         if counters["release_failures"]:
             reason = "release_unconfirmed"

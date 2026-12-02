@@ -7492,7 +7492,8 @@ async def native_vbus_performance_test(hass, entry, registry):
                 assert not relay.data.incomplete
                 assert not relay.data.failed_objects
                 assert all(
-                    cap.current_option == "Auto" for cap in relay.data.known_relays.values()
+                    cap.current_option == "Auto"
+                    for cap in relay.data.known_relays.values()
                 )
                 previous = test.latest
                 mutations = (Peer.writes, Peer.saves, Peer.bulk_saves)
@@ -7522,7 +7523,10 @@ async def native_vbus_performance_test(hass, entry, registry):
                 assert (Peer.writes, Peer.saves, Peer.bulk_saves) == mutations
                 await relay.async_refresh()
                 assert test.latest is report and not test.active
-                print("NATIVE_CONTRACT bounded read-only VBus performance PASS", flush=True)
+                print(
+                    "NATIVE_CONTRACT bounded read-only VBus performance PASS",
+                    flush=True,
+                )
         finally:
             for uid, mode in original.items():
                 await set_mode(uid, mode)

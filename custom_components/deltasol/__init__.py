@@ -2554,11 +2554,7 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
         if self._control_recovery or self._pending_relay_recovery:
             test.finish("transport_fault", now)
             return
-        if (
-            self._pending_names
-            or self._pending_weekly_owners
-            or self._lock.locked()
-        ):
+        if self._pending_names or self._pending_weekly_owners or self._lock.locked():
             test.wait_reason = "control_work_pending"
             return
         if snapshot.incomplete or snapshot.failed_objects:
