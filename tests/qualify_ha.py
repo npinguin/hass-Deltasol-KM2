@@ -6885,10 +6885,26 @@ async def native_temperature_fallback(hass, entry, registry):
         Peer.deny_http_data = True
         await telemetry.async_refresh()
         assert not telemetry.last_update_success
+        before = Peer.temperature_reads
+        revision = telemetry.http_revision
         await relay.async_refresh()
         assert not relay.last_update_success
-        assert float(hass.states.get(sensor).state) == 43.7
-        assert hass.states.get(sensor).attributes["source"] == "vbus"
+        state = hass.states.get(sensor)
+        assert state.state not in ("unknown", "unavailable"), (
+            "HTTP-only temperature fallback lost",
+            {
+                "state": state.state,
+                "control_recovery": relay._control_recovery,
+                "pending_relays": sorted(relay._pending_relay_recovery),
+                "temperature_reads": Peer.temperature_reads - before,
+                "http_revision_before": revision,
+                "http_revision_after": telemetry.http_revision,
+                "fallback_present": SENSOR_UID in telemetry.fallback_keys,
+                "transport": relay.api.parameter_transport_health(),
+            },
+        )
+        assert float(state.state) == 43.7
+        assert state.attributes["source"] == "vbus"
         # Identity unavailable: fail closed, no new VBus reads.
         Peer.deny_http = True
         before = Peer.temperature_reads
