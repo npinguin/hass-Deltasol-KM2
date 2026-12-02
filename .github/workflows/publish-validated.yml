@@ -214,66 +214,6 @@ jobs:
             trap - EXIT
             run_smoke smoke-restart-stored
             run_smoke smoke-archive-stored
-            # Reuse the native developer peer and pinned rollback artifact,
-            # with separate clean directories for identical journeys.
-            P="$RUNNER_TEMP/deltasol-performance"
-            mkdir -p "$P/baseline/custom_components/deltasol" "$P/candidate/custom_components"
-            read -r VERSION DIGEST < <(
-              python -c 'import json; v=json.load(open("tests/qualification-inputs.json")); print(v["rollback_version"],v["rollback_sha256"])'
-            )
-            gh release download "$VERSION" --repo "$GITHUB_REPOSITORY" --pattern deltasol.zip --dir "$P"
-            echo "$DIGEST  $P/deltasol.zip" | sha256sum -c -
-            unzip -q "$P/deltasol.zip" -d "$P/baseline/custom_components/deltasol"
-            cp -a custom_components/deltasol "$P/candidate/custom_components/"
-            for variant in baseline candidate; do
-              if [[ "$variant" == candidate ]]; then
-                jq '.cadence.ids' "$P/baseline/performance-restored.json" > "$P/candidate/performance-cohort.json"
-              fi
-              for phase in cold restored; do
-                timeout 360 docker run --rm --network host --entrypoint python3 \
-                  -e PYTHONDONTWRITEBYTECODE=1 \
-                  -v "$P/$variant:/qualification" \
-                  -v "$GITHUB_WORKSPACE/tests/qualify_ha.py:/qualify.py:ro" \
-                  -v "$RUNNER_TEMP/BXPLUS_2.08.zip:/reference/BXPLUS_2.08.zip:ro" \
-                  "$HA_IMAGE" /qualify.py /qualification "smoke-performance-$phase"
-              done
-            done
-            python - "$P" <<'PY'
-          import json
-          import sys
-          from pathlib import Path
-
-          root = Path(sys.argv[1])
-          for phase in ("cold", "restored"):
-              old, new = (
-                  json.loads((root / variant / f"performance-{phase}.json").read_text())
-                  for variant in ("baseline", "candidate")
-              )
-              assert set(old["controls"]) <= set(new["controls"])
-              comparison = {"phase": phase, "pacing": new["pacing"]}
-              for stage in ("startup", "capture_ready", "archive", "initialized"):
-                  comparison[stage] = {
-                      "baseline": old[stage],
-                      "candidate": new[stage],
-                      "reduction": {
-                          key: 1 - new[stage][key] / value if value else None
-                          for key, value in old[stage].items()
-                      },
-                  }
-              if phase == "restored":
-                  assert old["cadence"]["ids"] == new["cadence"]["ids"]
-                  comparison["cadence"] = {
-                      variant: {
-                          "fresh_fraction": metrics["cadence"]["observation_age"]["fresh_fraction"],
-                          "max_gap": metrics["cadence"]["max_gap"],
-                          "traffic": metrics["cadence"]["traffic"],
-                          "unavailable": metrics["cadence"]["unavailable"],
-                          "unrenewed": metrics["cadence"]["unrenewed"],
-                      }
-                      for variant, metrics in (("baseline", old), ("candidate", new))
-                  }
-              print("DEVELOPER_PAIRED_COMPARISON " + json.dumps(comparison), flush=True)
-          PY
           else
             run_smoke smoke
             run_smoke smoke-restart
@@ -318,8 +258,9 @@ jobs:
       startsWith(github.event.head_commit.message, 'release:')))
     needs: [reuse, source-lint, test-and-lint, validate-hassfest, validate-hacs]
     runs-on: ubuntu-latest
-    # Four phase caps total 54 minutes; retain room for image/artifact setup.
-    timeout-minutes: 65
+    # Lifecycle phase caps total 54 minutes; four independent comparative
+    # runs have a 6-minute cap each. Retain setup/cleanup margin.
+    timeout-minutes: 90
     env:
       GH_TOKEN: ${{ github.token }}
       HA_IMAGE: ghcr.io/home-assistant/home-assistant:2026.11.0
@@ -365,6 +306,64 @@ jobs:
       - name: Rollback — exact published predecessor
         shell: bash
         run: bash tests/qualify_phase.sh rollback
+      - name: Compare exact packaged predecessor and candidate performance
+        shell: bash
+        run: |
+          set -euo pipefail
+          Q="$RUNNER_TEMP/deltasol-qualification"
+          P="$Q/performance"
+          mkdir -p "$P/baseline/custom_components/deltasol" "$P/candidate/custom_components/deltasol"
+          unzip -q "$Q/rollback/deltasol.zip" -d "$P/baseline/custom_components/deltasol"
+          unzip -q "$Q/deltasol.zip" -d "$P/candidate/custom_components/deltasol"
+          for variant in baseline candidate; do
+            if [[ "$variant" == candidate ]]; then
+              jq '.cadence.ids' "$P/baseline/performance-restored.json" > "$P/candidate/performance-cohort.json"
+            fi
+            for phase in cold restored; do
+              timeout 360 docker run --rm --network host --entrypoint python3 \
+                -e PYTHONDONTWRITEBYTECODE=1 \
+                -v "$P/$variant:/qualification" \
+                -v "$GITHUB_WORKSPACE/tests/qualify_ha.py:/qualify.py:ro" \
+                -v "$Q/BXPLUS_2.08.zip:/reference/BXPLUS_2.08.zip:ro" \
+                "$HA_IMAGE" /qualify.py /qualification "smoke-performance-$phase"
+            done
+          done
+          python - "$P" <<'PY'
+          import json
+          import sys
+          from pathlib import Path
+
+          root = Path(sys.argv[1])
+          for phase in ("cold", "restored"):
+              old, new = (
+                  json.loads((root / variant / f"performance-{phase}.json").read_text())
+                  for variant in ("baseline", "candidate")
+              )
+              assert set(old["controls"]) <= set(new["controls"])
+              comparison = {"phase": phase, "pacing": new["pacing"]}
+              for stage in ("startup", "capture_ready", "archive", "initialized"):
+                  comparison[stage] = {
+                      "baseline": old[stage],
+                      "candidate": new[stage],
+                      "reduction": {
+                          key: 1 - new[stage][key] / value if value else None
+                          for key, value in old[stage].items()
+                      },
+                  }
+              if phase == "restored":
+                  assert old["cadence"]["ids"] == new["cadence"]["ids"]
+                  comparison["cadence"] = {
+                      variant: {
+                          "fresh_fraction": metrics["cadence"]["observation_age"]["fresh_fraction"],
+                          "max_gap": metrics["cadence"]["max_gap"],
+                          "traffic": metrics["cadence"]["traffic"],
+                          "unavailable": metrics["cadence"]["unavailable"],
+                          "unrenewed": metrics["cadence"]["unrenewed"],
+                      }
+                      for variant, metrics in (("baseline", old), ("candidate", new))
+                  }
+              print("QUALIFICATION_PAIRED_COMPARISON " + json.dumps(comparison), flush=True)
+          PY
       - name: Seal qualified candidate checksum and exact PR provenance
         env:
           PR_HEAD: ${{ github.event.pull_request.head.sha }}

@@ -6147,11 +6147,11 @@ async def representative_refresh(hass, entry, registry, directory, button):
                 f"controls={len(relay.data.configuration)}",
                 flush=True,
             )
-            # The exact same functional journeys run before release qualification.
+            # Archive-specific restoration and production-pacing checks.
+            # The general partial-readback journey runs on the packaged upgrade.
             await native_hqm_dependencies(hass, registry, restore=True)
             await native_unit_dependencies(hass, registry, restore=True)
             await native_weekly_dependencies(hass, registry, restore=True)
-            await native_partial_dependency_readback(hass, registry)
             started = time.monotonic()
             before = relay.api.parameter_transport_health()["sessions"]
             with patch(
@@ -6301,7 +6301,9 @@ async def representative_refresh(hass, entry, registry, directory, button):
             await native_monitoring_lifecycle(hass, entry, registry)
         async with asyncio.timeout(60):
             await native_hqm_fallback(hass, entry, registry)
-        await native_priority_control_recovery(hass, entry, registry)
+        # Full multi-fault manual recovery is measured once on the exact
+        # packaged upgrade. Keep the report/reload-to-configuration regression
+        # here because this archive-specific sequence previously failed.
         await native_vbus_performance_test(hass, entry, registry)
         async with asyncio.timeout(90):
             await native_configuration_change_lifecycle(hass, entry, registry)
@@ -6851,23 +6853,27 @@ async def native_temperature_fallback(hass, entry, registry):
         # the serialized grant, but HTTP recovery must prevent the read.
         planned = asyncio.Event()
         original_plans = relay._measurement_plans
+        queued = None
 
         def observe_plan(*args, **kwargs):
             plans = original_plans(*args, **kwargs)
-            if SENSOR_UID in plans:
+            if asyncio.current_task() is queued and SENSOR_UID in plans:
                 planned.set()
             return plans
 
         for recover in (False, True):
-            Peer.snapshot_timestamp += 30
-            await telemetry.async_refresh()
-            assert SENSOR_UID in telemetry.stale_http_keys
-            before = Peer.temperature_reads
             planned.clear()
+            queued = None
             with patch.object(relay, "_measurement_plans", observe_plan):
-                queued = None
                 try:
                     async with relay._lock:
+                        # Hold the actual grant lock before making HTTP stale
+                        # and taking the counter baseline. A normal scheduled
+                        # HA refresh cannot read in the setup window.
+                        before = Peer.temperature_reads
+                        Peer.snapshot_timestamp += 30
+                        await telemetry.async_refresh()
+                        assert SENSOR_UID in telemetry.stale_http_keys
                         queued = asyncio.create_task(
                             relay._async_refresh_missing_measurements(
                                 relay.data.controller
@@ -6878,11 +6884,18 @@ async def native_temperature_fallback(hass, entry, registry):
                         if recover:
                             Peer.packet_timestamp = Peer.snapshot_timestamp
                         await telemetry.async_refresh()
+                        assert (SENSOR_UID in telemetry.stale_http_keys) is not recover
+                        assert Peer.temperature_reads == before
                 finally:
                     if queued is not None:
                         await queued
             if recover:
-                assert Peer.temperature_reads == before
+                assert Peer.temperature_reads == before, (
+                    before,
+                    Peer.temperature_reads,
+                    telemetry.http_revision,
+                    sorted(telemetry.stale_http_keys),
+                )
             else:
                 assert Peer.temperature_reads > before
                 assert float(hass.states.get(sensor).state) == 43.7
