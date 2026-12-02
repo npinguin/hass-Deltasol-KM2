@@ -2759,7 +2759,9 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
             ):
                 try:
                     controller, source = _catalog_identity(self.runtime)
-                    catalog = await _async_catalog(self.hass, source, runtime=self.runtime)
+                    catalog = await _async_catalog(
+                        self.hass, source, runtime=self.runtime
+                    )
                     _remember_catalogue(self.runtime, controller, source, catalog)
                 except (CatalogError, VBusError, OSError, ValueError):
                     # Keep the last valid catalogue and historical checkpoint
@@ -3012,7 +3014,10 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                 return result
         except VBusError as error:
             async with self._lock:
-                if find_profile(self.telemetry.observed_inventory)[1] == identity and (
+                same_identity = (
+                    find_profile(self.telemetry.observed_inventory)[1] == identity
+                )
+                if same_identity and (
                     self.data is not expected_snapshot
                     or (was_current and not self.last_update_success)
                 ):
@@ -3021,7 +3026,7 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                     )
                 # Keep the requested dependency scope until a successful refresh.
                 # Never carry pending object identities into a different controller.
-                if find_profile(self.telemetry.observed_inventory)[1] == identity:
+                if same_identity:
                     self._pending_names.update(names)
                     self._pending_weekly_owners.update(owners)
                     if (
@@ -3059,46 +3064,6 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                 )
                 # Retry read-only recovery, never replay the command.
                 raise UpdateFailed(str(error)) from error
-            # Keep the requested dependency scope until a successful refresh.
-            # Never carry pending object identities into a different controller.
-            if find_profile(self.telemetry.observed_inventory)[1] == identity:
-                self._pending_names.update(names)
-                self._pending_weekly_owners.update(owners)
-                if (
-                    scope
-                    and scope.recovery_relays
-                    and isinstance(error, (VBusTransientError, RefreshSuperseded))
-                ):
-                    self._pending_relay_recovery.update(recovery)
-            if isinstance(error, RefreshSuperseded):
-                if self.last_update_success and self.data is not expected_snapshot:
-                    # A successful newer action is not a transport failure.
-                    self.update_interval = self._next_refresh_interval(self.data)
-                    return self.data
-                if not self.last_update_success and self.last_exception is not None:
-                    # A newer failed action already withdrew live authority.
-                    # Never replace its actual transport error with the
-                    # internal supersession marker from an older read plan.
-                    error = self.last_exception
-            if self.telemetry.fallback_keys:
-                self.telemetry.fallback_keys.clear()
-                self.telemetry.async_update_listeners()
-            if (
-                _parameter_grant_failed(error)
-                and previous
-                and identity
-                and previous.controller == identity
-            ):
-                self._prioritize_control_recovery()
-            elif not isinstance(error, (RefreshSuperseded, VBusTransientError)):
-                self._control_recovery = False
-            self.update_interval = (
-                self._recovery_interval()
-                if self._control_recovery
-                else timedelta(seconds=30)
-            )
-            # Retry read-only recovery, never replay the command.
-            raise UpdateFailed(str(error)) from error
         finally:
             self.initial_refresh = False
 

@@ -7864,14 +7864,21 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                     action_started = asyncio.Event()
                     finish_action = asyncio.Event()
 
-                    async def no_grant(_identity):
-                        fallback_started.set()
-                        await action_started.wait()
+                    async def no_grant(
+                        _identity, started=fallback_started, action=action_started
+                    ):
+                        started.set()
+                        await action.wait()
 
-                    async def action():
+                    async def action(
+                        owner=owner,
+                        health=health,
+                        started=action_started,
+                        finish=finish_action,
+                    ):
                         async with owner._lock:
-                            action_started.set()
-                            await finish_action.wait()
+                            started.set()
+                            await finish.wait()
                             owner.data = newer
                             health.return_value = {"consecutive_transport_failures": 0}
 

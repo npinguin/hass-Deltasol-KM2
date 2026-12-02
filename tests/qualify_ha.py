@@ -5694,6 +5694,7 @@ async def native_partial_weekly_write(hass, entry, registry, *, request=None):
     """A lost acknowledgement must publish the actual partial day, never replay."""
     from homeassistant.exceptions import HomeAssistantError
 
+    from custom_components.deltasol import parameters
     from custom_components.deltasol.configuration import configuration_change_view
 
     uid = "isolated-gateway_7112_Wsu1_Schaltuhr_Woche_TagMo_Daten_configuration"
@@ -5728,8 +5729,6 @@ async def native_partial_weekly_write(hass, entry, registry, *, request=None):
 
     # First word changes physically, its acknowledgement is lost. The
     # requested third interval lives in word two, which is never sent.
-    from custom_components.deltasol import parameters
-
     # Exercise the actual production failure cooldown, not a synthetic error
     # or a timing lottery. Allow an independent refresh to enter while the
     # native write owns the lock and the peer acknowledgement has been lost.
