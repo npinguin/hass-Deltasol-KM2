@@ -7484,7 +7484,9 @@ async def await_native_control_recovery(relay, expected=(), *, timeout=90):
 
 
 async def native_vbus_performance_test(hass, entry, registry):
-    """Native diagnostic action, real bounded read grants and zero mutations."""
+    """Native diagnostic action, periodic options and persisted read-only reports."""
+    from datetime import UTC, datetime, timedelta
+
     runtime = entry.runtime_data
     relay = runtime.relay_coordinator
     test = runtime.performance_test
@@ -7509,6 +7511,33 @@ async def native_vbus_performance_test(hass, entry, registry):
             blocking=True,
         )
         assert hass.states.get(entity).state == option
+
+    async def configure_periodic(enabled):
+        flow = hass.config_entries.options
+        result = await flow.async_init(entry.entry_id)
+        assert result["step_id"] == "init"
+        options = {
+            key: value
+            for key, value in entry.options.items()
+            if key
+            in (
+                "vbus_password",
+                "keep_connected",
+                "enable_dashboard",
+                "show_engineering",
+            )
+        }
+        options["periodic_vbus_performance_test"] = enabled
+        result = await flow.async_configure(result["flow_id"], options)
+        assert result["type"] == "create_entry", result
+        await hass.async_block_till_done()
+        await await_parameter_start(entry)
+        current = entry.runtime_data
+        assert current.performance_test.periodic == enabled
+        assert registry.async_get_entity_id(
+            "button", "deltasol", f"{entry.entry_id}_vbus_performance_test"
+        ) == button
+        return current.relay_coordinator, current.performance_test
 
     with patch("custom_components.deltasol.parameters.SESSION_GAP_SECONDS", 0.05):
         try:
@@ -7553,6 +7582,35 @@ async def native_vbus_performance_test(hass, entry, registry):
                 assert test.latest is report and not test.active
                 print(
                     "NATIVE_CONTRACT bounded read-only VBus performance PASS",
+                    flush=True,
+                )
+            # Exercise the actual options-flow reload and persisted reports.
+            # Only the isolated test's recurrence clock is accelerated.
+            async with asyncio.timeout(120):
+                relay, test = await configure_periodic(True)
+                assert test.latest == report and not test.active
+                assert test.next_due() > datetime.now(UTC)
+                await relay.async_refresh()
+                assert test.latest == report and not test.active
+                with patch(
+                    "custom_components.deltasol.discovery.PERFORMANCE_PERIOD",
+                    timedelta(0),
+                ):
+                    while test.latest == report:
+                        await relay.async_refresh()
+                        if test.latest == report:
+                            await asyncio.sleep(0.1)
+                repeated = test.latest
+                assert repeated["status"] == "complete", repeated
+                assert repeated["maximum_verified_batch"] == 16
+                assert test.previous == report and test.report()["comparable"]
+                assert test.next_due() > datetime.now(UTC)
+                relay, test = await configure_periodic(False)
+                assert test.latest == repeated and test.previous == report
+                assert not test.due(datetime.now(UTC))
+                assert (Peer.writes, Peer.saves, Peer.bulk_saves) == mutations
+                print(
+                    "NATIVE_CONTRACT periodic VBus options and report reload PASS",
                     flush=True,
                 )
         finally:
@@ -7628,11 +7686,12 @@ async def paired_control_recovery(hass, entry, registry, cohort):
                     and telemetry.last_update_success
                 ):
                     snapshot = relay.data
+                    live = operational_ids(snapshot)
 
                     def verified(uid):
                         observed = snapshot.last_observation(uid)[1]
                         return (
-                            uid in operational_ids(snapshot)
+                            uid in live
                             and observed is not None
                             and observed > stamp
                         )
