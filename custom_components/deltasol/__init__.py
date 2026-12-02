@@ -2017,7 +2017,9 @@ class DeltasolCoordinator(DataUpdateCoordinator):
 
 
 def _parameter_grant_failed(error):
-    """Distinguish a failed bus grant from an interrupted HTTP read plan."""
+    """Distinguish an unresolved grant failure from a confirmed readback."""
+    if isinstance(error, ConfigurationWriteUncertain) and error.observed is not None:
+        return False
     cause = (
         error
         if isinstance(error, VBusTransientError)
@@ -3247,6 +3249,7 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                 ).result()
 
             live = await self.telemetry.async_action_telemetry(capability, refresh=True)
+            uncertain = None
             try:
                 verified = await run_parameter_job(
                     self.hass,
@@ -3271,61 +3274,40 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                 )
                 raise
             except VBusError as error:
-                observed = (
+                verified = (
                     error.observed
                     if isinstance(error, ConfigurationWriteUncertain)
                     else None
                 )
+                health = self.api.parameter_transport_health() or {}
+                failed = health.get("consecutive_transport_failures", 0)
                 if (
-                    observed is not None
-                    and observed.unique_id == unique_id
-                    and observed.controller == capability.controller
-                    and observed.changeset == capability.changeset
-                    and not self.closing
-                    and not self.runtime.closing
-                    and self.last_update_success
-                    and self.telemetry.last_update_success
-                    and self.telemetry.has_action_identity(observed)
-                    and not (self.api.parameter_transport_health() or {}).get(
-                        "consecutive_transport_failures", 0
+                    verified is None
+                    or verified.unique_id != unique_id
+                    or verified.controller != self.data.controller
+                    or verified.changeset != self.data.changeset
+                    or self.closing
+                    or self.runtime.closing
+                    or not self.last_update_success
+                    or not self.telemetry.last_update_success
+                    or not self.telemetry.has_action_identity(
+                        verified, self.telemetry.data
                     )
+                    or failed
                 ):
-                    # The independent readback is current, even though the
-                    # write outcome is uncertain. Publish only verified
-                    # evidence through the normal action/dependency path.
-                    # Keep the durable pre-write journal pending for review.
-                    changed = observed.raw != capability.raw
-                    timer = observed.setting.timer_reference if changed else None
-                    dependents, _, owners = (
-                        self.data.affected_configuration(
-                            observed.setting.name,
-                            timer_owner=timer.name if timer else None,
-                        )
-                        if changed
-                        else (set(), set(), set())
-                    )
-                    self._publish_action(self.data.after_action(observed, dependents))
-                    try:
-                        await self._async_confirm_action_dependencies(
-                            dependents, owners
-                        )
-                    except HomeAssistantError as reconciliation:
-                        raise HomeAssistantError(
-                            f"{error}; {reconciliation}"
-                        ) from error
-                    # Do not let the outer generic error handler discard the
-                    # verified target in a relay-only recovery refresh.
-                    raise HomeAssistantError(str(error)) from error
-                if isinstance(error, VBusTransientError) or str(error).startswith(
-                    "VBus write outcome uncertain"
-                ):
-                    # If independent readback failed, withhold authority and
-                    # retain exact target demand alongside relay recovery.
-                    self._pending_names.add(capability.setting.name)
-                    self._pending_weekly_owners.update(capability.owners)
-                    self._prioritize_control_recovery()
-                self.async_set_update_error(error)
-                raise
+                    # A lost acknowledgement alone is not a channel outage.
+                    # Keep the original read-only refresh for a local error;
+                    # prioritize relays only when the bus grant really failed.
+                    if failed or _parameter_grant_failed(error):
+                        self._pending_names.add(capability.setting.name)
+                        self._pending_weekly_owners.update(capability.owners)
+                        self._prioritize_control_recovery()
+                    self.async_set_update_error(error)
+                    raise
+                # A released independent grant confirms the actual value, not
+                # success of the requested write. Use the same publication
+                # path; the next command still requires fresh HTTP identity.
+                uncertain = error
             # A changed selector invalidates dependent controls before the
             # read-only refresh. Never retain a capability derived from an old
             # condition, even if the next refresh fails.
@@ -3342,9 +3324,9 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
             # The pre-write journal remains pending on any uncertain outcome.
             # Only independently verified readback can complete it.
             try:
-                if change_action == "accept":
+                if uncertain is None and change_action == "accept":
                     await self._async_save_change(unique_id, None)
-                elif prepared is not None:
+                elif uncertain is None and prepared is not None:
                     observed = change_observation(verified)
                     await self._async_save_change(
                         unique_id,
@@ -3360,7 +3342,14 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                 ) from error
             finally:
                 self._publish_action(self.data.after_action(verified, dependents))
-                await self._async_confirm_action_dependencies(dependents, owners)
+                try:
+                    await self._async_confirm_action_dependencies(dependents, owners)
+                except HomeAssistantError as error:
+                    if uncertain is not None:
+                        raise HomeAssistantError(f"{uncertain}; {error}") from uncertain
+                    raise
+            if uncertain is not None:
+                raise HomeAssistantError(str(uncertain)) from uncertain
 
     async def async_set_mode(self, unique_id, option):
         """Do not accept calls that bypass entity availability."""

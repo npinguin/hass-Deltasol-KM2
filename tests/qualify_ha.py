@@ -5720,7 +5720,8 @@ async def native_partial_weekly_write(hass, entry, registry, *, request=None):
                 blocking=True,
             )
         except HomeAssistantError as error:
-            assert "outcome uncertain: partial" in str(error), str(error)
+            outcome = str(error)
+            assert "outcome uncertain: partial" in outcome, outcome
         else:
             raise AssertionError("Partial weekly write reported success")
         assert Peer.fail_bulk_subindex is None
@@ -5729,6 +5730,12 @@ async def native_partial_weekly_write(hass, entry, registry, *, request=None):
         assert hass.states.get(schedule).state == "06:00-07:00, 09:00-10:00", {
             "state": hass.states.get(schedule).state,
             "live": uid in relay.data.configuration,
+            "outcome": outcome,
+            "coordinator_current": relay.last_update_success,
+            "http_current": relay.telemetry.last_update_success,
+            "control_recovery": relay._control_recovery,
+            "pending_relays": sorted(relay._pending_relay_recovery),
+            "pending_names": sorted(relay._pending_names),
             "health": relay.api.parameter_transport_health(),
         }
         record = runtime.configuration_changes[uid]

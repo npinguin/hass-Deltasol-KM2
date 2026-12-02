@@ -7558,6 +7558,113 @@ class WeeklyReviewTests(unittest.IsolatedAsyncioTestCase):
 
 
 class ActionCompletionTests(unittest.IsolatedAsyncioTestCase):
+    async def test_uncertain_readback_uses_one_publication_and_fault_scope(self):
+        path = (
+            Path(__file__).resolve().parents[1]
+            / "custom_components/deltasol/__init__.py"
+        )
+        names = {"_async_set_configuration", "_parameter_grant_failed"}
+        methods = [
+            node
+            for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+            and node.name in names
+        ]
+        identity = parameters.DeviceIdentity(0, 0x7112, "controller", "gateway")
+        setting = parameters_configuration.Setting(
+            "Example", 100, "Example", "switch", True
+        )
+        capability = parameters_configuration.ConfigurationCapability(
+            setting, identity, identity, 123, 0
+        )
+        observed = replace(capability, raw=1)
+        uid = capability.unique_id
+        unrelated = replace(
+            capability, setting=replace(setting, name="Unrelated", index=101)
+        )
+        snapshot = parameters.RelayDiscovery(
+            None,
+            {},
+            {},
+            controller=identity,
+            changeset=123,
+            configuration={uid: capability, unrelated.unique_id: unrelated},
+        )
+        for current, readback, streak in (
+            (True, observed, 0),
+            (False, observed, 0),
+            (True, None, 1),
+        ):
+            with self.subTest(current=current, readback=readback, streak=streak):
+                error = parameters.ConfigurationWriteUncertain("partial", readback)
+                error.__cause__ = parameters.VBusTransientError("Lost ack", "response")
+                run = AsyncMock(side_effect=error)
+                namespace = {
+                    "asyncio": asyncio,
+                    "HomeAssistantError": ValueError,
+                    "VBusError": parameters.VBusError,
+                    "VBusTransientError": parameters.VBusTransientError,
+                    "ConfigurationWriteUncertain": parameters.ConfigurationWriteUncertain,
+                    "ConfigurationConstraintRejected": parameters.ConfigurationConstraintRejected,
+                    "encode_action": parameters.encode_action,
+                    "run_parameter_job": run,
+                }
+                exec(  # noqa: S102
+                    compile(ast.Module(body=methods, type_ignores=[]), str(path), "exec"),
+                    namespace,
+                )
+                live = telemetry()
+                coordinator = SimpleNamespace(
+                    _lock=asyncio.Lock(),
+                    closing=False,
+                    last_update_success=True,
+                    data=snapshot,
+                    runtime=SimpleNamespace(closing=False, configuration_changes={}),
+                    telemetry=SimpleNamespace(
+                        last_update_success=True,
+                        data=live,
+                        async_action_telemetry=AsyncMock(return_value=live),
+                        has_action_identity=Mock(return_value=current),
+                    ),
+                    api=SimpleNamespace(
+                        set_configuration=Mock(),
+                        parameter_transport_health=Mock(
+                            return_value={"consecutive_transport_failures": streak}
+                        ),
+                    ),
+                    hass=object(),
+                    _configuration_catalog=Mock(return_value=None),
+                    _async_save_change=AsyncMock(),
+                    _publish_action=Mock(),
+                    _async_confirm_action_dependencies=AsyncMock(),
+                    _pending_names=set(),
+                    _pending_weekly_owners=set(),
+                    _prioritize_control_recovery=Mock(),
+                    async_set_update_error=Mock(),
+                )
+                with self.assertRaisesRegex(
+                    ValueError if current and readback else parameters.VBusError,
+                    "outcome uncertain: partial",
+                ):
+                    await namespace["_async_set_configuration"](coordinator, uid, True)
+                run.assert_awaited_once()
+                coordinator._async_save_change.assert_not_called()
+                if current and readback:
+                    coordinator._publish_action.assert_called_once()
+                    published = coordinator._publish_action.call_args.args[0]
+                    self.assertEqual(published.configuration[uid], observed)
+                    self.assertEqual(
+                        published.configuration[unrelated.unique_id], unrelated
+                    )
+                    coordinator.async_set_update_error.assert_not_called()
+                    coordinator._async_confirm_action_dependencies.assert_awaited_once()
+                else:
+                    coordinator._publish_action.assert_not_called()
+                    coordinator.async_set_update_error.assert_called_once_with(error)
+                self.assertEqual(
+                    coordinator._prioritize_control_recovery.call_count, int(bool(streak))
+                )
+
     async def test_verified_mutation_reports_failed_dependency_read(self):
         path = (
             Path(__file__).resolve().parents[1]
@@ -7635,7 +7742,10 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
             if isinstance(node, ast.FunctionDef)
             and node.name == "_parameter_grant_failed"
         )
-        namespace = {"VBusTransientError": parameters.VBusTransientError}
+        namespace = {
+            "VBusTransientError": parameters.VBusTransientError,
+            "ConfigurationWriteUncertain": parameters.ConfigurationWriteUncertain,
+        }
         exec(  # noqa: S102
             compile(ast.Module(body=[method], type_ignores=[]), str(path), "exec"),
             namespace,
@@ -7650,6 +7760,10 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(failed(wrapped), phase != "telemetry")
         self.assertFalse(failed(None))
         self.assertFalse(failed(parameters.VBusError("Identity changed")))
+        for observed in (None, object()):
+            error = parameters.ConfigurationWriteUncertain("partial", observed)
+            error.__cause__ = parameters.VBusTransientError("Lost ack", "response")
+            self.assertEqual(failed(error), observed is None)
 
     def recovery_owner(self, **fields):
         """Bind the actual interdependent recovery methods to one test owner."""
