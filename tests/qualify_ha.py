@@ -1676,6 +1676,61 @@ async def await_parameter_start(entry):
         await task
 
 
+async def native_reload_while_startup_waits(hass, entry, sensor, reload):
+    """Hold only the replacement owner's first offer, never the retiring one."""
+    from homeassistant.config_entries import ConfigEntryState
+
+    from custom_components.deltasol import DeltasolRelayCoordinator
+
+    previous = entry.runtime_data.relay_coordinator
+    expected = float(hass.states.get(sensor).state)
+    mutations = (Peer.writes, Peer.saves, Peer.bulk_saves)
+    refresh = DeltasolRelayCoordinator._async_update_data
+    armed = None
+
+    async def hold_startup(owner):
+        nonlocal armed
+        if owner is not previous and armed is None:
+            assert previous.closing and previous.runtime.closing
+            assert owner is entry.runtime_data.relay_coordinator
+            armed = owner
+            Peer.hold_next_offer = True
+        return await refresh(owner)
+
+    Peer.offer_waiting.clear()
+    Peer.offer_release.clear()
+    assert not Peer.hold_next_offer
+    try:
+        with patch.object(
+            DeltasolRelayCoordinator, "_async_update_data", new=hold_startup
+        ):
+            try:
+                assert await asyncio.wait_for(reload(), timeout=8)
+            except TimeoutError as error:
+                raise AssertionError(
+                    {
+                        "retiring_lock": previous._lock.locked(),
+                        "retiring_closing": previous.closing,
+                        "replacement_armed": armed is not None,
+                        "offer_waiting": Peer.offer_waiting.is_set(),
+                        "retiring_transport": previous.api.parameter_transport_health(),
+                    }
+                ) from error
+            assert await asyncio.to_thread(Peer.offer_waiting.wait, 5)
+            assert armed is entry.runtime_data.relay_coordinator
+            assert armed is not previous
+            assert entry.state == ConfigEntryState.LOADED
+            assert not entry.runtime_data.parameter_start_task.done()
+            assert float(hass.states.get(sensor).state) == expected
+            assert (Peer.writes, Peer.saves, Peer.bulk_saves) == mutations
+    finally:
+        Peer.hold_next_offer = False
+        Peer.offer_release.set()
+    await await_parameter_start(entry)
+    assert (Peer.writes, Peer.saves, Peer.bulk_saves) == mutations
+    print("NATIVE_CONTRACT replacement owner startup independent of HTTP PASS", flush=True)
+
+
 async def qualify_http_ready(hass, *, initial_boot):
     """Fail at startup if the real HTTP/frontend/WebSocket endpoints are absent."""
     from aiohttp import ClientError, ClientSession, ClientTimeout
@@ -3433,21 +3488,9 @@ async def qualify(directory, phase):
         semantic_pacing.close()
         phase_checkpoint("native relay and setting semantics PASS")
         with patch("custom_components.deltasol.load_catalog", return_value=fixture):
-            # Hold a real TCP offer during native reload. HA and HTTP
-            # telemetry must be ready while parameter startup is pending.
-            Peer.offer_waiting.clear()
-            Peer.offer_release.clear()
-            Peer.hold_next_offer = True
-            try:
-                assert await asyncio.wait_for(reload_entry(), timeout=8)
-                assert await asyncio.to_thread(Peer.offer_waiting.wait, 5)
-                assert entry.state == ConfigEntryState.LOADED
-                assert not entry.runtime_data.parameter_start_task.done()
-                assert float(hass.states.get(sensor).state) == 42
-                assert Peer.writes == 7
-            finally:
-                Peer.offer_release.set()
-            await await_parameter_start(entry)
+            await native_reload_while_startup_waits(hass, entry, sensor, reload_entry)
+            assert float(hass.states.get(sensor).state) == 42
+            assert Peer.writes == 7
         await hass.async_block_till_done()
         assert registry.async_get_entity_id("select", "deltasol", EM_UID) == em
         assert hass.states.get(em).state == "Auto"
@@ -6480,9 +6523,15 @@ async def native_configuration_change_lifecycle(hass, entry, registry, request=N
     assert stored["configuration_changes"][uid]["original"]["raw"] == cap.raw
 
     if request is None:
-        # Use a real HA reload, not merely a JSON round trip.
-        assert await hass.config_entries.async_reload(entry.entry_id)
-        await await_parameter_start(entry)
+        # Exercise the same replacement-owner startup boundary as packaged
+        # qualification, in the existing journal persistence reload.
+        sensor = registry.async_get_entity_id(
+            "sensor", "deltasol", f"isolated-gateway_{SENSOR_UID}"
+        )
+        assert sensor
+        await native_reload_while_startup_waits(
+            hass, entry, sensor, lambda: hass.config_entries.async_reload(entry.entry_id)
+        )
         assert entry.runtime_data.relay_coordinator is not relay
         runtime = await ready_configuration_owner()
         persisted = stored["configuration_changes"][uid]
