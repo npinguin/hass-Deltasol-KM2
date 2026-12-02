@@ -7634,8 +7634,8 @@ class ActionCompletionTests(unittest.IsolatedAsyncioTestCase):
                     async_set_update_error=Mock(),
                 )
 
-                async def refresh():
-                    self.assertFalse(coordinator._lock.locked())
+                async def refresh(owner=coordinator):
+                    self.assertFalse(owner._lock.locked())
 
                 coordinator.async_refresh = AsyncMock(side_effect=refresh)
                 for name in names - {"_parameter_grant_failed"}:
