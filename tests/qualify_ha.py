@@ -5751,8 +5751,9 @@ async def native_partial_weekly_write(hass, entry, registry, *, request=None):
         original_sleep(seconds)
 
     async def observe_refresh():
-        if cooldown.is_set():
-            refresh_entered.set()
+        # An already queued scheduled refresh can own HA's refresh lock.
+        # It also participates in the race; do not require a second entry.
+        refresh_entered.set()
         return await original_refresh()
 
     async def write():
@@ -5793,6 +5794,9 @@ async def native_partial_weekly_write(hass, entry, registry, *, request=None):
                 await asyncio.sleep(0)
                 assert relay._lock.locked()
                 assert relay.last_update_success, relay.last_exception
+                assert relay.api.parameter_transport_health()[
+                    "consecutive_transport_failures"
+                ] > 0
                 assert not command.done()
                 assert not refresh.done()
             finally:

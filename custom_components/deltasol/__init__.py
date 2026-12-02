@@ -3012,8 +3012,9 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                         else self._next_refresh_interval(result)
                     )
                 return result
-        except VBusError as error:
+        except VBusError as caught:
             async with self._lock:
+                error = caught
                 same_identity = (
                     find_profile(self.telemetry.observed_inventory)[1] == identity
                 )
