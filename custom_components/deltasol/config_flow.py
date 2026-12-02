@@ -83,7 +83,7 @@ async def validate_input(hass: HomeAssistant, data: dict[str, Any]) -> dict[str,
 
     return {
         "title": f"{api.product_details['name']}@{data.get(CONF_HOST)}:{data.get(CONF_PORT)}",
-        "product": {api.product},
+        "product": api.product,
     }
 
 
@@ -95,6 +95,7 @@ async def validate_auth(hass: HomeAssistant, data: dict[str, Any]) -> bool:
         port=data.get(CONF_PORT),
         username=data.get(CONF_USERNAME, None),
         password=data.get(CONF_PASSWORD, None),
+        api_key=data.get(CONF_API_KEY),
     )
 
     try:
@@ -151,6 +152,8 @@ class ResolConfigFlow(ConfigFlow, domain=DOMAIN):
                 except InvalidAuth:
                     return await self.async_step_auth()
 
+                if self._product in ("dl2", "dl3"):
+                    return await self.async_step_dl23options()
                 return await self.async_step_options()
 
         schema = STEP_USER_DATA_SCHEMA
@@ -191,10 +194,9 @@ class ResolConfigFlow(ConfigFlow, domain=DOMAIN):
             if "base" not in errors:
                 self._input_data.update(user_input)
 
-                if self._product in ["dl2", "dl3"]:
+                if self._product in ("dl2", "dl3"):
                     return await self.async_step_dl23options()
-                else:
-                    return await self.async_step_options()
+                return await self.async_step_options()
 
         schema = STEP_AUTH_DATA_SCHEMA
         if self._reconfigure_entry:
@@ -315,9 +317,7 @@ class ResolConfigFlow(ConfigFlow, domain=DOMAIN):
         """
         # This function can be removed in a future version when migration to config flow completed.
         user_input = {}
-        _LOGGER.warning(
-            "Importing old configuration of 'configuration.yaml': %s", import_data
-        )
+        _LOGGER.warning("Importing old configuration of 'configuration.yaml'")
         try:
             conf_scan_interval_sec = import_data.get(
                 CONF_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL

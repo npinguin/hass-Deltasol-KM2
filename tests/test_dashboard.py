@@ -302,6 +302,16 @@ class DashboardTests(unittest.TestCase):
             "freshness": "unknown",
         }
         self.assertEqual(availability(state, None, None, False, False), "available")
+        state.state = "unavailable"
+        for reason in (
+            "sensor_fault",
+            "input_unconfirmed",
+            "packet_stale",
+            "field_missing",
+        ):
+            state.attributes["Measurement status"] = reason
+            self.assertEqual(availability(state, None, None, True, False), reason)
+        state.state = "42"
         state.attributes["freshness"] = "stale_last_known"
         self.assertEqual(
             availability(state, None, None, False, False), "telemetry_unavailable"

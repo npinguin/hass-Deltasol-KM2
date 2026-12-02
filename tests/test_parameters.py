@@ -7299,6 +7299,22 @@ class ParameterTests(unittest.TestCase):
         self.discover()
         self.sleep.assert_called_once_with(parameters.SESSION_GAP_SECONDS)
 
+    def test_transport_session_timing_is_visible_without_another_session(self):
+        before = self.api.transport_health()
+        with self.api._session(0x7112) as session:
+            self.assertIs(session, self.session)
+            active = self.api.transport_health()
+            self.assertIsNotNone(active["active_session_started_at"])
+            self.assertEqual(active["sessions"], before["sessions"])
+        finished = self.api.transport_health()
+        self.assertIsNone(finished["active_session_started_at"])
+        self.assertEqual(
+            finished["last_session_started_at"], active["active_session_started_at"]
+        )
+        self.assertIsNotNone(finished["last_session_finished_at"])
+        self.assertEqual(finished["sessions"], before["sessions"] + 1)
+        self.assertIsNone(before["active_session_started_at"])
+
     def test_transport_phase_totals_preserve_previous_snapshot(self):
         self.api._record_session(None, None, 1.25, 0.25, 0.5)
         previous = self.api.transport_health()

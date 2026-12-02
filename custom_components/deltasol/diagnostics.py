@@ -181,6 +181,7 @@ def telemetry_field_inventory(telemetry, discovery, capture, catalogue_identity)
         ):
             unit = None
         numeric = type(value) is int or (type(value) is float and isfinite(value))
+        packet_at, snapshot_at = telemetry.http_packet_times.get(key, (None, None))
         row = {
             "channel": f"{device.channel:02X}",
             "source_address": f"{device.address:04X}",
@@ -200,6 +201,13 @@ def telemetry_field_inventory(telemetry, discovery, capture, catalogue_identity)
                 else "historical"
             ),
             "last_observed_at": stamp.isoformat() if stamp else None,
+            "http_packet_at": packet_at.isoformat() if packet_at else None,
+            "http_snapshot_at": snapshot_at.isoformat() if snapshot_at else None,
+            "http_packet_age_seconds": (
+                (snapshot_at - packet_at).total_seconds()
+                if snapshot_at is not None and packet_at is not None
+                else None
+            ),
             "mapping_status": "unmapped",
         }
         if key in selected_routes:
@@ -679,6 +687,8 @@ async def async_get_config_entry_diagnostics(hass, entry):
         },
         "telemetry": {
             "available": telemetry.last_update_success,
+            "poll_interval_seconds": telemetry.update_interval.total_seconds(),
+            "last_http_poll": telemetry.http_poll_evidence,
             "cached_sensor_count": len(telemetry.data or {}),
             "known_sensor_count": len(telemetry.telemetry_observations),
             "current_sensor_count": len(telemetry.data or {})

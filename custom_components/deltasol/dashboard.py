@@ -40,12 +40,13 @@ from .configuration import (
 from .configuration_entity import configuration_name
 from .const import CONF_DASHBOARD, CONF_ENGINEERING, DOMAIN
 from .diagnostics import async_get_config_entry_diagnostics, menu_parameter_reason
-from .parameters import http_field_identity
+from .parameters import find_profile, http_field_identity
 from .sensor import (
     canonical_sensor_groups,
     canonical_sensor_primary,
     registered_sensor_ids,
 )
+from .vbus import ERROR_CODES
 
 _PANEL = "resol"
 _READY = "deltasol_dashboard_registered"
@@ -179,6 +180,14 @@ def capability_availability(state, setting, cap, telemetry_current, parameter_cu
     if state is None or state.state == "unknown":
         return "unknown"
     if state.state == "unavailable":
+        reason = getattr(state, "attributes", {}).get("Measurement status")
+        if reason in (
+            "sensor_fault",
+            "input_unconfirmed",
+            "packet_stale",
+            "field_missing",
+        ):
+            return reason
         return "unavailable"
     return "available"
 
@@ -362,8 +371,18 @@ def dashboard_objects(hass, user):
         engineering = engineering_enabled(entry, user)
         relay = entry.runtime_data.relay_coordinator
         snapshot = relay.data if relay else None
-        telemetry_current = entry.runtime_data.coordinator.last_update_success
-        parameter_current = bool(relay and relay.last_update_success)
+        telemetry = entry.runtime_data.coordinator
+        telemetry_current = telemetry.last_update_success
+        profile, controller = find_profile(telemetry.observed_inventory)
+        # Previously supported controls still need outage reporting. An
+        # installation with no verified profile has no parameter fault.
+        parameter_access = bool(relay and (profile or snapshot and snapshot.controller))
+        parameter_current = bool(
+            parameter_access
+            and relay.last_update_success
+            and snapshot
+            and snapshot.controller == controller
+        )
         controls = snapshot.configuration if snapshot else {}
         relays = snapshot.capabilities if snapshot else {}
         static_settings = (
@@ -374,7 +393,6 @@ def dashboard_objects(hass, user):
         objects = {}
         assignments = {}
         visible_devices = {}
-        telemetry = entry.runtime_data.coordinator
         observations = {}
         for key, (endpoint, timestamp) in telemetry.telemetry_observations.items():
             serial = endpoint.product_details["serial"]
@@ -530,13 +548,19 @@ def dashboard_objects(hass, user):
                 setting, state, confirmed=bool(cap and availability == "available")
             )
             role, priority = capability_role(setting, state, depth)
+            routes = observations.get(row.unique_id, ())
+            if routes and all(
+                telemetry.capability_identities.get(key, "").endswith("/volume/total")
+                for key, _, _ in routes
+            ):
+                section = "energy"
             output_number = None
             if relay_control and known is not None:
                 section, role = "outputs", "relay_mode"
                 output_number = known.number
             elif (
                 row.entity_id.startswith("sensor.")
-                and (routes := observations.get(row.unique_id, ()))
+                and routes
                 and all(
                     telemetry.capability_identities.get(key, "").endswith(
                         "/actual_speed"
@@ -689,6 +713,7 @@ def dashboard_objects(hass, user):
             asset["relations"] = project_assignments(
                 assignments.get(asset["id"], ()), output_sources, engineering
             )
+        capture = entry.runtime_data.capture if engineering else None
         if objects:
             installations.append(
                 {
@@ -700,8 +725,13 @@ def dashboard_objects(hass, user):
                         "telemetry": bool(
                             entry.runtime_data.coordinator.last_update_success
                         ),
-                        "parameter_access": bool(relay),
+                        "parameter_access": parameter_access,
                         "parameter_current": parameter_current,
+                        "generic_controller": (
+                            telemetry_current
+                            and profile is None
+                            and not (snapshot and snapshot.controller)
+                        ),
                         "parameter_observed_at": (
                             snapshot.observed_at.isoformat()
                             if snapshot and snapshot.observed_at
@@ -710,13 +740,34 @@ def dashboard_objects(hass, user):
                         "catalogue": bool(
                             relay and relay._configuration_catalog() is not None
                         ),
-                        "selectors_observed": (
-                            snapshot.selector_coverage["observed"] if snapshot else 0
+                        "selector_coverage": (
+                            snapshot.selector_coverage if snapshot else {}
                         ),
                         "refresh_incomplete": bool(snapshot and snapshot.incomplete),
                         "refresh_failed": bool(snapshot and snapshot.failed_objects),
-                        "selectors_total": snapshot.selector_total if snapshot else 0,
                         "checkpoint": entry.runtime_data.checkpoint_error,
+                        **(
+                            {
+                                "capture": {
+                                    "status": capture.status,
+                                    "scanned": capture.offset,
+                                    "total": len(capture.candidates),
+                                    "error": ERROR_CODES.get(
+                                        capture.error, "parameter_error"
+                                    )
+                                    if capture.error
+                                    else None,
+                                    "retry_count": capture.retry_count,
+                                    "retry_in_seconds": capture.retry_in_seconds,
+                                    "pause_requested": (
+                                        capture.status in ("running", "recovering")
+                                        and entry.runtime_data.stop_capture
+                                    ),
+                                }
+                            }
+                            if capture
+                            else {}
+                        ),
                     },
                     "objects": sorted(
                         objects.values(), key=lambda asset: asset["name"]

@@ -4,6 +4,37 @@
 set -euo pipefail
 
 phase="${1:?qualification phase required}"
+if [[ "$phase" == browser-start || "$phase" == browser-stop ]]; then
+  Q="${2:?isolated browser directory required}"
+  if [[ "$phase" == browser-stop ]]; then
+    if [[ -f "$Q/chrome.pid" ]]; then
+      kill "$(cat "$Q/chrome.pid")" 2>/dev/null || true
+      rm -f "$Q/chrome.pid"
+    fi
+    exit 0
+  fi
+  mkdir -p "$Q"
+  # Both source and packaged HA journeys use the same disposable Chrome.
+  google-chrome --headless --no-sandbox --disable-dev-shm-usage \
+    --remote-debugging-address=127.0.0.1 --remote-debugging-port=9222 \
+    --user-data-dir="$Q/chrome" about:blank </dev/null >"$Q/chrome.log" 2>&1 &
+  CHROME_PID=$!
+  echo "$CHROME_PID" > "$Q/chrome.pid"
+  for attempt in $(seq 1 60); do
+    if curl --fail --silent --max-time 2 \
+      http://127.0.0.1:9222/json/version >/dev/null; then
+      echo "QUALIFICATION_BROWSER CDP ready after $attempt attempts"
+      exit 0
+    fi
+    if ! kill -0 "$CHROME_PID" 2>/dev/null; then
+      break
+    fi
+    sleep 1
+  done
+  echo "::error::Chromium CDP startup failed"
+  tail -100 "$Q/chrome.log"
+  exit 1
+fi
 Q="${RUNNER_TEMP:?runner temp required}/deltasol-qualification"
 config="$Q/config/custom_components/deltasol"
 phase_timeout=480

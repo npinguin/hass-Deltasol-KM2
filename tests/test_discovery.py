@@ -79,12 +79,17 @@ class DiscoveryTests(unittest.TestCase):
             },
             fallback_keys=set(),
             stale_http_keys=set(),
+            http_packet_times={key: (stamp, stamp)},
             equivalent_sensor_routes={},
         )
         fields = diagnostics.telemetry_field_inventory(telemetry, None, None, None)
         self.assertEqual(len(fields), 2)
         self.assertEqual(fields[0]["quality"], "http_present")
         self.assertEqual(fields[1]["quality"], "historical")
+        self.assertEqual(fields[0]["http_packet_at"], stamp.isoformat())
+        self.assertEqual(fields[0]["http_snapshot_at"], stamp.isoformat())
+        self.assertEqual(fields[0]["http_packet_age_seconds"], 0)
+        self.assertIsNone(fields[1]["http_packet_age_seconds"])
         self.assertEqual(fields[1]["destination"], "6651")
         self.assertEqual(fields[0]["mapping_status"], "packet_semantics_verified")
         self.assertEqual(fields[0]["capability"], "input/S1/temperature")
@@ -3930,6 +3935,31 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(attempts[1:7], [attempts[1]] * 6)
         self.assertIn(("recovering", 16), checkpoints)
         self.assertEqual(checkpoints[-1], ("complete", 35))
+
+    async def test_incomplete_batch_stops_without_partial_commit_and_can_resume(self):
+        def operation(data, controller, names, changeset):
+            observations = self.observations_for(names)
+            if runtime.capture.offset:
+                observations.pop(next(reversed(observations)))
+            return observations
+
+        runtime = self.runtime(operation)
+        with self.assertLogs(discovery.__name__, level="ERROR"):
+            await discovery.capture_batches(runtime)
+        self.assertEqual(runtime.capture.status, "incomplete")
+        self.assertEqual(runtime.capture.error, "parameter_error")
+        self.assertEqual(runtime.capture.offset, 16)
+        self.assertEqual(len(runtime.capture.results), 16)
+        self.assertFalse(runtime.resume_on_load)
+
+        async def read(capture, names):
+            return self.observations_for(names)
+
+        runtime.relay_coordinator.async_read_configuration_batch = read
+        await discovery.capture_batches(runtime)
+        self.assertEqual(runtime.capture.status, "complete")
+        self.assertEqual(runtime.capture.offset, 35)
+        self.assertIsNone(runtime.capture.error)
 
     async def test_pause_interrupts_backoff(self):
         def operation(*args):

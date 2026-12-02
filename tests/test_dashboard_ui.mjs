@@ -215,6 +215,20 @@ test("attention is grouped by observed condition and gateway failure is not repe
   p.current().health.telemetry=false;
   assert.equal(p.attentionItems().length,1);assert.equal(p.attentionItems()[0].reason,"telemetry_unavailable");
 });
+test("unprofiled controller shows measurements, not advanced faults or empty tabs",()=>{
+  const p=model(true,true),asset=p.current().objects[0];
+  asset.capabilities=[p.row("sensor.temperature")];
+  p.current().health={telemetry:true,parameter_access:false,parameter_current:false,generic_controller:true};
+  assert.equal(p.attentionItems().length,0);
+  assert.ok(p.summary().includes(p.t("generic_controller")));
+  assert.ok(!p.summary().includes(p.t("parameter_pending")));
+  assert.ok(!p.tabs().includes("heating"));
+  assert.ok(!p.tabs().includes("energy"));
+  assert.ok(!p.tabs().includes("outputs"));
+  assert.equal(p.visibleRows(asset).length,1);
+  p.current().health.telemetry=false;
+  assert.equal(p.attentionItems()[0].reason,"telemetry_unavailable");
+});
 test("daily controls only use currently permitted native capabilities",()=>{
   const p=model(true,true),asset=p.current().objects[0];asset.name="Heating";
   assert.equal(p.routineControls().length,1);
@@ -317,16 +331,38 @@ test("every supported entity depth is reachable in the shared dashboard navigati
   assert.ok(!p.tabs().includes("engineering"));
 });
 
-test("energy and history exposes actual readings from every operational source without inventing totals",()=>{
+test("unconfirmed inputs stay in details without obscuring real sensor faults",()=>{
+  const p=model(true,true),a=p.current().objects[0];
+  const unused={entity_id:"sensor.input3",depth:"status",section:"overview",kind:"sensor",availability:"input_unconfirmed"};
+  const fault={entity_id:"sensor.input2",depth:"status",section:"overview",kind:"sensor",availability:"sensor_fault"};
+  a.capabilities.push(unused,fault);
+  p._hass.states[unused.entity_id]={state:"unavailable",attributes:{}};
+  p._hass.states[fault.entity_id]={state:"unavailable",attributes:{}};
+  assert.ok(!p.visibleRows(a).includes(unused));
+  assert.ok(p.visibleRows(a).includes(fault));
+  assert.ok(p.attentionItems().some(item=>item.reason==="sensor_fault"));
+  assert.ok(!p.attentionItems().some(item=>item.reason==="input_unconfirmed"));
+  p.object=a.id;
+  assert.ok(p.visibleRows(a).includes(unused));
+  p.object=null;p.tab="engineering";
+  assert.ok(p.visibleRows(a).includes(unused));
+  p.tab="overview";unused.renamed=true;
+  assert.ok(p.visibleRows(a).includes(unused));
+  assert.ok(p.attentionItems().some(item=>item.reason==="input_unconfirmed"));
+});
+
+test("energy shows related sources and other measurements remain in overview",()=>{
   const p=model(true,true),a=p.current().objects[0];a.name="Source";
   a.capabilities.push({entity_id:"sensor.yield",depth:"status",section:"energy",kind:"sensor",role:"energy"});
   p._hass.states["sensor.yield"]={state:"1200",attributes:{unit_of_measurement:"Wh"}};
   p.tab="energy";
   assert.ok(p.objectsForTab().includes(a));
-  assert.ok(p.visibleRows(a).some(row=>row.entity_id==="sensor.temperature"));
+  assert.ok(!p.visibleRows(a).some(row=>row.entity_id==="sensor.temperature"));
+  assert.ok(p.visibleRows(a,"overview").some(row=>row.entity_id==="sensor.temperature"));
   assert.ok(!p.visibleRows(a).some(row=>row.entity_id==="select.heating"));
   assert.ok(p.cards().includes(p.t("energy_measurements")));
-  assert.ok(p.cards().includes(p.t("other_measurements")));
+  assert.ok(!p.cards().includes(p.t("other_measurements")));
+  assert.ok(p.domainTask().includes(p.t("source_measurements")));
   assert.ok(p.cards().includes("1200 Wh"));
   assert.ok(!p.domainTask().includes(p.t("no_energy_measurement")));
   p.row("sensor.yield").availability="telemetry_unavailable";
@@ -427,4 +463,34 @@ test("configuration review is scoped and delegates only reviewed change tokens",
   p.current().settings=false;
   assert.equal(p.changesView(),"");
   request=null;await p.changeSetting(row,"accept");assert.equal(request,null);
+});
+
+test("selector progress counts attempts separately from successful reads",()=>{
+  const p=model(true,true);p.tab="engineering";
+  p.current().health={telemetry:true,parameter_access:true,catalogue:true,parameter_current:true,selector_coverage:{total:169,attempted:169,observed:156,unresolved:12,refused:1,layout_mismatch:0,pending:0}};
+  const summary=p.summary();
+  assert.ok(summary.includes('value="169"'));
+  assert.ok(summary.includes(p.t("selectors_read")+": 156"));
+  assert.ok(summary.includes(p.t("selectors_unresolved")+": 12"));
+  assert.ok(summary.includes(p.t("selectors_refused")+": 1"));
+  assert.ok(summary.includes(p.t("selectors_pending")+": 0"));
+});
+
+
+test("capture failure and retry progress are independent from live selector coverage",()=>{
+  const p=model(true,true);p.tab="engineering";
+  p.current().health={telemetry:true,parameter_access:true,parameter_current:true,selector_coverage:{total:169,attempted:169,observed:156,unresolved:12,refused:1,pending:0},capture:{status:"recovering",scanned:128,total:512,error:"bus_acquisition",retry_count:3,retry_in_seconds:10,pause_requested:false}};
+  let summary=p.summary();
+  assert.ok(summary.includes(p.t("capture_recovering")));
+  assert.ok(summary.includes("128 / 512"));
+  assert.ok(summary.includes("bus_acquisition"));
+  assert.ok(summary.includes(p.t("capture_retry_delay")+": 10"));
+  assert.ok(summary.includes(p.t("selectors_pending")+": 0"));
+  p.current().health.capture.pause_requested=true;
+  assert.ok(p.summary().includes(p.t("capture_pause_requested")));
+  p.current().health.capture={status:"incomplete",scanned:128,total:512,error:"parameter_error"};
+  assert.ok(p.summary().includes(p.t("capture_incomplete")));
+  p.tab="overview";
+  assert.ok(p.summary().includes(p.t("telemetry_ok")));
+  assert.ok(!p.summary().includes("parameter_error"));
 });

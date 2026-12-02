@@ -41,5 +41,34 @@ class DiscoveryButton(ButtonEntity):
                 }
             )
 
+    @property
+    def available(self):
+        runtime = self.entry.runtime_data
+        # Preserve the ability to cancel an ongoing or blocked capture.
+        if runtime.capture_task and not runtime.capture_task.done():
+            return True
+        if (
+            runtime.capture
+            and runtime.capture.authentication_blocked
+            and runtime.resume_on_load
+        ):
+            return True
+        telemetry = runtime.coordinator
+        return bool(
+            telemetry.last_update_success
+            and find_profile(telemetry.observed_inventory)[0]
+        )
+
+    async def async_added_to_hass(self):
+        await super().async_added_to_hass()
+        runtime = self.entry.runtime_data
+        self.async_on_remove(
+            runtime.coordinator.async_add_listener(self.async_write_ha_state)
+        )
+        runtime.capture_listeners.add(self.async_write_ha_state)
+        self.async_on_remove(
+            lambda: runtime.capture_listeners.discard(self.async_write_ha_state)
+        )
+
     async def async_press(self):
         await async_toggle_configuration_capture(self.hass, self.entry)
