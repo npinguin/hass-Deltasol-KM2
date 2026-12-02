@@ -7558,6 +7558,58 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
             api=SimpleNamespace(relay_discovery_batches=batches),
         )
 
+    async def test_capture_distinguishes_control_wait_from_http_outage(self):
+        path = (
+            Path(__file__).resolve().parents[1]
+            / "custom_components/deltasol/__init__.py"
+        )
+        method = next(
+            node
+            for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
+            if isinstance(node, ast.AsyncFunctionDef)
+            and node.name == "async_read_configuration_batch"
+        )
+        read = AsyncMock()
+        namespace = {
+            "asyncio": asyncio,
+            "DISCOVERY_BATCH_GAP_SECONDS": 1,
+            "VBusError": parameters.VBusError,
+            "VBusTransientError": parameters.VBusTransientError,
+            "run_parameter_job": read,
+        }
+        exec(  # noqa: S102
+            compile(ast.Module(body=[method], type_ignores=[]), str(path), "exec"),
+            namespace,
+        )
+        telemetry = SimpleNamespace(last_update_success=True)
+        checks = 0
+
+        async def wait():
+            nonlocal checks
+            checks += 1
+            if checks == 2:
+                telemetry.last_update_success = False
+
+        coordinator = SimpleNamespace(
+            runtime=SimpleNamespace(
+                stop_capture=False, capture_wakeup=SimpleNamespace(wait=wait)
+            ),
+            telemetry=telemetry,
+            _control_recovery=True,
+            _pending_relay_recovery={"manual"},
+            async_refresh=AsyncMock(),
+        )
+        with self.assertRaisesRegex(
+            parameters.VBusTransientError, "Controller telemetry is unavailable"
+        ):
+            await asyncio.wait_for(
+                namespace["async_read_configuration_batch"](coordinator, None, ()),
+                timeout=2,
+            )
+        self.assertEqual(checks, 2)
+        read.assert_not_awaited()
+        coordinator.async_refresh.assert_not_awaited()
+
     async def test_cancelled_executor_drains_before_releasing_ownership(self):
         started = asyncio.Event()
         finish = asyncio.Event()
