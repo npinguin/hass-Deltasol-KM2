@@ -68,6 +68,7 @@ from .const import (
     CONF_DASHBOARD,
     CONF_KEEP_CONNECTED,
     CONF_VBUS_PASSWORD,
+    CONF_VBUS_PERFORMANCE,
     DEFAULT_NAME,
     DEFAULT_SCAN_INTERVAL,
     DEFAULT_TIMEOUT,
@@ -78,8 +79,10 @@ from .deltasolapi import DeltasolApi, DeltasolEndpoint
 from .discovery import (
     CheckpointError,
     ConfigurationCapture,
+    VBusPerformanceTest,
     capture_batches,
     capture_identity,
+    performance_parameters,
 )
 from .parameters import (
     FAILED_OBJECTS_PER_REFRESH,
@@ -147,6 +150,9 @@ class RuntimeData:
 
     coordinator: DataUpdateCoordinator
     relay_coordinator: "DeltasolRelayCoordinator | None" = None
+    performance_test: VBusPerformanceTest = dataclass_field(
+        default_factory=VBusPerformanceTest
+    )
     # One verified catalogue, independent of historical capture compatibility.
     catalogue_identity: tuple[object, int, Catalog] | None = None
     capture: ConfigurationCapture | None = None
@@ -246,6 +252,10 @@ async def _async_setup_coordinator(hass, config_entry, coordinator):
     config_entry.runtime_data = RuntimeData(
         coordinator,
         capture_store=store,
+        performance_test=VBusPerformanceTest(
+            periodic=config_entry.options.get(CONF_VBUS_PERFORMANCE, False),
+            keep_connected=config_entry.options.get(CONF_KEEP_CONNECTED, True),
+        ),
     )
 
     config_entry.async_on_unload(config_entry.add_update_listener(_async_reload_entry))
@@ -406,6 +416,8 @@ async def async_unload_entry(
             await _async_save_capture(runtime)
     if runtime.relay_coordinator:
         await runtime.relay_coordinator.async_close()
+        if runtime.performance_test.active:
+            runtime.performance_test.finish("entry_unloaded", datetime.now(UTC))
     if runtime.observation_task and not runtime.observation_task.done():
         await runtime.observation_task
     await _async_save_observations(runtime)
@@ -554,6 +566,10 @@ async def _async_save_observations(runtime):
         }
         relay = runtime.relay_coordinator
         snapshot = relay.data if relay else None
+        if relay:
+            changes["vbus_performance"] = runtime.performance_test.checkpoint(
+                product["serial"]
+            )
         if snapshot and snapshot.controller and snapshot.changeset is not None:
             controller = snapshot.controller
             # Never replace a previously saved epoch with an unverified identity.
@@ -611,6 +627,9 @@ async def _async_restore_observations(hass, runtime, *, telemetry_only=False):
             return
         telemetry = runtime.coordinator
         if telemetry_only:
+            runtime.performance_test.restore(
+                stored.get("vbus_performance"), telemetry.api.product_details["serial"]
+            )
             changes = stored.get("configuration_changes", {})
             if isinstance(changes, dict):
                 runtime.configuration_changes = changes
@@ -2519,9 +2538,116 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
         telemetry.telemetry_observations = observations
         telemetry.async_update_listeners()
 
+    async def async_request_performance_test(self):
+        """Queue one read-only run on the existing normal refresh owner."""
+        self.runtime.performance_test.request()
+        await self.async_request_refresh()
+
+    async def _async_performance_step(self, snapshot, expected_snapshot):
+        """At most one optional grant, after normal telemetry and control work."""
+        test = self.runtime.performance_test
+        now = datetime.now(UTC)
+        if not test.due(now):
+            return
+        if self.runtime.closing:
+            return
+        if self._control_recovery or self._pending_relay_recovery:
+            test.finish("transport_fault", now)
+            return
+        if (
+            self._pending_names
+            or self._pending_weekly_owners
+            or self._lock.locked()
+        ):
+            test.wait_reason = "control_work_pending"
+            return
+        if snapshot.incomplete or snapshot.failed_objects:
+            test.wait_reason = "unresolved_controls"
+            return
+        if self.runtime.capture_task and not self.runtime.capture_task.done():
+            test.wait_reason = "capture_active"
+            return
+        if any(cap.current_option != "Auto" for cap in snapshot.known_relays.values()):
+            test.finish("manual_override", now)
+            return
+        if self.telemetry.fallback_keys:
+            test.finish("http_not_current", now)
+            return
+        async with self._lock:
+            if self.runtime.closing or self.data is not expected_snapshot:
+                return
+            live = self.telemetry.action_telemetry
+            inventory = device_inventory(live)
+            if (
+                not snapshot.controller
+                or find_profile(inventory)[1] != snapshot.controller
+            ):
+                test.finish("http_not_current", now)
+                return
+            names = test.plan(snapshot, inventory, now)
+            if not names:
+                return
+            before = self.api.parameter_transport_health() or {}
+            http_before = (len(live), len(self.telemetry.stale_http_keys))
+            started = monotonic()
+            observations = {}
+            error = None
+            reason = None
+            try:
+                observations = await run_parameter_job(
+                    self.hass,
+                    self.api.read_configuration_batch,
+                    live,
+                    snapshot.controller,
+                    names,
+                    snapshot.changeset,
+                )
+            except VBusTransientError as caught:
+                error = caught
+                reason = "transport_fault"
+            except VBusError as caught:
+                error = caught
+                reason = "parameter_access_error"
+            after = self.api.parameter_transport_health() or {}
+            live_after = self.telemetry.action_telemetry
+            inventory_after = device_inventory(live_after)
+            if (
+                find_profile(inventory_after)[1] != snapshot.controller
+                or self.telemetry.fallback_keys
+            ):
+                reason = reason or "http_not_current"
+            elif not set(names.items()) <= set(
+                performance_parameters(snapshot, inventory_after)
+            ):
+                reason = reason or "context_changed"
+            test.record(
+                names,
+                observations,
+                before,
+                after,
+                monotonic() - started,
+                http_before,
+                (len(live_after), len(self.telemetry.stale_http_keys)),
+                reason,
+            )
+        if isinstance(error, VBusTransientError) or after.get(
+            "consecutive_transport_failures", 0
+        ):
+            self._prioritize_control_recovery()
+        elif error is not None:
+            raise UpdateFailed(str(error)) from error
+
     async def _async_update_data(self):
         if self.runtime.closing:
             raise UpdateFailed("Parameter owner is unloading")
+        test = self.runtime.performance_test
+        if test.active:
+            if self._control_recovery or self._pending_relay_recovery:
+                test.finish("transport_fault", datetime.now(UTC))
+            elif not self.telemetry.last_update_success:
+                test.finish("http_not_current", datetime.now(UTC))
+            elif not self.last_update_success:
+                test.finish("parameter_access_error", datetime.now(UTC))
         if not self.telemetry.last_update_success and (
             self._control_recovery or self._pending_relay_recovery
         ):
@@ -2689,7 +2815,14 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                     if health.get("consecutive_transport_failures", 0):
                         self._prioritize_control_recovery()
                         raise UpdateFailed("Controller parameter access is unavailable")
-                    self.update_interval = self._next_refresh_interval(result)
+                    await self._async_performance_step(result, result)
+                    if self.data is not result:
+                        return self.data
+                    self.update_interval = (
+                        self._recovery_interval()
+                        if self._control_recovery
+                        else self._next_refresh_interval(result)
+                    )
                     return result
 
         # Recovery scopes are not routine; their controls precede optional
@@ -2844,7 +2977,15 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                     if health.get("consecutive_transport_failures", 0):
                         self._prioritize_control_recovery()
                         return result
-                self.update_interval = self._next_refresh_interval(result)
+                if scope and scope.routine:
+                    await self._async_performance_step(result, expected_snapshot)
+                    if self.data is not expected_snapshot:
+                        return self.data
+                self.update_interval = (
+                    self._recovery_interval()
+                    if self._control_recovery
+                    else self._next_refresh_interval(result)
+                )
             return result
         finally:
             self.initial_refresh = False

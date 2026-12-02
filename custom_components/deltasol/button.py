@@ -10,7 +10,26 @@ from .parameters import device_inventory, find_profile
 
 async def async_setup_entry(hass, entry, async_add_entities):
     if entry.runtime_data.coordinator.api.supports_parameter_access:
-        async_add_entities([DiscoveryButton(hass, entry)])
+        async_add_entities(
+            [DiscoveryButton(hass, entry), PerformanceTestButton(hass, entry)]
+        )
+
+
+def controller_device_info(hass, entry, unique_id):
+    """Keep engineering actions on the existing physical controller device."""
+    telemetry = entry.runtime_data.coordinator
+    _, controller = find_profile(
+        device_inventory(
+            telemetry.data
+            if telemetry.last_update_success
+            else telemetry.historical_data
+        )
+    )
+    if controller:
+        return DeviceInfo(
+            identifiers={physical_identifier(hass, controller, "button", unique_id)}
+        )
+    return None
 
 
 class DiscoveryButton(ButtonEntity):
@@ -24,22 +43,9 @@ class DiscoveryButton(ButtonEntity):
         self.hass = hass
         self.entry = entry
         self._attr_unique_id = f"{entry.entry_id}_configuration_discovery"
-        telemetry = entry.runtime_data.coordinator
-        _, controller = find_profile(
-            device_inventory(
-                telemetry.data
-                if telemetry.last_update_success
-                else telemetry.historical_data
-            )
+        self._attr_device_info = controller_device_info(
+            hass, entry, self._attr_unique_id
         )
-        if controller:
-            self._attr_device_info = DeviceInfo(
-                identifiers={
-                    physical_identifier(
-                        hass, controller, "button", self._attr_unique_id
-                    )
-                }
-            )
 
     @property
     def available(self):
@@ -72,3 +78,44 @@ class DiscoveryButton(ButtonEntity):
 
     async def async_press(self):
         await async_toggle_configuration_capture(self.hass, self.entry)
+
+
+class PerformanceTestButton(ButtonEntity):
+    """Request a bounded measurement run; no separate VBus owner."""
+
+    _attr_has_entity_name = True
+    _attr_translation_key = "vbus_performance_test"
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+
+    def __init__(self, hass, entry):
+        self.entry = entry
+        self._attr_unique_id = f"{entry.entry_id}_vbus_performance_test"
+        self._attr_device_info = controller_device_info(
+            hass, entry, self._attr_unique_id
+        )
+
+    @property
+    def available(self):
+        relay = self.entry.runtime_data.relay_coordinator
+        return bool(relay and relay.data and relay.data.controller)
+
+    @property
+    def extra_state_attributes(self):
+        test = self.entry.runtime_data.performance_test
+        return {
+            "test_status": test.status,
+            "periodic": test.periodic,
+            "wait_reason": test.wait_reason,
+            "last_finished_at": test.latest["finished_at"] if test.latest else None,
+            "maximum_verified_batch": (
+                test.latest["maximum_verified_batch"] if test.latest else None
+            ),
+        }
+
+    async def async_added_to_hass(self):
+        await super().async_added_to_hass()
+        relay = self.entry.runtime_data.relay_coordinator
+        self.async_on_remove(relay.async_add_listener(self.async_write_ha_state))
+
+    async def async_press(self):
+        await self.entry.runtime_data.relay_coordinator.async_request_performance_test()

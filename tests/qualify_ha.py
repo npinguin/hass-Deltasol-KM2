@@ -5457,6 +5457,7 @@ async def qualify(directory, phase):
             assert entry.runtime_data.relay_coordinator.last_update_success
 
         await native_priority_control_recovery(hass, entry, registry)
+        await native_vbus_performance_test(hass, entry, registry)
 
         # Stop the actual HA process with an incomplete active capture. The
         # following restart phase must restore the same committed checkpoint.
@@ -6291,6 +6292,7 @@ async def representative_refresh(hass, entry, registry, directory, button):
             await native_monitoring_lifecycle(hass, entry, registry)
             await native_hqm_fallback(hass, entry, registry)
         await native_priority_control_recovery(hass, entry, registry)
+        await native_vbus_performance_test(hass, entry, registry)
         async with asyncio.timeout(90):
             await native_configuration_change_lifecycle(hass, entry, registry)
 
@@ -7451,6 +7453,79 @@ async def await_native_control_recovery(relay, expected=(), *, timeout=90):
             <= (relay.data.capabilities.keys() | relay.data.configuration.keys())
         ):
             await asyncio.sleep(0.1)
+
+
+async def native_vbus_performance_test(hass, entry, registry):
+    """Native diagnostic action, real bounded read grants and zero mutations."""
+    runtime = entry.runtime_data
+    relay = runtime.relay_coordinator
+    test = runtime.performance_test
+    button = registry.async_get_entity_id(
+        "button", "deltasol", f"{entry.entry_id}_vbus_performance_test"
+    )
+    assert button
+    assert not test.periodic
+    original = {
+        uid: cap.current_option
+        for uid, cap in relay.data.known_relays.items()
+        if cap.current_option != "Auto"
+    }
+
+    async def set_mode(uid, option):
+        entity = registry.async_get_entity_id("select", "deltasol", uid)
+        assert entity and option is not None
+        await hass.services.async_call(
+            "select",
+            "select_option",
+            {"entity_id": entity, "option": option},
+            blocking=True,
+        )
+        assert hass.states.get(entity).state == option
+
+    with patch("custom_components.deltasol.parameters.SESSION_GAP_SECONDS", 0.05):
+        try:
+            async with asyncio.timeout(120):
+                for uid in original:
+                    await set_mode(uid, "Auto")
+                await relay.async_refresh()
+                assert relay.last_update_success
+                assert not relay.data.incomplete
+                assert not relay.data.failed_objects
+                assert all(
+                    cap.current_option == "Auto" for cap in relay.data.known_relays.values()
+                )
+                previous = test.latest
+                mutations = (Peer.writes, Peer.saves, Peer.bulk_saves)
+                reads_before = Peer.reads
+                await hass.services.async_call(
+                    "button", "press", {"entity_id": button}, blocking=True
+                )
+                while test.latest is previous:
+                    await relay.async_refresh()
+                    if test.latest is previous:
+                        await asyncio.sleep(0.1)
+                report = test.latest
+                assert report["status"] == "complete", report
+                assert report["maximum_verified_batch"] == 16, report
+                assert [sample["requested"] for sample in report["samples"]] == (
+                    [1] * 3 + [4] * 3 + [8] * 3 + [16] * 3
+                )
+                assert all(
+                    sample["sessions"] == 1
+                    and sample["verified"] == sample["requested"]
+                    and sample["release_failures"] == 0
+                    for sample in report["samples"]
+                )
+                assert Peer.reads - reads_before >= sum(
+                    sample["requested"] for sample in report["samples"]
+                )
+                assert (Peer.writes, Peer.saves, Peer.bulk_saves) == mutations
+                await relay.async_refresh()
+                assert test.latest is report and not test.active
+                print("NATIVE_CONTRACT bounded read-only VBus performance PASS", flush=True)
+        finally:
+            for uid, mode in original.items():
+                await set_mode(uid, mode)
 
 
 async def native_priority_control_recovery(hass, entry, registry):

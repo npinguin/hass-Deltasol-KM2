@@ -62,13 +62,15 @@
           "vbus_password": "VBus-Passwort für Fernzugriff",
           "enable_dashboard": "RESOL-Dashboard aktivieren",
           "show_engineering": "Engineering-Register anzeigen",
-          "keep_connected": "VBus-Verbindung offen halten"
+          "keep_connected": "VBus-Verbindung offen halten",
+          "periodic_vbus_performance_test": "Wöchentlicher VBus-Leistungstest"
         },
         "data_description": {
           "vbus_password": "Separat vom HTTP/Web-Passwort. In der Fernzugriff-Konfiguration des RESOL-Gateways einstellen.",
           "enable_dashboard": "Eine optionale Seitenleisten-Anwendung für alle aktivierten RESOL-Anlagen.",
           "show_engineering": "Engineering nur für Administratoren im selben Dashboard.",
-          "keep_connected": "TCP-Verbindung für Lesevorgänge wiederverwenden; Bus nach jedem Zugriff freigeben und nach 10 Sekunden Inaktivität trennen. Schreibvorgänge behalten die unabhängige Verbindungsprüfung."
+          "keep_connected": "TCP-Verbindung für Lesevorgänge wiederverwenden; Bus nach jedem Zugriff freigeben und nach 10 Sekunden Inaktivität trennen. Schreibvorgänge behalten die unabhängige Verbindungsprüfung.",
+          "periodic_vbus_performance_test": "Alle sieben Tage einen begrenzten Nur-Lese-Test über die vorhandene Parameterverbindung nach der normalen Steuerung und Messung ausführen."
         }
       }
     }
@@ -175,6 +177,9 @@
     "button": {
       "discover_configuration": {
         "name": "Konfiguration erkennen (Start/Pause/Fortsetzen)"
+      },
+      "vbus_performance_test": {
+        "name": "VBus-Leistungstest starten"
       }
     },
     "text": {

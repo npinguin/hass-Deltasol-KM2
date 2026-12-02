@@ -753,6 +753,7 @@ async def async_get_config_entry_diagnostics(hass, entry):
             ).selector_coverage,
             "comparison_checkpoint_rejected": runtime.rejected_previous is not None,
             "transport": api.parameter_transport_health(),
+            "performance_test": runtime.performance_test.report() if relay else None,
             "relays": relays,
             "module_flags": module_flags,
             "discovery_observed_at": discovery.observed_at.isoformat()
