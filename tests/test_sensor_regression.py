@@ -1940,6 +1940,11 @@ class DeltasolSensorRegressionTests(unittest.TestCase):
             sensor.extra_state_attributes["Measurement status"], "input_unconfirmed"
         )
         self.assertNotIn("last_observed_at", sensor.extra_state_attributes)
+        sensor.coordinator.last_update_success = False
+        self.assertEqual(
+            sensor.extra_state_attributes["Measurement status"], "input_unconfirmed"
+        )
+        sensor.coordinator.last_update_success = True
         sensor.coordinator.data = {"vbus-field-1": SimpleNamespace(value=46.9)}
         sensor._handle_coordinator_update()
         self.assertTrue(sensor.available)

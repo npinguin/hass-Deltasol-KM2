@@ -5445,6 +5445,8 @@ async def qualify(directory, phase):
             await entry.runtime_data.relay_coordinator.async_refresh()
             assert entry.runtime_data.relay_coordinator.last_update_success
 
+        await native_priority_control_recovery(hass, entry, registry)
+
         # Stop the actual HA process with an incomplete active capture. The
         # following restart phase must restore the same committed checkpoint.
         with (
@@ -6277,6 +6279,7 @@ async def representative_refresh(hass, entry, registry, directory, button):
         async with asyncio.timeout(60):
             await native_monitoring_lifecycle(hass, entry, registry)
             await native_hqm_fallback(hass, entry, registry)
+        await native_priority_control_recovery(hass, entry, registry)
         async with asyncio.timeout(90):
             await native_configuration_change_lifecycle(hass, entry, registry)
 
@@ -7423,6 +7426,107 @@ def make_relay_observations_due(relay):
             **dict.fromkeys(snapshot.capabilities, stamp),
         },
     )
+
+
+async def native_priority_control_recovery(hass, entry, registry):
+    """Real post-write loss, stale HTTP, autonomous read-only control recovery."""
+    runtime = entry.runtime_data
+    telemetry = runtime.coordinator
+    relay = runtime.relay_coordinator
+    manual = registry.async_get_entity_id("select", "deltasol", EM_UID)
+    sibling = registry.async_get_entity_id("select", "deltasol", SELECT_UID)
+    assert manual and sibling
+    previous_manual = hass.states.get(manual).state
+    previous_sibling = hass.states.get(sibling).state
+    assert previous_manual != "unavailable" and previous_sibling != "unavailable"
+
+    async def set_mode(entity, option):
+        await hass.services.async_call(
+            "select",
+            "select_option",
+            {"entity_id": entity, "option": option},
+            blocking=True,
+        )
+        assert hass.states.get(entity).state == option
+
+    if previous_sibling != "Auto":
+        await set_mode(sibling, "Auto")
+    await set_mode(manual, "Min")
+    cohort = operational_ids(relay.data)
+    assert {SELECT_UID, EM_UID} <= cohort
+    mutations = (Peer.writes, Peer.saves, Peer.bulk_saves)
+    api = relay.api
+    batches = api.relay_discovery_batches
+    scopes = []
+    armed = False
+    original_packet = Peer.packet_timestamp
+    original_snapshot = Peer.snapshot_timestamp
+
+    def observe_batches(*args, **kwargs):
+        nonlocal armed
+        scopes.append(args[4] if len(args) > 4 else None)
+        if not armed:
+            armed = True
+            # Three actual failed sessions: no offer, acquisition timeout,
+            # and unconfirmed release. The peer still enforces a single grant.
+            Peer.drop_next_offer = True
+            Peer.silent_offers = 1
+            Peer.failed_release_sessions = 1
+        return batches(*args, **kwargs)
+
+    try:
+        Peer.packet_timestamp = int(time.time())
+        Peer.snapshot_timestamp = Peer.packet_timestamp
+        await telemetry.async_refresh()
+        Peer.snapshot_timestamp += 55
+        await telemetry.async_refresh()
+        assert telemetry.last_update_success and telemetry.stale_http_keys
+        make_relay_observations_due(relay)
+        with patch.object(api, "relay_discovery_batches", new=observe_batches):
+            await relay.async_refresh()
+            assert armed and not relay.last_update_success
+            assert hass.states.get(manual).state == "unavailable"
+            assert hass.states.get(sibling).state == "unavailable"
+            failure_at = time.monotonic()
+            cooldown = api.parameter_transport_health()["cooldown_seconds"]
+            assert relay.update_interval.total_seconds() <= max(1, cooldown) + 1
+            # No manual refresh request. The actual HA scheduler must restore
+            # the override readback first and keep unrelated history non-live.
+            async with asyncio.timeout(cooldown + 10):
+                while hass.states.get(manual).state != "Min":
+                    await asyncio.sleep(0.05)
+            first_control = time.monotonic() - failure_at
+            assert first_control <= cooldown + 5, first_control
+            assert hass.states.get(sibling).state == "unavailable"
+            assert scopes[1].recovery_relays == frozenset({EM_UID})
+            async with asyncio.timeout(90):
+                while (
+                    not relay.last_update_success
+                    or not cohort <= operational_ids(relay.data)
+                    or relay._control_recovery
+                ):
+                    await asyncio.sleep(0.1)
+            assert scopes[2].relays and not scopes[2].rotate_inventory
+            assert hass.states.get(sibling).state == "Auto"
+            assert (Peer.writes, Peer.saves, Peer.bulk_saves) == mutations
+            assert not Peer.owner.locked()
+            print(
+                "NATIVE_CONTRACT priority control recovery PASS "
+                f"cooldown={cooldown:.2f}s first={first_control:.2f}s "
+                f"all={time.monotonic() - failure_at:.2f}s",
+                flush=True,
+            )
+    finally:
+        Peer.drop_next_offer = False
+        Peer.silent_offers = 0
+        Peer.failed_release_sessions = 0
+        Peer.packet_timestamp = original_packet
+        Peer.snapshot_timestamp = original_snapshot
+        await telemetry.async_refresh()
+    await set_mode(manual, previous_manual)
+    await set_mode(sibling, previous_sibling)
+    # Restore the complete fixture after the observed autonomous recovery.
+    await relay.async_refresh()
 
 
 async def sustained_discovery_recovery(hass, entry, button):

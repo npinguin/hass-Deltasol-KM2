@@ -27,7 +27,7 @@ from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
 
-from . import measurement_value
+from . import measurement_value, reserved_temperature
 from .catalog import CatalogError, configuration_evidence, is_sensitive
 from .configuration import (
     ActorReferences,
@@ -277,8 +277,15 @@ def weekly_owner_label(name):
 
 
 def capability_access(
-    registered, setting, state, user, engineering, *, relay=False, command=False,
-    technical=False
+    registered,
+    setting,
+    state,
+    user,
+    engineering,
+    *,
+    relay=False,
+    command=False,
+    technical=False,
 ):
     """UI eligibility is additional to, never a substitute for, HA permissions."""
     domain = registered.entity_id.split(".", 1)[0]
@@ -401,6 +408,16 @@ def dashboard_objects(hass, user):
             serial = endpoint.product_details["serial"]
             for uid in registered_sensor_ids(registry, entry.entry_id, serial, key):
                 observations.setdefault(uid, []).append((key, endpoint, timestamp))
+        # A newly reported fault may have no valid historical observation.
+        # Retain exact source metadata for classification, not a value or stamp.
+        for key, endpoint in (telemetry.data or {}).items():
+            if key in telemetry.telemetry_observations or not reserved_temperature(
+                endpoint
+            ):
+                continue
+            serial = endpoint.product_details["serial"]
+            for uid in registered_sensor_ids(registry, entry.entry_id, serial, key):
+                observations.setdefault(uid, []).append((key, endpoint, None))
         visible_rows = []
         for row in er.async_entries_for_config_entry(registry, entry.entry_id):
             if (
@@ -553,6 +570,26 @@ def dashboard_objects(hass, user):
             availability = capability_availability(
                 state, setting, cap, telemetry_current, parameter_current
             )
+            routes = observations.get(row.unique_id, ())
+            if (
+                availability != "available"
+                and row.entity_id.startswith("sensor.")
+                and routes
+                and all(endpoint.unit in ("°C", "°F") for _, endpoint, _ in routes)
+                and not any(
+                    measurement_value(history[0], history[0].unit) is not None
+                    for key, _, _ in routes
+                    for alias in telemetry.equivalent_sensor_identity_groups.get(
+                        key, (key,)
+                    )
+                    if (history := telemetry.telemetry_observations.get(alias))
+                )
+            ):
+                # HA may omit extra attributes on unavailable states. The
+                # same exact native history still distinguishes never-measured
+                # inputs from real measured sensors that subsequently failed.
+                availability = "input_unconfirmed"
+                value = stamp = observed = None
             if availability == "requirements_not_confirmed" and snapshot and known:
                 reason = snapshot.property_quality(row.unique_id)
                 if reason != "available":
@@ -565,7 +602,6 @@ def dashboard_objects(hass, user):
                 setting, state, confirmed=bool(cap and availability == "available")
             )
             role, priority = capability_role(setting, state, depth)
-            routes = observations.get(row.unique_id, ())
             if routes and all(
                 telemetry.capability_identities.get(key, "").endswith("/volume/total")
                 for key, _, _ in routes

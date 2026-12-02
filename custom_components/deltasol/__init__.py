@@ -2353,6 +2353,7 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                             self._pending_names
                             or self._pending_weekly_owners
                             or self._pending_relay_recovery
+                            or self._control_recovery
                         )
                     )
                 ):
@@ -2498,7 +2499,10 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                 and isinstance(self.last_exception, VBusTransientError)
             ):
                 self._control_recovery = True
-            if self._control_recovery and not was_current:
+            health = self.api.parameter_transport_health() or {}
+            if self._control_recovery and (
+                not was_current or health.get("consecutive_transport_failures", 0)
+            ):
                 # A verified previous override is a recovery demand even
                 # when the write itself succeeded. Restore it before scans.
                 recovery.update(
@@ -2508,6 +2512,10 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                 )
                 if not recovery:
                     recovery.update(previous.known_relays)
+                if not recovery and not was_current:
+                    # No retained relay scope to recover. Use the existing
+                    # full validation rather than revive stale settings.
+                    self._control_recovery = False
         else:
             self._control_recovery = False
         recovering_controls = False
@@ -2521,9 +2529,7 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
             self._pending_weekly_owners.update(owners)
             names = set()
             owners = set()
-        elif (
-            previous and previous.controller == identity and self._control_recovery
-        ):
+        elif previous and previous.controller == identity and self._control_recovery:
             # The first verified relay read is already available. Restore
             # other installed relays and operating settings before inventory.
             recovering_controls = True
@@ -2618,6 +2624,13 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                 # Keep the normal scope and foreground recovery unchanged.
                 await self._async_refresh_missing_measurements(identity)
                 guard()
+                health = self.api.parameter_transport_health() or {}
+                if health.get("consecutive_transport_failures", 0):
+                    # An optional measurement grant exposed a channel fault.
+                    # Do not continue into routine inventory on that channel.
+                    raise VBusTransientError(
+                        "Controller parameter access is unavailable", "availability"
+                    )
             result = await refresh_relay_modes(
                 self.telemetry,
                 self._lock,
