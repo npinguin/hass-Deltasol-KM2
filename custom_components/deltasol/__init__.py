@@ -2052,10 +2052,26 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
         )
         self.async_update_listeners()
 
+    def _prioritize_control_recovery(self):
+        """Retain exact relay demands, independently of transport counters."""
+        first_fault = not self._control_recovery
+        self._control_recovery = True
+        known = self.data.known_relays if self.data else {}
+        overrides = {
+            uid
+            for uid, cap in known.items()
+            if cap.current_option not in (None, "Auto")
+        }
+        self._pending_relay_recovery.update(overrides or known)
+        self.update_interval = self._recovery_interval()
+        if first_fault and not self.runtime.closing:
+            # One request to the existing independent HTTP coordinator.
+            # Do not delay the next legal control grant behind HTTP polling.
+            self.hass.async_create_task(self.telemetry.async_request_refresh())
+
     def _request_control_recovery(self):
         """Use the existing HA refresh request after an external grant fault."""
-        self._control_recovery = True
-        self.update_interval = self._recovery_interval()
+        self._prioritize_control_recovery()
         if not self.runtime.closing:
             self.hass.async_create_task(self.async_request_refresh())
 
@@ -2675,8 +2691,7 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                     result = self.data
                     health = self.api.parameter_transport_health() or {}
                     if health.get("consecutive_transport_failures", 0):
-                        self._control_recovery = True
-                        self.update_interval = self._recovery_interval()
+                        self._prioritize_control_recovery()
                         raise UpdateFailed("Controller parameter access is unavailable")
                     self.update_interval = self._next_refresh_interval(result)
                     return result
@@ -2764,8 +2779,13 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
             if self.telemetry.fallback_keys:
                 self.telemetry.fallback_keys.clear()
                 self.telemetry.async_update_listeners()
-            if isinstance(error, VBusTransientError) and previous and identity:
-                self._control_recovery = previous.controller == identity
+            if (
+                isinstance(error, VBusTransientError)
+                and previous
+                and identity
+                and previous.controller == identity
+            ):
+                self._prioritize_control_recovery()
             elif not isinstance(error, RefreshSuperseded):
                 self._control_recovery = False
             self.update_interval = (
@@ -2804,9 +2824,12 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                 self.update_interval = self._recovery_interval()
             elif recovering_controls:
                 health = self.api.parameter_transport_health() or {}
-                self._control_recovery = bool(
-                    health.get("consecutive_transport_failures", 0)
-                )
+                if health.get("consecutive_transport_failures", 0):
+                    self._prioritize_control_recovery()
+                else:
+                    # Any correlated local refusal stays in failed_objects;
+                    # a healthy transport must not create an endless P0 loop.
+                    self._control_recovery = False
                 self._last_full_attempt = None
                 self.update_interval = self._recovery_interval()
             else:
@@ -2814,8 +2837,7 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                 # while a later grant failed. Recover controls before scans.
                 health = self.api.parameter_transport_health() or {}
                 if health.get("consecutive_transport_failures", 0):
-                    self._control_recovery = True
-                    self.update_interval = self._recovery_interval()
+                    self._prioritize_control_recovery()
                     return result
                 if not fallback_first and not names and not owners and not recovery:
                     await self._async_refresh_missing_measurements(identity)
@@ -2824,8 +2846,7 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                         return self.data
                     health = self.api.parameter_transport_health() or {}
                     if health.get("consecutive_transport_failures", 0):
-                        self._control_recovery = True
-                        self.update_interval = self._recovery_interval()
+                        self._prioritize_control_recovery()
                         return result
                 self.update_interval = self._next_refresh_interval(result)
             return result
@@ -2833,71 +2854,65 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
             self.initial_refresh = False
 
     async def async_read_configuration_batch(self, capture, names):
-        """Give foreground work a scheduling window before each batch."""
-        if self.runtime.stop_capture:
-            return None
-        try:
-            await asyncio.wait_for(
-                self.runtime.capture_wakeup.wait(), timeout=DISCOVERY_BATCH_GAP_SECONDS
-            )
-        except TimeoutError:
-            pass
-        if self.runtime.stop_capture:
-            return None
-        if self._control_recovery or self._pending_relay_recovery:
-            # The normal coordinator already owns priority recovery. Capture
-            # may resume at its next existing batch/retry, not drive a scan.
-            raise VBusTransientError(
-                "Controller parameter access is unavailable", "availability"
-            )
-        if not self.last_update_success:
-            await self.async_refresh()
-            if self.runtime.stop_capture:
-                return None
-            if not self.last_update_success:
-                cause = getattr(self.last_exception, "__cause__", None)
-                if isinstance(cause, VBusError):
-                    raise cause
-                raise VBusTransientError(
-                    "Controller parameter access is unavailable", "availability"
-                )
-        async with self._lock:
-            if self.runtime.stop_capture:
-                return None
-            self._check_open()
-            if self._control_recovery or self._pending_relay_recovery:
-                raise VBusTransientError(
-                    "Controller parameter access is unavailable", "availability"
-                )
-            if not self.telemetry.last_update_success:
-                raise VBusTransientError(
-                    "Controller telemetry is unavailable", "telemetry"
-                )
+        """Pause optional capture at grant boundaries during control recovery."""
+        while not self.runtime.stop_capture:
             try:
-                return await run_parameter_job(
-                    self.hass,
-                    self.api.read_configuration_batch,
-                    self.telemetry.data,
-                    capture.controller,
-                    names,
-                    capture.changeset,
-                    {
-                        name: capture.packed_days[name]
-                        for name in names
-                        if name in capture.packed_days
-                    },
+                await asyncio.wait_for(
+                    self.runtime.capture_wakeup.wait(),
+                    timeout=DISCOVERY_BATCH_GAP_SECONDS,
                 )
-            except VBusError as error:
-                if isinstance(error, VBusTransientError):
-                    # An optional capture failure does not invalidate an
-                    # independently verified control. The next control grant
-                    # still rechecks the full live authority and cooldown.
-                    self._request_control_recovery()
-                elif ERROR_CODES.get(str(error)) == "authentication":
-                    # Withdraw live authority immediately, even when discovery
-                    # detects the loss before the ordinary refresh does.
-                    self.async_set_update_error(error)
-                raise
+            except TimeoutError:
+                pass
+            if self.runtime.stop_capture:
+                return None
+            if self._control_recovery or self._pending_relay_recovery:
+                # The existing coordinator owns the recovery plan. Waiting
+                # is not a failed read and must not consume capture retries.
+                continue
+            if not self.last_update_success:
+                await self.async_refresh()
+                if self.runtime.stop_capture:
+                    return None
+                if not self.last_update_success:
+                    cause = getattr(self.last_exception, "__cause__", None)
+                    if isinstance(cause, VBusError):
+                        raise cause
+                    raise VBusTransientError(
+                        "Controller parameter access is unavailable", "availability"
+                    )
+            async with self._lock:
+                if self.runtime.stop_capture:
+                    return None
+                self._check_open()
+                if self._control_recovery or self._pending_relay_recovery:
+                    continue
+                if not self.telemetry.last_update_success:
+                    raise VBusTransientError(
+                        "Controller telemetry is unavailable", "telemetry"
+                    )
+                try:
+                    return await run_parameter_job(
+                        self.hass,
+                        self.api.read_configuration_batch,
+                        self.telemetry.data,
+                        capture.controller,
+                        names,
+                        capture.changeset,
+                        {
+                            name: capture.packed_days[name]
+                            for name in names
+                            if name in capture.packed_days
+                        },
+                    )
+                except VBusError as error:
+                    if isinstance(error, VBusTransientError):
+                        # A secondary failure does not invalidate a verified
+                        # control, but must yield the next grant to recovery.
+                        self._request_control_recovery()
+                    elif ERROR_CODES.get(str(error)) == "authentication":
+                        self.async_set_update_error(error)
+                    raise
+        return None
 
     async def _async_action_failed(self, error):
         """Refresh capabilities, not the failed command; preserve real errors."""
@@ -3062,8 +3077,7 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                 if isinstance(error, VBusTransientError) or str(error).startswith(
                     "VBus write outcome uncertain"
                 ):
-                    self._control_recovery = True
-                    self.update_interval = self._recovery_interval()
+                    self._prioritize_control_recovery()
                 self.async_set_update_error(error)
                 raise
             # A changed selector invalidates dependent controls before the
@@ -3144,8 +3158,7 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                     self.invalidate_inventory_refresh()
                 else:
                     self._pending_relay_recovery.add(unique_id)
-                    self._control_recovery = True
-                    self.update_interval = self._recovery_interval()
+                    self._prioritize_control_recovery()
                 self.async_set_update_error(error)
                 raise
             # Manual mode is a prerequisite of pump settings. Invalidate

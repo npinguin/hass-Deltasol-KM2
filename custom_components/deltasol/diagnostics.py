@@ -736,6 +736,10 @@ async def async_get_config_entry_diagnostics(hass, entry):
                 if relay and relay._configuration_catalog() is not None
                 else "not_confirmed"
             ),
+            "control_recovery": bool(relay and relay._control_recovery),
+            "pending_relay_recovery_count": len(relay._pending_relay_recovery)
+            if relay
+            else 0,
             "refresh_incomplete": bool(discovery and discovery.incomplete),
             "failed_objects": [
                 {"kind": kind, "native_id": native_id}

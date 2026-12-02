@@ -3318,12 +3318,12 @@ async def qualify(directory, phase):
             health = entry.runtime_data.coordinator.api.parameter_transport_health()
             assert health["read_resync_successes"] == before + 1
             assert Peer.writes == 0
-            make_relay_observations_due(entry.runtime_data.relay_coordinator)
+            relay = entry.runtime_data.relay_coordinator
+            expected = operational_ids(relay.data)
+            make_relay_observations_due(relay)
             Peer.drop_relay_response = True
-            await observed(
-                "reconnect response recovery",
-                entry.runtime_data.relay_coordinator.async_refresh(),
-            )
+            await observed("reconnect response recovery", relay.async_refresh())
+            await await_native_control_recovery(relay, expected)
             assert not Peer.drop_relay_response
             assert entry.runtime_data.relay_coordinator.last_update_success
             assert hass.states.get(select).state == "On"
@@ -3588,8 +3588,10 @@ async def qualify(directory, phase):
         assert relay.last_update_success
         Peer.failed_release_sessions = 1
         Peer.silent_offers = 1
+        expected = operational_ids(relay.data)
         make_relay_observations_due(relay)
         await relay.async_refresh()
+        await await_native_control_recovery(relay, expected)
         assert relay.last_update_success
         health = (await async_get_config_entry_diagnostics(hass, entry))[
             "parameter_access"
@@ -7247,6 +7249,9 @@ async def keep_connected_lifecycle(hass, entry, registry):
                 Peer.drop_relay_response = True
                 async with asyncio.timeout(90):
                     await relay.async_refresh()
+                    await await_native_control_recovery(
+                        relay, controls.keys()
+                    )
                     assert relay.last_update_success
                 assert not Peer.drop_relay_response
                 recovered = api.parameter_transport_health()
@@ -7437,6 +7442,20 @@ def make_relay_observations_due(relay):
     )
 
 
+async def await_native_control_recovery(relay, expected=(), *, timeout=90):
+    """Observe autonomous HA polling; do not trigger recovery from the test."""
+    async with asyncio.timeout(timeout):
+        while (
+            not relay.last_update_success
+            or relay._control_recovery
+            or relay._pending_relay_recovery
+            or not set(expected) <= (
+                relay.data.capabilities.keys() | relay.data.configuration.keys()
+            )
+        ):
+            await asyncio.sleep(0.1)
+
+
 async def native_priority_control_recovery(hass, entry, registry):
     """Actual controller and module overrides, loss, readback and new action."""
     from homeassistant.exceptions import HomeAssistantError
@@ -7460,7 +7479,7 @@ async def native_priority_control_recovery(hass, entry, registry):
 
     if previous_sibling != "Auto":
         await set_mode(sibling, "Auto")
-    for uid in (MAIN_R1_UID, EM_UID):
+    async def recover(uid):
         manual = registry.async_get_entity_id("select", "deltasol", uid)
         assert manual
         previous_manual = hass.states.get(manual).state
@@ -7480,7 +7499,9 @@ async def native_priority_control_recovery(hass, entry, registry):
         armed = False
         original_packet = Peer.packet_timestamp
         original_snapshot = Peer.snapshot_timestamp
-        original_interval = telemetry.update_interval
+        original_interval = (
+            telemetry._normal_http_interval or telemetry.update_interval
+        )
         before = api.parameter_transport_health()["failed_sessions"]
         failure_count = 3 if uid == MAIN_R1_UID else 1
 
@@ -7592,6 +7613,9 @@ async def native_priority_control_recovery(hass, entry, registry):
             await telemetry.async_refresh()
         await set_mode(manual, previous_manual)
         await relay.async_refresh()
+
+    for uid in (MAIN_R1_UID, EM_UID):
+        await recover(uid)
     await set_mode(sibling, previous_sibling)
 
 
@@ -8335,9 +8359,11 @@ async def developer_smoke(directory, phase):
                         before["read_resync_successes"] + 1
                     )
                     print("DEVELOPER_VBUS resync PASS; reconnect", flush=True)
+                    expected = operational_ids(relay.data)
                     make_relay_observations_due(relay)
                     Peer.drop_relay_response = True
                     await relay.async_refresh()
+                    await await_native_control_recovery(relay, expected)
                     assert not Peer.drop_relay_response
                     assert relay.last_update_success
                     assert Peer.writes == Peer.saves == 0

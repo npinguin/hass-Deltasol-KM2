@@ -7692,9 +7692,7 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
 
         source.api.relay_discovery_batches = batches
         with self.assertRaises(parameters.VBusTransientError):
-            await parameters.refresh_relay_modes(
-                source, interrupt_on_failure=True
-            )
+            await parameters.refresh_relay_modes(source, interrupt_on_failure=True)
         operation.assert_called_once()
 
     async def test_initial_refresh_attempts_only_once(self):
