@@ -2682,12 +2682,12 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                 (len(live_after), len(self.telemetry.stale_http_keys)),
                 reason,
             )
-        if _parameter_grant_failed(error) or after.get(
-            "consecutive_transport_failures", 0
-        ):
-            self._prioritize_control_recovery()
-        elif error is not None:
-            raise UpdateFailed(str(error)) from error
+            if _parameter_grant_failed(error) or after.get(
+                "consecutive_transport_failures", 0
+            ):
+                self._prioritize_control_recovery()
+            elif error is not None:
+                raise UpdateFailed(str(error)) from error
 
     async def _async_restore_initial_observations(self):
         """Restore history once under HA's serialized parameter refresh."""
@@ -2696,176 +2696,190 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
             self._observations_restored = True
 
     async def _async_update_data(self):
-        if self.runtime.closing:
-            raise UpdateFailed("Parameter owner is unloading")
-        await self._async_restore_initial_observations()
-        if self.runtime.closing:
-            raise UpdateFailed("Parameter owner is unloading")
-        test = self.runtime.performance_test
-        if test.active:
-            if self._control_recovery or self._pending_relay_recovery:
-                test.finish("transport_fault", datetime.now(UTC))
-            elif not self.telemetry.last_update_success:
-                test.finish("http_not_current", datetime.now(UTC))
-            elif not self.last_update_success:
-                test.finish("parameter_access_error", datetime.now(UTC))
-        if not self.telemetry.last_update_success and (
-            self._control_recovery or self._pending_relay_recovery
-        ):
-            # No stale inventory may authorize a control. Ask the same HTTP
-            # owner for a new observation before optional read-only fallback.
-            await self.telemetry.async_refresh()
-        if not self.telemetry.last_update_success:
-            # The bulk HTTP service can fail independently of the identity
-            # endpoint and VBus. Keep controls unavailable; only positively
-            # re-identified read-only temperatures can remain live.
+        # Planning and fault decisions use the completed action, not the
+        # health of an intermediate transport session.
+        async with self._lock:
+            if self.runtime.closing:
+                raise UpdateFailed("Parameter owner is unloading")
+            await self._async_restore_initial_observations()
+            if self.runtime.closing:
+                raise UpdateFailed("Parameter owner is unloading")
+            test = self.runtime.performance_test
+            if test.active:
+                if self._control_recovery or self._pending_relay_recovery:
+                    test.finish("transport_fault", datetime.now(UTC))
+                elif not self.telemetry.last_update_success:
+                    test.finish("http_not_current", datetime.now(UTC))
+                elif not self.last_update_success:
+                    test.finish("parameter_access_error", datetime.now(UTC))
+            if not self.telemetry.last_update_success and (
+                self._control_recovery or self._pending_relay_recovery
+            ):
+                # No stale inventory may authorize a control. Ask the same HTTP
+                # owner for a new observation before optional read-only fallback.
+                await self.telemetry.async_refresh()
+            http_failed = not self.telemetry.last_update_success
+            fallback_identity = (
+                self.data.controller
+                if http_failed
+                and self.data
+                and not self._control_recovery
+                and not self._pending_relay_recovery
+                else None
+            )
+        if http_failed:
+            # The independent HTTP owner can recover while waiting for the
+            # optional, positively re-identified temperature grant.
+            if fallback_identity is not None:
+                await self._async_refresh_missing_measurements(
+                    fallback_identity, http_failed=True
+                )
+            async with self._lock:
+                if not self.telemetry.last_update_success:
+                    self.update_interval = (
+                        self._recovery_interval()
+                        if self._control_recovery or self._pending_relay_recovery
+                        else timedelta(seconds=MIN_SCAN_INTERVAL)
+                    )
+                    raise UpdateFailed("Controller telemetry is unavailable")
+
+        async with self._lock:
+            if self.runtime.closing or self.closing:
+                raise UpdateFailed("Parameter owner is unloading")
+            if not self.telemetry.last_update_success:
+                raise UpdateFailed("Controller telemetry is unavailable")
+            # A replaced controller or temporarily missing local archive can
+            # recover on normal polling. No additional VBus session is opened.
             if (
                 self.data
                 and self.data.controller
                 and not self._control_recovery
                 and not self._pending_relay_recovery
+                and self._configuration_catalog() is None
             ):
-                await self._async_refresh_missing_measurements(
-                    self.data.controller, http_failed=True
-                )
-            self.update_interval = (
-                self._recovery_interval()
-                if self._control_recovery or self._pending_relay_recovery
-                else timedelta(seconds=MIN_SCAN_INTERVAL)
+                try:
+                    controller, source = _catalog_identity(self.runtime)
+                    catalog = await _async_catalog(self.hass, source, runtime=self.runtime)
+                    _remember_catalogue(self.runtime, controller, source, catalog)
+                except (CatalogError, VBusError, OSError, ValueError):
+                    # Keep the last valid catalogue and historical checkpoint
+                    # intact; normal telemetry and relay refresh remain independent.
+                    pass
+            previous = self.data
+            inventory_revision = self._inventory_revision
+            names = self._pending_names.copy()
+            owners = self._pending_weekly_owners.copy()
+            self._pending_names.clear()
+            self._pending_weekly_owners.clear()
+            was_current = self.last_update_success
+            # Recovery is a normal coordinator refresh, not a second scheduler.
+            # The deadline tracks attempts, not completion. An interrupted scan
+            # retains its outstanding objects for targeted recovery.
+            full_due = (
+                self._last_full_attempt is None
+                or (previous is not None and previous.selector_coverage["pending"] > 0)
+                or monotonic() - self._last_full_attempt
+                >= self._full_refresh_interval().total_seconds()
             )
-            raise UpdateFailed("Controller telemetry is unavailable")
-        # A replaced controller or temporarily missing local archive can
-        # recover on normal polling. No additional VBus session is opened.
-        if (
-            self.data
-            and self.data.controller
-            and not self._control_recovery
-            and not self._pending_relay_recovery
-            and self._configuration_catalog() is None
-        ):
-            try:
-                controller, source = _catalog_identity(self.runtime)
-                catalog = await _async_catalog(self.hass, source, runtime=self.runtime)
-                _remember_catalogue(self.runtime, controller, source, catalog)
-            except (CatalogError, VBusError, OSError, ValueError):
-                # Keep the last valid catalogue and historical checkpoint
-                # intact; normal telemetry and relay refresh remain independent.
-                pass
-        previous = self.data
-        inventory_revision = self._inventory_revision
-        names = self._pending_names.copy()
-        owners = self._pending_weekly_owners.copy()
-        self._pending_names.clear()
-        self._pending_weekly_owners.clear()
-        was_current = self.last_update_success
-        # Recovery is a normal coordinator refresh, not a second scheduler.
-        # The deadline tracks attempts, not completion. An interrupted scan
-        # retains its outstanding objects for targeted recovery.
-        full_due = (
-            self._last_full_attempt is None
-            or (previous is not None and previous.selector_coverage["pending"] > 0)
-            or monotonic() - self._last_full_attempt
-            >= self._full_refresh_interval().total_seconds()
-        )
-        identity = find_profile(self.telemetry.observed_inventory)[1]
-        scope = None
-        skip_discovery = False
-        if previous and previous.controller == identity:
-            if self.initial_refresh:
-                # Restore read priority only after matching the live owner.
-                # Loading history alone must not block HTTP-outage fallback.
-                self._prioritize_restored_overrides()
-            elif not was_current and (
-                self._control_recovery or _parameter_grant_failed(self.last_exception)
-            ):
-                self._prioritize_control_recovery()
-        else:
-            self._control_recovery = False
+            identity = find_profile(self.telemetry.observed_inventory)[1]
+            scope = None
+            skip_discovery = False
+            if previous and previous.controller == identity:
+                if self.initial_refresh:
+                    # Restore read priority only after matching the live owner.
+                    # Loading history alone must not block HTTP-outage fallback.
+                    self._prioritize_restored_overrides()
+                elif not was_current and (
+                    self._control_recovery or _parameter_grant_failed(self.last_exception)
+                ):
+                    self._prioritize_control_recovery()
+            else:
+                self._control_recovery = False
+                self._pending_relay_recovery.clear()
+            recovery = self._pending_relay_recovery.copy()
             self._pending_relay_recovery.clear()
-        recovery = self._pending_relay_recovery.copy()
-        self._pending_relay_recovery.clear()
-        if self._control_recovery and not was_current and not recovery:
-            # No retained relay scope: require normal live revalidation.
-            self._control_recovery = False
-        recovering_controls = False
-        if previous and previous.controller == identity and recovery:
-            # An uncertain action is recovered before any broad scan. Do not
-            # restore unrelated stale capabilities from the old snapshot.
-            recovering_controls = True
-            self._control_recovery = True
-            scope = RefreshScope(recovery_relays=frozenset(recovery))
-            self._pending_names.update(names)
-            self._pending_weekly_owners.update(owners)
-            names = set()
-            owners = set()
-        elif previous and previous.controller == identity and self._control_recovery:
-            # The first verified relay read is already available. Restore
-            # other installed relays and operating settings before inventory.
-            recovering_controls = True
-            names.update(
-                cap.setting.name
-                for cap in previous.known_settings.values()
-                if is_operating_control(cap.setting)
-            )
-            scope = RefreshScope(
-                names=frozenset(names),
-                owners=frozenset(owners),
-                relays=True,
-                control_recovery=True,
-            )
-        elif previous and was_current and previous.controller == identity:
-            # An explicit action demand is not replaced by an overdue scan.
-            # Keep failed-object recovery separate from the action's properties.
-            if names or owners:
-                scope = RefreshScope(owners=frozenset(owners), names=frozenset(names))
-            elif self._last_full_attempt is not None or previous.failed_objects:
-                # Existing bounded failed objects retain priority after a
-                # partial recovery; do not jump straight to a broad scan.
-                # Once startup/invalidation has been fully revalidated, periodic
-                # discovery rotates one background grant alongside due work.
-                disabled = disabled_static_setting_names(
-                    previous,
-                    er.async_entries_for_config_entry(
-                        er.async_get(self.hass), self.telemetry.entry_id
-                    ),
-                    dr.async_get(self.hass),
-                    self.telemetry.entry_id,
+            if self._control_recovery and not was_current and not recovery:
+                # No retained relay scope: require normal live revalidation.
+                self._control_recovery = False
+            recovering_controls = False
+            if previous and previous.controller == identity and recovery:
+                # An uncertain action is recovered before any broad scan. Do not
+                # restore unrelated stale capabilities from the old snapshot.
+                recovering_controls = True
+                self._control_recovery = True
+                scope = RefreshScope(recovery_relays=frozenset(recovery))
+                self._pending_names.update(names)
+                self._pending_weekly_owners.update(owners)
+                names = set()
+                owners = set()
+            elif previous and previous.controller == identity and self._control_recovery:
+                # The first verified relay read is already available. Restore
+                # other installed relays and operating settings before inventory.
+                recovering_controls = True
+                names.update(
+                    cap.setting.name
+                    for cap in previous.known_settings.values()
+                    if is_operating_control(cap.setting)
                 )
-                resumed = {
-                    name
-                    for name, reason in previous.property_reasons.items()
-                    if reason == "monitoring_disabled" and name not in disabled
-                }
-                due = previous.due_scope(
-                    datetime.now(UTC),
-                    timedelta(seconds=MIN_SCAN_INTERVAL),
-                    self._full_refresh_interval(),
-                    lead=OPERATIONAL_REFRESH_LEAD,
-                    excluded_names=disabled,
-                )
-                # Recover failed objects alongside ordinary due observations.
-                # A persistent object failure must not starve healthy relays.
                 scope = RefreshScope(
-                    objects=frozenset(
-                        previous.failed_objects[:FAILED_OBJECTS_PER_REFRESH]
-                    ),
-                    names=due.names | frozenset(resumed),
-                    relays=due.relays
-                    or (full_due and previous.inventory_cursor is None),
-                    rotate_inventory=full_due,
-                    monitoring_disabled=disabled,
-                    routine=True,
+                    names=frozenset(names),
+                    owners=frozenset(owners),
+                    relays=True,
+                    control_recovery=True,
                 )
-                skip_discovery = (
-                    not scope.names
-                    and not scope.relays
-                    and not scope.objects
-                    and not scope.rotate_inventory
-                    and not any(
-                        cap.setting.name in disabled
-                        for cap in previous.configuration.values()
+            elif previous and was_current and previous.controller == identity:
+                # An explicit action demand is not replaced by an overdue scan.
+                # Keep failed-object recovery separate from the action's properties.
+                if names or owners:
+                    scope = RefreshScope(owners=frozenset(owners), names=frozenset(names))
+                elif self._last_full_attempt is not None or previous.failed_objects:
+                    # Existing bounded failed objects retain priority after a
+                    # partial recovery; do not jump straight to a broad scan.
+                    # Once startup/invalidation has been fully revalidated, periodic
+                    # discovery rotates one background grant alongside due work.
+                    disabled = disabled_static_setting_names(
+                        previous,
+                        er.async_entries_for_config_entry(
+                            er.async_get(self.hass), self.telemetry.entry_id
+                        ),
+                        dr.async_get(self.hass),
+                        self.telemetry.entry_id,
                     )
-                )
+                    resumed = {
+                        name
+                        for name, reason in previous.property_reasons.items()
+                        if reason == "monitoring_disabled" and name not in disabled
+                    }
+                    due = previous.due_scope(
+                        datetime.now(UTC),
+                        timedelta(seconds=MIN_SCAN_INTERVAL),
+                        self._full_refresh_interval(),
+                        lead=OPERATIONAL_REFRESH_LEAD,
+                        excluded_names=disabled,
+                    )
+                    # Recover failed objects alongside ordinary due observations.
+                    # A persistent object failure must not starve healthy relays.
+                    scope = RefreshScope(
+                        objects=frozenset(
+                            previous.failed_objects[:FAILED_OBJECTS_PER_REFRESH]
+                        ),
+                        names=due.names | frozenset(resumed),
+                        relays=due.relays
+                        or (full_due and previous.inventory_cursor is None),
+                        rotate_inventory=full_due,
+                        monitoring_disabled=disabled,
+                        routine=True,
+                    )
+                    skip_discovery = (
+                        not scope.names
+                        and not scope.relays
+                        and not scope.objects
+                        and not scope.rotate_inventory
+                        and not any(
+                            cap.setting.name in disabled
+                            for cap in previous.configuration.values()
+                        )
+                    )
 
         # Recovery scopes are not routine; their controls precede optional
         # fallback. Keep the existing missing-data priority in healthy polling.
@@ -2899,14 +2913,15 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                 # Routine inventory work must not delay a missing measurement.
                 # Keep the normal scope and foreground recovery unchanged.
                 await self._async_refresh_missing_measurements(identity)
-                guard()
-                health = self.api.parameter_transport_health() or {}
-                if health.get("consecutive_transport_failures", 0):
-                    # An optional measurement grant exposed a channel fault.
-                    # Do not continue into routine inventory on that channel.
-                    raise VBusTransientError(
-                        "Controller parameter access is unavailable", "availability"
-                    )
+                async with self._lock:
+                    guard()
+                    health = self.api.parameter_transport_health() or {}
+                    if health.get("consecutive_transport_failures", 0):
+                        # No action is in flight: this is an unresolved fault.
+                        raise VBusTransientError(
+                            "Controller parameter access is unavailable",
+                            "availability",
+                        )
             if skip_discovery:
                 result = self.data
             else:
@@ -2928,25 +2943,122 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                         else None
                     ),
                 )
+            async with self._lock:
                 guard()
                 if result.controller is None and self.data and self.data.controller:
                     # Missing/ambiguous telemetry is not a new empty installation.
-                    # Keep the last snapshot but fail live authorization.
                     raise VBusError("Controller parameter access is unavailable")
                 result = result.reconcile(self.data)
-            # Optional work cannot commit a different refresh outcome. A
-            # foreground action may finish while either grant is in flight.
-            health = self.api.parameter_transport_health() or {}
-            if not recovering_controls and not health.get(
-                "consecutive_transport_failures", 0
-            ):
+                health = self.api.parameter_transport_health() or {}
+                optional = not recovering_controls and not health.get(
+                    "consecutive_transport_failures", 0
+                )
+            if optional:
                 if fallback_first:
                     await self._async_performance_step(result, expected_snapshot)
                 elif not names and not owners and not recovery:
                     await self._async_refresh_missing_measurements(identity)
-                guard()
 
+            async with self._lock:
+                guard()
+                if scope is None:
+                    # Initial readiness is bounded; it is not a full discovery.
+                    # On restart, the next ordinary refresh must revalidate the
+                    # retained inventory before switching to due-only polling.
+                    # A capture restored or completed during the grant sequence
+                    # must not have its pending inventory scan consumed by it.
+                    self._last_full_attempt = (
+                        None
+                        if self.initial_refresh
+                        or inventory_revision != self._inventory_revision
+                        else monotonic()
+                    )
+                if (
+                    scope
+                    and scope.rotate_inventory
+                    and result.inventory_cursor is None
+                    and result.selector_coverage["pending"] == 0
+                    and inventory_revision == self._inventory_revision
+                ):
+                    self._last_full_attempt = monotonic()
+                if scope and scope.recovery_relays:
+                    # A targeted success does not renew the full-scan deadline.
+                    # Revalidate remaining historical capabilities on the next
+                    # ordinary coordinator cycle.
+                    self._last_full_attempt = None
+                    self.update_interval = self._recovery_interval()
+                elif recovering_controls:
+                    health = self.api.parameter_transport_health() or {}
+                    if health.get("consecutive_transport_failures", 0):
+                        self._prioritize_control_recovery()
+                    else:
+                        # Any correlated local refusal stays in failed_objects;
+                        # a healthy transport must not create an endless P0 loop.
+                        self._control_recovery = False
+                    self._last_full_attempt = None
+                    self.update_interval = self._recovery_interval()
+                else:
+                    # A partial routine refresh can report completed observations
+                    # while a later grant failed. Recover controls before scans.
+                    health = self.api.parameter_transport_health() or {}
+                    if health.get("consecutive_transport_failures", 0):
+                        self._prioritize_control_recovery()
+                        return result
+                    self.update_interval = (
+                        self._recovery_interval()
+                        if self._control_recovery
+                        else self._next_refresh_interval(result)
+                    )
+                return result
         except VBusError as error:
+            async with self._lock:
+                if find_profile(self.telemetry.observed_inventory)[1] == identity and (
+                    self.data is not expected_snapshot
+                    or (was_current and not self.last_update_success)
+                ):
+                    error = RefreshSuperseded(
+                        "Parameter refresh superseded by action"
+                    )
+                # Keep the requested dependency scope until a successful refresh.
+                # Never carry pending object identities into a different controller.
+                if find_profile(self.telemetry.observed_inventory)[1] == identity:
+                    self._pending_names.update(names)
+                    self._pending_weekly_owners.update(owners)
+                    if (
+                        scope
+                        and scope.recovery_relays
+                        and isinstance(error, (VBusTransientError, RefreshSuperseded))
+                    ):
+                        self._pending_relay_recovery.update(recovery)
+                if isinstance(error, RefreshSuperseded):
+                    if self.last_update_success and self.data is not expected_snapshot:
+                        # A successful newer action is not a transport failure.
+                        self.update_interval = self._next_refresh_interval(self.data)
+                        return self.data
+                    if not self.last_update_success and self.last_exception is not None:
+                        # A newer failed action already withdrew live authority.
+                        # Never replace its actual transport error with the
+                        # internal supersession marker from an older read plan.
+                        error = self.last_exception
+                if self.telemetry.fallback_keys:
+                    self.telemetry.fallback_keys.clear()
+                    self.telemetry.async_update_listeners()
+                if (
+                    _parameter_grant_failed(error)
+                    and previous
+                    and identity
+                    and previous.controller == identity
+                ):
+                    self._prioritize_control_recovery()
+                elif not isinstance(error, (RefreshSuperseded, VBusTransientError)):
+                    self._control_recovery = False
+                self.update_interval = (
+                    self._recovery_interval()
+                    if self._control_recovery
+                    else timedelta(seconds=30)
+                )
+                # Retry read-only recovery, never replay the command.
+                raise UpdateFailed(str(error)) from error
             # Keep the requested dependency scope until a successful refresh.
             # Never carry pending object identities into a different controller.
             if find_profile(self.telemetry.observed_inventory)[1] == identity:
@@ -2987,56 +3099,6 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
             )
             # Retry read-only recovery, never replay the command.
             raise UpdateFailed(str(error)) from error
-        else:
-            if scope is None:
-                # Initial readiness is bounded; it is not a full discovery.
-                # On restart, the next ordinary refresh must revalidate the
-                # retained inventory before switching to due-only polling.
-                # A capture restored or completed during the grant sequence
-                # must not have its pending inventory scan consumed by it.
-                self._last_full_attempt = (
-                    None
-                    if self.initial_refresh
-                    or inventory_revision != self._inventory_revision
-                    else monotonic()
-                )
-            if (
-                scope
-                and scope.rotate_inventory
-                and result.inventory_cursor is None
-                and result.selector_coverage["pending"] == 0
-                and inventory_revision == self._inventory_revision
-            ):
-                self._last_full_attempt = monotonic()
-            if scope and scope.recovery_relays:
-                # A targeted success does not renew the full-scan deadline.
-                # Revalidate remaining historical capabilities on the next
-                # ordinary coordinator cycle.
-                self._last_full_attempt = None
-                self.update_interval = self._recovery_interval()
-            elif recovering_controls:
-                health = self.api.parameter_transport_health() or {}
-                if health.get("consecutive_transport_failures", 0):
-                    self._prioritize_control_recovery()
-                else:
-                    # Any correlated local refusal stays in failed_objects;
-                    # a healthy transport must not create an endless P0 loop.
-                    self._control_recovery = False
-                self._last_full_attempt = None
-                self.update_interval = self._recovery_interval()
-            else:
-                # A partial routine refresh can report completed observations
-                # while a later grant failed. Recover controls before scans.
-                health = self.api.parameter_transport_health() or {}
-                if health.get("consecutive_transport_failures", 0):
-                    self._prioritize_control_recovery()
-                    return result
-                self.update_interval = (
-                    self._recovery_interval()
-                    if self._control_recovery
-                    else self._next_refresh_interval(result)
-                )
-            return result
         finally:
             self.initial_refresh = False
 

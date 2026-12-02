@@ -7757,6 +7757,139 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
             api=SimpleNamespace(relay_discovery_batches=batches),
         )
 
+    async def test_refresh_uses_completed_action_health(self):
+        path = (
+            Path(__file__).resolve().parents[1]
+            / "custom_components/deltasol/__init__.py"
+        )
+        names = {
+            "_async_update_data",
+            "_parameter_grant_failed",
+            "RefreshSuperseded",
+        }
+        methods = [
+            node
+            for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
+            and node.name in names
+        ]
+        identity = parameters.DeviceIdentity(0, 0x7112, "controller", "gateway")
+        snapshot = SimpleNamespace(
+            controller=identity,
+            selector_coverage={"pending": 0},
+            failed_objects=(),
+            property_reasons={},
+            configuration={},
+            due_scope=Mock(return_value=parameters.RefreshScope()),
+        )
+        snapshot.reconcile = Mock(return_value=snapshot)
+        newer = SimpleNamespace(controller=identity)
+        namespace = {
+            "datetime": datetime,
+            "UTC": UTC,
+            "timedelta": timedelta,
+            "monotonic": lambda: 100,
+            "MIN_SCAN_INTERVAL": 5,
+            "OPERATIONAL_REFRESH_LEAD": timedelta(0),
+            "FAILED_OBJECTS_PER_REFRESH": 1,
+            "RefreshScope": parameters.RefreshScope,
+            "VBusError": parameters.VBusError,
+            "VBusTransientError": parameters.VBusTransientError,
+            "ConfigurationWriteUncertain": parameters.ConfigurationWriteUncertain,
+            "UpdateFailed": RuntimeError,
+            "find_profile": Mock(return_value=(None, identity)),
+            "disabled_static_setting_names": Mock(return_value=frozenset()),
+            "er": Mock(),
+            "dr": Mock(),
+        }
+        exec(  # noqa: S102
+            compile(ast.Module(body=methods, type_ignores=[]), str(path), "exec"),
+            namespace,
+        )
+        refresh = namespace["_async_update_data"]
+        for phase in ("planning", "after_fallback", "real_fault"):
+            with self.subTest(phase=phase):
+                owner = SimpleNamespace(
+                    _lock=asyncio.Lock(),
+                    closing=False,
+                    runtime=SimpleNamespace(
+                        closing=False, performance_test=SimpleNamespace(active=False)
+                    ),
+                    telemetry=SimpleNamespace(
+                        last_update_success=True,
+                        observed_inventory=(),
+                        entry_id="test",
+                        fallback_keys=set(),
+                    ),
+                    api=SimpleNamespace(parameter_transport_health=Mock()),
+                    hass=object(),
+                    data=snapshot,
+                    last_update_success=True,
+                    last_exception=None,
+                    initial_refresh=False,
+                    _inventory_revision=0,
+                    _last_full_attempt=99,
+                    _pending_names=set(),
+                    _pending_weekly_owners=set(),
+                    _pending_relay_recovery=set(),
+                    _control_recovery=False,
+                    _configuration_catalog=Mock(return_value=object()),
+                    _full_refresh_interval=Mock(return_value=timedelta(seconds=60)),
+                    _async_restore_initial_observations=AsyncMock(),
+                    _async_performance_step=AsyncMock(),
+                    _check_open=Mock(),
+                    _prioritize_control_recovery=Mock(),
+                    _next_refresh_interval=Mock(return_value=timedelta(seconds=5)),
+                )
+                health = owner.api.parameter_transport_health
+                health.return_value = {"consecutive_transport_failures": 1}
+                owner._async_refresh_missing_measurements = AsyncMock()
+                if phase == "real_fault":
+                    with self.assertRaisesRegex(RuntimeError, "parameter access"):
+                        await refresh(owner)
+                    owner._prioritize_control_recovery.assert_called_once()
+                    continue
+                if phase == "planning":
+                    async with owner._lock:
+                        task = asyncio.create_task(refresh(owner))
+                        await asyncio.sleep(0)
+                        try:
+                            owner._async_restore_initial_observations.assert_not_awaited()
+                            health.assert_not_called()
+                        finally:
+                            health.return_value = {"consecutive_transport_failures": 0}
+                    self.assertIs(await task, snapshot)
+                else:
+                    fallback_started = asyncio.Event()
+                    action_started = asyncio.Event()
+                    finish_action = asyncio.Event()
+
+                    async def no_grant(_identity):
+                        fallback_started.set()
+                        await action_started.wait()
+
+                    async def action():
+                        async with owner._lock:
+                            action_started.set()
+                            await finish_action.wait()
+                            owner.data = newer
+                            health.return_value = {"consecutive_transport_failures": 0}
+
+                    owner._async_refresh_missing_measurements.side_effect = no_grant
+                    task = asyncio.create_task(refresh(owner))
+                    await fallback_started.wait()
+                    command = asyncio.create_task(action())
+                    await action_started.wait()
+                    try:
+                        await asyncio.sleep(0)
+                        health.assert_not_called()
+                        self.assertFalse(task.done())
+                    finally:
+                        finish_action.set()
+                        await command
+                    self.assertIs(await task, newer)
+                owner._prioritize_control_recovery.assert_not_called()
+
     async def test_http_only_interruption_is_not_a_failed_bus_grant(self):
         path = (
             Path(__file__).resolve().parents[1]

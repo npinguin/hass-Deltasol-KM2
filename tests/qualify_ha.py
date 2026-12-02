@@ -5728,8 +5728,35 @@ async def native_partial_weekly_write(hass, entry, registry, *, request=None):
 
     # First word changes physically, its acknowledgement is lost. The
     # requested third interval lives in word two, which is never sent.
-    Peer.fail_bulk_subindex = 0
-    try:
+    from custom_components.deltasol import parameters
+
+    # Exercise the actual production failure cooldown, not a synthetic error
+    # or a timing lottery. Allow an independent refresh to enter while the
+    # native write owns the lock and the peer acknowledgement has been lost.
+    cooldown = threading.Event()
+    release = threading.Event()
+    refresh_entered = asyncio.Event()
+    original_sleep = parameters.sleep
+    original_refresh = relay._async_update_data
+
+    def hold_failure_cooldown(seconds):
+        health = relay.api.parameter_transport_health() or {}
+        if (
+            Peer.fail_bulk_subindex is None
+            and health.get("consecutive_transport_failures")
+            and not cooldown.is_set()
+        ):
+            cooldown.set()
+            if not release.wait(12):
+                raise AssertionError("Concurrent refresh did not enter")
+        original_sleep(seconds)
+
+    async def observe_refresh():
+        if cooldown.is_set():
+            refresh_entered.set()
+        return await original_refresh()
+
+    async def write():
         try:
             await hass.services.async_call(
                 "text",
@@ -5743,8 +5770,40 @@ async def native_partial_weekly_write(hass, entry, registry, *, request=None):
         except HomeAssistantError as error:
             outcome = str(error)
             assert "outcome uncertain: partial" in outcome, outcome
-        else:
-            raise AssertionError("Partial weekly write reported success")
+            return outcome
+        raise AssertionError("Partial weekly write reported success")
+
+    # Finish any earlier refresh so the new refresh is observed entering
+    # during the failed write's independent readback cooldown.
+    await relay.async_refresh()
+    assert relay.last_update_success
+    assert hass.states.get(schedule).state == original
+    Peer.fail_bulk_subindex = 0
+    try:
+        with (
+            patch.object(parameters, "SESSION_GAP_SECONDS", 1.5),
+            patch.object(parameters, "sleep", hold_failure_cooldown),
+            patch.object(relay, "_async_update_data", observe_refresh),
+        ):
+            command = asyncio.create_task(write())
+            refresh = None
+            try:
+                assert await asyncio.to_thread(cooldown.wait, 10)
+                refresh = asyncio.create_task(relay.async_refresh())
+                await asyncio.wait_for(refresh_entered.wait(), 8)
+                await asyncio.sleep(0)
+                assert relay._lock.locked()
+                assert relay.last_update_success, relay.last_exception
+                assert not command.done()
+                assert not refresh.done()
+            finally:
+                release.set()
+                outcome = await command
+                if refresh is not None:
+                    await refresh
+        assert relay.last_update_success, relay.last_exception
+        assert not relay._control_recovery
+        print("NATIVE_CONTRACT refresh during uncertain-write cooldown PASS", flush=True)
         assert Peer.fail_bulk_subindex is None
         assert (Peer.writes, Peer.saves, Peer.bulk_saves) == before
         assert Peer.weekly_words[18419] == [0x28241C18, -1, -1]
