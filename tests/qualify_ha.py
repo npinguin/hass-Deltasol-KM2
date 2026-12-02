@@ -6282,7 +6282,9 @@ async def representative_refresh(hass, entry, registry, directory, button):
         # Exercise the existing native dependency and uncertain-write journeys.
         await native_weekly_dependencies(hass, registry)
         timer = registry.async_get_entity_id(
-            "switch", "deltasol", "isolated-gateway_7112_Anlage_Wf8_OSchaltuhr_configuration"
+            "switch",
+            "deltasol",
+            "isolated-gateway_7112_Anlage_Wf8_OSchaltuhr_configuration",
         )
         try:
             await native_partial_weekly_write(hass, entry, registry)

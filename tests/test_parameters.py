@@ -7640,7 +7640,9 @@ class ActionCompletionTests(unittest.IsolatedAsyncioTestCase):
                 coordinator.async_refresh = AsyncMock(side_effect=refresh)
                 for name in names - {"_parameter_grant_failed"}:
                     setattr(
-                        coordinator, name, types.MethodType(namespace[name], coordinator)
+                        coordinator,
+                        name,
+                        types.MethodType(namespace[name], coordinator),
                     )
                 with self.assertRaisesRegex(ValueError, str(error)):
                     await coordinator.async_set_configuration(uid, True)

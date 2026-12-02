@@ -3276,9 +3276,9 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                 # Restore the normal read-only reconciliation after a local
                 # write error. Reserve relay priority for unresolved grants.
                 health = self.api.parameter_transport_health() or {}
-                if health.get("consecutive_transport_failures") or _parameter_grant_failed(
-                    error
-                ):
+                if health.get(
+                    "consecutive_transport_failures"
+                ) or _parameter_grant_failed(error):
                     self._pending_names.add(capability.setting.name)
                     self._pending_weekly_owners.update(capability.owners)
                     self._prioritize_control_recovery()
