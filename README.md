@@ -70,6 +70,13 @@ model over additional abstractions, schedulers or state stores.
 <details>
 <summary>Development scope and acceptance contracts</summary>
 
+### Corrective 1.3.1 — control recovery and observation quality (issue #19)
+
+Baseline: exact qualified and published 1.3.0 TEST. Site acceptance failed after a manual R1 action; simultaneous stale HTTP packets and transient VBus grant/release failures are observed, not proof of causation. Preserve all prior qualified Community Ready contracts.
+
+- DS-REL-01/02/03/04/06/07, DS-PAR-03/05: after transient loss of parameter authority, prioritize exact read-only recovery of previously confirmed manual/uncertain relay modes, then other installed relay modes and operational settings before optional measurement fallback, inventory rotation or catalogue capture. Publish only verified observations, never replay a write. Preserve single serialized owner, live identity/layout/auth checks, release and transport cooldown. Recovery retry follows the earliest safe transport cooldown, not an additional fixed 30-second delay. A partial recovery must not revive stale sibling controls; background work resumes only after operational recovery has been attempted. Measure outage-to-verified-control and recovery under delayed/refused grants with stale HTTP packets against predecessor; no invented physical response or unconditional availability target.
+- DS-UX-01/04/05, DS-REL-03: reject reserved temperature codes in restored observation checkpoints and when projecting dashboard historical evidence; retain native identities and Recorder. Never-confirmed, unnamed inputs belong in object details/Engineering, including when telemetry is stale; previously measured faults remain actionable. Verified raw resistance fields are technical observations, not default operational temperatures; preserve intentionally named functional observations and exact native data, without guessing resistance fault codes. Test legacy invalid checkpoints, valid history, recovery, renamed and unconfirmed inputs, permissions and full lifecycle.
+
 ### Community Ready — 1.3.0 (issue #19)
 
 Baseline: exact published 1.2.22 TEST. Preserve the original upstream gateway support and all qualified 1.2.22 capabilities. A controller without a verified profile is a normal installation, not an error.
