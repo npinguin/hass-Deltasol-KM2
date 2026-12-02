@@ -2792,7 +2792,8 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                     # Loading history alone must not block HTTP-outage fallback.
                     self._prioritize_restored_overrides()
                 elif not was_current and (
-                    self._control_recovery or _parameter_grant_failed(self.last_exception)
+                    self._control_recovery
+                    or _parameter_grant_failed(self.last_exception)
                 ):
                     self._prioritize_control_recovery()
             else:
@@ -2814,7 +2815,9 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                 self._pending_weekly_owners.update(owners)
                 names = set()
                 owners = set()
-            elif previous and previous.controller == identity and self._control_recovery:
+            elif (
+                previous and previous.controller == identity and self._control_recovery
+            ):
                 # The first verified relay read is already available. Restore
                 # other installed relays and operating settings before inventory.
                 recovering_controls = True
@@ -2833,7 +2836,9 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                 # An explicit action demand is not replaced by an overdue scan.
                 # Keep failed-object recovery separate from the action's properties.
                 if names or owners:
-                    scope = RefreshScope(owners=frozenset(owners), names=frozenset(names))
+                    scope = RefreshScope(
+                        owners=frozenset(owners), names=frozenset(names)
+                    )
                 elif self._last_full_attempt is not None or previous.failed_objects:
                     # Existing bounded failed objects retain priority after a
                     # partial recovery; do not jump straight to a broad scan.
@@ -3022,9 +3027,7 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                     self.data is not expected_snapshot
                     or (was_current and not self.last_update_success)
                 ):
-                    error = RefreshSuperseded(
-                        "Parameter refresh superseded by action"
-                    )
+                    error = RefreshSuperseded("Parameter refresh superseded by action")
                 # Keep the requested dependency scope until a successful refresh.
                 # Never carry pending object identities into a different controller.
                 if same_identity:

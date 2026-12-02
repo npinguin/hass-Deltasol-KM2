@@ -5794,9 +5794,12 @@ async def native_partial_weekly_write(hass, entry, registry, *, request=None):
                 await asyncio.sleep(0)
                 assert relay._lock.locked()
                 assert relay.last_update_success, relay.last_exception
-                assert relay.api.parameter_transport_health()[
-                    "consecutive_transport_failures"
-                ] > 0
+                assert (
+                    relay.api.parameter_transport_health()[
+                        "consecutive_transport_failures"
+                    ]
+                    > 0
+                )
                 assert not command.done()
                 assert not refresh.done()
             finally:
@@ -5806,7 +5809,9 @@ async def native_partial_weekly_write(hass, entry, registry, *, request=None):
                     await refresh
         assert relay.last_update_success, relay.last_exception
         assert not relay._control_recovery
-        print("NATIVE_CONTRACT refresh during uncertain-write cooldown PASS", flush=True)
+        print(
+            "NATIVE_CONTRACT refresh during uncertain-write cooldown PASS", flush=True
+        )
         assert Peer.fail_bulk_subindex is None
         assert (Peer.writes, Peer.saves, Peer.bulk_saves) == before
         assert Peer.weekly_words[18419] == [0x28241C18, -1, -1]
