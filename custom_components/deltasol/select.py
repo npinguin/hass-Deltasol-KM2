@@ -134,9 +134,7 @@ class DeltasolRelaySelect(CoordinatorEntity, SelectEntity):
             "observed_mode_value": cap.value,
             "speed_control": cap.speed_control,
             "registration_source": cap.registration_source,
-            "command_identity_current": cap.matches(
-                device_inventory(self.coordinator.telemetry.action_telemetry)
-            ),
+            "command_identity_current": self.coordinator.telemetry.has_action_identity(cap),
             "changeset": f"{cap.changeset & 0xFFFFFFFF:08X}",
             "parameter": cap.name,
         }
