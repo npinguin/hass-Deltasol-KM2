@@ -1960,9 +1960,7 @@ class DeltasolCoordinator(DataUpdateCoordinator):
                     self.packet_clock_candidates.clear()
                     self.fallback_keys.clear()
                     self.stale_http_keys.clear()
-                self._update_http_cadence(
-                    bool(self.stale_http_keys) or not data
-                )
+                self._update_http_cadence(bool(self.stale_http_keys) or not data)
                 return data
 
 
@@ -2047,8 +2045,19 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
         # Keep an already scheduled poll and any queued native refresh.
         self.data = snapshot
         self._measurement_retries.clear()
-        self.update_interval = self._next_refresh_interval(snapshot)
+        self.update_interval = (
+            self._recovery_interval()
+            if self._control_recovery or self._pending_relay_recovery
+            else self._next_refresh_interval(snapshot)
+        )
         self.async_update_listeners()
+
+    def _request_control_recovery(self):
+        """Use the existing HA refresh request after an external grant fault."""
+        self._control_recovery = True
+        self.update_interval = self._recovery_interval()
+        if not self.runtime.closing:
+            self.hass.async_create_task(self.async_request_refresh())
 
     async def _async_confirm_action_dependencies(
         self, names, owners, *, mutation_verified=True
@@ -2090,14 +2099,19 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
         except VBusError as error:
             # The write already has independent readback. Do not replay it
             # or report an uncertain write solely because a dependent read
-            # failed. Withdraw authority and retain the ordinary recovery path.
+            # failed. Preserve verified readback on a transient secondary
+            # failure; an identity/layout failure still withdraws authority.
             if find_profile(self.telemetry.observed_inventory)[1] == identity:
                 self._pending_names.update(names)
                 self._pending_weekly_owners.update(owners)
-            if isinstance(error, VBusTransientError):
-                self._control_recovery = True
-                self.update_interval = self._recovery_interval()
-            self.async_set_update_error(error)
+            if (
+                isinstance(error, VBusTransientError)
+                and self.telemetry.last_update_success
+                and find_profile(self.telemetry.observed_inventory)[1] == identity
+            ):
+                self._request_control_recovery()
+            else:
+                self.async_set_update_error(error)
             raise HomeAssistantError(
                 f"{outcome}; dependent reconciliation incomplete"
             ) from error
@@ -2119,6 +2133,9 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
         if failed:
             self._pending_names.update(names | failed)
             self._pending_weekly_owners.update(owners)
+            health = self.api.parameter_transport_health() or {}
+            if health.get("consecutive_transport_failures", 0):
+                self._request_control_recovery()
             raise HomeAssistantError(f"{outcome}; dependent reconciliation incomplete")
         try:
             await self._async_wait_action_entities(
@@ -2606,7 +2623,9 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
             # Keep failed-object recovery separate from the action's properties.
             if names or owners:
                 scope = RefreshScope(owners=frozenset(owners), names=frozenset(names))
-            elif self._last_full_attempt is not None:
+            elif self._last_full_attempt is not None or previous.failed_objects:
+                # Existing bounded failed objects retain priority after a
+                # partial recovery; do not jump straight to a broad scan.
                 # Once startup/invalidation has been fully revalidated, periodic
                 # discovery rotates one background grant alongside due work.
                 disabled = disabled_static_setting_names(
@@ -2662,16 +2681,9 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                     self.update_interval = self._next_refresh_interval(result)
                     return result
 
-        # A manually overridden relay is operational priority. Optional
-        # measurement work cannot acquire ahead of its ordinary control read.
-        fallback_first = bool(
-            scope
-            and scope.routine
-            and not any(
-                cap.current_option not in (None, "Auto")
-                for cap in previous.capabilities.values()
-            )
-        )
+        # Recovery scopes are not routine; their controls precede optional
+        # fallback. Keep the existing missing-data priority in healthy polling.
+        fallback_first = bool(scope and scope.routine)
         expected_snapshot = previous
 
         def guard():
@@ -2710,9 +2722,7 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                 self._lock,
                 guard=guard,
                 initial=self.initial_refresh,
-                interrupt_on_failure=bool(
-                    previous and previous.controller == identity
-                ),
+                interrupt_on_failure=bool(previous and previous.controller == identity),
                 configuration_hints=self._configuration_hints(),
                 catalog=self._configuration_catalog(),
                 previous=previous,
@@ -2879,10 +2889,10 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                 )
             except VBusError as error:
                 if isinstance(error, VBusTransientError):
-                    self._control_recovery = True
-                    self.update_interval = self._recovery_interval()
-                    self.async_set_update_error(error)
-                    self.hass.async_create_task(self.async_request_refresh())
+                    # An optional capture failure does not invalidate an
+                    # independently verified control. The next control grant
+                    # still rechecks the full live authority and cooldown.
+                    self._request_control_recovery()
                 elif ERROR_CODES.get(str(error)) == "authentication":
                     # Withdraw live authority immediately, even when discovery
                     # detects the loss before the ordinary refresh does.
@@ -3024,9 +3034,7 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                     self._async_save_change(unique_id, prepared), loop
                 ).result()
 
-            live = await self.telemetry.async_action_telemetry(
-                capability, refresh=True
-            )
+            live = await self.telemetry.async_action_telemetry(capability, refresh=True)
             try:
                 verified = await run_parameter_job(
                     self.hass,

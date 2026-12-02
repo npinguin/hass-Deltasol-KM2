@@ -2231,7 +2231,9 @@ async def refresh_relay_modes(
     if scope is not None:
         arguments += (scope,)
     batches = telemetry.api.relay_discovery_batches(
-        *arguments, **({"progressive": True} if progress else {})
+        *arguments,
+        **({"progressive": True} if progress else {}),
+        **({"interrupt_on_failure": True} if interrupt_on_failure else {}),
     )
     result = None
     try:
@@ -2258,10 +2260,9 @@ async def refresh_relay_modes(
             try:
                 result = await read(operation)
             except VBusTransientError as error:
-                if interrupt_on_failure:
-                    # Any already published grant remains historical evidence.
-                    # Close this plan before another optional grant can start.
-                    raise
+                # The existing generator owns partial-scope reconciliation.
+                # An interrupted first grant raises; a later failure can
+                # return only the positively completed observations.
                 result = error
             # No exclusive async or transport owner is held here. A queued
             # action or capture batch can take its normal scheduling turn.
@@ -2583,6 +2584,7 @@ class RelayParameters:
         scope=None,
         *,
         progressive=False,
+        interrupt_on_failure=False,
     ):
         """Plan successive dependency-complete grants for the existing owner."""
         inventory = device_inventory(telemetry)
@@ -3254,9 +3256,10 @@ class RelayParameters:
                     )
                     stamp = datetime.now(UTC)
             except VBusTransientError as error:
-                # The failed grant has exhausted its own retries. Keep
-                # completed observations; unread controls remain historical.
-                if error.phase != "response":
+                # Keep completed observations; unread controls remain
+                # historical. Commissioned refreshes stop after the first
+                # channel fault instead of continuing optional grants.
+                if interrupt_on_failure or error.phase != "response":
                     # Give unattempted objects a turn before retrying the
                     # same interruption. Preserve their native order.
                     unread = {

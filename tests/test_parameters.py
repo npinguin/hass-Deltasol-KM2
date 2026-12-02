@@ -7678,6 +7678,25 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
         read.assert_called_once()
         sleep.assert_not_awaited()
 
+    async def test_commissioned_refresh_interrupts_first_failed_grant(self):
+        failure = parameters.VBusTransientError(
+            "VBus bus acquisition failed", "acquire"
+        )
+        operation = Mock(side_effect=failure)
+        source = self.coordinator(operation)
+
+        def batches(*args, **kwargs):
+            self.assertTrue(kwargs["interrupt_on_failure"])
+            yield lambda: operation()
+            self.fail("Started an optional grant after a channel fault")
+
+        source.api.relay_discovery_batches = batches
+        with self.assertRaises(parameters.VBusTransientError):
+            await parameters.refresh_relay_modes(
+                source, interrupt_on_failure=True
+            )
+        operation.assert_called_once()
+
     async def test_initial_refresh_attempts_only_once(self):
         operation = Mock(
             side_effect=parameters.VBusTransientError(

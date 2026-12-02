@@ -142,6 +142,7 @@ def bx_plus_telemetry_binding(key, endpoint, controller):
         for number in range(1, 7):
             if (
                 field_id == f"{4 * (number - 1):03d}_4_0"
+                and isinstance(endpoint.unit, str)
                 and endpoint.unit.casefold() in ("ω", "ohm", "ohms")
             ):
                 return address, f"input/S{number}/resistance"

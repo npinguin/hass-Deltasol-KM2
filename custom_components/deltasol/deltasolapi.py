@@ -345,6 +345,7 @@ class DeltasolApi:
         scope=None,
         *,
         progressive=False,
+        interrupt_on_failure=False,
     ):
         """Expose the existing owner's read-only grant sequence to HA."""
         if not self.supports_parameter_access:
@@ -356,6 +357,7 @@ class DeltasolApi:
             previous,
             scope,
             progressive=progressive,
+            interrupt_on_failure=interrupt_on_failure,
         )
         return result
 

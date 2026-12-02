@@ -142,7 +142,7 @@ def telemetry_field_inventory(telemetry, discovery, capture, catalogue_identity)
         observed = previous if fallback else endpoint
         value = observed.value
         unit = observed.unit
-        if unit.casefold() in ("ω", "ohm", "ohms"):
+        if isinstance(unit, str) and unit.casefold() in ("ω", "ohm", "ohms"):
             unit = "Ω"
         # The gateway may contain arbitrary text. Export only native
         # numerical evidence and a bounded set of measurement units.
@@ -696,6 +696,15 @@ async def async_get_config_entry_diagnostics(hass, entry):
             "current_sensor_count": len(telemetry.data or {})
             if telemetry.last_update_success
             else 0,
+            "fresh_http_field_count": len(
+                (telemetry.data or {}).keys() - telemetry.stale_http_keys
+            )
+            if telemetry.last_update_success
+            else 0,
+            "stale_http_field_count": len(telemetry.stale_http_keys)
+            if telemetry.last_update_success
+            else 0,
+            "fallback_field_count": len(telemetry.fallback_keys),
             "missing_sensor_count": len(
                 telemetry.telemetry_observations.keys() - (telemetry.data or {}).keys()
             )
