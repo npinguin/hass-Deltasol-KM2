@@ -61,6 +61,42 @@ class QualificationFixtureTests(unittest.TestCase):
         module.additional_relays()
         module.additional_configuration()
 
+    def test_shared_recovery_wait_supports_predecessor_and_candidate(self):
+        wait = self.fixture["await_native_control_recovery"]
+        for version in ("predecessor", "candidate"):
+            for blocked in ("update", "pending", "capability", "control"):
+                if version == "predecessor" and blocked == "control":
+                    continue
+                with self.subTest(version=version, blocked=blocked):
+                    relay = SimpleNamespace(
+                        last_update_success=blocked != "update",
+                        _pending_relay_recovery=(
+                            {"relay"} if blocked == "pending" else set()
+                        ),
+                        data=SimpleNamespace(
+                            capabilities=(
+                                {} if blocked == "capability" else {"relay": 1}
+                            ),
+                            configuration={"setting": 1},
+                        ),
+                    )
+                    if version == "candidate":
+                        relay._control_recovery = blocked == "control"
+
+                    async def recover(_delay, owner=relay):
+                        owner.last_update_success = True
+                        owner._pending_relay_recovery.clear()
+                        owner.data.capabilities["relay"] = 1
+                        if hasattr(owner, "_control_recovery"):
+                            owner._control_recovery = False
+
+                    with patch("asyncio.sleep", side_effect=recover) as sleep:
+                        asyncio.run(wait(relay, {"relay", "setting"}))
+                        sleep.assert_awaited_once()
+                    with patch("asyncio.sleep") as sleep:
+                        asyncio.run(wait(relay, {"relay", "setting"}))
+                        sleep.assert_not_awaited()
+
     def test_http_trial_is_confirmed_once_and_later_boots_require_stable(self):
         config = {"server_port": 18123, "server_host": ["127.0.0.1"], "error": None}
         store = SimpleNamespace(

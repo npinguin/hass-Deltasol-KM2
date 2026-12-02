@@ -7489,10 +7489,13 @@ def make_relay_observations_due(relay):
 
 async def await_native_control_recovery(relay, expected=(), *, timeout=90):
     """Observe autonomous HA polling; do not trigger recovery from the test."""
+    # The pinned 1.3.0 predecessor has pending relay recovery but not the
+    # new two-stage recovery flag. Both artifacts must regain the same
+    # positive native capability set before the shared lifecycle continues.
     async with asyncio.timeout(timeout):
         while (
             not relay.last_update_success
-            or relay._control_recovery
+            or getattr(relay, "_control_recovery", False)
             or relay._pending_relay_recovery
             or not set(expected)
             <= (relay.data.capabilities.keys() | relay.data.configuration.keys())
