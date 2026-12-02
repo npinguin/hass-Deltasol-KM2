@@ -6322,6 +6322,7 @@ async def native_configuration_change_lifecycle(hass, entry, registry, request=N
     entity_id = registry.async_get_entity_id("number", "deltasol", uid)
     assert entity_id
     relay = entry.runtime_data.relay_coordinator
+    await await_native_control_recovery(relay, {uid}, timeout=45)
     cap = relay.data.configuration[uid]
     original = cap.value
     assert uid not in entry.runtime_data.configuration_changes
@@ -7499,8 +7500,10 @@ async def await_native_control_recovery(relay, expected=(), *, timeout=90):
 
 
 async def native_vbus_performance_test(hass, entry, registry):
-    """Native diagnostic action, periodic options and persisted read-only reports."""
+    """Native diagnostic action, live options and persisted read-only reports."""
     from datetime import UTC, datetime, timedelta
+
+    from custom_components.deltasol import DeltasolRelayCoordinator
 
     runtime = entry.runtime_data
     relay = runtime.relay_coordinator
@@ -7528,6 +7531,7 @@ async def native_vbus_performance_test(hass, entry, registry):
         assert hass.states.get(entity).state == option
 
     async def configure_periodic(enabled):
+        capture = runtime.capture
         flow = hass.config_entries.options
         result = await flow.async_init(entry.entry_id)
         assert result["step_id"] == "init"
@@ -7546,8 +7550,9 @@ async def native_vbus_performance_test(hass, entry, registry):
         result = await flow.async_configure(result["flow_id"], options)
         assert result["type"] == "create_entry", result
         await hass.async_block_till_done()
-        await await_parameter_start(entry)
         current = entry.runtime_data
+        assert current is runtime and current.relay_coordinator is relay
+        assert current.capture is capture and current.performance_test is test
         assert current.performance_test.periodic == enabled
         assert (
             registry.async_get_entity_id(
@@ -7602,7 +7607,7 @@ async def native_vbus_performance_test(hass, entry, registry):
                     "NATIVE_CONTRACT bounded read-only VBus performance PASS",
                     flush=True,
                 )
-            # Exercise the actual options-flow reload and persisted reports.
+            # Exercise the actual options flow without replacing either owner.
             # Only the isolated test's recurrence clock is accelerated.
             async with asyncio.timeout(120):
                 relay, test = await configure_periodic(True)
@@ -7628,12 +7633,76 @@ async def native_vbus_performance_test(hass, entry, registry):
                 assert not test.due(datetime.now(UTC))
                 assert (Peer.writes, Peer.saves, Peer.bulk_saves) == mutations
                 print(
-                    "NATIVE_CONTRACT periodic VBus options and report reload PASS",
+                    "NATIVE_CONTRACT periodic VBus live options PASS",
                     flush=True,
                 )
         finally:
             for uid, mode in original.items():
                 await set_mode(uid, mode)
+
+        # One real reload tests both report persistence and the priority
+        # of a retained manual override. A local peer change is not an HA
+        # mutation, and the original physical fixture is restored below.
+        original_wire_mode = Peer.extra_values[1977]
+        first_observation = []
+        update = DeltasolRelayCoordinator._async_update_data
+
+        async def observe_startup(owner):
+            snapshot = await update(owner)
+            if owner is not relay and not first_observation:
+                first_observation.append(snapshot)
+            return snapshot
+
+        manual = registry.async_get_entity_id("select", "deltasol", MAIN_R1_UID)
+        assert manual
+        mutations = (Peer.writes, Peer.saves, Peer.bulk_saves)
+        try:
+            Peer.extra_values[1977] = 1  # R1 Min, selected locally on the peer
+            make_relay_observations_due(relay)
+            await relay.async_refresh()
+            assert hass.states.get(manual).state == "Min"
+            expected = {
+                uid
+                for uid, cap in relay.data.known_relays.items()
+                if cap.current_option not in (None, "Auto")
+            }
+            assert MAIN_R1_UID in expected
+            cohort = relay.data.capabilities.keys() | relay.data.configuration.keys()
+            started = datetime.now(UTC)
+            with patch.object(
+                DeltasolRelayCoordinator, "_async_update_data", new=observe_startup
+            ):
+                assert await hass.config_entries.async_reload(entry.entry_id)
+                await await_parameter_start(entry)
+                current = entry.runtime_data
+                assert current is not runtime
+                assert first_observation
+                first = first_observation[0]
+                assert set(first.capabilities) == expected
+                assert not first.configuration
+                assert all(
+                    first.last_observation(uid)[1] > started for uid in expected
+                )
+                assert current.performance_test.latest == repeated
+                assert current.performance_test.previous == report
+                assert not current.performance_test.periodic
+                assert registry.async_get_entity_id(
+                    "select", "deltasol", MAIN_R1_UID
+                ) == manual
+                await await_native_control_recovery(
+                    current.relay_coordinator, cohort, timeout=90
+                )
+                assert hass.states.get(manual).state == "Min"
+                assert (Peer.writes, Peer.saves, Peer.bulk_saves) == mutations
+                print(
+                    "NATIVE_CONTRACT manual priority and VBus report reload PASS",
+                    flush=True,
+                )
+        finally:
+            Peer.extra_values[1977] = original_wire_mode
+            current = entry.runtime_data.relay_coordinator
+            make_relay_observations_due(current)
+            await current.async_refresh()
 
 
 async def paired_control_recovery(hass, entry, registry, cohort):
