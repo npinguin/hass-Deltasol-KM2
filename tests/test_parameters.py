@@ -7616,8 +7616,7 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
         method = next(
             node
             for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
-            if isinstance(node, ast.FunctionDef)
-            and node.name == "has_action_identity"
+            if isinstance(node, ast.FunctionDef) and node.name == "has_action_identity"
         )
         namespace = {
             "device_inventory": parameters.device_inventory,
