@@ -7685,7 +7685,15 @@ async def native_vbus_performance_test(hass, entry, registry):
                 assert current is not runtime
                 assert first_observation
                 first = first_observation[0]
-                assert set(first.capabilities) == expected
+                assert set(first.capabilities) == expected, {
+                    "expected_manual": sorted(expected),
+                    "first_live_relays": sorted(first.capabilities),
+                    "first_known_modes": {
+                        uid: cap.current_option
+                        for uid, cap in first.known_relays.items()
+                    },
+                    "history_restored": current.relay_coordinator._observations_restored,
+                }
                 assert not first.configuration
                 assert all(first.last_observation(uid)[1] > started for uid in expected)
                 assert current.performance_test.latest == repeated

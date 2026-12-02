@@ -299,9 +299,8 @@ async def _async_start_parameters(hass, entry, runtime):
     if runtime.closing:
         return
     relay = runtime.relay_coordinator
-    await _async_restore_observations(hass, runtime)
-    if runtime.closing:
-        return
+    # The first refresh owns history restoration, including when a native
+    # listener schedules it before this background task runs.
     await relay.async_refresh()
     if runtime.closing:
         return
@@ -2044,6 +2043,7 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
         self._lock = asyncio.Lock()
         self.closing = False
         self.initial_refresh = True
+        self._observations_restored = False
         self._pending_names = set()
         self._pending_relay_recovery = set()
         self._control_recovery = False
@@ -2686,7 +2686,16 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
         elif error is not None:
             raise UpdateFailed(str(error)) from error
 
+    async def _async_restore_initial_observations(self):
+        """Restore history once under HA's serialized parameter refresh."""
+        if not self._observations_restored:
+            await _async_restore_observations(self.hass, self.runtime)
+            self._observations_restored = True
+
     async def _async_update_data(self):
+        if self.runtime.closing:
+            raise UpdateFailed("Parameter owner is unloading")
+        await self._async_restore_initial_observations()
         if self.runtime.closing:
             raise UpdateFailed("Parameter owner is unloading")
         test = self.runtime.performance_test

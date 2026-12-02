@@ -7680,6 +7680,32 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(coordinator._pending_relay_recovery)
         self.assertFalse(coordinator._control_recovery)
 
+    async def test_initial_observations_restore_once(self):
+        path = (
+            Path(__file__).resolve().parents[1]
+            / "custom_components/deltasol/__init__.py"
+        )
+        method = next(
+            node
+            for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
+            if isinstance(node, ast.AsyncFunctionDef)
+            and node.name == "_async_restore_initial_observations"
+        )
+        restore = AsyncMock()
+        namespace = {"_async_restore_observations": restore}
+        exec(  # noqa: S102
+            compile(ast.Module(body=[method], type_ignores=[]), str(path), "exec"),
+            namespace,
+        )
+        owner = SimpleNamespace(
+            _observations_restored=False, hass=object(), runtime=object()
+        )
+        initialize = namespace[method.name]
+        await initialize(owner)
+        self.assertTrue(owner._observations_restored)
+        await initialize(owner)
+        restore.assert_awaited_once_with(owner.hass, owner.runtime)
+
     async def test_runtime_options_preserve_existing_owner(self):
         path = (
             Path(__file__).resolve().parents[1]
