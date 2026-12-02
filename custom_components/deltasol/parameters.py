@@ -11,7 +11,7 @@ import asyncio
 import struct
 from collections import Counter
 from collections.abc import Callable
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from functools import cached_property, partial
@@ -2209,24 +2209,21 @@ async def refresh_relay_modes(
     progress=None,
     interrupt_on_failure=False,
 ):
-    """Retry ordinary reads; commissioned recovery replans at a failed grant."""
+    """Serialize each read and its observation commit, yielding between grants."""
+    owner = lock if lock is not None else nullcontext()
 
     async def read(operation):
         for delay in (
             (None,) if initial or interrupt_on_failure else (*RELAY_RETRY_DELAYS, None)
         ):
             try:
-                if not telemetry.last_update_success:
-                    raise VBusTransientError(
-                        "Controller telemetry is unavailable", "telemetry"
-                    )
-                if lock is None:
+                async with owner:
                     if guard is not None:
                         guard()
-                    return await run_parameter_job(telemetry.hass, operation)
-                async with lock:
-                    if guard is not None:
-                        guard()
+                    if not telemetry.last_update_success:
+                        raise VBusTransientError(
+                            "Controller telemetry is unavailable", "telemetry"
+                        )
                     return await run_parameter_job(telemetry.hass, operation)
             except VBusTransientError:
                 if delay is None:
@@ -2246,25 +2243,28 @@ async def refresh_relay_modes(
     result = None
     try:
         while True:
-            try:
-                operation = (
-                    batches.throw(result)
-                    if isinstance(result, VBusTransientError)
-                    else batches.send(result)
-                )
-            except StopIteration as finished:
-                return finished.value
-            if isinstance(operation, RelayDiscovery):
-                # This is a completed, positively released grant, not I/O.
+            # A queued action may have taken ownership after the last grant.
+            # Check its commit before advancing or publishing the old plan,
+            # including the final result. No publication inside another action.
+            async with owner:
                 if guard is not None:
                     guard()
-                if not telemetry.last_update_success:
-                    raise VBusTransientError(
-                        "Controller telemetry is unavailable", "telemetry"
+                try:
+                    operation = (
+                        batches.throw(result)
+                        if isinstance(result, VBusTransientError)
+                        else batches.send(result)
                     )
-                progress(operation)
-                result = None
-                continue
+                except StopIteration as finished:
+                    return finished.value
+                if isinstance(operation, RelayDiscovery):
+                    if not telemetry.last_update_success:
+                        raise VBusTransientError(
+                            "Controller telemetry is unavailable", "telemetry"
+                        )
+                    progress(operation)
+                    result = None
+                    continue
             try:
                 result = await read(operation)
             except VBusTransientError as error:

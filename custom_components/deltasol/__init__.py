@@ -2769,6 +2769,7 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
         )
         identity = find_profile(self.telemetry.observed_inventory)[1]
         scope = None
+        skip_discovery = False
         if previous and previous.controller == identity:
             if self.initial_refresh:
                 # Restore read priority only after matching the live owner.
@@ -2855,7 +2856,7 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                     monitoring_disabled=disabled,
                     routine=True,
                 )
-                if (
+                skip_discovery = (
                     not scope.names
                     and not scope.relays
                     and not scope.objects
@@ -2864,22 +2865,7 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                         cap.setting.name in disabled
                         for cap in previous.configuration.values()
                     )
-                ):
-                    await self._async_refresh_missing_measurements(identity)
-                    result = self.data
-                    health = self.api.parameter_transport_health() or {}
-                    if health.get("consecutive_transport_failures", 0):
-                        self._prioritize_control_recovery()
-                        raise UpdateFailed("Controller parameter access is unavailable")
-                    await self._async_performance_step(result, result)
-                    if self.data is not result:
-                        return self.data
-                    self.update_interval = (
-                        self._recovery_interval()
-                        if self._control_recovery
-                        else self._next_refresh_interval(result)
-                    )
-                    return result
+                )
 
         # Recovery scopes are not routine; their controls precede optional
         # fallback. Keep the existing missing-data priority in healthy polling.
@@ -2890,6 +2876,10 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
             self._check_open()
             if self.runtime.closing:
                 raise VBusError("Parameter owner is unloading")
+            if not self.telemetry.last_update_success:
+                raise VBusTransientError(
+                    "Controller telemetry is unavailable", "telemetry"
+                )
             if find_profile(self.telemetry.observed_inventory)[1] != identity:
                 raise VBusError("Controller identity changed during discovery")
             if self.data is not expected_snapshot or (
@@ -2917,28 +2907,43 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                     raise VBusTransientError(
                         "Controller parameter access is unavailable", "availability"
                     )
-            result = await refresh_relay_modes(
-                self.telemetry,
-                self._lock,
-                guard=guard,
-                initial=self.initial_refresh,
-                interrupt_on_failure=bool(previous and previous.controller == identity),
-                configuration_hints=self._configuration_hints(),
-                catalog=self._configuration_catalog(),
-                previous=previous,
-                scope=scope,
-                progress=(
-                    publish_progress
-                    if was_current and not self.initial_refresh
-                    else None
-                ),
-            )
-            guard()
-            if result.controller is None and self.data and self.data.controller:
-                # Missing/ambiguous telemetry is not a new empty installation.
-                # Keep the last snapshot but fail live authorization.
-                raise VBusError("Controller parameter access is unavailable")
-            result = result.reconcile(self.data)
+            if skip_discovery:
+                result = self.data
+            else:
+                result = await refresh_relay_modes(
+                    self.telemetry,
+                    self._lock,
+                    guard=guard,
+                    initial=self.initial_refresh,
+                    interrupt_on_failure=bool(previous and previous.controller == identity),
+                    configuration_hints=self._configuration_hints(),
+                    catalog=self._configuration_catalog(),
+                    previous=previous,
+                    scope=scope,
+                    progress=(
+                        publish_progress
+                        if was_current and not self.initial_refresh
+                        else None
+                    ),
+                )
+                guard()
+                if result.controller is None and self.data and self.data.controller:
+                    # Missing/ambiguous telemetry is not a new empty installation.
+                    # Keep the last snapshot but fail live authorization.
+                    raise VBusError("Controller parameter access is unavailable")
+                result = result.reconcile(self.data)
+            # Optional work cannot commit a different refresh outcome. A
+            # foreground action may finish while either grant is in flight.
+            health = self.api.parameter_transport_health() or {}
+            if not recovering_controls and not health.get(
+                "consecutive_transport_failures", 0
+            ):
+                if fallback_first:
+                    await self._async_performance_step(result, expected_snapshot)
+                elif not names and not owners and not recovery:
+                    await self._async_refresh_missing_measurements(identity)
+                guard()
+
         except VBusError as error:
             # Keep the requested dependency scope until a successful refresh.
             # Never carry pending object identities into a different controller.
@@ -3024,19 +3029,6 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                 if health.get("consecutive_transport_failures", 0):
                     self._prioritize_control_recovery()
                     return result
-                if not fallback_first and not names and not owners and not recovery:
-                    await self._async_refresh_missing_measurements(identity)
-                    # Foreground actions may run during the extra read grant.
-                    if self.data is not expected_snapshot:
-                        return self.data
-                    health = self.api.parameter_transport_health() or {}
-                    if health.get("consecutive_transport_failures", 0):
-                        self._prioritize_control_recovery()
-                        return result
-                if scope and scope.routine:
-                    await self._async_performance_step(result, expected_snapshot)
-                    if self.data is not expected_snapshot:
-                        return self.data
                 self.update_interval = (
                     self._recovery_interval()
                     if self._control_recovery
@@ -3249,6 +3241,7 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                 ).result()
 
             live = await self.telemetry.async_action_telemetry(capability, refresh=True)
+            uncertain = None
             try:
                 verified = await run_parameter_job(
                     self.hass,
@@ -3273,17 +3266,25 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                 )
                 raise
             except VBusError as error:
-                # Restore the normal read-only reconciliation after a local
-                # write error. Reserve relay priority for unresolved grants.
-                health = self.api.parameter_transport_health() or {}
-                if health.get(
-                    "consecutive_transport_failures"
-                ) or _parameter_grant_failed(error):
-                    self._pending_names.add(capability.setting.name)
-                    self._pending_weekly_owners.update(capability.owners)
-                    self._prioritize_control_recovery()
-                self.async_set_update_error(error)
-                raise
+                verified = (
+                    error.observed
+                    if isinstance(error, ConfigurationWriteUncertain)
+                    else None
+                )
+                if verified is None or verified.value is None:
+                    health = self.api.parameter_transport_health() or {}
+                    if health.get(
+                        "consecutive_transport_failures"
+                    ) or _parameter_grant_failed(error):
+                        self._pending_names.add(capability.setting.name)
+                        self._pending_weekly_owners.update(capability.owners)
+                        self._prioritize_control_recovery()
+                    self.async_set_update_error(error)
+                    raise
+                # The actual outcome has been read in a fresh released grant.
+                # Complete the same observation path without replay or a
+                # broad refresh; preserve uncertainty in the caller/journal.
+                uncertain = error
             # A changed selector invalidates dependent controls before the
             # read-only refresh. Never retain a capability derived from an old
             # condition, even if the next refresh fails.
@@ -3300,9 +3301,9 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
             # The pre-write journal remains pending on any uncertain outcome.
             # Only independently verified readback can complete it.
             try:
-                if change_action == "accept":
+                if uncertain is None and change_action == "accept":
                     await self._async_save_change(unique_id, None)
-                elif prepared is not None:
+                elif uncertain is None and prepared is not None:
                     observed = change_observation(verified)
                     await self._async_save_change(
                         unique_id,
@@ -3317,8 +3318,35 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                     "Configuration readback confirmed; change record pending"
                 ) from error
             finally:
+                # The same projection gate applies to every confirmed result.
+                # Fresh command identity is checked before each new action;
+                # a verified observation does not renew unrelated authority.
+                if (
+                    self.closing
+                    or self.runtime.closing
+                    or not self.last_update_success
+                    or not self.telemetry.last_update_success
+                    or verified.unique_id != unique_id
+                    or verified.controller != self.data.controller
+                    or verified.changeset != self.data.changeset
+                    or not self.telemetry.has_action_identity(
+                        verified, self.telemetry.data
+                    )
+                ):
+                    error = uncertain or VBusError("Configuration readback confirmed")
+                    self.async_set_update_error(error)
+                    raise HomeAssistantError(
+                        f"{error}; live identity no longer current"
+                    ) from error
                 self._publish_action(self.data.after_action(verified, dependents))
-                await self._async_confirm_action_dependencies(dependents, owners)
+                try:
+                    await self._async_confirm_action_dependencies(dependents, owners)
+                except HomeAssistantError as error:
+                    if uncertain is not None:
+                        raise HomeAssistantError(f"{uncertain}; {error}") from uncertain
+                    raise
+            if uncertain is not None:
+                raise HomeAssistantError(str(uncertain)) from uncertain
 
     async def async_set_mode(self, unique_id, option):
         """Do not accept calls that bypass entity availability."""

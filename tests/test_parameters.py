@@ -7558,7 +7558,7 @@ class WeeklyReviewTests(unittest.IsolatedAsyncioTestCase):
 
 
 class ActionCompletionTests(unittest.IsolatedAsyncioTestCase):
-    async def test_uncertain_write_reuses_original_read_only_reconciliation(self):
+    async def test_configuration_readback_has_one_commit_boundary(self):
         path = (
             Path(__file__).resolve().parents[1]
             / "custom_components/deltasol/__init__.py"
@@ -7582,14 +7582,36 @@ class ActionCompletionTests(unittest.IsolatedAsyncioTestCase):
         capability = parameters_configuration.ConfigurationCapability(
             setting, identity, identity, 123, 0
         )
+        confirmed = replace(capability, raw=1)
+        sibling = replace(
+            capability, setting=replace(setting, name="Sibling", index=101)
+        )
         uid = capability.unique_id
-        for observed, streak in ((replace(capability, raw=1), 0), (None, 1)):
-            with self.subTest(observed=observed, streak=streak):
+        snapshot = parameters.RelayDiscovery(
+            None,
+            {},
+            {},
+            controller=identity,
+            changeset=123,
+            configuration={uid: capability, sibling.unique_id: sibling},
+        )
+        for success, observed, current, streak in (
+            (True, confirmed, True, 0),
+            (False, confirmed, True, 0),
+            (False, confirmed, False, 0),
+            (False, None, True, 0),
+            (False, None, True, 1),
+        ):
+            with self.subTest(success=success, current=current, streak=streak):
                 error = parameters.ConfigurationWriteUncertain(
                     "partial" if observed else "unavailable", observed
                 )
                 error.__cause__ = parameters.VBusTransientError("Lost ack", "response")
-                run = AsyncMock(side_effect=error)
+                if not observed and not streak:
+                    error.__cause__ = parameters.VBusError("Local rejection")
+                run = AsyncMock(
+                    return_value=confirmed, side_effect=None if success else error
+                )
                 namespace = {
                     "asyncio": asyncio,
                     "HomeAssistantError": ValueError,
@@ -7611,11 +7633,13 @@ class ActionCompletionTests(unittest.IsolatedAsyncioTestCase):
                     _lock=asyncio.Lock(),
                     closing=False,
                     last_update_success=True,
-                    data=SimpleNamespace(configuration={uid: capability}),
-                    runtime=SimpleNamespace(configuration_changes={}),
+                    data=snapshot,
+                    runtime=SimpleNamespace(closing=False, configuration_changes={}),
                     telemetry=SimpleNamespace(
                         last_update_success=True,
+                        data=live,
                         async_action_telemetry=AsyncMock(return_value=live),
+                        has_action_identity=Mock(return_value=current),
                     ),
                     api=SimpleNamespace(
                         set_configuration=Mock(),
@@ -7632,31 +7656,37 @@ class ActionCompletionTests(unittest.IsolatedAsyncioTestCase):
                     _pending_weekly_owners=set(),
                     _prioritize_control_recovery=Mock(),
                     async_set_update_error=Mock(),
+                    async_refresh=AsyncMock(),
                 )
-
-                async def refresh(owner=coordinator):
-                    self.assertFalse(owner._lock.locked())
-
-                coordinator.async_refresh = AsyncMock(side_effect=refresh)
                 for name in names - {"_parameter_grant_failed"}:
                     setattr(
                         coordinator,
                         name,
                         types.MethodType(namespace[name], coordinator),
                     )
-                with self.assertRaisesRegex(ValueError, str(error)):
+                if success:
                     await coordinator.async_set_configuration(uid, True)
+                else:
+                    with self.assertRaisesRegex(ValueError, str(error)):
+                        await coordinator.async_set_configuration(uid, True)
                 run.assert_awaited_once()
                 coordinator._async_save_change.assert_not_called()
-                coordinator._publish_action.assert_not_called()
-                coordinator._async_confirm_action_dependencies.assert_not_called()
-                coordinator.async_set_update_error.assert_called_once_with(error)
-                coordinator.async_refresh.assert_awaited_once()
+                if observed and current:
+                    coordinator._publish_action.assert_called_once()
+                    published = coordinator._publish_action.call_args.args[0]
+                    self.assertEqual(published.configuration[uid], confirmed)
+                    self.assertEqual(
+                        published.configuration[sibling.unique_id], sibling
+                    )
+                    coordinator.async_set_update_error.assert_not_called()
+                    coordinator._async_confirm_action_dependencies.assert_awaited_once()
+                else:
+                    coordinator._publish_action.assert_not_called()
+                    coordinator.async_set_update_error.assert_called_once_with(error)
+                    coordinator._async_confirm_action_dependencies.assert_not_called()
+                self.assertEqual(coordinator.async_refresh.await_count, int(not observed))
                 self.assertEqual(
                     coordinator._prioritize_control_recovery.call_count, streak
-                )
-                self.assertEqual(
-                    coordinator._pending_names, {setting.name} if streak else set()
                 )
 
     async def test_verified_mutation_reports_failed_dependency_read(self):
@@ -8095,6 +8125,68 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await refresh, "verified")
         await foreground
         self.assertEqual(order, ["first", "action", "second"])
+
+    async def test_read_plan_cannot_commit_during_foreground_action(self):
+        async def exercise(checkpoint):
+            lock = asyncio.Lock()
+            grant_started = asyncio.Event()
+            finish_grant = asyncio.Event()
+            action_started = asyncio.Event()
+            finish_action = asyncio.Event()
+            committed = False
+            published = Mock()
+            snapshot = parameters.RelayDiscovery(None, {}, {})
+
+            async def execute(function, *args):
+                grant_started.set()
+                await finish_grant.wait()
+                return function(*args)
+
+            def batches(*args, **kwargs):
+                yield lambda: None
+                if checkpoint:
+                    yield snapshot
+                return snapshot
+
+            def guard():
+                if committed:
+                    raise parameters.VBusError("superseded")
+
+            async def action():
+                nonlocal committed
+                async with lock:
+                    action_started.set()
+                    await finish_action.wait()
+                    committed = True
+
+            source = self.coordinator(Mock())
+            source.hass.async_add_executor_job = execute
+            source.api.relay_discovery_batches = batches
+            refresh = asyncio.create_task(
+                parameters.refresh_relay_modes(
+                    source, lock, guard=guard, progress=published
+                )
+            )
+            await grant_started.wait()
+            foreground = asyncio.create_task(action())
+            await asyncio.sleep(0)
+            finish_grant.set()
+            await action_started.wait()
+            try:
+                await asyncio.sleep(0)
+                await asyncio.sleep(0)
+                self.assertFalse(refresh.done())
+                published.assert_not_called()
+            finally:
+                finish_action.set()
+                await foreground
+            with self.assertRaisesRegex(parameters.VBusError, "superseded"):
+                await refresh
+            published.assert_not_called()
+
+        for checkpoint in (False, True):
+            with self.subTest(checkpoint=checkpoint):
+                await exercise(checkpoint)
 
     async def test_progress_respects_guard_before_publishing(self):
         source = self.coordinator(Mock())

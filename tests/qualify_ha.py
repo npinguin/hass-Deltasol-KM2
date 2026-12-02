@@ -5705,6 +5705,28 @@ async def native_partial_weekly_write(hass, entry, registry, *, request=None):
     runtime = entry.runtime_data
     relay = runtime.relay_coordinator
     before = (Peer.writes, Peer.saves, Peer.bulk_saves)
+    siblings = {
+        key: cap.raw
+        for key, cap in relay.data.configuration.items()
+        if cap.setting.weekly_slot is not None and key != uid
+    }
+    other_words = {
+        index: tuple(words)
+        for index, words in Peer.weekly_words.items()
+        if index != 18419
+    }
+
+    def assert_siblings():
+        assert all(
+            key in relay.data.configuration
+            and relay.data.configuration[key].raw == raw
+            for key, raw in siblings.items()
+        )
+        assert all(
+            tuple(Peer.weekly_words[index]) == words
+            for index, words in other_words.items()
+        )
+
     # First word changes physically, its acknowledgement is lost. The
     # requested third interval lives in word two, which is never sent.
     Peer.fail_bulk_subindex = 0
@@ -5742,6 +5764,7 @@ async def native_partial_weekly_write(hass, entry, registry, *, request=None):
             "retained": uid in relay.data.retained_settings,
             "health": relay.api.parameter_transport_health(),
         }
+        assert_siblings()
         record = runtime.configuration_changes[uid]
         stored = await runtime.capture_store.async_load()
         assert stored["configuration_changes"][uid] == record
@@ -5756,6 +5779,7 @@ async def native_partial_weekly_write(hass, entry, registry, *, request=None):
             restored = await request(schedule, review["token"])
             assert restored["success"], restored
         assert hass.states.get(schedule).state == original
+        assert_siblings()
         assert (Peer.writes, Peer.saves, Peer.bulk_saves) == (
             before[0],
             before[1],
