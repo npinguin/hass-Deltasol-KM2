@@ -7558,6 +7558,33 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
             api=SimpleNamespace(relay_discovery_batches=batches),
         )
 
+    async def test_http_only_interruption_is_not_a_failed_bus_grant(self):
+        path = (
+            Path(__file__).resolve().parents[1]
+            / "custom_components/deltasol/__init__.py"
+        )
+        method = next(
+            node
+            for node in ast.parse(path.read_text(encoding="utf-8")).body
+            if isinstance(node, ast.FunctionDef)
+            and node.name == "_parameter_grant_failed"
+        )
+        namespace = {"VBusTransientError": parameters.VBusTransientError}
+        exec(  # noqa: S102
+            compile(ast.Module(body=[method], type_ignores=[]), str(path), "exec"),
+            namespace,
+        )
+        failed = namespace["_parameter_grant_failed"]
+        for phase in ("telemetry", "acquisition", "response", "release"):
+            with self.subTest(phase=phase):
+                error = parameters.VBusTransientError("Interrupted", phase)
+                wrapped = RuntimeError("Refresh failed")
+                wrapped.__cause__ = error
+                self.assertEqual(failed(error), phase != "telemetry")
+                self.assertEqual(failed(wrapped), phase != "telemetry")
+        self.assertFalse(failed(None))
+        self.assertFalse(failed(parameters.VBusError("Identity changed")))
+
     async def test_later_recovery_fault_does_not_restart_manual_pass(self):
         path = (
             Path(__file__).resolve().parents[1]
