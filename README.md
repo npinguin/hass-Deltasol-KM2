@@ -81,6 +81,8 @@ Baseline: exact qualified and published 1.3.0 TEST. Site acceptance failed after
 
 - Discovery must distinguish waiting for a healthy control-recovery owner (no capture retry or VBus grant) from a genuinely failed HTTP acquisition (existing capture recovery status and capped retry cadence, without a VBus grant). Pending control recovery must not initiate optional temperature fallback while HTTP is unavailable. Preserve the committed capture offset, automatic resumption, no write replay, and existing sustained-outage native test and deadlines; verify both conditions in a deterministic source regression.
 
+- A later interrupted grant during operational recovery must continue the existing failed-object/operating-control plan instead of repeatedly restarting manual relay recovery and withdrawing previously verified siblings. Seed manual/uncertain relay demand on the first fault or when the entire parameter channel has lost live authority; preserve explicit uncertain-action demand and retry the manual scope after a failed first grant. A successful unrelated grant does not establish a property readback. Keep the same coordinator, transport lock, existing snapshots and bounded object ordering. Test repeated recovery faults, partial observations, and no mutation replay. Native observation and fresh command identity are distinct; use one exact controller/device identity predicate for native command-readiness evidence and action preflight, without removing the explicit refresh-and-verify action path.
+
 ### Community Ready — 1.3.0 (issue #19)
 
 Baseline: exact published 1.2.22 TEST. Preserve the original upstream gateway support and all qualified 1.2.22 capabilities. A controller without a verified profile is a normal installation, not an error.
