@@ -1982,6 +1982,16 @@ class DeltasolCoordinator(DataUpdateCoordinator):
                 return data
 
 
+def _parameter_grant_failed(error):
+    """Distinguish a failed bus grant from an interrupted HTTP read plan."""
+    cause = (
+        error
+        if isinstance(error, VBusTransientError)
+        else getattr(error, "__cause__", None)
+    )
+    return isinstance(cause, VBusTransientError) and cause.phase != "telemetry"
+
+
 class RefreshSuperseded(VBusError):
     """A newer verified action superseded an in-flight read sequence."""
 
@@ -2626,7 +2636,7 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                 (len(live_after), len(self.telemetry.stale_http_keys)),
                 reason,
             )
-        if isinstance(error, VBusTransientError) or after.get(
+        if _parameter_grant_failed(error) or after.get(
             "consecutive_transport_failures", 0
         ):
             self._prioritize_control_recovery()
@@ -2710,11 +2720,7 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                 and not self.initial_refresh
                 and (
                     self._control_recovery
-                    or isinstance(self.last_exception, VBusTransientError)
-                    or isinstance(
-                        getattr(self.last_exception, "__cause__", None),
-                        VBusTransientError,
-                    )
+                    or _parameter_grant_failed(self.last_exception)
                 )
             ):
                 self._prioritize_control_recovery()
@@ -2905,13 +2911,13 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                 self.telemetry.fallback_keys.clear()
                 self.telemetry.async_update_listeners()
             if (
-                isinstance(error, VBusTransientError)
+                _parameter_grant_failed(error)
                 and previous
                 and identity
                 and previous.controller == identity
             ):
                 self._prioritize_control_recovery()
-            elif not isinstance(error, RefreshSuperseded):
+            elif not isinstance(error, (RefreshSuperseded, VBusTransientError)):
                 self._control_recovery = False
             self.update_interval = (
                 self._recovery_interval()
@@ -3044,7 +3050,7 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                         },
                     )
                 except VBusError as error:
-                    if isinstance(error, VBusTransientError):
+                    if _parameter_grant_failed(error):
                         # A secondary failure does not invalidate a verified
                         # control, but must yield the next grant to recovery.
                         self._request_control_recovery()
