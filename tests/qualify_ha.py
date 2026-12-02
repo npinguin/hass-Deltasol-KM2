@@ -7737,7 +7737,11 @@ async def paired_control_recovery(hass, entry, registry, cohort):
 
 async def native_priority_control_recovery(hass, entry, registry):
     """Actual controller and module overrides, loss, readback and new action."""
+    from datetime import UTC, datetime
+
     from homeassistant.exceptions import HomeAssistantError
+
+    from custom_components.deltasol.parameters import SESSION_FAILURE_GAPS
 
     runtime = entry.runtime_data
     telemetry = runtime.coordinator
@@ -7780,7 +7784,6 @@ async def native_priority_control_recovery(hass, entry, registry):
         original_packet = Peer.packet_timestamp
         original_snapshot = Peer.snapshot_timestamp
         original_interval = telemetry._normal_http_interval or telemetry.update_interval
-        before = api.parameter_transport_health()["failed_sessions"]
         failure_count = 3 if uid == MAIN_R1_UID else 1
 
         def observe_batches(*args, **kwargs):
@@ -7806,6 +7809,8 @@ async def native_priority_control_recovery(hass, entry, registry):
             assert telemetry.update_interval.total_seconds() == 5
             make_relay_observations_due(relay)
             await hass.async_add_executor_job(api.close_parameter_connection)
+            baseline = api.parameter_transport_health()
+            before = baseline["failed_sessions"]
             started = time.monotonic()
             with patch.object(api, "relay_discovery_batches", new=observe_batches):
                 await relay.async_refresh()
@@ -7820,20 +7825,45 @@ async def native_priority_control_recovery(hass, entry, registry):
                     relay.update_interval.total_seconds()
                     <= max(1, health["cooldown_seconds"]) + 1
                 )
-                last_fault = time.monotonic()
-                last_cooldown = health["cooldown_seconds"]
-                observed_failures = before + 1
                 async with asyncio.timeout(90):
                     while hass.states.get(manual).state != "Min":
-                        health = api.parameter_transport_health()
-                        if health["failed_sessions"] > observed_failures:
-                            observed_failures = health["failed_sessions"]
-                            last_fault = time.monotonic()
-                            last_cooldown = health["cooldown_seconds"]
                         await asyncio.sleep(0.05)
                 first_control = time.monotonic() - started
-                assert observed_failures == before + failure_count
-                assert time.monotonic() - last_fault <= last_cooldown + 5
+                # Read the completed transport counters at the verified
+                # entity transition, not the last asynchronous polling sample.
+                health = api.parameter_transport_health()
+                failures = Counter(health["failure_counts"]) - Counter(
+                    baseline["failure_counts"]
+                )
+                expected_failures = {"bus_acquisition": 1}
+                if failure_count == 3:
+                    expected_failures = {
+                        "bus_acquisition": 2,
+                        "release_unconfirmed": 1,
+                    }
+                remaining_faults = (
+                    Peer.drop_next_offer,
+                    Peer.silent_offers,
+                    Peer.failed_release_sessions,
+                )
+                assert (
+                    health["failed_sessions"] == before + failure_count
+                    and failures == expected_failures
+                    and remaining_faults == (False, 0, 0)
+                ), (
+                    f"{uid}: expected {expected_failures}, actual {dict(failures)}, "
+                    f"sessions={health['failed_sessions'] - before}, "
+                    f"remaining_peer_faults={remaining_faults}, "
+                    f"last_failure={health['last_failure']}, "
+                    f"first_control={first_control:.2f}s, scopes={scopes}"
+                )
+                last_fault = datetime.fromisoformat(
+                    health["last_failure"]["observed_at"]
+                )
+                last_cooldown = SESSION_FAILURE_GAPS[failure_count - 1]
+                assert (
+                    datetime.now(UTC) - last_fault
+                ).total_seconds() <= last_cooldown + 5
                 assert hass.states.get(sibling).state == "unavailable"
                 assert all(
                     scope and scope.recovery_relays == expected for scope in scopes[1:]
