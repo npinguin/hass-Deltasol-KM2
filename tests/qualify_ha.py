@@ -6304,9 +6304,7 @@ async def representative_refresh(hass, entry, registry, directory, button):
             await native_monitoring_lifecycle(hass, entry, registry)
         async with asyncio.timeout(60):
             await native_hqm_fallback(hass, entry, registry)
-        with patch(
-            "custom_components.deltasol.parameters.SESSION_GAP_SECONDS", 1.5
-        ):
+        with patch("custom_components.deltasol.parameters.SESSION_GAP_SECONDS", 1.5):
             await native_priority_control_recovery(hass, entry, registry)
         await native_vbus_performance_test(hass, entry, registry)
         async with asyncio.timeout(90):
