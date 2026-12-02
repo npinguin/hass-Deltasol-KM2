@@ -7558,6 +7558,87 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
             api=SimpleNamespace(relay_discovery_batches=batches),
         )
 
+    async def test_later_recovery_fault_does_not_restart_manual_pass(self):
+        path = (
+            Path(__file__).resolve().parents[1]
+            / "custom_components/deltasol/__init__.py"
+        )
+        method = next(
+            node
+            for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
+            if isinstance(node, ast.FunctionDef)
+            and node.name == "_prioritize_control_recovery"
+        )
+        namespace = {}
+        exec(  # noqa: S102
+            compile(ast.Module(body=[method], type_ignores=[]), str(path), "exec"),
+            namespace,
+        )
+        recover = namespace["_prioritize_control_recovery"]
+        coordinator = SimpleNamespace(
+            _control_recovery=False,
+            _pending_relay_recovery=set(),
+            last_update_success=True,
+            data=SimpleNamespace(
+                known_relays={
+                    "manual": SimpleNamespace(current_option="Min"),
+                    "auto": SimpleNamespace(current_option="Auto"),
+                }
+            ),
+            _recovery_interval=Mock(return_value=timedelta(seconds=10)),
+            runtime=SimpleNamespace(closing=False),
+            hass=SimpleNamespace(async_create_task=Mock()),
+            telemetry=SimpleNamespace(async_request_refresh=Mock()),
+        )
+        recover(coordinator)
+        self.assertTrue(coordinator._control_recovery)
+        self.assertEqual(coordinator._pending_relay_recovery, {"manual"})
+        coordinator._pending_relay_recovery.clear()
+        # The manual pass has succeeded; a later grant failed. Keep its
+        # observations and continue the operational recovery plan.
+        recover(coordinator)
+        self.assertFalse(coordinator._pending_relay_recovery)
+        coordinator._pending_relay_recovery.add("uncertain")
+        recover(coordinator)
+        self.assertEqual(coordinator._pending_relay_recovery, {"uncertain"})
+        # Complete channel loss requires manual priority again.
+        coordinator.last_update_success = False
+        recover(coordinator)
+        self.assertEqual(coordinator._pending_relay_recovery, {"manual", "uncertain"})
+        coordinator.hass.async_create_task.assert_called_once()
+        self.assertEqual(coordinator.update_interval, timedelta(seconds=10))
+
+    async def test_command_identity_rejects_ambiguous_controller(self):
+        path = (
+            Path(__file__).resolve().parents[1]
+            / "custom_components/deltasol/__init__.py"
+        )
+        method = next(
+            node
+            for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
+            if isinstance(node, ast.FunctionDef)
+            and node.name == "has_action_identity"
+        )
+        namespace = {
+            "device_inventory": parameters.device_inventory,
+            "find_profile": parameters.find_profile,
+            "find_device": parameters.find_device,
+        }
+        exec(  # noqa: S102
+            compile(ast.Module(body=[method], type_ignores=[]), str(path), "exec"),
+            namespace,
+        )
+        live = telemetry()
+        identity = parameters.find_profile(parameters.device_inventory(live))[1]
+        self.assertIsNotNone(identity)
+        capability = SimpleNamespace(controller=identity, device=identity)
+        coordinator = SimpleNamespace(action_telemetry=live)
+        ready = namespace["has_action_identity"]
+        self.assertTrue(ready(coordinator, capability))
+        self.assertFalse(ready(coordinator, capability, {}))
+        other = telemetry(channel="01", source="Other controller")
+        self.assertFalse(ready(coordinator, capability, {**live, **other}))
+
     async def test_capture_distinguishes_control_wait_from_http_outage(self):
         path = (
             Path(__file__).resolve().parents[1]
