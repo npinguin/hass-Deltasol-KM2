@@ -2529,7 +2529,12 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
             # The bulk HTTP service can fail independently of the identity
             # endpoint and VBus. Keep controls unavailable; only positively
             # re-identified read-only temperatures can remain live.
-            if self.data and self.data.controller:
+            if (
+                self.data
+                and self.data.controller
+                and not self._control_recovery
+                and not self._pending_relay_recovery
+            ):
                 await self._async_refresh_missing_measurements(
                     self.data.controller, http_failed=True
                 )
@@ -2865,6 +2870,12 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                 pass
             if self.runtime.stop_capture:
                 return None
+            if not self.telemetry.last_update_success:
+                # An actual HTTP outage is not merely waiting for a grant.
+                # Report it through the capture's existing recovery cadence.
+                raise VBusTransientError(
+                    "Controller telemetry is unavailable", "telemetry"
+                )
             if self._control_recovery or self._pending_relay_recovery:
                 # The existing coordinator owns the recovery plan. Waiting
                 # is not a failed read and must not consume capture retries.
@@ -2884,12 +2895,12 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                 if self.runtime.stop_capture:
                     return None
                 self._check_open()
-                if self._control_recovery or self._pending_relay_recovery:
-                    continue
                 if not self.telemetry.last_update_success:
                     raise VBusTransientError(
                         "Controller telemetry is unavailable", "telemetry"
                     )
+                if self._control_recovery or self._pending_relay_recovery:
+                    continue
                 try:
                     return await run_parameter_job(
                         self.hass,
