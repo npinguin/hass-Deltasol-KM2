@@ -694,6 +694,14 @@ class ConfigurationConstraintRejected(VBusError):
     """The observed current contract rejects the requested value."""
 
 
+class ConfigurationWriteUncertain(VBusError):
+    """A failed write may carry positively verified, independently read evidence."""
+
+    def __init__(self, outcome, observed=None):
+        super().__init__(f"VBus write outcome uncertain: {outcome}")
+        self.observed = observed
+
+
 @dataclass(frozen=True)
 class RefreshScope:
     """Read exact dependent properties or recover an entire failed object."""
@@ -3500,10 +3508,14 @@ class RelayParameters:
                 if not attempted:
                     raise
                 outcome = "unavailable"
+                confirmed = None
                 try:
                     with self._session(profile.address) as session:
                         observed = current_contract(session)
+                    # Only a successfully released independent grant and the
+                    # same live contract can provide usable readback evidence.
                     if same_context(observed):
+                        confirmed = observed
                         outcome = (
                             "previous"
                             if observed.raw == capability.raw
@@ -3513,7 +3525,7 @@ class RelayParameters:
                         )
                 except (OSError, VBusError):
                     pass
-                raise VBusError(f"VBus write outcome uncertain: {outcome}") from error
+                raise ConfigurationWriteUncertain(outcome, confirmed) from error
         return verified
 
     def set_mode(self, telemetry, capability, option):

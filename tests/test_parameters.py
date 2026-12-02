@@ -2502,11 +2502,39 @@ class ParameterTests(unittest.TestCase):
             raise parameters.VBusError("VBus write outcome uncertain")
 
         self.session.write_packed_verified.side_effect = partial
-        with self.assertRaisesRegex(parameters.VBusError, "outcome uncertain: partial"):
+        with self.assertRaisesRegex(
+            parameters.ConfigurationWriteUncertain, "outcome uncertain: partial"
+        ) as failure:
             self.api.set_configuration(
                 telemetry(), updated, "06:00-07:00, 09:00-10:00, 11:00-12:00", catalogue
             )
+        observed = failure.exception.observed
+        self.assertEqual(observed.unique_id, updated.unique_id)
+        self.assertEqual(observed.raw, (0x28241C18, -1, -1))
+        self.assertEqual(observed.value, "06:00-07:00, 09:00-10:00")
+        self.assertEqual(observed.owners, updated.owners)
+        self.assertEqual(observed.reference_context, updated.reference_context)
         self.assertEqual(self.session.write_packed_verified.call_count, 2)
+        self.session.write_verified.assert_not_called()
+
+        # The same failed mutation without a live, allocated program cannot
+        # supply command authority. No stale snapshot or automatic retry.
+        state[:] = updated.raw
+
+        def lost_allocation(address, index, before, wanted, changeset):
+            state[0] = wanted[0]
+            self.values["Wsu1_Belegt"] = (18414, 0)
+            raise parameters.VBusError("VBus write outcome uncertain")
+
+        self.session.write_packed_verified.side_effect = lost_allocation
+        with self.assertRaisesRegex(
+            parameters.ConfigurationWriteUncertain, "outcome uncertain: unavailable"
+        ) as failure:
+            self.api.set_configuration(
+                telemetry(), updated, "06:00-07:00, 09:00-10:00, 11:00-12:00", catalogue
+            )
+        self.assertIsNone(failure.exception.observed)
+        self.assertEqual(self.session.write_packed_verified.call_count, 3)
         self.session.write_verified.assert_not_called()
 
     def test_compound_differential_requires_live_parent_child_and_unit(self):

@@ -5337,46 +5337,19 @@ async def qualify(directory, phase):
         semantic_pacing.close()
         print("ISOLATED_HA native semantic matrix PASS", flush=True)
 
-        # Lose the first stage acknowledgement after it changed the day.
-        # The requested third interval lives in word two, which is never sent.
-        Peer.fail_bulk_subindex = 0
-        error = await rejected_schedule("06:00-07:00, 09:00-10:00, 11:00-12:00")
-        assert "outcome uncertain: partial" in error
-        assert Peer.bulk_saves == bulk_before + 2
-        assert Peer.weekly_words[18419] == [0x28241C18, -1, -1]
-        assert hass.states.get(schedule).state == "06:00-07:00, 09:00-10:00"
-        # The persisted pre-write observation survives the partial outcome.
-        # Recover through the same reviewed Undo action; never replay blindly.
-        from custom_components.deltasol.configuration import configuration_change_view
+        async def undo_schedule(entity_id, token):
+            return await dashboard_request(
+                admin,
+                "deltasol/dashboard/action",
+                entry_id=entry.entry_id,
+                entity_id=entity_id,
+                value=None,
+                change_action="undo",
+                change_token=token,
+            )
 
-        schedule_uid = registry.async_get(schedule).unique_id
-        runtime = entry.runtime_data
-        record = runtime.configuration_changes[schedule_uid]
-        stored = await runtime.capture_store.async_load()
-        assert stored["configuration_changes"][schedule_uid] == record
-        assert record["pending"]
-        assert record["previous"]["value"] == "08:30-10:00, 18:00-20:00"
-        review = configuration_change_view(
-            record, runtime.relay_coordinator.data.configuration[schedule_uid]
-        )
-        assert review["status"] == "change_uncertain" and review["undo"]
-        restored = await dashboard_request(
-            admin,
-            "deltasol/dashboard/action",
-            entry_id=entry.entry_id,
-            entity_id=schedule,
-            value=None,
-            change_action="undo",
-            change_token=review["token"],
-        )
-        assert restored["success"], restored
-        assert hass.states.get(schedule).state == "08:30-10:00, 18:00-20:00"
+        await native_partial_weekly_write(hass, entry, registry, request=undo_schedule)
         assert Peer.bulk_saves == bulk_before + 3
-        assert json.loads(Peer.weekly_file.read_text(encoding="utf-8"))["18419"] == [
-            0x50482822,
-            -1,
-            -1,
-        ]
 
         await native_partial_dependency_readback(hass, registry)
 
@@ -5715,6 +5688,73 @@ async def native_weekly_dependencies(hass, registry, *, restore=False):
     assert entity("Wsu2_Schaltuhr_Woche_TagMo_Daten", "text") == day
     assert Peer.saves == before[1] + (2 if restore else 3)
     print("NATIVE_CONTRACT DS-PAR weekly dependency completion PASS", flush=True)
+
+
+async def native_partial_weekly_write(hass, entry, registry, *, request=None):
+    """A lost acknowledgement must publish the actual partial day, never replay."""
+    from homeassistant.exceptions import HomeAssistantError
+
+    from custom_components.deltasol.configuration import configuration_change_view
+
+    uid = "isolated-gateway_7112_Wsu1_Schaltuhr_Woche_TagMo_Daten_configuration"
+    schedule = registry.async_get_entity_id("text", "deltasol", uid)
+    assert schedule
+    original = hass.states.get(schedule).state
+    original_words = list(Peer.weekly_words[18419])
+    assert original in ("08:00-10:00, 18:00-20:00", "08:30-10:00, 18:00-20:00")
+    runtime = entry.runtime_data
+    relay = runtime.relay_coordinator
+    before = (Peer.writes, Peer.saves, Peer.bulk_saves)
+    # First word changes physically, its acknowledgement is lost. The
+    # requested third interval lives in word two, which is never sent.
+    Peer.fail_bulk_subindex = 0
+    try:
+        try:
+            await hass.services.async_call(
+                "text",
+                "set_value",
+                {
+                    "entity_id": schedule,
+                    "value": "06:00-07:00, 09:00-10:00, 11:00-12:00",
+                },
+                blocking=True,
+            )
+        except HomeAssistantError as error:
+            assert "outcome uncertain: partial" in str(error), str(error)
+        else:
+            raise AssertionError("Partial weekly write reported success")
+        assert Peer.fail_bulk_subindex is None
+        assert (Peer.writes, Peer.saves, Peer.bulk_saves) == before
+        assert Peer.weekly_words[18419] == [0x28241C18, -1, -1]
+        assert hass.states.get(schedule).state == "06:00-07:00, 09:00-10:00", {
+            "state": hass.states.get(schedule).state,
+            "live": uid in relay.data.configuration,
+            "health": relay.api.parameter_transport_health(),
+        }
+        record = runtime.configuration_changes[uid]
+        stored = await runtime.capture_store.async_load()
+        assert stored["configuration_changes"][uid] == record
+        assert record["pending"] and record["previous"]["value"] == original
+        review = configuration_change_view(record, relay.data.configuration[uid])
+        assert review["status"] == "change_uncertain" and review["undo"]
+        if request is None:
+            await relay.async_set_configuration(
+                uid, None, change_action="undo", change_token=review["token"]
+            )
+        else:
+            restored = await request(schedule, review["token"])
+            assert restored["success"], restored
+        assert hass.states.get(schedule).state == original
+        assert (Peer.writes, Peer.saves, Peer.bulk_saves) == (
+            before[0],
+            before[1],
+            before[2] + 1,
+        )
+        persisted_words = json.loads(Peer.weekly_file.read_text(encoding="utf-8"))
+        assert persisted_words["18419"] == original_words
+    finally:
+        Peer.fail_bulk_subindex = None
+    print("NATIVE_CONTRACT partial weekly readback and reviewed undo PASS", flush=True)
 
 
 async def native_partial_dependency_readback(hass, registry):
@@ -6227,6 +6267,9 @@ async def representative_refresh(hass, entry, registry, directory, button):
             await native_monitoring_lifecycle(hass, entry, registry)
         async with asyncio.timeout(60):
             await native_hqm_fallback(hass, entry, registry)
+        # Use the same production-pacing uncertain-write contract as the
+        # packaged semantic matrix before the remaining lifecycle regressions.
+        await native_partial_weekly_write(hass, entry, registry)
         # Full multi-fault manual recovery is measured once on the exact
         # packaged upgrade. Keep the report/reload-to-configuration regression
         # here because this archive-specific sequence previously failed.

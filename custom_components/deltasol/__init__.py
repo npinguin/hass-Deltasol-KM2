@@ -88,6 +88,7 @@ from .discovery import (
 from .parameters import (
     FAILED_OBJECTS_PER_REFRESH,
     ConfigurationConstraintRejected,
+    ConfigurationWriteUncertain,
     RefreshScope,
     RelayDiscovery,
     device_inventory,
@@ -3270,9 +3271,58 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                 )
                 raise
             except VBusError as error:
+                observed = (
+                    error.observed
+                    if isinstance(error, ConfigurationWriteUncertain)
+                    else None
+                )
+                if (
+                    observed is not None
+                    and observed.unique_id == unique_id
+                    and observed.controller == capability.controller
+                    and observed.changeset == capability.changeset
+                    and not self.closing
+                    and not self.runtime.closing
+                    and self.last_update_success
+                    and self.telemetry.last_update_success
+                    and self.telemetry.has_action_identity(observed)
+                    and not (self.api.parameter_transport_health() or {}).get(
+                        "consecutive_transport_failures", 0
+                    )
+                ):
+                    # The independent readback is current, even though the
+                    # write outcome is uncertain. Publish only verified
+                    # evidence through the normal action/dependency path.
+                    # Keep the durable pre-write journal pending for review.
+                    changed = observed.raw != capability.raw
+                    timer = observed.setting.timer_reference if changed else None
+                    dependents, _, owners = (
+                        self.data.affected_configuration(
+                            observed.setting.name,
+                            timer_owner=timer.name if timer else None,
+                        )
+                        if changed
+                        else (set(), set(), set())
+                    )
+                    self._publish_action(self.data.after_action(observed, dependents))
+                    try:
+                        await self._async_confirm_action_dependencies(
+                            dependents, owners
+                        )
+                    except HomeAssistantError as reconciliation:
+                        raise HomeAssistantError(
+                            f"{error}; {reconciliation}"
+                        ) from error
+                    # Do not let the outer generic error handler discard the
+                    # verified target in a relay-only recovery refresh.
+                    raise HomeAssistantError(str(error)) from error
                 if isinstance(error, VBusTransientError) or str(error).startswith(
                     "VBus write outcome uncertain"
                 ):
+                    # If independent readback failed, withhold authority and
+                    # retain exact target demand alongside relay recovery.
+                    self._pending_names.add(capability.setting.name)
+                    self._pending_weekly_owners.update(capability.owners)
                     self._prioritize_control_recovery()
                 self.async_set_update_error(error)
                 raise
