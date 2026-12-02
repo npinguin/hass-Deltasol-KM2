@@ -7249,9 +7249,7 @@ async def keep_connected_lifecycle(hass, entry, registry):
                 Peer.drop_relay_response = True
                 async with asyncio.timeout(90):
                     await relay.async_refresh()
-                    await await_native_control_recovery(
-                        relay, controls.keys()
-                    )
+                    await await_native_control_recovery(relay, controls.keys())
                     assert relay.last_update_success
                 assert not Peer.drop_relay_response
                 recovered = api.parameter_transport_health()
@@ -7449,9 +7447,8 @@ async def await_native_control_recovery(relay, expected=(), *, timeout=90):
             not relay.last_update_success
             or relay._control_recovery
             or relay._pending_relay_recovery
-            or not set(expected) <= (
-                relay.data.capabilities.keys() | relay.data.configuration.keys()
-            )
+            or not set(expected)
+            <= (relay.data.capabilities.keys() | relay.data.configuration.keys())
         ):
             await asyncio.sleep(0.1)
 
@@ -7479,6 +7476,7 @@ async def native_priority_control_recovery(hass, entry, registry):
 
     if previous_sibling != "Auto":
         await set_mode(sibling, "Auto")
+
     async def recover(uid):
         manual = registry.async_get_entity_id("select", "deltasol", uid)
         assert manual
@@ -7499,9 +7497,7 @@ async def native_priority_control_recovery(hass, entry, registry):
         armed = False
         original_packet = Peer.packet_timestamp
         original_snapshot = Peer.snapshot_timestamp
-        original_interval = (
-            telemetry._normal_http_interval or telemetry.update_interval
-        )
+        original_interval = telemetry._normal_http_interval or telemetry.update_interval
         before = api.parameter_transport_health()["failed_sessions"]
         failure_count = 3 if uid == MAIN_R1_UID else 1
 
@@ -7538,9 +7534,10 @@ async def native_priority_control_recovery(hass, entry, registry):
                 assert not relay.last_update_success
                 assert hass.states.get(manual).state == "unavailable"
                 assert hass.states.get(sibling).state == "unavailable"
-                assert relay.update_interval.total_seconds() <= max(
-                    1, health["cooldown_seconds"]
-                ) + 1
+                assert (
+                    relay.update_interval.total_seconds()
+                    <= max(1, health["cooldown_seconds"]) + 1
+                )
                 last_fault = time.monotonic()
                 last_cooldown = health["cooldown_seconds"]
                 observed_failures = before + 1
@@ -7557,12 +7554,12 @@ async def native_priority_control_recovery(hass, entry, registry):
                 assert time.monotonic() - last_fault <= last_cooldown + 5
                 assert hass.states.get(sibling).state == "unavailable"
                 assert all(
-                    scope and scope.recovery_relays == expected
-                    for scope in scopes[1:]
+                    scope and scope.recovery_relays == expected for scope in scopes[1:]
                 ), scopes
-                assert hass.states.get(manual).attributes[
-                    "command_identity_current"
-                ] is False
+                assert (
+                    hass.states.get(manual).attributes["command_identity_current"]
+                    is False
+                )
                 # No command may be sent while the gateway cannot supply
                 # fresh ownership evidence, despite a live VBus readback.
                 try:
