@@ -14,8 +14,10 @@ permissions:
   pull-requests: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  # A Draft transition performs no validation and must not interrupt a real run.
+  # Serialize substantive runs; the publisher rechecks live PR head/base/title.
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}-${{ github.event.action == 'converted_to_draft' && 'transition' || 'validation' }}
+  cancel-in-progress: false
 
 jobs:
   reuse:
@@ -203,6 +205,9 @@ jobs:
             local budget=180
             case "$1" in
               smoke-browser) budget=270 ;;
+              # Shared capture/reload and full fault recovery journeys are bounded
+              # individually; allow their combined runtime and HA shutdown.
+              smoke-restart-stored) budget=300 ;;
               # This phase now includes the separately bounded archive, registry
               # reload, two delayed-fault, benchmark and configuration journeys.
               # Keep their functional deadlines; allow their combined duration.
