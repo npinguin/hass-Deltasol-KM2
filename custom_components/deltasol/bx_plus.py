@@ -140,9 +140,9 @@ def bx_plus_telemetry_binding(key, endpoint, controller):
         and destination == controller.address
     ):
         for number in range(1, 7):
-            if field_id == f"{4 * (number - 1):03d}_4_0" and endpoint.unit in (
-                "Ω",
-                "Ohm",
+            if (
+                field_id == f"{4 * (number - 1):03d}_4_0"
+                and endpoint.unit.casefold() in ("ω", "ohm", "ohms")
             ):
                 return address, f"input/S{number}/resistance"
     elif command == 0x0200 and address == 0x7112 and 0x6651 <= destination <= 0x665F:

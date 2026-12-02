@@ -142,6 +142,8 @@ def telemetry_field_inventory(telemetry, discovery, capture, catalogue_identity)
         observed = previous if fallback else endpoint
         value = observed.value
         unit = observed.unit
+        if unit.casefold() in ("ω", "ohm", "ohms"):
+            unit = "Ω"
         # The gateway may contain arbitrary text. Export only native
         # numerical evidence and a bounded set of measurement units.
         if unit not in (

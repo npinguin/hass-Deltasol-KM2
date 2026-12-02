@@ -706,6 +706,7 @@ class RefreshScope:
     rotate_inventory: bool = False
     monitoring_disabled: frozenset[str] = frozenset()
     routine: bool = False
+    control_recovery: bool = False
 
 
 @dataclass(frozen=True)
@@ -2198,11 +2199,14 @@ async def refresh_relay_modes(
     previous=None,
     scope=None,
     progress=None,
+    interrupt_on_failure=False,
 ):
-    """Retry reads, releasing async ownership between attempts."""
+    """Retry ordinary reads; commissioned recovery replans at a failed grant."""
 
     async def read(operation):
-        for delay in (None,) if initial else (*RELAY_RETRY_DELAYS, None):
+        for delay in (
+            (None,) if initial or interrupt_on_failure else (*RELAY_RETRY_DELAYS, None)
+        ):
             try:
                 if not telemetry.last_update_success:
                     raise VBusTransientError(
@@ -2254,6 +2258,10 @@ async def refresh_relay_modes(
             try:
                 result = await read(operation)
             except VBusTransientError as error:
+                if interrupt_on_failure:
+                    # Any already published grant remains historical evidence.
+                    # Close this plan before another optional grant can start.
+                    raise
                 result = error
             # No exclusive async or transport owner is held here. A queued
             # action or capture batch can take its normal scheduling turn.
@@ -2780,7 +2788,11 @@ class RelayParameters:
                 relay_stamp = datetime.now(UTC)
                 # A local controller action can invalidate pump properties just
                 # like an HA action. Revalidate only its known dependencies.
-                old_relays = previous.capabilities
+                old_relays = (
+                    previous.known_relays
+                    if scope.control_recovery
+                    else previous.capabilities
+                )
                 for uid in old_relays.keys() | capabilities.keys():
                     old = old_relays.get(uid)
                     current = capabilities.get(uid)

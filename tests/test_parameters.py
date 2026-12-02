@@ -7509,6 +7509,7 @@ class ActionCompletionTests(unittest.IsolatedAsyncioTestCase):
         namespace = {
             "HomeAssistantError": ValueError,
             "VBusError": parameters.VBusError,
+            "VBusTransientError": parameters.VBusTransientError,
             "RefreshScope": parameters.RefreshScope,
             "find_profile": lambda inventory: (None, identity),
             "refresh_relay_modes": refresh,
