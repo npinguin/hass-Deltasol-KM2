@@ -7684,7 +7684,9 @@ class ActionCompletionTests(unittest.IsolatedAsyncioTestCase):
                     coordinator._publish_action.assert_not_called()
                     coordinator.async_set_update_error.assert_called_once_with(error)
                     coordinator._async_confirm_action_dependencies.assert_not_called()
-                self.assertEqual(coordinator.async_refresh.await_count, int(not observed))
+                self.assertEqual(
+                    coordinator.async_refresh.await_count, int(not observed)
+                )
                 self.assertEqual(
                     coordinator._prioritize_control_recovery.call_count, streak
                 )

@@ -2915,7 +2915,9 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                     self._lock,
                     guard=guard,
                     initial=self.initial_refresh,
-                    interrupt_on_failure=bool(previous and previous.controller == identity),
+                    interrupt_on_failure=bool(
+                        previous and previous.controller == identity
+                    ),
                     configuration_hints=self._configuration_hints(),
                     catalog=self._configuration_catalog(),
                     previous=previous,

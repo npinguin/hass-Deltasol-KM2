@@ -5718,8 +5718,7 @@ async def native_partial_weekly_write(hass, entry, registry, *, request=None):
 
     def assert_siblings():
         assert all(
-            key in relay.data.configuration
-            and relay.data.configuration[key].raw == raw
+            key in relay.data.configuration and relay.data.configuration[key].raw == raw
             for key, raw in siblings.items()
         )
         assert all(
