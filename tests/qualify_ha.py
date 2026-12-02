@@ -3590,20 +3590,7 @@ async def qualify(directory, phase):
         # Release loss, late unrelated traffic and repeated acquisition
         # failures are exercised through the actual coordinator, not mocks.
         relay = entry.runtime_data.relay_coordinator
-        Peer.release_silence = 1
-        make_relay_observations_due(relay)
-        await relay.async_refresh()
-        assert relay.last_update_success
-        Peer.release_other_first = True
-        make_relay_observations_due(relay)
-        await relay.async_refresh()
-        assert relay.last_update_success
-        Peer.failed_release_sessions = 1
-        Peer.silent_offers = 1
-        expected = operational_ids(relay.data)
-        make_relay_observations_due(relay)
-        await relay.async_refresh()
-        await await_native_control_recovery(relay, expected)
+        await native_transport_fault_recovery(relay)
         assert relay.last_update_success
         health = (await async_get_config_entry_diagnostics(hass, entry))[
             "parameter_access"
@@ -3653,6 +3640,18 @@ async def qualify(directory, phase):
         ):
             Peer.events.clear()
             active = await start_held_capture()
+            try:
+                assert SELECT_UID in relay.data.capabilities, sorted(
+                    relay.data.capabilities
+                )
+                assert (
+                    registry.async_get(display).unique_id in relay.data.configuration
+                )
+                assert relay.last_update_success
+                assert relay.telemetry.last_update_success
+            except AssertionError:
+                Peer.offer_release.set()
+                raise
             relay_action = asyncio.create_task(
                 hass.services.async_call(
                     "select",
@@ -7503,6 +7502,58 @@ async def await_native_control_recovery(relay, expected=(), *, timeout=90):
             await asyncio.sleep(0.1)
 
 
+async def native_transport_fault_recovery(relay):
+    """Recover the pre-fault cohort, including the next native action targets."""
+    # Do not derive the acceptance cohort from a partially recovered snapshot.
+    # Known relay identities establish read demand, never live write authority.
+    expected = (
+        operational_ids(relay.data)
+        | set(relay.data.known_relays)
+        | {
+            SELECT_UID,
+            EM_UID,
+            "isolated-gateway_7112_TemperatureHysteresisSelector_configuration",
+        }
+    )
+    await await_native_control_recovery(relay, expected)
+    mutations = (Peer.writes, Peer.saves, Peer.bulk_saves)
+    Peer.release_silence = 1
+    make_relay_observations_due(relay)
+    await relay.async_refresh()
+    assert relay.last_update_success
+    Peer.release_other_first = True
+    make_relay_observations_due(relay)
+    await relay.async_refresh()
+    assert relay.last_update_success
+    Peer.failed_release_sessions = 1
+    Peer.silent_offers = 1
+    make_relay_observations_due(relay)
+    await relay.async_refresh()
+    try:
+        await await_native_control_recovery(relay, expected)
+    except TimeoutError as error:
+        missing = expected - (
+            relay.data.capabilities.keys() | relay.data.configuration.keys()
+        )
+        raise AssertionError(
+            "Autonomous pre-fault cohort recovery incomplete",
+            {
+                "missing": sorted(missing),
+                "update_success": relay.last_update_success,
+                "control_recovery": relay._control_recovery,
+                "pending_relays": sorted(relay._pending_relay_recovery),
+                "transport": relay.api.parameter_transport_health(),
+            },
+        ) from error
+    assert not Peer.release_silence and not Peer.release_other_first
+    assert not Peer.failed_release_sessions and not Peer.silent_offers
+    assert (Peer.writes, Peer.saves, Peer.bulk_saves) == mutations
+    print(
+        f"NATIVE_CONTRACT transport fault cohort recovery PASS count={len(expected)}",
+        flush=True,
+    )
+
+
 async def native_vbus_performance_test(hass, entry, registry):
     """Native diagnostic action, live options and persisted read-only reports."""
     from datetime import UTC, datetime, timedelta
@@ -8832,8 +8883,9 @@ async def developer_smoke(directory, phase):
                     f"DEVELOPER_VBUS unit change PASS sessions={sessions}",
                     flush=True,
                 )
-                # Exercise the actual foreground contention chain from the
-                # cancelled full run, using production pacing and one owner.
+                # Exercise the same fault-to-foreground journey as the
+                # packaged upgrade, using production pacing and one owner.
+                await native_transport_fault_recovery(relay)
                 button = registry.async_get_entity_id(
                     "button", "deltasol", f"{entry.entry_id}_configuration_discovery"
                 )
@@ -8867,6 +8919,15 @@ async def developer_smoke(directory, phase):
                             assert await asyncio.to_thread(Peer.offer_waiting.wait, 10)
                             capture = runtime.capture
                             assert capture.status == "running"
+                            assert SELECT_UID in relay.data.capabilities, sorted(
+                                relay.data.capabilities
+                            )
+                            assert (
+                                registry.async_get(display).unique_id
+                                in relay.data.configuration
+                            )
+                            assert relay.last_update_success
+                            assert relay.telemetry.last_update_success
                             relay_action = asyncio.create_task(
                                 select_option(select, "Off")
                             )
