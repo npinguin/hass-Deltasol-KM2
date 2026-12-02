@@ -6304,8 +6304,7 @@ async def representative_refresh(hass, entry, registry, directory, button):
             await native_monitoring_lifecycle(hass, entry, registry)
         async with asyncio.timeout(60):
             await native_hqm_fallback(hass, entry, registry)
-        with patch("custom_components.deltasol.parameters.SESSION_GAP_SECONDS", 1.5):
-            await native_priority_control_recovery(hass, entry, registry)
+        await native_priority_control_recovery(hass, entry, registry)
         await native_vbus_performance_test(hass, entry, registry)
         async with asyncio.timeout(90):
             await native_configuration_change_lifecycle(hass, entry, registry)
@@ -6321,8 +6320,38 @@ async def native_configuration_change_lifecycle(hass, entry, registry, request=N
     uid = "isolated-gateway_7112_SDKarte_Logging_Intervall_configuration"
     entity_id = registry.async_get_entity_id("number", "deltasol", uid)
     assert entity_id
-    relay = entry.runtime_data.relay_coordinator
-    await await_native_control_recovery(relay, {uid}, timeout=45)
+
+    async def ready_configuration_owner():
+        # A registered entity is not necessarily ready after startup/reload.
+        # Observe autonomous revalidation on the current owner, never force it.
+        current = None
+        try:
+            async with asyncio.timeout(45):
+                while True:
+                    runtime = getattr(entry, "runtime_data", None)
+                    current = runtime.relay_coordinator if runtime else None
+                    state = hass.states.get(entity_id)
+                    if (
+                        entry.state == ConfigEntryState.LOADED
+                        and runtime is not None
+                        and not runtime.closing
+                        and current is not None
+                        and not current.closing
+                        and current.last_update_success
+                        and current.data is not None
+                        and uid in current.data.configuration
+                        and state is not None
+                        and state.state not in ("unknown", "unavailable")
+                    ):
+                        return runtime
+                    await asyncio.sleep(0.1)
+        except TimeoutError as error:
+            reason = getattr(current, "last_exception", None)
+            raise AssertionError(
+                f"Configuration did not recover: {entry.state}, {reason}"
+            ) from error
+
+    relay = (await ready_configuration_owner()).relay_coordinator
     cap = relay.data.configuration[uid]
     original = cap.value
     assert uid not in entry.runtime_data.configuration_changes
@@ -6375,35 +6404,7 @@ async def native_configuration_change_lifecycle(hass, entry, registry, request=N
         assert await hass.config_entries.async_reload(entry.entry_id)
         await await_parameter_start(entry)
         assert entry.runtime_data.relay_coordinator is not relay
-        # HA can schedule another reload after registry re-enables. Follow
-        # the currently installed owner, never wait on an unloaded instance.
-        # Require autonomous recovery within the same deadline, with no
-        # forced refresh, invalidation or suppression of registry events.
-        try:
-            async with asyncio.timeout(45):
-                while True:
-                    runtime = getattr(entry, "runtime_data", None)
-                    current = runtime.relay_coordinator if runtime else None
-                    state = hass.states.get(entity_id)
-                    if (
-                        entry.state == ConfigEntryState.LOADED
-                        and runtime is not None
-                        and not runtime.closing
-                        and current is not None
-                        and not current.closing
-                        and current.last_update_success
-                        and current.data is not None
-                        and uid in current.data.configuration
-                        and state is not None
-                        and state.state not in ("unknown", "unavailable")
-                    ):
-                        break
-                    await asyncio.sleep(0.1)
-        except TimeoutError as error:
-            reason = getattr(current, "last_exception", None)
-            raise AssertionError(
-                f"Configuration reload did not recover: {entry.state}, {reason}"
-            ) from error
+        runtime = await ready_configuration_owner()
         persisted = stored["configuration_changes"][uid]
         assert runtime.configuration_changes[uid] == persisted
         assert registry.async_get_entity_id("number", "deltasol", uid) == entity_id
@@ -7530,8 +7531,10 @@ async def native_vbus_performance_test(hass, entry, registry):
         )
         assert hass.states.get(entity).state == option
 
-    async def configure_periodic(enabled):
+    async def configure_periodic(enabled, engineering):
         capture = runtime.capture
+        telemetry = runtime.coordinator
+        api = relay.api
         flow = hass.config_entries.options
         result = await flow.async_init(entry.entry_id)
         assert result["step_id"] == "init"
@@ -7547,13 +7550,16 @@ async def native_vbus_performance_test(hass, entry, registry):
             )
         }
         options["periodic_vbus_performance_test"] = enabled
+        options["show_engineering"] = engineering
         result = await flow.async_configure(result["flow_id"], options)
         assert result["type"] == "create_entry", result
         await hass.async_block_till_done()
         current = entry.runtime_data
         assert current is runtime and current.relay_coordinator is relay
+        assert current.coordinator is telemetry and relay.api is api
         assert current.capture is capture and current.performance_test is test
         assert current.performance_test.periodic == enabled
+        assert entry.options["show_engineering"] is engineering
         assert (
             registry.async_get_entity_id(
                 "button", "deltasol", f"{entry.entry_id}_vbus_performance_test"
@@ -7610,7 +7616,8 @@ async def native_vbus_performance_test(hass, entry, registry):
             # Exercise the actual options flow without replacing either owner.
             # Only the isolated test's recurrence clock is accelerated.
             async with asyncio.timeout(120):
-                relay, test = await configure_periodic(True)
+                engineering = entry.options.get("show_engineering", False)
+                relay, test = await configure_periodic(True, not engineering)
                 assert test.latest == report and not test.active
                 assert test.next_due() > datetime.now(UTC)
                 await relay.async_refresh()
@@ -7628,7 +7635,7 @@ async def native_vbus_performance_test(hass, entry, registry):
                 assert repeated["maximum_verified_batch"] == 16
                 assert test.previous == report and test.report()["comparable"]
                 assert test.next_due() > datetime.now(UTC)
-                relay, test = await configure_periodic(False)
+                relay, test = await configure_periodic(False, engineering)
                 assert test.latest == repeated and test.previous == report
                 assert not test.due(datetime.now(UTC))
                 assert (Peer.writes, Peer.saves, Peer.bulk_saves) == mutations
@@ -7899,7 +7906,10 @@ async def native_priority_control_recovery(hass, entry, registry):
             before = baseline["failed_sessions"]
             stamp = datetime.now(UTC)
             started = time.monotonic()
-            with patch.object(api, "relay_discovery_batches", new=observe_batches):
+            with (
+                patch("custom_components.deltasol.parameters.SESSION_GAP_SECONDS", 1.5),
+                patch.object(api, "relay_discovery_batches", new=observe_batches),
+            ):
                 await relay.async_refresh()
                 health = api.parameter_transport_health()
                 # The first failure returns control to the scheduler; no

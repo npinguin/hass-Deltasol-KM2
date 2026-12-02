@@ -7585,24 +7585,37 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(failed(None))
         self.assertFalse(failed(parameters.VBusError("Identity changed")))
 
-    async def test_later_recovery_fault_does_not_restart_manual_pass(self):
+    def recovery_owner(self, **fields):
+        """Bind the actual interdependent recovery methods to one test owner."""
         path = (
             Path(__file__).resolve().parents[1]
             / "custom_components/deltasol/__init__.py"
         )
-        method = next(
+        names = {
+            "_known_manual_relays",
+            "_prioritize_restored_overrides",
+            "_prioritize_control_recovery",
+        }
+        methods = [
             node
             for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
-            if isinstance(node, ast.FunctionDef)
-            and node.name == "_prioritize_control_recovery"
-        )
+            if isinstance(node, ast.FunctionDef) and node.name in names
+        ]
+        self.assertEqual({method.name for method in methods}, names)
         namespace = {}
         exec(  # noqa: S102
-            compile(ast.Module(body=[method], type_ignores=[]), str(path), "exec"),
+            compile(ast.Module(body=methods, type_ignores=[]), str(path), "exec"),
             namespace,
         )
-        recover = namespace["_prioritize_control_recovery"]
-        coordinator = SimpleNamespace(
+        owner = type(
+            "RecoveryOwner",
+            (SimpleNamespace,),
+            {name: namespace[name] for name in names},
+        )
+        return owner(**fields)
+
+    async def test_later_recovery_fault_does_not_restart_manual_pass(self):
+        coordinator = self.recovery_owner(
             _control_recovery=False,
             _pending_relay_recovery=set(),
             last_update_success=True,
@@ -7617,23 +7630,136 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
             hass=SimpleNamespace(async_create_task=Mock()),
             telemetry=SimpleNamespace(async_request_refresh=Mock()),
         )
-        recover(coordinator)
+        coordinator._prioritize_control_recovery()
         self.assertTrue(coordinator._control_recovery)
         self.assertEqual(coordinator._pending_relay_recovery, {"manual"})
         coordinator._pending_relay_recovery.clear()
         # The manual pass has succeeded; a later grant failed. Keep its
         # observations and continue the operational recovery plan.
-        recover(coordinator)
+        coordinator._prioritize_control_recovery()
         self.assertFalse(coordinator._pending_relay_recovery)
         coordinator._pending_relay_recovery.add("uncertain")
-        recover(coordinator)
+        coordinator._prioritize_control_recovery()
         self.assertEqual(coordinator._pending_relay_recovery, {"uncertain"})
         # Complete channel loss requires manual priority again.
         coordinator.last_update_success = False
-        recover(coordinator)
+        coordinator._prioritize_control_recovery()
         self.assertEqual(coordinator._pending_relay_recovery, {"manual", "uncertain"})
         coordinator.hass.async_create_task.assert_called_once()
         self.assertEqual(coordinator.update_interval, timedelta(seconds=10))
+
+    async def test_restored_manual_priority_is_read_demand_only(self):
+        snapshot = SimpleNamespace(
+            known_relays={
+                "manual": SimpleNamespace(current_option="Min"),
+                "off": SimpleNamespace(current_option="Off"),
+                "auto": SimpleNamespace(current_option="Auto"),
+                "unknown": SimpleNamespace(current_option=None),
+            },
+            capabilities={},
+            configuration={},
+        )
+        coordinator = self.recovery_owner(
+            data=snapshot,
+            _control_recovery=False,
+            _pending_relay_recovery=set(),
+            last_update_success=False,
+        )
+        coordinator._prioritize_restored_overrides()
+        self.assertEqual(coordinator._pending_relay_recovery, {"manual", "off"})
+        self.assertTrue(coordinator._control_recovery)
+        self.assertFalse(coordinator.last_update_success)
+        self.assertIs(coordinator.data, snapshot)
+        self.assertFalse(snapshot.capabilities)
+        self.assertFalse(snapshot.configuration)
+        # No known override: normal first live refresh owns readiness.
+        snapshot.known_relays = {"auto": SimpleNamespace(current_option="Auto")}
+        coordinator._pending_relay_recovery.clear()
+        coordinator._control_recovery = False
+        coordinator._prioritize_restored_overrides()
+        self.assertFalse(coordinator._pending_relay_recovery)
+        self.assertFalse(coordinator._control_recovery)
+
+    async def test_runtime_options_preserve_existing_owner(self):
+        path = (
+            Path(__file__).resolve().parents[1]
+            / "custom_components/deltasol/__init__.py"
+        )
+        names = {"_reload_config", "_async_reload_entry"}
+        methods = [
+            node
+            for node in ast.parse(path.read_text(encoding="utf-8")).body
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+            and node.name in names
+        ]
+        self.assertEqual({method.name for method in methods}, names)
+        namespace = {
+            "CONF_VBUS_PASSWORD": "vbus_password",
+            "CONF_KEEP_CONNECTED": "keep_connected",
+            "CONF_DASHBOARD": "enable_dashboard",
+            "CONF_VBUS_PERFORMANCE": "periodic_vbus_performance_test",
+            "CONF_ENGINEERING": "show_engineering",
+        }
+        exec(  # noqa: S102
+            compile(ast.Module(body=methods, type_ignores=[]), str(path), "exec"),
+            namespace,
+        )
+        reload_config = namespace["_reload_config"]
+        listener = namespace["_async_reload_entry"]
+        reload_entry = AsyncMock()
+        hass = SimpleNamespace(
+            config_entries=SimpleNamespace(async_reload=reload_entry)
+        )
+        entry = SimpleNamespace(
+            entry_id="resol",
+            data={"host": "gateway", "scan_interval": 60},
+            options={},
+        )
+        report = {"status": "complete"}
+        performance = SimpleNamespace(periodic=False, latest=report, active=True)
+        runtime = SimpleNamespace(
+            closing=False,
+            reload_config=reload_config(entry),
+            performance_test=performance,
+            notify_capture=Mock(),
+        )
+        entry.runtime_data = runtime
+        entry.options = {
+            "vbus_password": "",
+            "keep_connected": True,
+            "enable_dashboard": False,
+            "show_engineering": True,
+            "periodic_vbus_performance_test": True,
+        }
+        await listener(hass, entry)
+        self.assertIs(entry.runtime_data, runtime)
+        self.assertIs(runtime.performance_test, performance)
+        self.assertIs(performance.latest, report)
+        self.assertTrue(performance.active)
+        self.assertTrue(performance.periodic)
+        runtime.notify_capture.assert_called_once()
+        reload_entry.assert_not_awaited()
+        entry.options["periodic_vbus_performance_test"] = False
+        await listener(hass, entry)
+        self.assertFalse(performance.periodic)
+        self.assertTrue(performance.active)
+        reload_entry.assert_not_awaited()
+        for key, value in (
+            ("vbus_password", "changed"),
+            ("keep_connected", False),
+            ("enable_dashboard", True),
+            ("future_option", True),
+        ):
+            with self.subTest(key=key):
+                entry.options = {key: value}
+                reload_entry.reset_mock()
+                await listener(hass, entry)
+                reload_entry.assert_awaited_once_with(entry.entry_id)
+        entry.options = {}
+        entry.data["scan_interval"] = 120
+        reload_entry.reset_mock()
+        await listener(hass, entry)
+        reload_entry.assert_awaited_once_with(entry.entry_id)
 
     async def test_command_identity_rejects_ambiguous_controller(self):
         path = (

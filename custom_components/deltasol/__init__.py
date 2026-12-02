@@ -411,7 +411,7 @@ def _reload_config(entry):
     }
     options.pop(CONF_VBUS_PERFORMANCE, None)
     options.pop(CONF_ENGINEERING, None)
-    return entry.data, options
+    return dict(entry.data), options
 
 
 async def _async_reload_entry(hass, entry):
@@ -758,7 +758,6 @@ async def _async_restore_observations(hass, runtime, *, telemetry_only=False):
         if relay.data is None:
             relay.last_update_success = False
             relay.data = inventory
-            relay._prioritize_restored_overrides()
         else:
             # Restoration runs before the first parameter refresh. Never
             # replace evidence already published by a concurrent live update.
@@ -2759,13 +2758,12 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
         identity = find_profile(self.telemetry.observed_inventory)[1]
         scope = None
         if previous and previous.controller == identity:
-            if (
-                not was_current
-                and not self.initial_refresh
-                and (
-                    self._control_recovery
-                    or _parameter_grant_failed(self.last_exception)
-                )
+            if self.initial_refresh:
+                # Restore read priority only after matching the live owner.
+                # Loading history alone must not block HTTP-outage fallback.
+                self._prioritize_restored_overrides()
+            elif not was_current and (
+                self._control_recovery or _parameter_grant_failed(self.last_exception)
             ):
                 self._prioritize_control_recovery()
         else:

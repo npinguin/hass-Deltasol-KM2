@@ -188,15 +188,23 @@ jobs:
           docker pull "$HA_IMAGE"
           run_smoke() {
             local budget=180
-            if [[ "$1" == smoke-archive-stored || "$1" == smoke-browser ]]; then
-              budget=270
-            fi
-            timeout "$budget" docker run --rm --network host --entrypoint python3 \
+            case "$1" in
+              smoke-browser) budget=270 ;;
+              # This phase now includes the separately bounded archive, registry
+              # reload, two delayed-fault, benchmark and configuration journeys.
+              # Keep their functional deadlines; allow their combined duration.
+              smoke-archive-stored) budget=1200 ;;
+            esac
+            local container="deltasol-smoke-$1"
+            local status=0
+            timeout --kill-after=15s "$budget" docker run --rm --name "$container" --network host --entrypoint python3 \
               -e PYTHONDONTWRITEBYTECODE=1 \
               -v "$Q/config:/qualification" \
               -v "$GITHUB_WORKSPACE/tests/qualify_ha.py:/qualify.py:ro" \
               -v "$RUNNER_TEMP/BXPLUS_2.08.zip:/reference/BXPLUS_2.08.zip:ro" \
-              "$HA_IMAGE" /qualify.py /qualification "$1"
+              "$HA_IMAGE" /qualify.py /qualification "$1" || status=$?
+            docker rm -f "$container" >/dev/null 2>&1 || true
+            return "$status"
           }
           if [[ "$PYTHON_VERSION" == 3.14 ]]; then
             trap 'bash tests/qualify_phase.sh browser-stop "$Q"' EXIT

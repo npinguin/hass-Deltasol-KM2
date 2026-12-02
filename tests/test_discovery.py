@@ -3718,9 +3718,21 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
             2,
             "controller",
         )
+        manual = parameters.RelayCapability(
+            profile.groups[0],
+            1,
+            profile.groups[0].indices[0],
+            profile.configuration_changeset,
+            controller,
+            controller,
+            True,
+            1,
+            "controller",
+        )
+        known = {cap.unique_id: cap, manual.unique_id: manual}
         live = parameters.RelayDiscovery(
             profile,
-            {cap.unique_id: cap},
+            known,
             {},
             controller=controller,
             changeset=profile.configuration_changeset,
@@ -3769,7 +3781,12 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
         relay = runtime.relay_coordinator
         self.assertFalse(relay.last_update_success)
         self.assertFalse(relay.data.capabilities)
-        self.assertEqual(relay.data.known_relays, {cap.unique_id: cap})
+        # Restoring a real previously manual relay must not promote it to a
+        # live capability or schedule bus work before the live planner runs.
+        self.assertEqual(relay.data.known_relays, known)
+        self.assertEqual(
+            relay.data.known_relays[manual.unique_id].current_option, "Min"
+        )
         relay.async_update_listeners.assert_called_once()
         # A successfully loaded exact catalogue survives into the next live
         # refresh without a second parse; restored values remain historical.
