@@ -7610,7 +7610,9 @@ class ActionCompletionTests(unittest.IsolatedAsyncioTestCase):
                     "run_parameter_job": run,
                 }
                 exec(  # noqa: S102
-                    compile(ast.Module(body=methods, type_ignores=[]), str(path), "exec"),
+                    compile(
+                        ast.Module(body=methods, type_ignores=[]), str(path), "exec"
+                    ),
                     namespace,
                 )
                 live = telemetry()
@@ -7662,7 +7664,8 @@ class ActionCompletionTests(unittest.IsolatedAsyncioTestCase):
                     coordinator._publish_action.assert_not_called()
                     coordinator.async_set_update_error.assert_called_once_with(error)
                 self.assertEqual(
-                    coordinator._prioritize_control_recovery.call_count, int(bool(streak))
+                    coordinator._prioritize_control_recovery.call_count,
+                    int(bool(streak)),
                 )
 
     async def test_verified_mutation_reports_failed_dependency_read(self):
