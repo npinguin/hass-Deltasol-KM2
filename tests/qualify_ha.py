@@ -6300,10 +6300,14 @@ async def representative_refresh(hass, entry, registry, directory, button):
             await native_temperature_fallback(hass, entry, registry)
         # Keep the existing archive/actions deadline. Independent lifecycle
         # and source-reconciliation journeys have their own bounded budget.
-        async with asyncio.timeout(60):
+        async with asyncio.timeout(100):
             await native_monitoring_lifecycle(hass, entry, registry)
+        async with asyncio.timeout(60):
             await native_hqm_fallback(hass, entry, registry)
-        await native_priority_control_recovery(hass, entry, registry)
+        with patch(
+            "custom_components.deltasol.parameters.SESSION_GAP_SECONDS", 1.5
+        ):
+            await native_priority_control_recovery(hass, entry, registry)
         await native_vbus_performance_test(hass, entry, registry)
         async with asyncio.timeout(90):
             await native_configuration_change_lifecycle(hass, entry, registry)
@@ -6571,6 +6575,7 @@ async def native_hqm_fallback(hass, entry, registry):
 
 async def native_monitoring_lifecycle(hass, entry, registry):
     """Native registry disable/re-enable must change optional read demand."""
+    from homeassistant.config_entries import ConfigEntryState
     from homeassistant.helpers import entity_registry as er
 
     uid = f"isolated-gateway_{SENSOR_UID}"
@@ -6587,11 +6592,23 @@ async def native_monitoring_lifecycle(hass, entry, registry):
     original_unit = registry.async_get(unit)
     assert original_static.disabled_by is None and original_unit.disabled_by is None
 
-    async def reload_healthy():
+    async def reload_healthy(*, automatic=False):
         Peer.temperature_missing = False
         started = time.monotonic()
         grants = Peer.grants
-        assert await hass.config_entries.async_reload(entry.entry_id)
+        previous = entry.runtime_data
+        if automatic:
+            # HA schedules a 30-second reload when an entity is re-enabled.
+            # Do not manually reload as well: the queued native reload would
+            # replace the parameter owner during the following fault test.
+            async with asyncio.timeout(60):
+                while (
+                    entry.state is not ConfigEntryState.LOADED
+                    or getattr(entry, "runtime_data", None) is previous
+                ):
+                    await asyncio.sleep(0.1)
+        else:
+            assert await hass.config_entries.async_reload(entry.entry_id)
         await await_parameter_start(entry)
         await hass.async_block_till_done()
         runtime = entry.runtime_data
@@ -6647,7 +6664,7 @@ async def native_monitoring_lifecycle(hass, entry, registry):
         assert relay.data.configuration[static_uid].raw == Peer.settings[18260]
 
         registry.async_update_entity(sensor, disabled_by=None)
-        telemetry, relay = await reload_healthy()
+        telemetry, relay = await reload_healthy(automatic=True)
         assert registry.async_get(sensor).disabled_by is None
         assert float(hass.states.get(sensor).state) == 42
         await relay.async_refresh()
@@ -7682,6 +7699,9 @@ async def paired_control_recovery(hass, entry, registry, cohort):
         with patch.object(api, "relay_discovery_batches", new=inject_faults):
             refresh = asyncio.create_task(relay.async_refresh())
             while time.monotonic() - started < window:
+                assert entry.runtime_data is runtime, (
+                    "Config entry reloaded during paired recovery"
+                )
                 health = api.parameter_transport_health()
                 if (
                     health["failed_sessions"] >= before + 3
@@ -7811,6 +7831,7 @@ async def native_priority_control_recovery(hass, entry, registry):
             await hass.async_add_executor_job(api.close_parameter_connection)
             baseline = api.parameter_transport_health()
             before = baseline["failed_sessions"]
+            stamp = datetime.now(UTC)
             started = time.monotonic()
             with patch.object(api, "relay_discovery_batches", new=observe_batches):
                 await relay.async_refresh()
@@ -7827,7 +7848,13 @@ async def native_priority_control_recovery(hass, entry, registry):
                 )
                 async with asyncio.timeout(90):
                     while hass.states.get(manual).state != "Min":
+                        assert entry.runtime_data is runtime, (
+                            "Config entry reloaded during manual recovery"
+                        )
                         await asyncio.sleep(0.05)
+                assert entry.runtime_data is runtime
+                observed = relay.data.last_observation(uid)[1]
+                assert observed is not None and observed > stamp
                 first_control = time.monotonic() - started
                 # Read the completed transport counters at the verified
                 # entity transition, not the last asynchronous polling sample.
@@ -7887,7 +7914,11 @@ async def native_priority_control_recovery(hass, entry, registry):
                         or not cohort <= operational_ids(relay.data)
                         or relay._control_recovery
                     ):
+                        assert entry.runtime_data is runtime, (
+                            "Config entry reloaded during control cohort recovery"
+                        )
                         await asyncio.sleep(0.1)
+                assert entry.runtime_data is runtime
                 assert any(
                     scope and scope.control_recovery and not scope.rotate_inventory
                     for scope in scopes
