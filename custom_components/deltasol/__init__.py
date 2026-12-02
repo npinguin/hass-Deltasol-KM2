@@ -1769,22 +1769,21 @@ class DeltasolCoordinator(DataUpdateCoordinator):
         )
         return {key: endpoint for key, endpoint in live.items() if key not in stale}
 
+    def has_action_identity(self, capability, data=None):
+        """Current identity evidence, not permission to skip VBus verification."""
+        inventory = device_inventory(self.action_telemetry if data is None else data)
+        return (
+            find_profile(inventory)[1] == capability.controller
+            and find_device(inventory, capability.device.address) == capability.device
+        )
+
     async def async_action_telemetry(self, capability, *, refresh=False):
         """Check the existing exact owner, refreshing identity when necessary."""
         live = self.action_telemetry
-
-        def matches(data):
-            inventory = device_inventory(data)
-            return (
-                find_profile(inventory)[1] == capability.controller
-                and find_device(inventory, capability.device.address)
-                == capability.device
-            )
-
-        if refresh or not matches(live):
+        if refresh or not self.has_action_identity(capability, live):
             await self.async_refresh()
             live = self.action_telemetry
-        if not matches(live):
+        if not self.has_action_identity(capability, live):
             raise HomeAssistantError("Controller telemetry is unavailable")
         return live
 
@@ -2056,13 +2055,17 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
         """Retain exact relay demands, independently of transport counters."""
         first_fault = not self._control_recovery
         self._control_recovery = True
-        known = self.data.known_relays if self.data else {}
-        overrides = {
-            uid
-            for uid, cap in known.items()
-            if cap.current_option not in (None, "Auto")
-        }
-        self._pending_relay_recovery.update(overrides or known)
+        if first_fault or not self.last_update_success:
+            known = self.data.known_relays if self.data else {}
+            self._pending_relay_recovery.update(
+                uid
+                for uid, cap in known.items()
+                if cap.current_option not in (None, "Auto")
+            )
+            if not self._pending_relay_recovery:
+                self._pending_relay_recovery.update(known)
+        # A later property-grant failure must not restart the manual pass
+        # while the positively recovered observations are still current.
         self.update_interval = self._recovery_interval()
         if first_fault and not self.runtime.closing:
             # One request to the existing independent HTTP coordinator.
@@ -2579,39 +2582,27 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
         )
         identity = find_profile(self.telemetry.observed_inventory)[1]
         scope = None
-        recovery = self._pending_relay_recovery.copy()
-        self._pending_relay_recovery.clear()
         if previous and previous.controller == identity:
             if (
                 not was_current
                 and not self.initial_refresh
                 and (
-                    isinstance(self.last_exception, VBusTransientError)
+                    self._control_recovery
+                    or isinstance(self.last_exception, VBusTransientError)
                     or isinstance(
                         getattr(self.last_exception, "__cause__", None),
                         VBusTransientError,
                     )
                 )
             ):
-                self._control_recovery = True
-            health = self.api.parameter_transport_health() or {}
-            if self._control_recovery and (
-                not was_current or health.get("consecutive_transport_failures", 0)
-            ):
-                # A verified previous override is a recovery demand even
-                # when the write itself succeeded. Restore it before scans.
-                recovery.update(
-                    uid
-                    for uid, cap in previous.known_relays.items()
-                    if cap.current_option not in (None, "Auto")
-                )
-                if not recovery:
-                    recovery.update(previous.known_relays)
-                if not recovery and not was_current:
-                    # No retained relay scope to recover. Use the existing
-                    # full validation rather than revive stale settings.
-                    self._control_recovery = False
+                self._prioritize_control_recovery()
         else:
+            self._control_recovery = False
+            self._pending_relay_recovery.clear()
+        recovery = self._pending_relay_recovery.copy()
+        self._pending_relay_recovery.clear()
+        if self._control_recovery and not was_current and not recovery:
+            # No retained relay scope: require normal live revalidation.
             self._control_recovery = False
         recovering_controls = False
         if previous and previous.controller == identity and recovery:
