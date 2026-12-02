@@ -64,10 +64,11 @@ class QualificationFixtureTests(unittest.TestCase):
     def test_shared_recovery_wait_supports_predecessor_and_candidate(self):
         wait = self.fixture["await_native_control_recovery"]
         for version in ("predecessor", "candidate"):
-            for blocked in ("update", "pending", "capability", "control"):
+            for blocked in ("update", "pending", "capability", "setting", "control"):
                 if version == "predecessor" and blocked == "control":
                     continue
                 with self.subTest(version=version, blocked=blocked):
+                    settings = {} if blocked == "setting" else {"setting": 1}
                     relay = SimpleNamespace(
                         last_update_success=blocked != "update",
                         _pending_relay_recovery=(
@@ -77,7 +78,7 @@ class QualificationFixtureTests(unittest.TestCase):
                             capabilities=(
                                 {} if blocked == "capability" else {"relay": 1}
                             ),
-                            configuration={"setting": 1},
+                            configuration=settings,
                         ),
                     )
                     if version == "candidate":
@@ -87,6 +88,7 @@ class QualificationFixtureTests(unittest.TestCase):
                         owner.last_update_success = True
                         owner._pending_relay_recovery.clear()
                         owner.data.capabilities["relay"] = 1
+                        owner.data.configuration["setting"] = 1
                         if hasattr(owner, "_control_recovery"):
                             owner._control_recovery = False
 
