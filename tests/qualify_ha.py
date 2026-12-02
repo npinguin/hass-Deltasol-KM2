@@ -2770,10 +2770,22 @@ async def qualify(directory, phase):
                 + json.dumps(metrics["cadence"], sort_keys=True),
                 flush=True,
             )
+            metrics["control_recovery"] = await paired_control_recovery(
+                hass, entry, registry, comparison_ids
+            )
+            print(
+                f"QUALIFICATION_RECOVERY {phase} "
+                + json.dumps(metrics["control_recovery"], sort_keys=True),
+                flush=True,
+            )
             if phase == "baseline":
                 metrics_path.write_text(json.dumps(metrics), encoding="utf-8")
             else:
                 assert not metrics["cadence"]["unrenewed"], metrics["cadence"]
+                recovery = metrics["control_recovery"]
+                assert recovery["failed_sessions"] == 3, recovery
+                assert recovery["first_verified_seconds"] is not None, recovery
+                assert recovery["cohort_verified_seconds"] is not None, recovery
                 print(
                     "QUALIFICATION_PERFORMANCE comparison "
                     + json.dumps(
@@ -7546,6 +7558,126 @@ async def native_vbus_performance_test(hass, entry, registry):
         finally:
             for uid, mode in original.items():
                 await set_mode(uid, mode)
+
+
+async def paired_control_recovery(hass, entry, registry, cohort):
+    """Measure the same read-only outage on the predecessor and candidate."""
+    from datetime import UTC, datetime
+
+    runtime = entry.runtime_data
+    telemetry = runtime.coordinator
+    relay = runtime.relay_coordinator
+    api = relay.api
+    manual = registry.async_get_entity_id("select", "deltasol", MAIN_R1_UID)
+    assert manual and MAIN_R1_UID in cohort
+    assert cohort <= operational_ids(relay.data)
+    mutations = (Peer.writes, Peer.saves, Peer.bulk_saves)
+    # A local controller change on the independent peer establishes a
+    # confirmed manual mode in both artifacts without modifying write counts.
+    original_mode = Peer.extra_values[1977]
+    original_sibling = Peer.mode
+    original_packets = (
+        Peer.all_packet_timestamps,
+        Peer.packet_timestamp,
+        Peer.snapshot_timestamp,
+    )
+    batches = api.relay_discovery_batches
+    armed = False
+    first_verified = None
+    cohort_verified = None
+    refresh = None
+
+    def inject_faults(*args, **kwargs):
+        nonlocal armed
+        if not armed:
+            armed = True
+            Peer.drop_next_offer = True
+            Peer.silent_offers = 1
+            Peer.failed_release_sessions = 1
+        return batches(*args, **kwargs)
+
+    try:
+        Peer.extra_values[1977] = 1  # independent R1 Min wire value
+        Peer.mode = 2  # independent R4 Auto wire value
+        make_relay_observations_due(relay)
+        await relay.async_refresh()
+        assert hass.states.get(manual).state == "Min"
+        Peer.all_packet_timestamps = True
+        Peer.packet_timestamp = int(time.time())
+        Peer.snapshot_timestamp = Peer.packet_timestamp
+        await telemetry.async_refresh()
+        Peer.snapshot_timestamp += 55
+        await telemetry.async_refresh()
+        assert telemetry.last_update_success
+        assert set(telemetry.data) == telemetry.stale_http_keys
+        make_relay_observations_due(relay)
+        await hass.async_add_executor_job(api.close_parameter_connection)
+        before = api.parameter_transport_health()["failed_sessions"]
+        stamp = datetime.now(UTC)
+        started = time.monotonic()
+        # This is an observation window, not a production timeout or
+        # a claim that the predecessor has to recover within it.
+        window = 150
+        with patch.object(api, "relay_discovery_batches", new=inject_faults):
+            refresh = asyncio.create_task(relay.async_refresh())
+            while time.monotonic() - started < window:
+                health = api.parameter_transport_health()
+                if (
+                    health["failed_sessions"] >= before + 3
+                    and relay.last_update_success
+                    and telemetry.last_update_success
+                ):
+                    snapshot = relay.data
+
+                    def verified(uid):
+                        observed = snapshot.last_observation(uid)[1]
+                        return (
+                            uid in operational_ids(snapshot)
+                            and observed is not None
+                            and observed > stamp
+                        )
+
+                    if (
+                        first_verified is None
+                        and verified(MAIN_R1_UID)
+                        and hass.states.get(manual).state == "Min"
+                    ):
+                        first_verified = time.monotonic() - started
+                    if first_verified is not None and all(
+                        verified(uid) for uid in cohort
+                    ):
+                        cohort_verified = time.monotonic() - started
+                        break
+                await asyncio.sleep(0.1)
+        assert armed
+        assert (Peer.writes, Peer.saves, Peer.bulk_saves) == mutations
+        return {
+            "window_seconds": window,
+            "first_verified_seconds": first_verified,
+            "cohort_verified_seconds": cohort_verified,
+            "failed_sessions": (
+                api.parameter_transport_health()["failed_sessions"] - before
+            ),
+            "cohort": sorted(cohort),
+        }
+    finally:
+        Peer.drop_next_offer = False
+        Peer.silent_offers = 0
+        Peer.failed_release_sessions = 0
+        if refresh is not None:
+            await refresh
+        Peer.extra_values[1977] = original_mode
+        Peer.mode = original_sibling
+        (
+            Peer.all_packet_timestamps,
+            Peer.packet_timestamp,
+            Peer.snapshot_timestamp,
+        ) = original_packets
+        await telemetry.async_refresh()
+        make_relay_observations_due(relay)
+        await relay.async_refresh()
+        assert relay.last_update_success
+        assert (Peer.writes, Peer.saves, Peer.bulk_saves) == mutations
 
 
 async def native_priority_control_recovery(hass, entry, registry):
