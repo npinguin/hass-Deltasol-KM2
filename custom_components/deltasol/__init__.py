@@ -2118,7 +2118,9 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
     def _known_manual_relays(self):
         known = self.data.known_relays if self.data else {}
         return {
-            uid for uid, cap in known.items() if cap.current_option not in (None, "Auto")
+            uid
+            for uid, cap in known.items()
+            if cap.current_option not in (None, "Auto")
         }
 
     def _prioritize_restored_overrides(self):
