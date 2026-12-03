@@ -7896,7 +7896,7 @@ class ActionCompletionTests(unittest.IsolatedAsyncioTestCase):
                     async_set_update_error=Mock(),
                 )
 
-                async def run(*_):
+                async def run(*_, fault=fault, owner=owner):
                     if fault == "identity":
                         owner.telemetry.has_action_identity.return_value = False
                     elif fault == "closing":
