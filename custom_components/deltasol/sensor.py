@@ -37,7 +37,12 @@ from . import (
 )
 from .const import DOMAIN
 from .deltasolapi import DeltasolEndpoint
-from .diagnostics import ERROR_CODES
+from .diagnostics import (
+    ERROR_CODES,
+    http_communication_summary,
+    performance_summary,
+    vbus_communication_summary,
+)
 from .parameters import (
     device_inventory,
     find_device,
@@ -320,6 +325,15 @@ async def async_setup_entry(
         sw_version=product["version"],
         hw_version=product["build"],
     )
+    diagnostic_kinds = ["http_communication"]
+    if config.runtime_data.relay_coordinator:
+        diagnostic_kinds.extend(("vbus_communication", "vbus_performance"))
+    async_add_entities(
+        [
+            CommunicationDiagnosticSensor(config, gateway_identifier, kind)
+            for kind in diagnostic_kinds
+        ]
+    )
     registered = {}
     discovery_registered = set()
     last_structure = None
@@ -468,7 +482,11 @@ async def async_setup_entry(
         for key, endpoint in known.items():
             ids = owned_ids[key]
             if not ids:
-                if key not in current or key in existing_keys:
+                if (
+                    key not in current
+                    or key in existing_keys
+                    or key in coordinator.unobserved_module_keys
+                ):
                     continue
                 if (group := groups.get(key)) and (
                     existing_keys.intersection(group)
@@ -533,6 +551,63 @@ async def async_setup_entry(
     )
     config.async_on_unload(coordinator.async_add_listener(discover_entities))
     discover_entities()
+
+
+class CommunicationDiagnosticSensor(SensorEntity):
+    """One native entity per communication concern, with related attributes."""
+
+    _attr_has_entity_name = True
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+    _attr_should_poll = False
+
+    def __init__(self, entry, gateway_identifier, kind):
+        self.runtime = entry.runtime_data
+        self.kind = kind
+        self._attr_unique_id = f"{entry.entry_id}_{kind}"
+        self._attr_device_info = DeviceInfo(identifiers={gateway_identifier})
+        self._attr_translation_key = kind
+        self._attr_icon = "mdi:gauge" if kind == "vbus_performance" else "mdi:network"
+        self._refresh_summary()
+
+    def _summary(self):
+        if self.kind == "http_communication":
+            return http_communication_summary(self.runtime.coordinator)
+        if self.kind == "vbus_communication":
+            return vbus_communication_summary(self.runtime)
+        return performance_summary(self.runtime.performance_test)
+
+    def _refresh_summary(self):
+        """One coherent native state and attribute projection per notification."""
+        attributes = self._summary()
+        status = attributes.pop("status")
+        if (
+            status == self._attr_native_value
+            and attributes == self._attr_extra_state_attributes
+        ):
+            return False
+        self._attr_native_value = status
+        self._attr_extra_state_attributes = attributes
+        return True
+
+    @callback
+    def _publish_summary(self):
+        if self._refresh_summary():
+            self.async_write_ha_state()
+
+    async def async_added_to_hass(self):
+        await super().async_added_to_hass()
+        self._refresh_summary()
+        self.async_on_remove(
+            self.runtime.coordinator.async_add_listener(self._publish_summary)
+        )
+        relay = self.runtime.relay_coordinator
+        if relay and self.kind != "http_communication":
+            self.async_on_remove(relay.async_add_listener(self._publish_summary))
+        if self.kind == "vbus_performance":
+            self.runtime.capture_listeners.add(self._publish_summary)
+            self.async_on_remove(
+                lambda: self.runtime.capture_listeners.discard(self._publish_summary)
+            )
 
 
 class DiscoverySensor(SensorEntity):
@@ -756,6 +831,8 @@ class DeltasolSensor(CoordinatorEntity, SensorEntity):
     @property
     def _live_key(self):
         """Select current equivalent HTTP evidence without changing entity ID."""
+        if self.data_key in getattr(self.coordinator, "unobserved_module_keys", ()):
+            return None
         routes = self.coordinator.equivalent_sensor_routes
         if self.data_key in routes:
             return routes[self.data_key]
@@ -769,8 +846,9 @@ class DeltasolSensor(CoordinatorEntity, SensorEntity):
             return self.data_key
         if not self.coordinator.last_update_success:
             return None
-        stale = getattr(self.coordinator, "stale_http_keys", ())
-        return self.data_key if self.data_key not in stale else None
+        # A reported cached packet is a displayable observation, not fresh
+        # action authority. The coordinator still rejects it for writes.
+        return self.data_key
 
     @property
     def _live_endpoint(self):
@@ -820,6 +898,13 @@ class DeltasolSensor(CoordinatorEntity, SensorEntity):
     def _last_updated(self):
         observation = self.coordinator.telemetry_observations.get(self._observation_key)
         if observation and measurement_value(observation[0], self._unit) is not None:
+            if (
+                self.available
+                and not getattr(self._live_endpoint, "parameter_mapping", None)
+                and getattr(observation[0], "parameter_mapping", None)
+            ):
+                # A retained VBus read is not the receipt time of cached HTTP.
+                return None
             return observation[1]
         return None
 
@@ -915,7 +1000,15 @@ class DeltasolSensor(CoordinatorEntity, SensorEntity):
         # capture time. Keep this evidence distinct from measurement age.
         key = self._observation_key
         observed = self.coordinator.telemetry_observations.get(key, (None, None))[0]
-        mapping = getattr(observed, "parameter_mapping", None)
+        endpoint = self._live_endpoint if available else observed
+        mapping = getattr(endpoint, "parameter_mapping", None)
+        cached = (
+            available
+            and not mapping
+            and key in getattr(self.coordinator, "stale_http_keys", ())
+        )
+        packet = getattr(endpoint, "packet_at", None)
+        snapshot = getattr(endpoint, "snapshot_at", None)
         attr = {
             "source": "vbus" if mapping else "http",
             "source_mapping": mapping
@@ -926,21 +1019,16 @@ class DeltasolSensor(CoordinatorEntity, SensorEntity):
             ),
             "observed_at": stamp.isoformat() if stamp else None,
             "captured_at": None,
-            "packet_at": (
-                packet_at.isoformat()
-                if (
-                    packet_at := getattr(
-                        self.coordinator.telemetry_observations.get(key, (None, None))[
-                            0
-                        ],
-                        "packet_at",
-                        None,
-                    )
-                )
+            "packet_at": packet.isoformat() if packet else None,
+            "packet_age_seconds": (
+                (snapshot - packet).total_seconds()
+                if packet is not None and snapshot is not None and snapshot >= packet
                 else None
             ),
             "freshness": (
-                "unknown"
+                "cached"
+                if cached
+                else "unknown"
                 if available
                 else "stale_last_known"
                 if stamp
@@ -950,7 +1038,9 @@ class DeltasolSensor(CoordinatorEntity, SensorEntity):
         if stamp is not None:
             attr["Last Updated"] = stamp
         if not available:
-            if stamp is None and normalized_unit(self._unit) in (
+            if self.data_key in getattr(self.coordinator, "unobserved_module_keys", ()):
+                attr["Measurement status"] = "module_not_observed"
+            elif stamp is None and normalized_unit(self._unit) in (
                 UnitOfTemperature.CELSIUS,
                 UnitOfTemperature.FAHRENHEIT,
             ):

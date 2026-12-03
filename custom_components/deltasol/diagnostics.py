@@ -29,6 +29,202 @@ def safe_version(value):
     return None
 
 
+def module_presence(current, historical):
+    """Distinguish reported sources from command targets and retained evidence."""
+    inventory = device_inventory(current)
+    previous = device_inventory(historical)
+    profile, controller = find_profile(inventory)
+    if controller is None:
+        profile, controller = find_profile(previous)
+    if not profile or not profile.telemetry_binding:
+        return {}
+
+    def matching_owner(devices, address):
+        device = find_device(devices, address)
+        return bool(
+            device
+            and device.channel == controller.channel
+            and device.serial == controller.serial
+        )
+
+    addresses = {group.address for group in profile.groups}
+    addresses.discard(controller.address)
+    for key, endpoint in {**historical, **current}.items():
+        binding = profile.telemetry_binding(key, endpoint, controller)
+        if binding and binding[1].startswith("command/"):
+            addresses.add(binding[0])
+    return {
+        f"0x{address:04X}": (
+            "source_observed"
+            if matching_owner(inventory, address)
+            else "previously_observed_unavailable"
+            if matching_owner(previous, address)
+            else "not_observed"
+        )
+        for address in sorted(addresses)
+    }
+
+
+def http_communication_summary(telemetry):
+    """Compact evidence from normal HTTP polls, never a new network probe."""
+    stats = telemetry.http_statistics
+    completed = stats["successful_polls"] + stats["failed_polls"]
+    relevant = (telemetry.data or {}).keys() - telemetry.unobserved_module_keys
+    ages = [
+        (snapshot - packet).total_seconds()
+        for key in relevant
+        if (pair := telemetry.http_packet_times.get(key))
+        and (packet := pair[0]) is not None
+        and (snapshot := pair[1]) is not None
+        and snapshot >= packet
+    ]
+    desired = (
+        telemetry._normal_http_interval or telemetry.update_interval
+    ).total_seconds()
+    # Do not infer the physical packet period from sampled timestamp advances.
+    # Three representative healthy windows support retaining the current cadence,
+    # never an unmeasured faster/slower interval or an automatic tuning action.
+    supported = bool(
+        telemetry.last_update_success
+        and not telemetry.http_recovery_reason
+        and stats["comparable_poll_windows"] >= 3
+        and ages
+        and max(ages) <= desired
+        and stats["last_duration_seconds"] is not None
+        and stats["last_duration_seconds"] < desired
+    )
+    return {
+        "status": (
+            "connection_error"
+            if not telemetry.last_update_success
+            else "empty_snapshot"
+            if not telemetry.data
+            else "connected"
+        ),
+        "desired_poll_interval_seconds": desired,
+        "effective_poll_interval_seconds": telemetry.update_interval.total_seconds(),
+        "recovery_reason": telemetry.http_recovery_reason,
+        **{
+            key: value
+            for key, value in stats.items()
+            if key != "total_duration_seconds"
+        },
+        "average_duration_seconds": (
+            round(stats["total_duration_seconds"] / completed, 3) if completed else None
+        ),
+        "reported_field_count": len(telemetry.data or {}),
+        "unobserved_module_field_count": len(telemetry.unobserved_module_keys),
+        "module_presence": module_presence(
+            telemetry.data or {} if telemetry.last_update_success else {},
+            telemetry.historical_data,
+        ),
+        "relevant_field_count": len(relevant) if telemetry.last_update_success else 0,
+        "cached_relevant_field_count": len(relevant & telemetry.stale_http_keys),
+        "maximum_reported_packet_age_seconds": max(ages, default=None),
+        "recommended_poll_interval_seconds": desired if supported else None,
+        "recommendation_status": (
+            "current_interval_supported"
+            if supported
+            else "insufficient_comparable_renewal_evidence"
+        ),
+    }
+
+
+def vbus_communication_summary(runtime):
+    """Read the existing immutable transport snapshot; do not open a grant."""
+    health = runtime.coordinator.api.parameter_transport_health() or {}
+    relay = runtime.relay_coordinator
+    total = health.get("sessions", 0)
+    timings = {
+        phase: {
+            "average_seconds": round(row["total_seconds"] / row["count"], 3),
+            "maximum_seconds": row["max_seconds"],
+            "last_seconds": row["last_seconds"],
+        }
+        for phase, row in health.get("phase_timings", {}).items()
+        if row.get("count")
+    }
+    status = (
+        "not_configured"
+        if relay is None
+        else "connection_error"
+        if health.get("consecutive_transport_failures")
+        else "connected"
+        if relay.last_update_success and health.get("successful_sessions")
+        else "waiting"
+    )
+    return {
+        "status": status,
+        **{
+            name: health.get(name, 0)
+            for name in (
+                "sessions",
+                "successful_sessions",
+                "failed_sessions",
+                "tcp_connections",
+                "reused_connections",
+                "read_requests",
+                "lookup_requests",
+                "lookup_cache_hits",
+                "release_attempts",
+                "release_failures",
+                "read_resync_attempts",
+                "consecutive_transport_failures",
+            )
+        },
+        "connection_reuse_percent": (
+            round(100 * health.get("reused_connections", 0) / total, 1)
+            if total
+            else None
+        ),
+        "last_failure": health.get("last_failure"),
+        "last_session_finished_at": health.get("last_session_finished_at"),
+        "phase_timings": timings,
+    }
+
+
+def performance_summary(test):
+    """Project bounded completed stages, not the complete engineering report."""
+    report = test.report()
+
+    def compact(row):
+        if row is None:
+            return None
+        samples = row["samples"]
+        stages = {}
+        for size in sorted({sample["requested"] for sample in samples}):
+            group = [sample for sample in samples if sample["requested"] == size]
+            stages[str(size)] = {
+                "samples": len(group),
+                "passed": sum(sample["status"] == "passed" for sample in group),
+                "mean_seconds": round(
+                    sum(sample["elapsed_seconds"] for sample in group) / len(group), 3
+                ),
+                "failed_sessions": sum(sample["failed_sessions"] for sample in group),
+                "release_failures": sum(sample["release_failures"] for sample in group),
+            }
+        return {
+            "release_version": row.get("release_version"),
+            "finished_at": row["finished_at"],
+            "status": row["status"],
+            "reason": row["reason"],
+            "maximum_verified_batch": row["maximum_verified_batch"],
+            "stages": stages,
+        }
+
+    return {
+        "status": report["status"],
+        "periodic": report["periodic"],
+        "wait_reason": report["wait_reason"],
+        "next_due": report["next_due"],
+        "active_sample_count": len(report["active_samples"]),
+        "latest": compact(report["latest"]),
+        "previous": compact(report["previous"]),
+        "comparable": report["comparable"],
+        "comparison_status": report["comparison_status"],
+    }
+
+
 def menu_parameter_reason(profile, definition):
     """Use the existing native menu review, not an inferred write flag."""
     if (
@@ -194,7 +390,9 @@ def telemetry_field_inventory(telemetry, discovery, capture, catalogue_identity)
             "unit": unit,
             "value": value if unit and numeric else None,
             "quality": (
-                "vbus_fallback"
+                "module_not_observed"
+                if key in getattr(telemetry, "unobserved_module_keys", ())
+                else "vbus_fallback"
                 if fallback
                 else "http_stale"
                 if stale
@@ -690,6 +888,7 @@ async def async_get_config_entry_diagnostics(hass, entry):
         "telemetry": {
             "available": telemetry.last_update_success,
             "poll_interval_seconds": telemetry.update_interval.total_seconds(),
+            "communication": http_communication_summary(telemetry),
             "last_http_poll": telemetry.http_poll_evidence,
             "cached_sensor_count": len(telemetry.data or {}),
             "known_sensor_count": len(telemetry.telemetry_observations),
@@ -753,6 +952,7 @@ async def async_get_config_entry_diagnostics(hass, entry):
             ).selector_coverage,
             "comparison_checkpoint_rejected": runtime.rejected_previous is not None,
             "transport": api.parameter_transport_health(),
+            "communication": vbus_communication_summary(runtime),
             "performance_test": runtime.performance_test.report() if relay else None,
             "relays": relays,
             "module_flags": module_flags,

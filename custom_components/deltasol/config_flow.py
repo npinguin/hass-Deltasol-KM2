@@ -413,7 +413,7 @@ class ResolOptionsFlow(OptionsFlow):
                 ): bool,
                 vol.Optional(
                     CONF_VBUS_PERFORMANCE,
-                    default=self.config_entry.options.get(CONF_VBUS_PERFORMANCE, False),
+                    default=self.config_entry.options.get(CONF_VBUS_PERFORMANCE, True),
                 ): bool,
             }
         )

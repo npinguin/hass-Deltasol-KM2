@@ -185,6 +185,7 @@ def capability_availability(state, setting, cap, telemetry_current, parameter_cu
         if reason in (
             "sensor_fault",
             "input_unconfirmed",
+            "module_not_observed",
             "packet_stale",
             "field_missing",
         ):
@@ -286,10 +287,15 @@ def capability_access(
     relay=False,
     command=False,
     technical=False,
+    diagnostic=False,
 ):
     """UI eligibility is additional to, never a substitute for, HA permissions."""
     domain = registered.entity_id.split(".", 1)[0]
-    if relay:
+    if diagnostic:
+        if not user.is_admin:
+            return None
+        depth = "diagnostics"
+    elif relay:
         depth = "outputs"
     elif (
         domain == "button"
@@ -411,8 +417,9 @@ def dashboard_objects(hass, user):
         # A newly reported fault may have no valid historical observation.
         # Retain exact source metadata for classification, not a value or stamp.
         for key, endpoint in (telemetry.data or {}).items():
-            if key in telemetry.telemetry_observations or not reserved_temperature(
-                endpoint
+            if key in telemetry.telemetry_observations or not (
+                reserved_temperature(endpoint)
+                or key in telemetry.unobserved_module_keys
             ):
                 continue
             serial = endpoint.product_details["serial"]
@@ -463,6 +470,19 @@ def dashboard_objects(hass, user):
                 and bool(identities)
                 and all(identity.endswith("/resistance") for identity in identities)
             )
+            diagnostic = next(
+                (
+                    kind
+                    for kind in (
+                        "http_communication",
+                        "vbus_communication",
+                        "vbus_performance",
+                        "vbus_performance_test",
+                    )
+                    if row.unique_id == f"{entry.entry_id}_{kind}"
+                ),
+                None,
+            )
             access = capability_access(
                 row,
                 setting,
@@ -472,6 +492,7 @@ def dashboard_objects(hass, user):
                 relay=relay_control,
                 command=command,
                 technical=resistance,
+                diagnostic=diagnostic is not None,
             )
             if access is None:
                 continue
@@ -568,11 +589,21 @@ def dashboard_objects(hass, user):
                 observed = None
             depth, control = access
             availability = capability_availability(
-                state, setting, cap, telemetry_current, parameter_current
+                state,
+                setting,
+                cap,
+                telemetry_current or depth == "diagnostics",
+                parameter_current,
             )
             routes = observations.get(row.unique_id, ())
             if (
-                availability != "available"
+                telemetry_current
+                and routes
+                and all(key in telemetry.unobserved_module_keys for key, _, _ in routes)
+            ):
+                availability = "module_not_observed"
+            if (
+                availability not in ("available", "module_not_observed")
                 and row.entity_id.startswith("sensor.")
                 and routes
                 and all(endpoint.unit in ("°C", "°F") for _, endpoint, _ in routes)
@@ -602,6 +633,9 @@ def dashboard_objects(hass, user):
                 setting, state, confirmed=bool(cap and availability == "available")
             )
             role, priority = capability_role(setting, state, depth)
+            if depth == "diagnostics":
+                section = "diagnostics"
+                role = row.unique_id.removeprefix(f"{entry.entry_id}_")
             if routes and all(
                 telemetry.capability_identities.get(key, "").endswith("/volume/total")
                 for key, _, _ in routes
@@ -964,6 +998,9 @@ def pack_engineering_report(report, catalog=None, discovery=None):
     value_pool = []
     metadata_ids = {}
     value_ids = {}
+    # Capture and reference rows can share the exact same static metadata.
+    # Retain the object only during this pack; never cache live reports.
+    metadata_objects = {}
 
     def intern(value, ids, pool):
         key = json.dumps(value, sort_keys=True, separators=(",", ":"))
@@ -979,14 +1016,20 @@ def pack_engineering_report(report, catalog=None, discovery=None):
         for name, row in rows.items():
             if "metadata" not in row:
                 continue
-            scalar = {}
-            references = {}
-            for key, value in row["metadata"].items():
-                if isinstance(value, (dict, list, tuple)):
-                    references[key] = intern(value, value_ids, value_pool)
-                else:
-                    scalar[key] = value
-            ident = intern([scalar, references], metadata_ids, metadata_pool)
+            metadata = row["metadata"]
+            identity = id(metadata)
+            if identity in metadata_objects:
+                ident = metadata_objects[identity][1]
+            else:
+                scalar = {}
+                references = {}
+                for key, value in metadata.items():
+                    if isinstance(value, (dict, list, tuple)):
+                        references[key] = intern(value, value_ids, value_pool)
+                    else:
+                        scalar[key] = value
+                ident = intern([scalar, references], metadata_ids, metadata_pool)
+                metadata_objects[identity] = (metadata, ident)
             rows[name] = {key: value for key, value in row.items() if key != "metadata"}
             rows[name]["metadata_ref"] = ident
     if metadata_pool:

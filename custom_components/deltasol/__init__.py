@@ -42,6 +42,7 @@ from homeassistant.helpers.update_coordinator import (
     DataUpdateCoordinator,
     UpdateFailed,
 )
+from homeassistant.loader import async_get_integration
 from homeassistant.util.unit_conversion import (
     EnergyConverter,
     PowerConverter,
@@ -107,6 +108,7 @@ from .parameters import (
     telemetry_read_observation,
     telemetry_read_plan,
     telemetry_structure_signature,
+    unobserved_module_routes,
 )
 from .vbus import ERROR_CODES, VBusError, VBusTransientError
 
@@ -250,15 +252,16 @@ async def _async_setup_coordinator(hass, config_entry, coordinator):
             ):
                 raise ConfigEntryError("RESOL gateway already has a parameter owner")
 
-    # Add the coordinator and update listener to config runtime data to make
-    # accessible throughout your integration
+    # Attribute measurements to the actual installed manifest version.
+    integration = await async_get_integration(hass, DOMAIN)
     config_entry.runtime_data = RuntimeData(
         coordinator,
         capture_store=store,
         reload_config=_reload_config(config_entry),
         performance_test=VBusPerformanceTest(
-            periodic=config_entry.options.get(CONF_VBUS_PERFORMANCE, False),
+            periodic=config_entry.options.get(CONF_VBUS_PERFORMANCE, True),
             keep_connected=config_entry.options.get(CONF_KEEP_CONNECTED, True),
+            release_version=str(integration.version) if integration.version else None,
         ),
     )
 
@@ -421,7 +424,7 @@ async def _async_reload_entry(hass, entry):
         return
     # Engineering permission is already resolved from the current entry.
     # A recurrence toggle changes demand, not transport or native readiness.
-    runtime.performance_test.periodic = entry.options.get(CONF_VBUS_PERFORMANCE, False)
+    runtime.performance_test.periodic = entry.options.get(CONF_VBUS_PERFORMANCE, True)
     runtime.notify_capture()
 
 
@@ -692,6 +695,8 @@ async def _async_restore_observations(hass, runtime, *, telemetry_only=False):
                     rebased=rebased,
                 )
                 telemetry.stale_http_keys = stale_packet_keys(historical, live, stamp)
+                telemetry.unobserved_module_keys = unobserved_module_routes(live)
+                telemetry._update_http_cadence(http_recovery_reason(live))
                 telemetry.data = live
                 telemetry.source_routes = {
                     key: telemetry.source_routes.get(route, route)
@@ -702,7 +707,7 @@ async def _async_restore_observations(hass, runtime, *, telemetry_only=False):
                     {
                         key: endpoint
                         for key, endpoint in live.items()
-                        if key not in telemetry.stale_http_keys
+                        if key not in telemetry.unobserved_module_keys
                     },
                     telemetry.api.product_details["serial"],
                     stamp,
@@ -1307,7 +1312,9 @@ def measurement_value(endpoint, target_unit):
     return None
 
 
-def select_equivalent_sensor_routes(current, groups, stale, fallback=()):
+def select_equivalent_sensor_routes(
+    current, groups, stale, fallback=(), *, allow_cached=False
+):
     """Choose one observation per proven equivalent native property.
 
     Temperature routes compare in Celsius; spelling-only aliases keep their
@@ -1316,6 +1323,9 @@ def select_equivalent_sensor_routes(current, groups, stale, fallback=()):
     selected = {}
     for group in dict.fromkeys(groups.values()):
         candidates = [key for key in group if key in current and key not in stale]
+        alternatives = [key for key in group if key in fallback]
+        if allow_cached and not candidates and not alternatives:
+            candidates = [key for key in group if key in current and key in stale]
         if candidates:
             unit = current[candidates[0]].unit
             if unit in ("°C", "°F"):
@@ -1343,14 +1353,13 @@ def select_equivalent_sensor_routes(current, groups, stale, fallback=()):
                 )
             chosen = candidates[0] if agrees else None
         else:
-            alternatives = [key for key in group if key in fallback]
             chosen = alternatives[0] if len(alternatives) == 1 else None
         selected.update(dict.fromkeys(group, chosen))
     return selected
 
 
-def temperature_route_needs_fallback(key, previous, current, stale, routes):
-    """Only a missing, stale or invalid value on an unambiguous exact route."""
+def temperature_route_needs_fallback(key, previous, current, routes):
+    """Only a missing or invalid value on an unambiguous exact route."""
     route = http_field_identity(key, previous)
     if route is None or previous.unit not in ("°C", "°F"):
         return False
@@ -1362,7 +1371,7 @@ def temperature_route_needs_fallback(key, previous, current, stale, routes):
     # An incompatible current unit is conflicting evidence, not absence.
     if endpoint.unit not in ("°C", "°F") or endpoint.bus_dest != previous.bus_dest:
         return False
-    return key in stale or measurement_value(endpoint, previous.unit) is None
+    return measurement_value(endpoint, previous.unit) is None
 
 
 def temperature_fallback_candidates(previous, current, stale, controller):
@@ -1400,7 +1409,7 @@ def temperature_fallback_candidates(previous, current, stale, controller):
             return False
         if group := exact.get(key):
             # All known spellings must represent the exact same route, and
-            # every live spelling must be absent, invalid or stale.
+            # every live spelling must be absent or invalid. Age is metadata.
             return (
                 set(known_routes[route]).issubset(group)
                 and set(live_routes.get(route, ())).issubset(group)
@@ -1410,16 +1419,13 @@ def temperature_fallback_candidates(previous, current, stale, controller):
                         http_field_identity(alias, current[alias]) == route
                         and current[alias].bus_dest == endpoint.bus_dest
                         and current[alias].unit in ("°C", "°F")
-                        and (
-                            alias in stale
-                            or measurement_value(current[alias], endpoint.unit) is None
-                        )
+                        and measurement_value(current[alias], endpoint.unit) is None
                     )
                     for alias in group
                 )
             )
         return len(known_routes[route]) == 1 and temperature_route_needs_fallback(
-            key, endpoint, current, stale, live_routes
+            key, endpoint, current, live_routes
         )
 
     candidates = [
@@ -1493,8 +1499,7 @@ def telemetry_fallback_candidates(previous, current, stale, controller):
                 profile.telemetry_binding(key, current[key], controller) != binding
                 or current[key].bus_dest != historical.get(key, current[key]).bus_dest
                 or (
-                    key not in stale
-                    and type(current[key].value) in (int, float)
+                    type(current[key].value) in (int, float)
                     and isfinite(current[key].value)
                 )
             )
@@ -1708,11 +1713,55 @@ def stale_packet_keys(previous, current, received_at):
     return stale
 
 
+def http_renewal_evidence(previous, current, packet_times, excluded):
+    """Compare sampled packet timestamps, once per physical source route."""
+    advances = {}
+    for key, endpoint in current.items():
+        if key in excluded or key not in previous or key not in packet_times:
+            continue
+        identity = http_field_identity(key, endpoint)
+        if identity is None or identity[1][2] == 0x0200:
+            continue
+        old, old_snapshot = previous[key]
+        new, snapshot = packet_times[key]
+        if (
+            old is None
+            or new is None
+            or snapshot is None
+            or old_snapshot is None
+            or snapshot <= old_snapshot
+            or new < old
+        ):
+            continue
+        route = identity[0], identity[1][:3]
+        advance = (new - old).total_seconds()
+        if route in advances and advances[route] != advance:
+            # Conflicting field timestamps cannot establish packet renewal.
+            advances[route] = None
+        else:
+            advances[route] = advance
+    observed = [value for value in advances.values() if value is not None]
+    renewed = [value for value in observed if value > 0]
+    return {
+        "compared_packets": len(observed),
+        "renewed_packets": len(renewed),
+        "minimum_advance_seconds": min(renewed, default=None),
+        "maximum_advance_seconds": max(renewed, default=None),
+    }
+
+
+def http_recovery_reason(current):
+    """Packet age alone is not an HTTP communication failure."""
+    return None if current else "empty_snapshot"
+
+
 def reconcile_telemetry(previous, current, serial, observed_at, *, rebased=()):
     """Keep prior observations only within the same verified gateway identity.
 
     This is historical evidence, not a replacement for the live HTTP snapshot.
-    A missing field is not an observation and never refreshes its timestamp.
+    A newly received cached packet can be retained with its actual receipt
+    time. Repeated, rejected or missing packets never renew an observation.
+    Fresh write authority is evaluated separately.
     """
     observations = {
         key: observation
@@ -1775,9 +1824,24 @@ class DeltasolCoordinator(DataUpdateCoordinator):
         # Live alternative-route authority is never restored from checkpoint.
         self.fallback_keys = set()
         self.stale_http_keys = set()
+        self.unobserved_module_keys = set()
+        self.http_recovery_reason = None
         self.http_revision = 0
         self.http_packet_times = {}
         self.http_poll_evidence = None
+        self.http_statistics = {
+            "successful_polls": 0,
+            "failed_polls": 0,
+            "last_spacing_seconds": None,
+            "last_duration_seconds": None,
+            "maximum_duration_seconds": None,
+            "total_duration_seconds": 0.0,
+            "last_success_at": None,
+            "last_error": None,
+            "renewal_evidence": None,
+            "comparable_poll_windows": 0,
+        }
+        self._http_started = None
         self._normal_http_interval = None
         # Ephemeral evidence only; never restore a pending lower clock epoch.
         self.packet_clock_candidates = {}
@@ -1804,9 +1868,10 @@ class DeltasolCoordinator(DataUpdateCoordinator):
             ),
         )
 
-    def _update_http_cadence(self, recovering):
+    def _update_http_cadence(self, reason):
         """Use the existing poller at its safe minimum during source loss."""
-        if recovering:
+        self.http_recovery_reason = reason
+        if reason:
             if self._normal_http_interval is None:
                 self._normal_http_interval = self.update_interval
             self.update_interval = timedelta(seconds=MIN_SCAN_INTERVAL)
@@ -1823,7 +1888,11 @@ class DeltasolCoordinator(DataUpdateCoordinator):
         stale = self.stale_http_keys | stale_packet_keys(
             self.telemetry_observations, live, datetime.now(UTC)
         )
-        return {key: endpoint for key, endpoint in live.items() if key not in stale}
+        return {
+            key: endpoint
+            for key, endpoint in live.items()
+            if key not in stale and key not in self.unobserved_module_keys
+        }
 
     def has_action_identity(self, capability, data=None):
         """Current identity evidence, not permission to skip VBus verification."""
@@ -1893,7 +1962,7 @@ class DeltasolCoordinator(DataUpdateCoordinator):
             self._projection_structure = structure
             self._structure_revision += 1
         self._equivalent_routes = select_equivalent_sensor_routes(
-            current, self._equivalent_groups, stale, fallback
+            current, self._equivalent_groups, stale, fallback, allow_cached=True
         )
         self._equivalent_history_routes = select_equivalent_sensor_routes(
             historical, self._history_groups, ()
@@ -1937,10 +2006,47 @@ class DeltasolCoordinator(DataUpdateCoordinator):
         return self._capability_identities
 
     async def async_update_data(self):
-        """Fetch data from the Resol KM1/KM2, DL2/DL2Plus/DL3, VBus/LAN, VBus/USB."""
+        """Measure completed bulk polls without additional network activity."""
+        started = monotonic()
+        stats = self.http_statistics
+        if self._http_started is not None:
+            stats["last_spacing_seconds"] = round(started - self._http_started, 3)
+        self._http_started = started
+        error = None
+        completed = False
+        try:
+            data = await self._async_fetch_snapshot()
+        except TimeoutError:
+            error = "http_timeout"
+            self._update_http_cadence(error)
+            raise
+        except UpdateFailed:
+            error = "http_error"
+            raise
+        else:
+            completed = True
+            stats["successful_polls"] += 1
+            stats["last_success_at"] = datetime.now(UTC).isoformat()
+            return data
+        finally:
+            if error is not None:
+                stats["failed_polls"] += 1
+                stats["last_error"] = error
+                stats["comparable_poll_windows"] = 0
+            if error is not None or completed:
+                duration = round(monotonic() - started, 3)
+                stats["last_duration_seconds"] = duration
+                stats["maximum_duration_seconds"] = max(
+                    duration, stats["maximum_duration_seconds"] or 0
+                )
+                stats["total_duration_seconds"] += duration
+
+    async def _async_fetch_snapshot(self):
+        """Fetch data through the existing single HTTP poller."""
         self.http_revision += 1
         started = datetime.now(UTC)
         before = self.api.parameter_transport_health() or {}
+        previous_packet_times = self.http_packet_times
         self.http_packet_times = {}
         self.http_poll_evidence = None
         async with asyncio.timeout(DEFAULT_TIMEOUT):
@@ -1950,7 +2056,8 @@ class DeltasolCoordinator(DataUpdateCoordinator):
                 self.packet_clock_candidates.clear()
                 self.fallback_keys.clear()
                 self.stale_http_keys.clear()
-                self._update_http_cadence(True)
+                self.unobserved_module_keys.clear()
+                self._update_http_cadence("http_error")
                 raise UpdateFailed(str(error)) from error
             else:
                 if data is not None and self.api.product_details:
@@ -1987,6 +2094,29 @@ class DeltasolCoordinator(DataUpdateCoordinator):
                     self.stale_http_keys = stale_packet_keys(
                         self.telemetry_observations, data, received_at
                     )
+                    self.unobserved_module_keys = unobserved_module_routes(data)
+                    evidence = http_renewal_evidence(
+                        previous_packet_times,
+                        data,
+                        self.http_packet_times,
+                        self.unobserved_module_keys,
+                    )
+                    stats = self.http_statistics
+                    stats["renewal_evidence"] = evidence
+                    desired = (
+                        self._normal_http_interval or self.update_interval
+                    ).total_seconds()
+                    spacing = stats["last_spacing_seconds"]
+                    if (
+                        not self.http_recovery_reason
+                        and spacing is not None
+                        and 0.8 * desired <= spacing <= 1.5 * desired
+                        and evidence["compared_packets"] > 0
+                        and evidence["renewed_packets"] == evidence["compared_packets"]
+                    ):
+                        stats["comparable_poll_windows"] += 1
+                    else:
+                        stats["comparable_poll_windows"] = 0
                     _, controller = find_profile(device_inventory(data))
                     if self.fallback_keys:
                         self.fallback_keys.intersection_update(
@@ -2005,7 +2135,7 @@ class DeltasolCoordinator(DataUpdateCoordinator):
                         {
                             key: endpoint
                             for key, endpoint in data.items()
-                            if key not in self.stale_http_keys
+                            if key not in self.unobserved_module_keys
                         },
                         self.api.product_details["serial"],
                         received_at,
@@ -2015,7 +2145,10 @@ class DeltasolCoordinator(DataUpdateCoordinator):
                     self.packet_clock_candidates.clear()
                     self.fallback_keys.clear()
                     self.stale_http_keys.clear()
-                self._update_http_cadence(bool(self.stale_http_keys) or not data)
+                    self.unobserved_module_keys.clear()
+                    self.http_statistics["comparable_poll_windows"] = 0
+                    self.http_statistics["renewal_evidence"] = None
+                self._update_http_cadence(http_recovery_reason(data))
                 return data
 
 
@@ -2414,7 +2547,7 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
         return missing
 
     async def _async_refresh_missing_measurements(self, identity, *, http_failed=False):
-        """Use one read-only grant for missing or stale mapped HTTP fields."""
+        """Use one read-only grant for missing or invalid mapped HTTP fields."""
         telemetry = self.telemetry
         if (
             identity is None
@@ -2631,7 +2764,13 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
         async with self._lock:
             if self.runtime.closing or self.data is not expected_snapshot:
                 return
-            live = self.telemetry.action_telemetry
+            # This is read-only and the native VBus batch independently
+            # verifies controller, schema and exact parameter indices. A
+            # valid cached HTTP observation is not fresh write authority,
+            # but ageing during a slow grant is not a communication fault.
+            live = (
+                self.telemetry.data or {} if self.telemetry.last_update_success else {}
+            )
             inventory = device_inventory(live)
             if (
                 not snapshot.controller
@@ -2664,7 +2803,9 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                 error = caught
                 reason = "parameter_access_error"
             after = self.api.parameter_transport_health() or {}
-            live_after = self.telemetry.action_telemetry
+            live_after = (
+                self.telemetry.data or {} if self.telemetry.last_update_success else {}
+            )
             inventory_after = device_inventory(live_after)
             if (
                 find_profile(inventory_after)[1] != snapshot.controller

@@ -118,6 +118,15 @@
       },
       "discovery_progress": {
         "name": "Configuration discovery progress"
+      },
+      "http_communication": {
+        "name": "HTTP Communication"
+      },
+      "vbus_communication": {
+        "name": "VBus Communication"
+      },
+      "vbus_performance": {
+        "name": "VBus Performance Test"
       }
     },
     "select": {

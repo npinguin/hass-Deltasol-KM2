@@ -121,6 +121,8 @@ def load_sensor_properties():
             "packet_observation_order",
             "current_telemetry",
             "stale_packet_keys",
+            "http_recovery_reason",
+            "http_renewal_evidence",
             "reconcile_telemetry",
         )
     ]
@@ -157,6 +159,7 @@ def load_sensor_properties():
                 "equivalent_packet_groups",
                 "telemetry_equivalence_groups",
                 "telemetry_structure_signature",
+                "unobserved_module_routes",
                 "bx_plus_telemetry_binding",
                 "module_temperature_groups",
                 "device_inventory",
@@ -197,6 +200,52 @@ def load_sensor_properties():
         namespace,
     )
     return namespace["DeltasolSensor"], namespace["reconcile_telemetry"]
+
+
+class CommunicationDiagnosticTests(unittest.TestCase):
+    def test_one_projection_per_push_and_no_redundant_state_write(self):
+        tree = ast.parse(SENSOR_SOURCE.read_text(encoding="utf-8"))
+        entity = next(
+            node
+            for node in tree.body
+            if isinstance(node, ast.ClassDef)
+            and node.name == "CommunicationDiagnosticSensor"
+        )
+        namespace = {
+            "SensorEntity": SimpleNamespace,
+            "EntityCategory": SimpleNamespace(DIAGNOSTIC="diagnostic"),
+            "callback": lambda fn: fn,
+        }
+        exec(  # noqa: S102
+            compile(
+                ast.Module(body=[entity], type_ignores=[]), str(SENSOR_SOURCE), "exec"
+            ),
+            namespace,
+        )
+        cls = namespace["CommunicationDiagnosticSensor"]
+        sensor = cls.__new__(cls)
+        sensor._attr_native_value = None
+        sensor._attr_extra_state_attributes = None
+        sensor._summary = Mock(
+            side_effect=[
+                {"status": "connected", "successful_polls": 1},
+                {"status": "connected", "successful_polls": 1},
+                {"status": "connection_error", "successful_polls": 1},
+                {"status": "connected", "successful_polls": 2},
+            ]
+        )
+        sensor.async_write_ha_state = Mock()
+        self.assertTrue(sensor._refresh_summary())
+        sensor._publish_summary()
+        sensor.async_write_ha_state.assert_not_called()
+        sensor._publish_summary()
+        self.assertEqual(sensor._attr_native_value, "connection_error")
+        self.assertEqual(sensor._attr_extra_state_attributes, {"successful_polls": 1})
+        sensor._publish_summary()
+        self.assertEqual(sensor._attr_native_value, "connected")
+        self.assertEqual(sensor._attr_extra_state_attributes, {"successful_polls": 2})
+        self.assertEqual(sensor._summary.call_count, 4)
+        self.assertEqual(sensor.async_write_ha_state.call_count, 2)
 
 
 class TelemetryContinuityTests(unittest.TestCase):
@@ -866,6 +915,89 @@ class TelemetryContinuityTests(unittest.TestCase):
             set(ns["restore_telemetry"](stored, product)), {"packet__date"}
         )
 
+    def test_unobserved_module_commands_do_not_drive_http_recovery(self):
+        _, reconcile = load_sensor_properties()
+        ns = reconcile.__globals__
+        excluded = ns["unobserved_module_routes"]
+        recovery = ns["http_recovery_reason"]
+
+        def endpoint(source, destination, unit):
+            return SimpleNamespace(
+                product_details={"serial": "gateway"},
+                bus_src=source,
+                bus_dest=destination,
+                unit=unit,
+                value=0,
+            )
+
+        controller = "00_0010_7112_10_0100__000_2_0"
+        module = "00_7112_6651_10_0100__000_4_0"
+        data = {
+            controller: endpoint("Controller", "Broadcast", "°C"),
+            module: endpoint("EM1", "Controller", "Ω"),
+        }
+        absent = set()
+        for address in range(0x6651, 0x6656):
+            target = f"{address:04X}"
+            for relay in range(5):
+                for channel in range(2):
+                    offset = 8 * relay + 4 * channel
+                    for field, unit in (
+                        (f"{offset:03d}_1_0", "%"),
+                        (f"{offset + 1:03d}_3_0", "s"),
+                    ):
+                        key = f"00_{target}_7112_10_0200__{field}"
+                        data[key] = endpoint("Controller", target, unit)
+                        if address != 0x6651:
+                            absent.add(key)
+            for number in range(6):
+                key = f"00_{target}_7112_10_0200__{40 + number:03d}_1_0"
+                data[key] = endpoint("Controller", target, "")
+                if address != 0x6651:
+                    absent.add(key)
+        self.assertEqual(len(absent), 104)
+        self.assertEqual(excluded(data), absent)
+        self.assertIsNone(recovery(data))
+        self.assertEqual(recovery({}), "empty_snapshot")
+        # A newly observed physical source enters normal monitoring without
+        # any active probe; when it disappears commands no longer imply presence.
+        new_module = "00_7112_6652_10_0100__000_4_0"
+        data[new_module] = endpoint("EM2", "Controller", "Ω")
+        self.assertEqual(len(excluded(data)), 78)
+        data.pop(new_module)
+        self.assertEqual(excluded(data), absent)
+        generic = {"00_0010_1234_10_0100__000_2_0": data[controller]}
+        self.assertFalse(excluded(generic))
+
+    def test_http_renewal_counts_packets_not_fields_or_outbound_commands(self):
+        _, reconcile = load_sensor_properties()
+        renewal = reconcile.__globals__["http_renewal_evidence"]
+        endpoint = SimpleNamespace(
+            product_details={"serial": "gateway"},
+            bus_src="Controller",
+            bus_dest="Broadcast",
+        )
+        keys = (
+            "00_0010_7112_10_0100__000_2_0",
+            "00_0010_7112_10_0100__002_2_0",
+            "00_6652_7112_10_0200__000_1_0",
+        )
+        current = dict.fromkeys(keys, endpoint)
+        previous = dict.fromkeys(keys, (INITIAL_TIME, INITIAL_TIME))
+        now = INITIAL_TIME + timedelta(seconds=60)
+        evidence = renewal(
+            previous, current, dict.fromkeys(keys, (now, now)), {keys[2]}
+        )
+        self.assertEqual(evidence["compared_packets"], 1)
+        self.assertEqual(evidence["renewed_packets"], 1)
+        self.assertEqual(evidence["minimum_advance_seconds"], 60)
+        self.assertEqual(evidence["maximum_advance_seconds"], 60)
+        unchanged = renewal(
+            previous, current, dict.fromkeys(keys, (INITIAL_TIME, now)), {keys[2]}
+        )
+        self.assertEqual(unchanged["compared_packets"], 1)
+        self.assertEqual(unchanged["renewed_packets"], 0)
+
     def test_same_gateway_packet_does_not_renew_observation_or_accept_older(self):
         _, reconcile = load_sensor_properties()
         current = reconcile.__globals__["current_telemetry"]
@@ -1164,6 +1296,7 @@ class DeltasolSensorRegressionTests(unittest.TestCase):
                     getattr(self, "equivalent_sensor_groups", {}),
                     getattr(self, "stale_http_keys", ()),
                     getattr(self, "fallback_keys", ()),
+                    allow_cached=True,
                 )
 
             @property
@@ -1277,7 +1410,9 @@ class DeltasolSensorRegressionTests(unittest.TestCase):
             sensor.extra_state_attributes["capability_identity"],
         )
         coordinator.stale_http_keys = {alternate}
-        self.assertFalse(sensor.available)
+        self.assertTrue(sensor.available)
+        self.assertEqual(sensor.native_value, 39.6)
+        self.assertEqual(sensor.extra_state_attributes["freshness"], "cached")
         coordinator.stale_http_keys.clear()
         coordinator.data[original] = SimpleNamespace(
             **{**vars(sensor._endpoint), "value": 41}
@@ -1375,7 +1510,7 @@ class DeltasolSensorRegressionTests(unittest.TestCase):
         plan = ns["temperature_fallback_candidates"]
         self.assertEqual(plan(previous, {full: endpoint}, set(), controller), ())
         self.assertEqual(plan(previous, {}, set(), controller), (short,))
-        self.assertEqual(plan(previous, {full: endpoint}, {full}, controller), (short,))
+        self.assertEqual(plan(previous, {full: endpoint}, {full}, controller), ())
         conflict = SimpleNamespace(**{**vars(endpoint), "unit": "W"})
         self.assertEqual(plan(previous, {full: conflict}, set(), controller), ())
         # Both preserved identities see the same VBus observation even if
@@ -1417,11 +1552,13 @@ class DeltasolSensorRegressionTests(unittest.TestCase):
         self.assertEqual(sensor.native_value, 23.4)
         sensor.coordinator.last_update_success = True
         sensor.coordinator.fallback_keys.clear()
-        self.assertFalse(sensor.available)
+        self.assertTrue(sensor.available)
+        self.assertEqual(sensor.native_value, 14)
+        attrs = sensor.extra_state_attributes
+        self.assertEqual(attrs["source"], "http")
+        self.assertEqual(attrs["freshness"], "cached")
+        self.assertIsNone(attrs["observed_at"])
         self.assertEqual(sensor._last_observed_value, 23.4)
-        self.assertEqual(
-            sensor.extra_state_attributes["Measurement status"], "packet_stale"
-        )
 
     def test_alternative_route_requires_missing_or_invalid_exact_temperature(self):
         namespace = self.reconcile.__globals__
@@ -1436,45 +1573,32 @@ class DeltasolSensorRegressionTests(unittest.TestCase):
             bus_dest="gateway",
         )
         route = route_of(key, endpoint)
-        self.assertTrue(needs_fallback(key, endpoint, {}, set(), {}))
-        self.assertFalse(
-            needs_fallback(key, endpoint, {key: endpoint}, set(), {route: [key]})
-        )
-        self.assertTrue(
-            needs_fallback(key, endpoint, {key: endpoint}, {key}, {route: [key]})
-        )
+        self.assertTrue(needs_fallback(key, endpoint, {}, {}))
+        self.assertFalse(needs_fallback(key, endpoint, {key: endpoint}, {route: [key]}))
         for value in (None, "", "42", False, float("inf")):
             invalid = SimpleNamespace(**{**vars(endpoint), "value": value})
             self.assertTrue(
-                needs_fallback(key, endpoint, {key: invalid}, set(), {route: [key]})
+                needs_fallback(key, endpoint, {key: invalid}, {route: [key]})
             )
         wrong_unit = SimpleNamespace(**{**vars(endpoint), "unit": "bar"})
         self.assertFalse(
-            needs_fallback(key, endpoint, {key: wrong_unit}, {key}, {route: [key]})
+            needs_fallback(key, endpoint, {key: wrong_unit}, {route: [key]})
         )
         wrong_destination = SimpleNamespace(
             **{**vars(endpoint), "bus_dest": "different"}
         )
         self.assertFalse(
-            needs_fallback(
-                key, endpoint, {key: wrong_destination}, {key}, {route: [key]}
-            )
+            needs_fallback(key, endpoint, {key: wrong_destination}, {route: [key]})
         )
         other = SimpleNamespace(**{**vars(endpoint), "bus_src": "different"})
         self.assertFalse(
-            needs_fallback(
-                key, endpoint, {key: other}, {key}, {route_of(key, other): [key]}
-            )
+            needs_fallback(key, endpoint, {key: other}, {route_of(key, other): [key]})
         )
         self.assertFalse(
-            needs_fallback(
-                key, endpoint, {key: endpoint}, {key}, {route: [key, "alias"]}
-            )
+            needs_fallback(key, endpoint, {key: endpoint}, {route: [key, "alias"]})
         )
         self.assertFalse(
-            needs_fallback(
-                key, endpoint, {"alias": endpoint}, set(), {route: ["alias"]}
-            )
+            needs_fallback(key, endpoint, {"alias": endpoint}, {route: ["alias"]})
         )
 
     def test_reserved_history_does_not_schedule_temperature_fallback(self):
@@ -1557,7 +1681,7 @@ class DeltasolSensorRegressionTests(unittest.TestCase):
                 {aggregate},
                 controller,
             ),
-            (direct,),
+            (),
         )
 
     def test_hqm_fallback_uses_current_meter_and_one_exact_property(self):
@@ -1591,6 +1715,10 @@ class DeltasolSensorRegressionTests(unittest.TestCase):
             plan(previous, {**live, power: power_endpoint}, set(), controller), ()
         )
         self.assertEqual(plan(previous, live, {energy}, controller), ())
+        self.assertEqual(
+            plan(previous, {**live, power: power_endpoint}, {power}, controller),
+            (),
+        )
         self.assertEqual(plan(previous, {}, set(), controller), ())
         invalid = endpoint("Power", "W", "invalid", "HQM")
         self.assertEqual(

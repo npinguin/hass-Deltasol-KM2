@@ -560,6 +560,7 @@ class Peer:
     mode = 4
     em_mode = 2
     em_present = True
+    unused_module_commands = False
     presence_lookup = True
     deny = False
     authentication_denials = 0
@@ -1571,6 +1572,38 @@ class HttpHandler(BaseHTTPRequestHandler):
             if Peer.all_packet_timestamps and Peer.packet_timestamp is not None:
                 for packet in result["headersets"][0]["packets"]:
                     packet["timestamp"] = Peer.packet_timestamp
+            if Peer.unused_module_commands:
+                # The actual KM2 bulk HTTP representation: BX Plus emits
+                # commands even to module addresses that never return data.
+                for address in range(0x6652, 0x6656):
+                    fields = {}
+                    for number in range(5):
+                        for channel in range(2):
+                            offset = 8 * number + 4 * channel
+                            fields[f"{offset:03d}_1_0"] = ("Speed", "%", 0)
+                            fields[f"{offset + 1:03d}_3_0"] = ("Timer", "s", 0)
+                    for number in range(6):
+                        fields[f"{40 + number:03d}_1_0"] = ("Output type", "", 0)
+                    result["headers"].append(
+                        {
+                            "id": f"00_{address:04X}_7112_0200",
+                            "description": "Module command",
+                            "destination_name": f"EM #{address - 0x6650}",
+                            "source_name": "DeltaSol BX Plus",
+                            "fields": [
+                                {"id": field, "name": name, "unit": unit}
+                                for field, (name, unit, _) in fields.items()
+                            ],
+                        }
+                    )
+                    result["headersets"][0]["packets"].append(
+                        {
+                            "timestamp": Peer.snapshot_timestamp - 55,
+                            "field_values": [
+                                {"raw_value": value} for _, _, value in fields.values()
+                            ],
+                        }
+                    )
             if self.server.server_port in GENERIC_GATEWAYS or (
                 Peer.secondary_unknown and self.server.server_port == 18081
             ):
@@ -2019,7 +2052,8 @@ async def qualify_native_browser(
                         "return !p.shadowRoot.querySelector('[data-history],svg[role=img]');"
                     )
                     await panel(
-                        f"p.shadowRoot.querySelector({inspect_button}).click();"
+                        f"const entity=p.shadowRoot.querySelector({inspect_button});"
+                        "(entity.querySelector('[data-live-value]')||entity).click();"
                         "return true;"
                     )
                     await ready(
@@ -2034,7 +2068,28 @@ async def qualify_native_browser(
                         "return true;"
                     )
                     assert await panel("return p.object==='';")
+                    # Closing the native dialog is asynchronous in HA. Do
+                    # not test a different focus owner while it is closing.
+                    await ready("return !find(document,'ha-more-info-dialog')?._open;")
                 if user.is_admin:
+                    assert await panel(
+                        "return !!p.shadowRoot.querySelector('[data-tab=diagnostics]') && "
+                        "!!p.shadowRoot.querySelector('[data-tab=engineering]');"
+                    )
+                    await panel(
+                        "p.shadowRoot.querySelector('[data-tab=diagnostics]').click();"
+                        "return true;"
+                    )
+                    await ready(
+                        "return p.tab==='diagnostics' && "
+                        "p.rows().some(row=>row.role==='http_communication' && "
+                        "p.state(row)?.attributes?.desired_poll_interval_seconds===60)"
+                        " && !p.report && !p.engineeringRequest;"
+                    )
+                    assert await panel(
+                        "return !p.shadowRoot.querySelector('#inventory') && "
+                        "!!p.shadowRoot.querySelector('[data-inspect]');"
+                    )
                     await panel(
                         "p.shadowRoot.querySelector('[data-tab=engineering]').click();"
                         "return true;"
@@ -2043,6 +2098,34 @@ async def qualify_native_browser(
                     assert await panel(
                         "return !!p.shadowRoot.querySelector('#inventory');"
                     )
+                    if not generic:
+                        # One representative native journey validates the
+                        # shared interaction contract. Gateway-specific journeys
+                        # above still exercise inspection and report access.
+                        await ready(
+                            "const detail=p?.shadowRoot.querySelector("
+                            "'[data-disclosure=transport]');"
+                            "if(!detail||find(document,'ha-more-info-dialog')?._open)"
+                            "return false;"
+                            "detail.open=true;"
+                            "detail.querySelector('summary').focus({preventScroll:true});"
+                            "return p.shadowRoot.activeElement===detail.querySelector('summary');"
+                        )
+                        interaction = await panel(
+                            "const selector='[data-disclosure=transport]';"
+                            "const detail=p.shadowRoot.querySelector(selector);"
+                            "const before={open:detail.open,"
+                            "focused:p.shadowRoot.activeElement===detail.querySelector('summary')};"
+                            "const notice=p.notice;p.notice='Structural refresh';p.render();"
+                            "const updated=p.shadowRoot.querySelector(selector);"
+                            "const after={open:!!updated?.open,"
+                            "focused:p.shadowRoot.activeElement===updated?.querySelector('summary')};"
+                            "p.notice=notice;p.render();return {before,after};"
+                        )
+                        assert interaction == {
+                            "before": {"open": True, "focused": True},
+                            "after": {"open": True, "focused": True},
+                        }, f"Native interaction continuity: {interaction}"
                     # Observe the bytes produced by the real export handler.
                     assert await panel(
                         "const original=URL.createObjectURL;"
@@ -2059,7 +2142,8 @@ async def qualify_native_browser(
                 else:
                     assert await panel(
                         "return !p.shadowRoot.querySelector('[data-tab=engineering]')"
-                        " && !p.shadowRoot.querySelector('[data-tab=settings]');"
+                        " && !p.shadowRoot.querySelector('[data-tab=settings]')"
+                        " && !p.shadowRoot.querySelector('[data-tab=diagnostics]');"
                     )
                 if relay_output:
                     target = json.dumps(relay_output)
@@ -4060,9 +4144,13 @@ async def qualify(directory, phase):
         listed = await dashboard_request(admin, "deltasol/dashboard/list")
         assert listed["success"]
         assert listed["result"][0]["id"] == entry.entry_id
+        report_started = monotonic()
+        report_cpu = process_time()
         report = await dashboard_request(
             admin, "deltasol/dashboard/engineering", entry_id=entry.entry_id
         )
+        report_elapsed = monotonic() - report_started
+        report_cpu = process_time() - report_cpu
         assert report["success"]
         payload = report["result"]
         assert payload["encoding"] == "gzip+base64"
@@ -4076,7 +4164,11 @@ async def qualify(directory, phase):
         assert len(decoded["reference_inventory"]) > 7000
         assert decoded["metadata_pool"] and decoded["metadata_values"]
         report_json = json.dumps(decoded)
-        print(f"ISOLATED_HA Engineering report wire={wire_size} bytes", flush=True)
+        print(
+            f"ISOLATED_HA Engineering report wire={wire_size} bytes "
+            f"wall={report_elapsed:.3f}s cpu={report_cpu:.3f}s",
+            flush=True,
+        )
         assert all(
             secret not in report_json
             for secret in ("local-test", "http-test", "test-auth")
@@ -4085,6 +4177,37 @@ async def qualify(directory, phase):
             resident, "deltasol/dashboard/engineering", entry_id=entry.entry_id
         )
         assert not denied["success"]
+
+        benchmark_button = registry.async_get_entity_id(
+            "button", "deltasol", f"{entry.entry_id}_vbus_performance_test"
+        )
+        assert benchmark_button
+        assert scoped_control(hass, admin, entry.entry_id, benchmark_button)["control"]
+        benchmark = entry.runtime_data.performance_test
+        request_before = benchmark.requested
+        mutations = (Peer.writes, Peer.saves, Peer.bulk_saves)
+        # Native entity ACLs, not the diagnostic entity category, deny this
+        # service. The ordinary resident is also excluded from the RESOL UI.
+        for user in (resident, readonly):
+            response = await dashboard_request(
+                user,
+                "deltasol/dashboard/action",
+                entry_id=entry.entry_id,
+                entity_id=benchmark_button,
+                value=None,
+            )
+            assert not response["success"]
+        response = await dashboard_request(
+            readonly,
+            "call_service",
+            domain="button",
+            service="press",
+            service_data={"entity_id": benchmark_button},
+        )
+        assert not response["success"]
+        assert benchmark.requested == request_before
+        assert (Peer.writes, Peer.saves, Peer.bulk_saves) == mutations
+        print("ISOLATED_HA native benchmark permission scope PASS", flush=True)
         from datetime import UTC, datetime, timedelta
 
         from homeassistant.components.recorder import get_instance
@@ -6892,8 +7015,103 @@ async def native_monitoring_lifecycle(hass, entry, registry):
                 registry.async_update_entity(entity_id, disabled_by=None)
 
 
+async def native_diagnostics_topology(hass, entry, registry):
+    """Real HTTP packets to unobserved modules never create operational demand."""
+    runtime = entry.runtime_data
+    telemetry = runtime.coordinator
+    relay = runtime.relay_coordinator
+    entities = {
+        kind: registry.async_get_entity_id(
+            "sensor", "deltasol", f"{entry.entry_id}_{kind}"
+        )
+        for kind in ("http_communication", "vbus_communication", "vbus_performance")
+    }
+    assert all(entities.values())
+    devices = {registry.async_get(entity).device_id for entity in entities.values()}
+    assert len(devices) == 1
+    assert all(
+        registry.async_get(entity).entity_category.value == "diagnostic"
+        for entity in entities.values()
+    )
+    original = (
+        Peer.all_packet_timestamps,
+        Peer.packet_timestamp,
+        Peer.snapshot_timestamp,
+    )
+    mutations = (Peer.writes, Peer.saves, Peer.bulk_saves)
+    try:
+        Peer.packet_timestamp = int(time.time())
+        Peer.snapshot_timestamp = Peer.packet_timestamp
+        Peer.all_packet_timestamps = True
+        Peer.unused_module_commands = True
+        await telemetry.async_refresh()
+        await hass.async_block_till_done()
+        excluded = telemetry.unobserved_module_keys
+        assert len(excluded) == 104, sorted(excluded)
+        assert excluded <= telemetry.stale_http_keys
+        assert not excluded & telemetry.telemetry_observations.keys()
+        assert not excluded & telemetry.action_telemetry.keys()
+        assert all(
+            registry.async_get_entity_id(
+                "sensor", "deltasol", f"isolated-gateway_{key}"
+            )
+            is None
+            for key in excluded
+        )
+        http = hass.states.get(entities["http_communication"])
+        assert http.state == "connected"
+        assert http.attributes["desired_poll_interval_seconds"] == 60
+        assert http.attributes["effective_poll_interval_seconds"] == 60
+        assert http.attributes["unobserved_module_field_count"] == 104
+        assert http.attributes["module_presence"] == {
+            "0x6651": "source_observed",
+            **{f"0x{address:04X}": "not_observed" for address in range(0x6652, 0x6656)},
+        }
+        assert http.attributes["last_duration_seconds"] >= 0
+        assert http.attributes["successful_polls"] >= 1
+        assert not http.attributes["recovery_reason"]
+        from custom_components.deltasol import sensor as sensor_platform
+
+        with patch.object(
+            sensor_platform,
+            "http_communication_summary",
+            wraps=sensor_platform.http_communication_summary,
+        ) as summary:
+            telemetry.async_update_listeners()
+            assert summary.call_count == 1
+        assert (
+            hass.states.get(entities["vbus_performance"]).attributes["periodic"]
+            == runtime.performance_test.periodic
+        )
+        before = (Peer.temperature_reads, Peer.module_temperature_reads, Peer.hqm_reads)
+        await relay.async_refresh()
+        assert before == (
+            Peer.temperature_reads,
+            Peer.module_temperature_reads,
+            Peer.hqm_reads,
+        )
+        vbus = hass.states.get(entities["vbus_communication"])
+        assert vbus.attributes["successful_sessions"] > 0
+        assert vbus.attributes["phase_timings"]["session"]["average_seconds"] >= 0
+        assert (Peer.writes, Peer.saves, Peer.bulk_saves) == mutations
+        print(
+            "NATIVE_CONTRACT 104 excluded module fields and native diagnostics PASS",
+            flush=True,
+        )
+    finally:
+        Peer.unused_module_commands = False
+        (
+            Peer.all_packet_timestamps,
+            Peer.packet_timestamp,
+            Peer.snapshot_timestamp,
+        ) = original
+        await telemetry.async_refresh()
+        await hass.async_block_till_done()
+
+
 async def native_temperature_fallback(hass, entry, registry):
     """DS-REL-01/03/04: shared exact HTTP/VBus identity and recovery journey."""
+    await native_diagnostics_topology(hass, entry, registry)
     # Missing temperature in a healthy HTTP snapshot, with a live
     # controller packet still present. Exercise the real fallback
     # through normal relay refresh, no new entity or writer.
@@ -6987,7 +7205,8 @@ async def native_temperature_fallback(hass, entry, registry):
         await telemetry.async_refresh()
         assert float(hass.states.get(sensor).state) == 42
         assert hass.states.get(sensor).attributes["source"] == "http"
-        # A cached but present packet is not fresh HTTP evidence.
+        # A cached but present packet is neither fresh action authority
+        # nor missing measurement demand. The 60s normal cadence is retained.
         Peer.temperature_refused = False
         Peer.packet_timestamp = int(time.time())
         Peer.snapshot_timestamp = Peer.packet_timestamp
@@ -6997,7 +7216,31 @@ async def native_temperature_fallback(hass, entry, registry):
         await telemetry.async_refresh()
         assert SENSOR_UID in telemetry.data
         assert SENSOR_UID in telemetry.stale_http_keys
+        assert float(hass.states.get(sensor).state) == 42
+        attributes = hass.states.get(sensor).attributes
+        assert attributes["freshness"] == "cached"
+        assert attributes["packet_age_seconds"] == 30
+        first_receipt = attributes["observed_at"]
+        Peer.packet_timestamp += 1
+        await telemetry.async_refresh()
+        attributes = hass.states.get(sensor).attributes
+        assert attributes["packet_age_seconds"] == 29
+        assert attributes["freshness"] == "cached"
+        receipt = attributes["observed_at"]
+        assert receipt > first_receipt
+        await telemetry.async_refresh()
+        assert hass.states.get(sensor).attributes["observed_at"] == receipt
+        assert SENSOR_UID not in telemetry.action_telemetry
+        assert telemetry.update_interval.total_seconds() == 60
         before = Peer.temperature_reads
+        await relay.async_refresh()
+        assert Peer.temperature_reads == before
+        assert float(hass.states.get(sensor).state) == 42
+        assert hass.states.get(sensor).attributes["source"] == "http"
+        print("NATIVE_CONTRACT cached HTTP no extra VBus demand PASS", flush=True)
+        Peer.temperature_missing = True
+        await telemetry.async_refresh()
+        assert SENSOR_UID not in telemetry.data
         original_read = relay.api.read_configuration_batch
         ready = threading.Event()
         release = threading.Event()
@@ -7010,16 +7253,16 @@ async def native_temperature_fallback(hass, entry, registry):
                     raise AssertionError("Overlapping HTTP poll did not complete")
             return result
 
-        # The real VBus response must survive an intervening stale HTTP poll.
+        # The real VBus response must survive an intervening HTTP poll
+        # in which this exact temperature remains missing.
         with patch.object(relay.api, "read_configuration_batch", held_measurement):
             refresh = asyncio.create_task(relay.async_refresh())
             try:
                 assert await hass.async_add_executor_job(ready.wait, 10)
                 Peer.snapshot_timestamp += 5
                 await telemetry.async_refresh()
-                assert SENSOR_UID in telemetry.stale_http_keys
+                assert SENSOR_UID not in telemetry.data
                 assert telemetry.http_poll_evidence["sessions_before"] is not None
-                assert telemetry.http_packet_times[SENSOR_UID][0] is not None
             finally:
                 release.set()
                 await refresh
@@ -7037,6 +7280,7 @@ async def native_temperature_fallback(hass, entry, registry):
             try:
                 assert await hass.async_add_executor_job(ready.wait, 10)
                 Peer.packet_timestamp = Peer.snapshot_timestamp
+                Peer.temperature_missing = False
                 await telemetry.async_refresh()
             finally:
                 release.set()
@@ -7062,13 +7306,13 @@ async def native_temperature_fallback(hass, entry, registry):
             with patch.object(relay, "_measurement_plans", observe_plan):
                 try:
                     async with relay._lock:
-                        # Hold the actual grant lock before making HTTP stale
-                        # and taking the counter baseline. A normal scheduled
-                        # HA refresh cannot read in the setup window.
+                        # Hold the actual grant lock before removing the
+                        # field and taking the counter baseline.
                         before = Peer.temperature_reads
+                        Peer.temperature_missing = True
                         Peer.snapshot_timestamp += 30
                         await telemetry.async_refresh()
-                        assert SENSOR_UID in telemetry.stale_http_keys
+                        assert SENSOR_UID not in telemetry.data
                         queued = asyncio.create_task(
                             relay._async_refresh_missing_measurements(
                                 relay.data.controller
@@ -7078,8 +7322,9 @@ async def native_temperature_fallback(hass, entry, registry):
                         Peer.snapshot_timestamp += 5
                         if recover:
                             Peer.packet_timestamp = Peer.snapshot_timestamp
+                            Peer.temperature_missing = False
                         await telemetry.async_refresh()
-                        assert (SENSOR_UID in telemetry.stale_http_keys) is not recover
+                        assert (SENSOR_UID in telemetry.data) is recover
                         assert Peer.temperature_reads == before
                 finally:
                     if queued is not None:
@@ -7096,6 +7341,7 @@ async def native_temperature_fallback(hass, entry, registry):
                 assert float(hass.states.get(sensor).state) == 43.7
                 assert hass.states.get(sensor).attributes["source"] == "vbus"
                 Peer.packet_timestamp = Peer.snapshot_timestamp
+                Peer.temperature_missing = False
                 await telemetry.async_refresh()
             assert float(hass.states.get(sensor).state) == 42
             assert hass.states.get(sensor).attributes["source"] == "http"
@@ -7315,6 +7561,30 @@ async def native_temperature_fallback(hass, entry, registry):
         await relay.async_refresh()
         assert Peer.module_temperature_reads == before
         assert hass.states.get(entity).state == "unavailable"
+        http_diagnostic = registry.async_get_entity_id(
+            "sensor", "deltasol", f"{entry.entry_id}_http_communication"
+        )
+        assert (
+            hass.states.get(http_diagnostic).attributes["module_presence"]["0x6651"]
+            == "previously_observed_unavailable"
+        )
+        # Passive rediscovery of a real module must preserve its native entity.
+        Peer.em_present = True
+        Peer.module_temperature_packets = {"7113": (40.0, "°C")}
+        await telemetry.async_refresh()
+        await hass.async_block_till_done()
+        assert (
+            registry.async_get_entity_id(
+                "sensor", "deltasol", f"isolated-gateway_{direct}"
+            )
+            == entity
+        )
+        assert float(hass.states.get(entity).state) == 40
+        assert (
+            hass.states.get(http_diagnostic).attributes["module_presence"]["0x6651"]
+            == "source_observed"
+        )
+        Peer.module_temperature_packets.clear()
         # Capture evidence comes from actual read-only wire observations on
         # the independent peer, not an injected decoded sensor state.
         capture = runtime.capture
@@ -7952,7 +8222,7 @@ async def native_vbus_performance_test(hass, entry, registry):
         "button", "deltasol", f"{entry.entry_id}_vbus_performance_test"
     )
     assert button
-    assert not test.periodic
+    assert test.periodic == entry.options.get("periodic_vbus_performance_test", True)
     original = {
         uid: cap.current_option
         for uid, cap in relay.data.known_relays.items()
@@ -8007,6 +8277,16 @@ async def native_vbus_performance_test(hass, entry, registry):
         )
         return current.relay_coordinator, current.performance_test
 
+    # Assert the real native defaults before explicitly disabling recurrence
+    # for the deterministic manual-only benchmark journey.
+    if test.periodic:
+        await configure_periodic(False, entry.options.get("show_engineering", False))
+        async with asyncio.timeout(120):
+            while test.active:
+                await relay.async_refresh()
+                if test.active:
+                    await asyncio.sleep(0.1)
+
     with patch("custom_components.deltasol.parameters.SESSION_GAP_SECONDS", 0.05):
         try:
             async with asyncio.timeout(120):
@@ -8020,6 +8300,17 @@ async def native_vbus_performance_test(hass, entry, registry):
                     cap.current_option == "Auto"
                     for cap in relay.data.known_relays.values()
                 )
+                # Read-only benchmark must tolerate normal packet age across
+                # a long grant without borrowing write authority or polling.
+                telemetry = runtime.coordinator
+                Peer.all_packet_timestamps = True
+                Peer.packet_timestamp = int(time.time())
+                Peer.snapshot_timestamp = Peer.packet_timestamp
+                await telemetry.async_refresh()
+                Peer.snapshot_timestamp += 30
+                await telemetry.async_refresh()
+                assert telemetry.stale_http_keys
+                assert not telemetry.action_telemetry
                 previous = test.latest
                 mutations = (Peer.writes, Peer.saves, Peer.bulk_saves)
                 reads_before = Peer.reads
@@ -8032,7 +8323,15 @@ async def native_vbus_performance_test(hass, entry, registry):
                         await asyncio.sleep(0.1)
                 report = test.latest
                 assert report["status"] == "complete", report
+                assert report["release_version"] == "1.3.2", report
                 assert report["maximum_verified_batch"] == 16, report
+                diagnostic = registry.async_get_entity_id(
+                    "sensor", "deltasol", f"{entry.entry_id}_vbus_performance"
+                )
+                assert diagnostic
+                latest = hass.states.get(diagnostic).attributes["latest"]
+                assert latest["release_version"] == "1.3.2"
+                assert latest["maximum_verified_batch"] == 16
                 assert [sample["requested"] for sample in report["samples"]] == (
                     [1] * 3 + [4] * 3 + [8] * 3 + [16] * 3
                 )
@@ -8046,8 +8345,16 @@ async def native_vbus_performance_test(hass, entry, registry):
                     sample["requested"] for sample in report["samples"]
                 )
                 assert (Peer.writes, Peer.saves, Peer.bulk_saves) == mutations
+                assert telemetry.update_interval.total_seconds() == 60
+                Peer.packet_timestamp = Peer.snapshot_timestamp + 1
+                Peer.snapshot_timestamp = Peer.packet_timestamp
+                await telemetry.async_refresh()
                 await relay.async_refresh()
                 assert test.latest is report and not test.active
+                Peer.all_packet_timestamps = False
+                Peer.packet_timestamp = None
+                Peer.snapshot_timestamp = None
+                await telemetry.async_refresh()
                 print(
                     "NATIVE_CONTRACT bounded read-only VBus performance PASS",
                     flush=True,
@@ -8083,6 +8390,10 @@ async def native_vbus_performance_test(hass, entry, registry):
                     flush=True,
                 )
         finally:
+            Peer.all_packet_timestamps = False
+            Peer.packet_timestamp = None
+            Peer.snapshot_timestamp = None
+            await runtime.coordinator.async_refresh()
             for uid, mode in original.items():
                 await set_mode(uid, mode)
 
@@ -8157,6 +8468,16 @@ async def native_vbus_performance_test(hass, entry, registry):
                 assert current.performance_test.latest == repeated
                 assert current.performance_test.previous == report
                 assert not current.performance_test.periodic
+                assert (
+                    registry.async_get_entity_id(
+                        "sensor", "deltasol", f"{entry.entry_id}_vbus_performance"
+                    )
+                    == diagnostic
+                )
+                attributes = hass.states.get(diagnostic).attributes
+                assert attributes["latest"]["release_version"] == "1.3.2"
+                assert attributes["previous"]["finished_at"] == report["finished_at"]
+                assert not attributes["periodic"]
                 assert (
                     registry.async_get_entity_id("select", "deltasol", MAIN_R1_UID)
                     == manual
@@ -8365,7 +8686,7 @@ async def native_priority_control_recovery(hass, entry, registry):
             await telemetry.async_refresh()
             assert telemetry.last_update_success
             assert set(telemetry.data) == telemetry.stale_http_keys
-            assert telemetry.update_interval.total_seconds() == 5
+            assert telemetry.update_interval == original_interval
             make_relay_observations_due(relay)
             await hass.async_add_executor_job(api.close_parameter_connection)
             baseline = api.parameter_transport_health()
@@ -8619,6 +8940,7 @@ async def native_naming_continuity(hass, entry, registry, sensor, power):
             ("nl", "Temperatuur 1", "Vermogen"),
             ("fr", "Température 1", "Puissance"),
             ("de", "Temperatur 1", "Leistung"),
+            ("it", "Temperatura 1", "Potenza"),
             ("en", "Temperature 1", "Power"),
         ):
             await locale(language, channel_name, power_name)

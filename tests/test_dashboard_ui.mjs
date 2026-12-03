@@ -46,6 +46,101 @@ test("administrator Settings and optional Engineering share same object",()=>{
   assert.equal(p.visibleRows(p.current().objects[0]).length,1);
   assert.equal(p.allowed(p.row("button.discovery")),true);
 });
+test("observation timestamps update independently of displayed value markup",()=>{
+  const p=model();
+  const row=p.row("sensor.temperature");
+  const node={dataset:{observed:row.entity_id},textContent:"",hidden:true};
+  p.shadowRoot={querySelectorAll:()=>[node]};
+  p._hass.states[row.entity_id].attributes.observed_at="2026-12-03T08:00:00Z";
+  const first=p.detail(row,false);
+  p.updateObservationLabels();
+  const original=node.textContent;
+  p._hass.states[row.entity_id].attributes.observed_at="2026-12-03T08:01:00Z";
+  assert.equal(p.detail(row,false),first);
+  p.updateObservationLabels();
+  assert.notEqual(node.textContent,original);
+  assert.equal(node.hidden,false);
+});
+test("valid measurement updates do not cause repeated full dashboard rebuilds",()=>{
+  const p=model();
+  p.loaded=true;p.object="";
+  const row=p.row("sensor.temperature");
+  const node={dataset:{liveValue:row.entity_id},textContent:""};
+  let replacements=0;
+  p.shadowRoot={querySelectorAll:()=>[node],querySelector:()=>null,set innerHTML(_markup){replacements++;}};
+  p.render();
+  assert.ok(replacements<=1);
+  const initialReplacements=replacements;
+  assert.equal(node.textContent,"42 °C");
+  p._hass.states[row.entity_id].state="43";
+  p.render();
+  assert.equal(node.textContent,"43 °C");
+  assert.equal(replacements,initialReplacements);
+  p._hass.states[row.entity_id].state="unavailable";
+  p.render();
+  assert.equal(p.valid(row),false);
+  assert.ok(replacements<=initialReplacements+1);
+});
+
+test("structural replacement restores exact disclosures and unambiguous action focus",()=>{
+  const p=model(true,true);
+  const oldDetail={dataset:{disclosure:"controller-source"},open:true};
+  const oldNested={dataset:{disclosure:"inventory-parameter"},open:true};
+  const active={tagName:"BUTTON",dataset:{action:"select.relay",value:'"Auto"'}};
+  const before={activeElement:active,querySelectorAll:()=>[oldDetail,oldNested]};
+  p.shadowRoot=before;
+  const snapshot=p.captureInteraction(before);
+  const make=key=>({dataset:{disclosure:key},open:false});
+  const retained=make("controller-source"),nested=make("inventory-parameter"),unrelated=make("other");
+  let correct=0,wrong=0;
+  const auto={...active,focus:()=>{correct++;}};
+  const off={tagName:"BUTTON",dataset:{action:"select.relay",value:'"Off"'},focus:()=>{wrong++;}};
+  const after={querySelectorAll:selector=>selector==="[data-disclosure]"?[unrelated,retained,nested]:[off,auto]};
+  p.restoreInteraction(after,snapshot);
+  assert.equal(retained.open,true);
+  assert.equal(nested.open,true);
+  assert.equal(unrelated.open,false);
+  assert.equal(correct,1);
+  assert.equal(wrong,0);
+  p.restoreInteraction({querySelectorAll:selector=>selector==="[data-disclosure]"?[]:[auto,auto]},snapshot);
+  assert.equal(correct,1);
+  auto.disabled=true;
+  p.restoreInteraction(after,snapshot);
+  assert.equal(correct,1);
+  assert.equal(p.captureInteraction(before,false).focus,null);
+  assert.equal(p.captureInteraction(before,false).open.size,0);
+});
+test("Engineering summary is serialized once per received report",()=>{
+  const p=model(true,true);
+  let reads=0;
+  const report={get telemetry(){reads++;return {fields:[{value:42}]};}};
+  const first=p.engineeringSummary(report);
+  assert.equal(p.engineeringSummary(report),first);
+  assert.equal(reads,1);
+  const newer=p.engineeringSummary({telemetry:{fields:[{value:43}]}});
+  assert.notEqual(newer,first);
+});
+
+test("Diagnostics is reachable and reads native states without Engineering",()=>{
+  const p=model(true,false);
+  const asset=p.current().objects[0];
+  asset.capabilities.push({entity_id:"sensor.http",depth:"diagnostics",section:"diagnostics",kind:"sensor",role:"http_communication"});
+  p._hass.states["sensor.http"]={state:"connected",attributes:{desired_poll_interval_seconds:60,effective_poll_interval_seconds:60}};
+  assert.ok(p.tabs().includes("diagnostics"));
+  assert.ok(!p.tabs().includes("engineering"));
+  p.current().engineering=true;
+  assert.ok(p.tabs().includes("engineering"));
+  assert.ok(p.tabs().includes("diagnostics"));
+  assert.ok(!p.visibleRows(asset,"overview").some(row=>row.depth==="diagnostics"));
+  p.tab="diagnostics";
+  for(const language of ["nl","fr","en","de","it"]){
+    p._hass.language=language;
+    assert.ok(p.diagnosticsView().includes(p.t("Desired polling")));
+    assert.match(p.diagnosticsView(),/60/);
+  }
+  p._hass.language="en";
+  assert.equal(p.visibleRows(asset).length,1);
+});
 test("weekly preview carries authoritative baseline to native action",async()=>{
   const p=model(true,true);
   p.editor={id:"text.week",windows:[["08:00","10:00"]],review:null};
@@ -192,6 +287,7 @@ test("native inspection delegates the scoped entity to HA",()=>{
   assert.ok(p.detail(p.row("sensor.temperature"),false).includes('data-inspect="sensor.temperature"'));
   assert.ok(!p.detail(p.row("sensor.temperature"),false).includes("data-history"));
   event=null;p.inspect({entity_id:"sensor.foreign"});assert.equal(event,null);
+  p.context="missing";p.inspect({entity_id:"sensor.temperature"});assert.equal(event,null);
 });
 
 test("object relations use a readable source object and do not fabricate sensor readings",()=>{
@@ -250,9 +346,26 @@ test("engineering details navigate only to the existing scoped entity and show t
   row.control=false;assert.ok(p.inventoryDetails(item).includes("Alleen lezen of geen toestemming"));
 });
 
+test("all upstream locales retain native HA translation keys and dashboard labels",()=>{
+  const read=lang=>JSON.parse(readFileSync(new URL("../custom_components/deltasol/translations/"+lang+".json",import.meta.url),"utf8"));
+  const leaves=(obj,prefix="")=>Object.entries(obj).flatMap(([key,value])=>typeof value==="object"?leaves(value,prefix+key+"."):[[prefix+key,value]]);
+  const canonical=leaves(read("en"));
+  const p=model(true,true);
+  for(const lang of ["en","nl","fr","de","it"]){
+    p._hass.language=lang+"-XX";
+    assert.equal(p.language(),lang);
+    const translations=new Map(leaves(read(lang)));
+    for(const [key,value] of canonical){
+      assert.ok(translations.has(key),lang+" "+key);
+      assert.deepEqual((String(translations.get(key)).match(/\{[a-z_]+\}/g)||[]).sort(),(value.match(/\{[a-z_]+\}/g)||[]).sort(),lang+" "+key);
+    }
+    for(const key of ["overview","diagnostics","inspect","override_help","Desired polling","Comparison evidence"])assert.ok(p.t(key));
+  }
+  p._hass.language="unknown";assert.equal(p.language(),"en");
+});
 test("one locale dictionary covers all shell keys and preserves native numeric input",()=>{
   const p=model(true,true);p._hass.states["sensor.temperature"].state="42.5";assert.equal(p.value(p.row("sensor.temperature")),"42,5 °C");
-  for(const lang of ["en","nl","fr"]){p._hass.language=lang;for(const key of ["overview","settings","engineering","save","live_verified","requirements_not_confirmed","native_index","navigation"])assert.notEqual(p.t(key),key);}
+  for(const lang of ["en","nl","fr","de","it"]){p._hass.language=lang;for(const key of ["overview","settings","engineering","save","live_verified","requirements_not_confirmed","native_index","navigation"])assert.notEqual(p.t(key),key);}
   p._hass.language="nl";assert.equal(p.capabilityLabel({native_label:"Arrangement function 1 mixer target temperature"}),"Controllerfunctie 1 · Mengklepdoeltemperatuur");
 });
 test("navigation does not keep a selected object outside the target domain",()=>{
@@ -406,7 +519,7 @@ print(json.dumps({"labels": labels, "options": options}))
   const inventory=JSON.parse(result.stdout);
   assert.ok(inventory.labels.length>100);
   const p=model(true,true);
-  for(const lang of ["en","nl","fr"]){
+  for(const lang of ["en","nl","fr","de","it"]){
     p._hass.language=lang;
     const missing=inventory.labels.filter(label=>!p.nativeLabelTranslation(label));
     assert.deepEqual(missing,[],lang+" native labels");

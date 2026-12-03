@@ -77,6 +77,15 @@
   },
   "entity": {
     "sensor": {
+      "http_communication": {
+        "name": "HTTP Communication"
+      },
+      "vbus_communication": {
+        "name": "VBus Communication"
+      },
+      "vbus_performance": {
+        "name": "VBus Performance Test"
+      },
       "outdoor_temperature": {
         "name": "Outdoor temperature"
       },
