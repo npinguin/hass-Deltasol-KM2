@@ -8151,7 +8151,8 @@ async def native_vbus_performance_test(hass, entry, registry):
                     assert second.configuration[uid].raw == raw
                     assert second.last_observation(uid)[1] > started
                 print(
-                    "NATIVE_CONTRACT base settings after manual startup PASS", flush=True
+                    "NATIVE_CONTRACT base settings after manual startup PASS",
+                    flush=True,
                 )
                 assert current.performance_test.latest == repeated
                 assert current.performance_test.previous == report

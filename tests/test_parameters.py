@@ -445,8 +445,7 @@ class ParameterTests(unittest.TestCase):
         base = {
             setting.name: setting
             for setting in profile.settings
-            if setting.name
-            in ("TemperatureHysteresisSelector", "AutoSommerWinterzeit")
+            if setting.name in ("TemperatureHysteresisSelector", "AutoSommerWinterzeit")
         }
         self.assertEqual(len(base), 2)
         operating = parameters.Setting(
@@ -468,9 +467,7 @@ class ParameterTests(unittest.TestCase):
             "Logging",
             "switch",
             True,
-            dependencies=(
-                parameters_configuration.Dependency("SDPresent", 102, (1,)),
-            ),
+            dependencies=(parameters_configuration.Dependency("SDPresent", 102, (1,)),),
         )
         foreign = parameters.Setting(
             "ForeignSetting", 103, "Foreign", "switch", True, owner_address=0x6651
