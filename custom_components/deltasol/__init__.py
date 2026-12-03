@@ -3315,9 +3315,13 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                 identity_missing = identity is not None and (
                     not self.telemetry.last_update_success or observed is None
                 )
-                if same_identity and not identity_missing and (
-                    self.data is not expected_snapshot
-                    or (was_current and not self.last_update_success)
+                if (
+                    same_identity
+                    and not identity_missing
+                    and (
+                        self.data is not expected_snapshot
+                        or (was_current and not self.last_update_success)
+                    )
                 ):
                     error = RefreshSuperseded("Parameter refresh superseded by action")
                 # Keep the requested dependency scope until a successful refresh.
@@ -3330,7 +3334,9 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                         and scope.recovery_relays
                         and (
                             identity_missing
-                            or isinstance(error, (VBusTransientError, RefreshSuperseded))
+                            or isinstance(
+                                error, (VBusTransientError, RefreshSuperseded)
+                            )
                         )
                     ):
                         self._pending_relay_recovery.update(recovery)
