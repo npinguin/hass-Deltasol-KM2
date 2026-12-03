@@ -1686,7 +1686,13 @@ async def native_reload_while_startup_waits(hass, entry, sensor, reload):
     expected = float(hass.states.get(sensor).state)
     mutations = (Peer.writes, Peer.saves, Peer.bulk_saves)
     refresh = DeltasolRelayCoordinator._async_update_data
+    restore = DeltasolRelayCoordinator._async_restore_initial_observations
     armed = None
+    started = time.monotonic()
+    phases = {}
+
+    def phase_times():
+        return {key: round(stamp - started, 3) for key, stamp in phases.items()}
 
     async def hold_startup(owner):
         nonlocal armed
@@ -1694,15 +1700,32 @@ async def native_reload_while_startup_waits(hass, entry, sensor, reload):
             assert previous.closing and previous.runtime.closing
             assert owner is entry.runtime_data.relay_coordinator
             armed = owner
+            phases["replacement_refresh"] = time.monotonic()
             Peer.hold_next_offer = True
         return await refresh(owner)
+
+    async def observe_restore(owner):
+        if owner is armed:
+            phases["restore_started"] = time.monotonic()
+        try:
+            return await restore(owner)
+        finally:
+            if owner is armed:
+                phases["restore_finished"] = time.monotonic()
 
     Peer.offer_waiting.clear()
     Peer.offer_release.clear()
     assert not Peer.hold_next_offer
     try:
-        with patch.object(
-            DeltasolRelayCoordinator, "_async_update_data", new=hold_startup
+        with (
+            patch.object(
+                DeltasolRelayCoordinator, "_async_update_data", new=hold_startup
+            ),
+            patch.object(
+                DeltasolRelayCoordinator,
+                "_async_restore_initial_observations",
+                new=observe_restore,
+            ),
         ):
             try:
                 assert await asyncio.wait_for(reload(), timeout=8)
@@ -1714,9 +1737,23 @@ async def native_reload_while_startup_waits(hass, entry, sensor, reload):
                         "replacement_armed": armed is not None,
                         "offer_waiting": Peer.offer_waiting.is_set(),
                         "retiring_transport": previous.api.parameter_transport_health(),
+                        "startup_phases_seconds": phase_times(),
                     }
                 ) from error
-            assert await asyncio.to_thread(Peer.offer_waiting.wait, 5)
+            phases["reload_finished"] = time.monotonic()
+            runtime = entry.runtime_data
+            replacement = runtime.relay_coordinator
+            task = runtime.parameter_start_task
+            assert await asyncio.to_thread(Peer.offer_waiting.wait, 5), {
+                "startup_phases_seconds": phase_times(),
+                "replacement_armed": armed is replacement,
+                "startup_done": task.done() if task is not None else None,
+                "http_current": runtime.coordinator.last_update_success,
+                "parameter_error": str(replacement.last_exception),
+                "replacement_transport": replacement.api.parameter_transport_health(),
+            }
+            phases["offer_observed"] = time.monotonic()
+            print("NATIVE_TIMING replacement startup", phase_times(), flush=True)
             assert armed is entry.runtime_data.relay_coordinator
             assert armed is not previous
             assert entry.state == ConfigEntryState.LOADED

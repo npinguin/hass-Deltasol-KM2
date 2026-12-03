@@ -3523,6 +3523,47 @@ class ParameterTests(unittest.TestCase):
         self.assertFalse(profile.weekly_owners)
         self.assertIsNone(profile.menu_review)
 
+    def test_verified_archive_reuses_only_exact_contents(self):
+        import hashlib
+        import io
+        import tempfile
+        import zipfile
+
+        catalogue = importlib.import_module(f"{PACKAGE}.catalog")
+        source = catalogue.CATALOG_SOURCES[0]
+        name = "Schema"
+        xml = (
+            f'<menu><value id="{name}" index="1" '
+            f'idHash="{catalogue.parameter_hash(name)}">'
+            '<type id="Number"/></value></menu>'
+        ).encode()
+        stream = io.BytesIO()
+        with zipfile.ZipFile(stream, "w") as archive:
+            archive.writestr(source.menu_member, xml)
+        data = stream.getvalue()
+        source = replace(source, digest=hashlib.sha256(data).hexdigest())
+        self.addCleanup(catalogue._parse_verified_archive.cache_clear)
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            patch.object(catalogue, "CATALOG_SOURCES", (source,)),
+            patch.object(catalogue, "parse_menu", wraps=catalogue.parse_menu) as parse,
+        ):
+            path = Path(directory) / source.filename
+            path.write_bytes(data)
+            first = catalogue.load_catalog(path, source)
+            self.assertTrue(first.matches(source.address, source.changeset))
+            self.assertIs(catalogue.load_catalog(path, source), first)
+            parse.assert_called_once()
+            path.write_bytes(data + b"altered")
+            with self.assertRaises(catalogue.CatalogError):
+                catalogue.load_catalog(path, source)
+            path.unlink()
+            with self.assertRaises(catalogue.CatalogMissing):
+                catalogue.load_catalog(path, source)
+            path.write_bytes(data)
+            self.assertIs(catalogue.load_catalog(path, source), first)
+            parse.assert_called_once()
+
     def test_catalogue_provenance_never_changes_identity_or_authorizes_write(self):
         catalogue = importlib.import_module(f"{PACKAGE}.catalog")
         source = catalogue.source_for(0x7112, 0x2734DABC)

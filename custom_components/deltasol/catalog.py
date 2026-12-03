@@ -9,7 +9,7 @@ import xml.etree.ElementTree as ET
 import zipfile
 from dataclasses import dataclass, field, replace
 from decimal import Decimal, InvalidOperation
-from functools import cached_property
+from functools import cached_property, lru_cache
 from pathlib import Path
 from urllib.error import URLError
 from urllib.parse import urlsplit
@@ -368,15 +368,27 @@ def parse_menu(xml, digest):
 
 
 def _parse_archive(data, source):
-    digest = hashlib.sha256(data).hexdigest()
-    if len(data) > MAX_ARCHIVE or digest != source.digest:
+    if len(data) > MAX_ARCHIVE or hashlib.sha256(data).hexdigest() != source.digest:
         raise CatalogError("Unsupported RPT archive digest")
+    return _parse_verified_archive(data, source)
+
+
+@lru_cache(maxsize=1)
+def _parse_verified_archive(data, source):
+    """Reuse only identical validated bytes and their static profile bindings.
+
+    Every local load still reads the file and verifies its pinned digest.
+    Missing, altered and invalid archives cannot inherit a cached catalogue.
+    No controller observations or access authority belong to this cache.
+    """
     try:
         with zipfile.ZipFile(io.BytesIO(data)) as archive:
             info = archive.getinfo(source.menu_member)
             if info.file_size > MAX_XML:
                 raise CatalogError("RPT menu exceeds size limit")
-            return replace(parse_menu(archive.read(info), digest), source=source)
+            return replace(
+                parse_menu(archive.read(info), source.digest), source=source
+            )
     except (KeyError, zipfile.BadZipFile) as err:
         raise CatalogError("Invalid RPT archive") from err
 
