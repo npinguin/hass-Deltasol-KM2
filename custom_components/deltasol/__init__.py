@@ -2768,7 +2768,9 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
             # verifies controller, schema and exact parameter indices. A
             # valid cached HTTP observation is not fresh write authority,
             # but ageing during a slow grant is not a communication fault.
-            live = self.telemetry.data or {} if self.telemetry.last_update_success else {}
+            live = (
+                self.telemetry.data or {} if self.telemetry.last_update_success else {}
+            )
             inventory = device_inventory(live)
             if (
                 not snapshot.controller
@@ -2802,9 +2804,7 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                 reason = "parameter_access_error"
             after = self.api.parameter_transport_health() or {}
             live_after = (
-                self.telemetry.data or {}
-                if self.telemetry.last_update_success
-                else {}
+                self.telemetry.data or {} if self.telemetry.last_update_success else {}
             )
             inventory_after = device_inventory(live_after)
             if (
