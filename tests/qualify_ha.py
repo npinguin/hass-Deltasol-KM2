@@ -8148,9 +8148,12 @@ def make_relay_observations_due(relay):
     from dataclasses import replace
     from datetime import UTC, datetime, timedelta
 
+    from custom_components import deltasol
+
     snapshot = relay.data
     assert snapshot.capabilities
-    stamp = datetime.now(UTC) - timedelta(seconds=10)
+    interval = getattr(deltasol, "OPERATIONAL_REFRESH_INTERVAL", timedelta(seconds=5))
+    stamp = datetime.now(UTC) - interval - timedelta(seconds=5)
     relay.data = replace(
         snapshot,
         observation_times={
