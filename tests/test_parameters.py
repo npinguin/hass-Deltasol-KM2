@@ -8697,6 +8697,38 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(lock.locked())
         self.assertEqual(api.parameter_cooldown_remaining.call_count, 3)
 
+    async def test_optional_read_slot_can_stop_without_consuming_grant(self):
+        lock = asyncio.Lock()
+        wakeup = asyncio.Event()
+        waiting = asyncio.Event()
+        api = SimpleNamespace(parameter_cooldown_remaining=Mock(return_value=30))
+
+        async def wait():
+            waiting.set()
+            await wakeup.wait()
+
+        async def capture():
+            async with parameters.parameter_read_slot(
+                lock, api, 5, wakeup=wakeup
+            ) as admitted:
+                self.assertFalse(admitted)
+
+        original_wait = wakeup.wait
+        with patch.object(wakeup, "wait", side_effect=wait):
+            # Keep the actual Event wait separate from the instrumented entry.
+            async def wait_for_stop():
+                waiting.set()
+                await original_wait()
+
+            wakeup.wait.side_effect = wait_for_stop
+            task = asyncio.create_task(capture())
+            await asyncio.wait_for(waiting.wait(), timeout=1)
+            async with lock:
+                wakeup.set()
+            await asyncio.wait_for(task, timeout=1)
+        api.parameter_cooldown_remaining.assert_called_once_with(5)
+        self.assertFalse(lock.locked())
+
     def test_background_gap_preserves_transport_failure_backoff(self):
         owner = parameters.RelayParameters("gateway", "password")
         with (
