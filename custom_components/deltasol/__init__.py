@@ -3011,6 +3011,14 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                     # intact; normal telemetry and relay refresh remain independent.
                     pass
             previous = self.data
+            identity = find_profile(self.telemetry.observed_inventory)[1]
+            if previous and previous.controller and identity is None:
+                # Missing or ambiguous evidence cannot authorize a command,
+                # but it is not proof that the original owner was replaced.
+                # Preserve all pending reads until that owner can be checked.
+                self._prioritize_control_recovery()
+                self.update_interval = timedelta(seconds=MIN_SCAN_INTERVAL)
+                raise UpdateFailed("Controller telemetry is unavailable")
             inventory_revision = self._inventory_revision
             names = self._pending_names.copy()
             owners = self._pending_weekly_owners.copy()
@@ -3026,7 +3034,6 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                 or monotonic() - self._last_full_attempt
                 >= self._full_refresh_interval().total_seconds()
             )
-            identity = find_profile(self.telemetry.observed_inventory)[1]
             scope = None
             skip_discovery = False
             if previous and previous.controller == identity:
@@ -3042,6 +3049,11 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
             else:
                 self._control_recovery = False
                 self._pending_relay_recovery.clear()
+                if previous and previous.controller:
+                    # A different positively observed owner must not inherit
+                    # the original owner's pending configuration demands.
+                    names.clear()
+                    owners.clear()
             recovery = self._pending_relay_recovery.copy()
             self._pending_relay_recovery.clear()
             if self._control_recovery and not was_current and not recovery:
@@ -3140,7 +3152,12 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                 raise VBusTransientError(
                     "Controller telemetry is unavailable", "telemetry"
                 )
-            if find_profile(self.telemetry.observed_inventory)[1] != identity:
+            observed = find_profile(self.telemetry.observed_inventory)[1]
+            if identity is not None and observed is None:
+                raise VBusTransientError(
+                    "Controller telemetry is unavailable", "telemetry"
+                )
+            if observed != identity:
                 raise VBusError("Controller identity changed during discovery")
             if self.data is not expected_snapshot or (
                 was_current and not self.last_update_success
@@ -3260,23 +3277,28 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
         except VBusError as caught:
             async with self._lock:
                 error = caught
-                same_identity = (
-                    find_profile(self.telemetry.observed_inventory)[1] == identity
+                observed = find_profile(self.telemetry.observed_inventory)[1]
+                same_identity = observed == identity
+                identity_missing = identity is not None and (
+                    not self.telemetry.last_update_success or observed is None
                 )
-                if same_identity and (
+                if same_identity and not identity_missing and (
                     self.data is not expected_snapshot
                     or (was_current and not self.last_update_success)
                 ):
                     error = RefreshSuperseded("Parameter refresh superseded by action")
                 # Keep the requested dependency scope until a successful refresh.
                 # Never carry pending object identities into a different controller.
-                if same_identity:
+                if same_identity or identity_missing:
                     self._pending_names.update(names)
                     self._pending_weekly_owners.update(owners)
                     if (
                         scope
                         and scope.recovery_relays
-                        and isinstance(error, (VBusTransientError, RefreshSuperseded))
+                        and (
+                            identity_missing
+                            or isinstance(error, (VBusTransientError, RefreshSuperseded))
+                        )
                     ):
                         self._pending_relay_recovery.update(recovery)
                 if isinstance(error, RefreshSuperseded):
@@ -3293,16 +3315,26 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                     self.telemetry.fallback_keys.clear()
                     self.telemetry.async_update_listeners()
                 if (
-                    _parameter_grant_failed(error)
-                    and previous
+                    previous
                     and identity
                     and previous.controller == identity
+                    and (same_identity or identity_missing)
+                    and (
+                        identity_missing
+                        or _parameter_grant_failed(error)
+                        or (
+                            isinstance(error, VBusTransientError)
+                            and error.phase == "telemetry"
+                        )
+                    )
                 ):
                     self._prioritize_control_recovery()
                 elif not isinstance(error, (RefreshSuperseded, VBusTransientError)):
                     self._control_recovery = False
                 self.update_interval = (
-                    self._recovery_interval()
+                    timedelta(seconds=MIN_SCAN_INTERVAL)
+                    if identity_missing
+                    else self._recovery_interval()
                     if self._control_recovery
                     else timedelta(seconds=30)
                 )
