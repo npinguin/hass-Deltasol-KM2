@@ -2069,9 +2069,7 @@ async def qualify_native_browser(
                     assert await panel("return p.object==='';")
                     # Closing the native dialog is asynchronous in HA. Do
                     # not test a different focus owner while it is closing.
-                    await ready(
-                        "return !find(document,'ha-more-info-dialog')?._open;"
-                    )
+                    await ready("return !find(document,'ha-more-info-dialog')?._open;")
                 if user.is_admin:
                     assert await panel(
                         "return !!p.shadowRoot.querySelector('[data-tab=diagnostics]') && "
