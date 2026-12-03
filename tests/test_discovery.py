@@ -236,6 +236,80 @@ class DiscoveryTests(unittest.TestCase):
         self.assertEqual(fields[0]["vbus_candidates"], [])
         self.assertNotIn("private-", json.dumps(fields))
 
+    def test_stale_identity_preserves_mapping_evidence_without_runtime_eligibility(self):
+        diagnostics = importlib.import_module(f"{PACKAGE}.diagnostics")
+        key = "00_0010_7112_0100__000_2_0"
+        endpoint = SimpleNamespace(
+            product_details={"serial": "gateway"},
+            bus_src="Controller",
+            unit="°C",
+            value=20,
+        )
+        stamp = datetime.now(UTC)
+        identity = diagnostics.find_profile(
+            diagnostics.device_inventory({key: endpoint})
+        )[1]
+        profile = diagnostics.find_profile(
+            diagnostics.device_inventory({key: endpoint})
+        )[0]
+        changeset = profile.configuration_changeset
+        catalogue = SimpleNamespace(
+            matches=lambda address, layout: (address, layout)
+            == (identity.address, changeset),
+            by_name={
+                "Sensor_Regler_S1_Wert_C": SimpleNamespace(
+                    index=225,
+                    excluded=None,
+                    metadata={
+                        "rpt_storage": "volatile",
+                        "compound_ref": "Sensor_Regler_S1_Wert",
+                        "storeFactor": "0.1",
+                        "type_chain": ("TemperatureCelsiusSensor",),
+                    },
+                )
+            },
+        )
+        capture = SimpleNamespace(
+            controller=identity,
+            changeset=changeset,
+            catalog=catalogue,
+            results={
+                "Sensor_Regler_S1_Wert_C": vbus.ParameterObservation(225, 200, "read")
+            },
+        )
+        snapshot = SimpleNamespace(
+            controller=identity, profile=profile, changeset=changeset
+        )
+        telemetry = SimpleNamespace(
+            data={key: endpoint},
+            last_update_success=True,
+            telemetry_observations={key: (endpoint, stamp)},
+            fallback_keys=set(),
+            stale_http_keys=set(),
+            http_packet_times={key: (stamp, stamp)},
+            equivalent_sensor_routes={},
+        )
+        for stale in (False, True):
+            with self.subTest(stale=stale):
+                telemetry.stale_http_keys = {key} if stale else set()
+                row = diagnostics.telemetry_field_inventory(
+                    telemetry, snapshot, capture, (identity, changeset, catalogue)
+                )[0]
+                candidate = row["vbus_candidates"][0]
+                self.assertEqual(candidate["status"], "capture_readable")
+                self.assertEqual(
+                    candidate["identity_context"], "historical" if stale else "fresh"
+                )
+                self.assertEqual(candidate["runtime_eligible"], not stale)
+                self.assertEqual("parameter_binding" in row, not stale)
+                self.assertEqual(row["last_observed_at"], stamp.isoformat())
+                self.assertNotIn("live_read", candidate)
+        telemetry.telemetry_observations.clear()
+        row = diagnostics.telemetry_field_inventory(
+            telemetry, snapshot, capture, (identity, changeset, catalogue)
+        )[0]
+        self.assertFalse(row["vbus_candidates"])
+
     def test_candidate_read_evidence_requires_every_exact_component(self):
         diagnostics = importlib.import_module(f"{PACKAGE}.diagnostics")
         candidate = (
