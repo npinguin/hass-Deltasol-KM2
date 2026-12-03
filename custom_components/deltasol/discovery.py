@@ -6,9 +6,11 @@ import json
 import logging
 import re
 import struct
+from collections import Counter
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from functools import cached_property
+from math import isfinite
 
 from .catalog import (
     BX_PLUS_CHANGESET,
@@ -19,7 +21,7 @@ from .catalog import (
     is_sensitive,
     ordinal_options,
 )
-from .configuration import decode_native_day, encode_native_day
+from .configuration import decode_native_day, encode_native_day, find_device
 from .parameters import device_inventory, find_profile
 from .vbus import ERROR_CODES, ParameterObservation, VBusError, VBusTransientError
 
@@ -34,6 +36,335 @@ SOLAR_DEDICATED = re.compile(
     r"^(Solar_Wf([1-9][0-9]*)_(Roehrenkollektor|Bypass|CsBypass|"
     r"Frostschutz|ExtWT|Zieltemperatur|Bereitschaft|DrainBack))(?:_|$)"
 )
+
+PERFORMANCE_PERIOD = timedelta(days=7)
+PERFORMANCE_REPEATS = 3
+PERFORMANCE_COUNTERS = (
+    "sessions",
+    "lookup_requests",
+    "read_requests",
+    "failed_sessions",
+    "release_failures",
+    "read_resync_attempts",
+    "tcp_connections",
+    "reused_connections",
+)
+PERFORMANCE_PHASES = (
+    "session",
+    "connect_and_auth",
+    "cooldown_wait",
+    "acquire",
+    "operation",
+    "release",
+)
+PERFORMANCE_STOP_REASONS = frozenset(
+    {
+        "transport_fault",
+        "release_unconfirmed",
+        "resync_required",
+        "read_refused",
+        "http_not_current",
+        "manual_override",
+        "context_changed",
+        "parameter_access_error",
+        "entry_unloaded",
+    }
+)
+
+
+def performance_parameters(snapshot, inventory):
+    """Reuse only positively observed, scalar native parameter contracts."""
+    candidates = sorted(
+        (cap.name, cap.index)
+        for cap in snapshot.capabilities.values()
+        if cap.matches(inventory)
+    )
+    candidates.extend(
+        sorted(
+            (cap.setting.name, cap.setting.index)
+            for cap in snapshot.configuration.values()
+            if cap.setting.weekly_slot is None
+            and cap.setting.kind in ("number", "select", "switch")
+            and find_device(inventory, cap.device.address) == cap.device
+        )
+    )
+    names = {}
+    conflicts = set()
+    for name, index in candidates:
+        if name in names and names[name] != index:
+            conflicts.add(name)
+        names[name] = index
+    return tuple(
+        (name, index) for name, index in names.items() if name not in conflicts
+    )[:BATCH_SIZE]
+
+
+def performance_report(
+    started, finished, address, changeset, keep_connected, samples, reason
+):
+    """A stage is verified only after every requested repeat passed."""
+    passed = Counter(
+        sample["requested"] for sample in samples if sample["status"] == "passed"
+    )
+    return {
+        "started_at": started.isoformat(),
+        "finished_at": finished.isoformat(),
+        "controller_address": address,
+        "changeset": changeset,
+        "keep_connected": keep_connected,
+        "status": "stopped" if reason else "complete",
+        "reason": reason,
+        "maximum_verified_batch": max(
+            (size for size, count in passed.items() if count == PERFORMANCE_REPEATS),
+            default=0,
+        ),
+        "samples": list(samples),
+    }
+
+
+def restore_performance_report(row):
+    """Restore only the bounded, non-identifying measurement schema."""
+    if not isinstance(row, dict):
+        return None
+
+    def number(value):
+        if type(value) not in (int, float) or not isfinite(value) or value < 0:
+            raise ValueError("Invalid performance measurement")
+        return value
+
+    try:
+        started = datetime.fromisoformat(row["started_at"])
+        finished = datetime.fromisoformat(row["finished_at"])
+        address = row["controller_address"]
+        changeset = row["changeset"]
+        keep_connected = row["keep_connected"]
+        reason = row["reason"]
+        if (
+            started.tzinfo is None
+            or finished.tzinfo is None
+            or finished < started
+            or type(address) is not int
+            or not 0 <= address <= 0xFFFF
+            or type(changeset) is not int
+            or type(keep_connected) is not bool
+            or (reason is not None and reason not in PERFORMANCE_STOP_REASONS)
+            or not isinstance(row["samples"], list)
+            or len(row["samples"]) > 4 * PERFORMANCE_REPEATS
+        ):
+            return None
+        samples = []
+        for sample in row["samples"]:
+            status = sample["status"]
+            requested = number(sample["requested"])
+            verified = number(sample["verified"])
+            if (
+                (status != "passed" and status not in PERFORMANCE_STOP_REASONS)
+                or type(requested) is not int
+                or type(verified) is not int
+                or not 1 <= requested <= BATCH_SIZE
+                or verified > requested
+                or (status == "passed" and verified != requested)
+            ):
+                return None
+            samples.append(
+                {
+                    "requested": requested,
+                    "verified": verified,
+                    "status": status,
+                    "elapsed_seconds": number(sample["elapsed_seconds"]),
+                    "http_current_before": number(sample["http_current_before"]),
+                    "http_current_after": number(sample["http_current_after"]),
+                    "http_stale_before": number(sample["http_stale_before"]),
+                    "http_stale_after": number(sample["http_stale_after"]),
+                    **{key: number(sample[key]) for key in PERFORMANCE_COUNTERS},
+                    "phase_seconds": {
+                        phase: number(sample["phase_seconds"][phase])
+                        for phase in PERFORMANCE_PHASES
+                        if phase in sample["phase_seconds"]
+                    },
+                }
+            )
+        return performance_report(
+            started, finished, address, changeset, keep_connected, samples, reason
+        )
+    except (KeyError, TypeError, ValueError, OverflowError):
+        return None
+
+
+@dataclass
+class VBusPerformanceTest:
+    """Bounded test state; the existing coordinator owns all grant scheduling."""
+
+    periodic: bool = False
+    keep_connected: bool = True
+    requested: bool = False
+    started_at: datetime | None = None
+    identity: tuple | None = None
+    parameters: tuple = ()
+    samples: list = field(default_factory=list)
+    latest: dict | None = None
+    previous: dict | None = None
+    wait_reason: str | None = None
+
+    @property
+    def active(self):
+        return self.started_at is not None
+
+    @property
+    def status(self):
+        if self.active:
+            return "running"
+        if self.due(datetime.now(UTC)):
+            return "queued"
+        return "idle"
+
+    def next_due(self):
+        if self.periodic and self.latest:
+            return (
+                datetime.fromisoformat(self.latest["finished_at"]) + PERFORMANCE_PERIOD
+            )
+        return None
+
+    def due(self, now):
+        deadline = self.next_due()
+        return (
+            self.active
+            or self.requested
+            or (self.periodic and (deadline is None or now >= deadline))
+        )
+
+    def request(self):
+        if not self.active:
+            self.requested = True
+
+    def stages(self):
+        return sorted(
+            {min(size, len(self.parameters)) for size in (1, 4, 8, BATCH_SIZE)}
+        )
+
+    def plan(self, snapshot, inventory, now):
+        """One cumulative, repeatable batch, never an unverified parameter scan."""
+        current = performance_parameters(snapshot, inventory)
+        identity = (snapshot.controller, snapshot.changeset)
+        if self.active:
+            if self.identity != identity or not set(self.parameters) <= set(current):
+                self.finish("context_changed", now)
+                return {}
+        else:
+            if not self.due(now):
+                return {}
+            if not current:
+                self.wait_reason = "no_verified_parameters"
+                return {}
+            self.started_at = now
+            self.identity = identity
+            self.parameters = current
+            self.samples = []
+            self.requested = False
+        self.wait_reason = None
+        size = self.stages()[len(self.samples) // PERFORMANCE_REPEATS]
+        return dict(self.parameters[:size])
+
+    def record(
+        self,
+        names,
+        observations,
+        before,
+        after,
+        elapsed,
+        http_before,
+        http_after,
+        reason=None,
+    ):
+        """Attribute only the grant performed under the shared transport lock."""
+        verified = sum(
+            row.status == "read" and row.index == index and type(row.value) is int
+            for name, index in names.items()
+            if (row := observations.get(name)) is not None
+        )
+        counters = {
+            key: after.get(key, 0) - before.get(key, 0) for key in PERFORMANCE_COUNTERS
+        }
+        if counters["release_failures"]:
+            reason = "release_unconfirmed"
+        elif counters["failed_sessions"] or counters["sessions"] != 1:
+            reason = reason or "transport_fault"
+        elif counters["read_resync_attempts"]:
+            reason = reason or "resync_required"
+        elif verified != len(names):
+            reason = reason or "read_refused"
+        phase_seconds = {}
+        for phase in PERFORMANCE_PHASES:
+            old = before.get("phase_timings", {}).get(phase, {})
+            new = after.get("phase_timings", {}).get(phase, {})
+            if new.get("count", 0) > old.get("count", 0):
+                phase_seconds[phase] = round(
+                    new["total_seconds"] - old.get("total_seconds", 0), 3
+                )
+        self.samples.append(
+            {
+                "requested": len(names),
+                "verified": verified,
+                "status": reason or "passed",
+                "elapsed_seconds": round(elapsed, 3),
+                "http_current_before": http_before[0],
+                "http_current_after": http_after[0],
+                "http_stale_before": http_before[1],
+                "http_stale_after": http_after[1],
+                **counters,
+                "phase_seconds": phase_seconds,
+            }
+        )
+        if reason or len(self.samples) == len(self.stages()) * PERFORMANCE_REPEATS:
+            self.finish(reason, datetime.now(UTC))
+
+    def finish(self, reason, now):
+        self.wait_reason = reason
+        if not self.active:
+            return
+        controller, changeset = self.identity
+        self.previous = self.latest
+        self.latest = performance_report(
+            self.started_at,
+            now,
+            controller.address,
+            changeset,
+            self.keep_connected,
+            self.samples,
+            reason,
+        )
+        self.started_at = self.identity = None
+        self.parameters = ()
+        self.samples = []
+
+    def checkpoint(self, serial):
+        return {"serial": serial, "latest": self.latest, "previous": self.previous}
+
+    def restore(self, stored, serial):
+        if isinstance(stored, dict) and stored.get("serial") == serial:
+            self.latest = restore_performance_report(stored.get("latest"))
+            self.previous = restore_performance_report(stored.get("previous"))
+
+    def report(self):
+        due = self.next_due()
+        comparable = bool(
+            self.latest
+            and self.previous
+            and all(
+                self.latest[key] == self.previous[key]
+                for key in ("controller_address", "changeset", "keep_connected")
+            )
+        )
+        return {
+            "periodic": self.periodic,
+            "status": self.status,
+            "wait_reason": self.wait_reason,
+            "next_due": due.isoformat() if due else None,
+            "active_samples": list(self.samples),
+            "latest": self.latest,
+            "previous": self.previous,
+            "comparable": comparable,
+        }
 
 
 class CheckpointError(ValueError):

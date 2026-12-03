@@ -58,6 +58,98 @@ def menu():
     </root>""".encode()
 
 
+class VBusPerformanceTests(unittest.TestCase):
+    def setUp(self):
+        self.now = datetime.now(UTC)
+        self.snapshot = SimpleNamespace(
+            controller=SimpleNamespace(address=0x7112),
+            changeset=123,
+            capabilities={
+                str(index): SimpleNamespace(
+                    name=f"verified_{index}",
+                    index=index,
+                    matches=lambda inventory: bool(inventory),
+                )
+                for index in range(16)
+            },
+            configuration={},
+        )
+        self.inventory = {"verified": True}
+
+    def observe(self, test, names, *, refuse=False):
+        rows = {
+            name: vbus.ParameterObservation(index, 1, "read")
+            for name, index in names.items()
+        }
+        if refuse:
+            name = next(iter(names))
+            rows[name] = vbus.ParameterObservation(names[name], None, "read_refused")
+        test.record(
+            names,
+            rows,
+            {},
+            {
+                "sessions": 1,
+                "read_requests": len(names),
+                "phase_timings": {"acquire": {"count": 1, "total_seconds": 2.0}},
+            },
+            2.5,
+            (20, 0),
+            (20, 0),
+        )
+
+    def test_manual_stages_and_periodic_checkpoint(self):
+        test = discovery.VBusPerformanceTest()
+        self.assertFalse(test.plan(self.snapshot, self.inventory, self.now))
+        test.request()
+        sizes = []
+        while test.due(self.now):
+            names = test.plan(self.snapshot, self.inventory, self.now)
+            sizes.append(len(names))
+            self.observe(test, names)
+        self.assertEqual(sizes, [1] * 3 + [4] * 3 + [8] * 3 + [16] * 3)
+        report = test.latest
+        self.assertEqual(report["status"], "complete")
+        self.assertEqual(report["maximum_verified_batch"], 16)
+        self.assertEqual(report["samples"][0]["phase_seconds"], {"acquire": 2.0})
+        self.assertNotIn("verified_0", json.dumps(report))
+        restored = discovery.VBusPerformanceTest(periodic=True)
+        restored.restore(test.checkpoint("gateway"), "gateway")
+        self.assertEqual(restored.latest, report)
+        deadline = restored.next_due()
+        self.assertFalse(restored.due(self.now))
+        self.assertTrue(restored.due(deadline))
+        self.assertEqual(len(restored.plan(self.snapshot, self.inventory, deadline)), 1)
+        restored.finish("entry_unloaded", deadline)
+        self.assertEqual(restored.previous, report)
+        self.assertTrue(restored.report()["comparable"])
+
+    def test_refusal_stops_without_promoting_partial_stage(self):
+        test = discovery.VBusPerformanceTest(periodic=True)
+        for _ in range(3):
+            names = test.plan(self.snapshot, self.inventory, self.now)
+            self.observe(test, names)
+        names = test.plan(self.snapshot, self.inventory, self.now)
+        self.assertEqual(len(names), 4)
+        self.observe(test, names, refuse=True)
+        self.assertEqual(test.latest["reason"], "read_refused")
+        self.assertEqual(test.latest["maximum_verified_batch"], 1)
+        self.assertEqual(test.latest["samples"][-1]["verified"], 3)
+        self.assertFalse(test.due(self.now))
+
+    def test_layout_change_and_foreign_checkpoint_are_not_reused(self):
+        test = discovery.VBusPerformanceTest(periodic=True)
+        names = test.plan(self.snapshot, self.inventory, self.now)
+        self.observe(test, names)
+        self.snapshot.changeset += 1
+        self.assertFalse(test.plan(self.snapshot, self.inventory, self.now))
+        self.assertEqual(test.latest["reason"], "context_changed")
+        self.assertEqual(test.latest["maximum_verified_batch"], 0)
+        restored = discovery.VBusPerformanceTest()
+        restored.restore(test.checkpoint("foreign"), "gateway")
+        self.assertIsNone(restored.latest)
+
+
 class DiscoveryTests(unittest.TestCase):
     def test_telemetry_inventory_retains_routes_without_private_labels(self):
         diagnostics = importlib.import_module(f"{PACKAGE}.diagnostics")
@@ -3626,9 +3718,21 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
             2,
             "controller",
         )
+        manual = parameters.RelayCapability(
+            profile.groups[0],
+            1,
+            profile.groups[0].indices[0],
+            profile.configuration_changeset,
+            controller,
+            controller,
+            True,
+            1,
+            "controller",
+        )
+        known = {cap.unique_id: cap, manual.unique_id: manual}
         live = parameters.RelayDiscovery(
             profile,
-            {cap.unique_id: cap},
+            known,
             {},
             controller=controller,
             changeset=profile.configuration_changeset,
@@ -3677,7 +3781,12 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
         relay = runtime.relay_coordinator
         self.assertFalse(relay.last_update_success)
         self.assertFalse(relay.data.capabilities)
-        self.assertEqual(relay.data.known_relays, {cap.unique_id: cap})
+        # Restoring a real previously manual relay must not promote it to a
+        # live capability or schedule bus work before the live planner runs.
+        self.assertEqual(relay.data.known_relays, known)
+        self.assertEqual(
+            relay.data.known_relays[manual.unique_id].current_option, "Min"
+        )
         relay.async_update_listeners.assert_called_once()
         # A successfully loaded exact catalogue survives into the next live
         # refresh without a second parse; restored values remain historical.

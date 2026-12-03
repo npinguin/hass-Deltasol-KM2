@@ -230,6 +230,11 @@ class ConfigurationEntity(CoordinatorEntity):
                 if not snapshot or self.unique_id in snapshot.configuration
                 else snapshot.property_quality(self.unique_id)
             ),
+            "command_identity_current": (
+                self.coordinator.telemetry.has_action_identity(capability)
+                if capability
+                else False
+            ),
             "parameter": self.setting.name,
             "native_function_slot": (
                 self.setting.native_slot[0] if self.setting.native_slot else None

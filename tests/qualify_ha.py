@@ -30,6 +30,7 @@ RELAY = 2019
 CHANGESET = 0x2734DABC
 SENSOR_UID = "00_0010_7112_0100__000_2_0"
 SELECT_UID = "isolated-gateway_7112_R4_mode"
+MAIN_R1_UID = "isolated-gateway_7112_R1_mode"
 EM_UID = "isolated-gateway_7112_M1_R1_mode"
 EM_RELAY = 2173
 EM_SENSOR_UID = "00_7112_6651_0100__000_4_0"
@@ -543,6 +544,7 @@ class Peer:
     refused_dependency_reads = 0
     packet_timestamp = None
     snapshot_timestamp = None
+    all_packet_timestamps = False
     temperature_reads = 0
     temperature_parent_reads = 0
     temperature_parent_vbus = 430
@@ -968,6 +970,10 @@ class VBusHandler(socketserver.StreamRequestHandler):
                 if index == RELAY:
                     assert value in (0, 2, 4)
                     Peer.mode = value
+                elif index == 1977:
+                    assert Peer.extra_values[1973] == 1
+                    assert value in (0, 1, 2, 3)
+                    Peer.extra_values[index] = value
                 elif index == 2612:
                     assert Peer.extra_values[2602] == 7
                     assert value in (0, 2, 4)
@@ -1562,6 +1568,9 @@ class HttpHandler(BaseHTTPRequestHandler):
                 result["headersets"][0]["packets"].append(
                     {"field_values": [{"raw_value": temperature[0]}]}
                 )
+            if Peer.all_packet_timestamps and Peer.packet_timestamp is not None:
+                for packet in result["headersets"][0]["packets"]:
+                    packet["timestamp"] = Peer.packet_timestamp
             if self.server.server_port in GENERIC_GATEWAYS or (
                 Peer.secondary_unknown and self.server.server_port == 18081
             ):
@@ -1665,6 +1674,100 @@ async def await_parameter_start(entry):
     task = getattr(entry.runtime_data, "parameter_start_task", None)
     if task is not None:
         await task
+
+
+async def native_reload_while_startup_waits(hass, entry, sensor, reload):
+    """Hold only the replacement owner's first offer, never the retiring one."""
+    from homeassistant.config_entries import ConfigEntryState
+
+    from custom_components.deltasol import DeltasolRelayCoordinator
+
+    previous = entry.runtime_data.relay_coordinator
+    expected = float(hass.states.get(sensor).state)
+    mutations = (Peer.writes, Peer.saves, Peer.bulk_saves)
+    refresh = DeltasolRelayCoordinator._async_update_data
+    restore = DeltasolRelayCoordinator._async_restore_initial_observations
+    armed = None
+    started = time.monotonic()
+    phases = {}
+
+    def phase_times():
+        return {key: round(stamp - started, 3) for key, stamp in phases.items()}
+
+    async def hold_startup(owner):
+        nonlocal armed
+        if owner is not previous and armed is None:
+            assert previous.closing and previous.runtime.closing
+            assert owner is entry.runtime_data.relay_coordinator
+            armed = owner
+            phases["replacement_refresh"] = time.monotonic()
+            Peer.hold_next_offer = True
+        return await refresh(owner)
+
+    async def observe_restore(owner):
+        if owner is armed:
+            phases["restore_started"] = time.monotonic()
+        try:
+            return await restore(owner)
+        finally:
+            if owner is armed:
+                phases["restore_finished"] = time.monotonic()
+
+    Peer.offer_waiting.clear()
+    Peer.offer_release.clear()
+    assert not Peer.hold_next_offer
+    try:
+        with (
+            patch.object(
+                DeltasolRelayCoordinator, "_async_update_data", new=hold_startup
+            ),
+            patch.object(
+                DeltasolRelayCoordinator,
+                "_async_restore_initial_observations",
+                new=observe_restore,
+            ),
+        ):
+            try:
+                assert await asyncio.wait_for(reload(), timeout=8)
+            except TimeoutError as error:
+                raise AssertionError(
+                    {
+                        "retiring_lock": previous._lock.locked(),
+                        "retiring_closing": previous.closing,
+                        "replacement_armed": armed is not None,
+                        "offer_waiting": Peer.offer_waiting.is_set(),
+                        "retiring_transport": previous.api.parameter_transport_health(),
+                        "startup_phases_seconds": phase_times(),
+                    }
+                ) from error
+            phases["reload_finished"] = time.monotonic()
+            runtime = entry.runtime_data
+            replacement = runtime.relay_coordinator
+            task = runtime.parameter_start_task
+            assert await asyncio.to_thread(Peer.offer_waiting.wait, 5), {
+                "startup_phases_seconds": phase_times(),
+                "replacement_armed": armed is replacement,
+                "startup_done": task.done() if task is not None else None,
+                "http_current": runtime.coordinator.last_update_success,
+                "parameter_error": str(replacement.last_exception),
+                "replacement_transport": replacement.api.parameter_transport_health(),
+            }
+            phases["offer_observed"] = time.monotonic()
+            print("NATIVE_TIMING replacement startup", phase_times(), flush=True)
+            assert armed is entry.runtime_data.relay_coordinator
+            assert armed is not previous
+            assert entry.state == ConfigEntryState.LOADED
+            assert not entry.runtime_data.parameter_start_task.done()
+            assert float(hass.states.get(sensor).state) == expected
+            assert (Peer.writes, Peer.saves, Peer.bulk_saves) == mutations
+    finally:
+        Peer.hold_next_offer = False
+        Peer.offer_release.set()
+    await await_parameter_start(entry)
+    assert (Peer.writes, Peer.saves, Peer.bulk_saves) == mutations
+    print(
+        "NATIVE_CONTRACT replacement owner startup independent of HTTP PASS", flush=True
+    )
 
 
 async def qualify_http_ready(hass, *, initial_boot):
@@ -2761,10 +2864,22 @@ async def qualify(directory, phase):
                 + json.dumps(metrics["cadence"], sort_keys=True),
                 flush=True,
             )
+            metrics["control_recovery"] = await paired_control_recovery(
+                hass, entry, registry, comparison_ids
+            )
+            print(
+                f"QUALIFICATION_RECOVERY {phase} "
+                + json.dumps(metrics["control_recovery"], sort_keys=True),
+                flush=True,
+            )
             if phase == "baseline":
                 metrics_path.write_text(json.dumps(metrics), encoding="utf-8")
             else:
                 assert not metrics["cadence"]["unrenewed"], metrics["cadence"]
+                recovery = metrics["control_recovery"]
+                assert recovery["failed_sessions"] == 3, recovery
+                assert recovery["first_verified_seconds"] is not None, recovery
+                assert recovery["cohort_verified_seconds"] is not None, recovery
                 print(
                     "QUALIFICATION_PERFORMANCE comparison "
                     + json.dumps(
@@ -2900,10 +3015,24 @@ async def qualify(directory, phase):
             == registry.async_get(sensor).device_id
         )
         assert registry.async_get(display).entity_category == "config"
-        assert hass.states.get(display).state == ("°F" if phase == "restart" else "°C")
-        assert hass.states.get(daylight).state == (
-            "off" if phase == "restart" else "on"
-        )
+        for entity_id, index, expected in (
+            (display, 60, "°F" if phase == "restart" else "°C"),
+            (daylight, 56, "off" if phase == "restart" else "on"),
+        ):
+            state = hass.states.get(entity_id)
+            owner = entry.runtime_data.relay_coordinator
+            uid = registry.async_get(entity_id).unique_id
+            assert state is not None and state.state == expected, {
+                "phase": phase,
+                "entity": entity_id,
+                "expected": expected,
+                "actual": state.state if state else None,
+                "peer_raw": Peer.settings[index],
+                "live": uid in owner.data.configuration,
+                "quality": owner.data.property_quality(uid),
+                "control_recovery": getattr(owner, "_control_recovery", False),
+                "transport": owner.api.parameter_transport_health(),
+            }
         assert (
             diagnostic["configuration_controls"]["TemperatureHysteresisSelector"][
                 "write_access"
@@ -3309,12 +3438,12 @@ async def qualify(directory, phase):
             health = entry.runtime_data.coordinator.api.parameter_transport_health()
             assert health["read_resync_successes"] == before + 1
             assert Peer.writes == 0
-            make_relay_observations_due(entry.runtime_data.relay_coordinator)
+            relay = entry.runtime_data.relay_coordinator
+            expected = operational_ids(relay.data)
+            make_relay_observations_due(relay)
             Peer.drop_relay_response = True
-            await observed(
-                "reconnect response recovery",
-                entry.runtime_data.relay_coordinator.async_refresh(),
-            )
+            await observed("reconnect response recovery", relay.async_refresh())
+            await await_native_control_recovery(relay, expected)
             assert not Peer.drop_relay_response
             assert entry.runtime_data.relay_coordinator.last_update_success
             assert hass.states.get(select).state == "On"
@@ -3412,21 +3541,9 @@ async def qualify(directory, phase):
         semantic_pacing.close()
         phase_checkpoint("native relay and setting semantics PASS")
         with patch("custom_components.deltasol.load_catalog", return_value=fixture):
-            # Hold a real TCP offer during native reload. HA and HTTP
-            # telemetry must be ready while parameter startup is pending.
-            Peer.offer_waiting.clear()
-            Peer.offer_release.clear()
-            Peer.hold_next_offer = True
-            try:
-                assert await asyncio.wait_for(reload_entry(), timeout=8)
-                assert await asyncio.to_thread(Peer.offer_waiting.wait, 5)
-                assert entry.state == ConfigEntryState.LOADED
-                assert not entry.runtime_data.parameter_start_task.done()
-                assert float(hass.states.get(sensor).state) == 42
-                assert Peer.writes == 7
-            finally:
-                Peer.offer_release.set()
-            await await_parameter_start(entry)
+            await native_reload_while_startup_waits(hass, entry, sensor, reload_entry)
+            assert float(hass.states.get(sensor).state) == 42
+            assert Peer.writes == 7
         await hass.async_block_till_done()
         assert registry.async_get_entity_id("select", "deltasol", EM_UID) == em
         assert hass.states.get(em).state == "Auto"
@@ -3569,18 +3686,7 @@ async def qualify(directory, phase):
         # Release loss, late unrelated traffic and repeated acquisition
         # failures are exercised through the actual coordinator, not mocks.
         relay = entry.runtime_data.relay_coordinator
-        Peer.release_silence = 1
-        make_relay_observations_due(relay)
-        await relay.async_refresh()
-        assert relay.last_update_success
-        Peer.release_other_first = True
-        make_relay_observations_due(relay)
-        await relay.async_refresh()
-        assert relay.last_update_success
-        Peer.failed_release_sessions = 1
-        Peer.silent_offers = 1
-        make_relay_observations_due(relay)
-        await relay.async_refresh()
+        await native_transport_fault_recovery(relay)
         assert relay.last_update_success
         health = (await async_get_config_entry_diagnostics(hass, entry))[
             "parameter_access"
@@ -3597,39 +3703,22 @@ async def qualify(directory, phase):
         # A real native action must take its turn before the next Discovery
         # batch. Hold the independent peer's first offer, queue two actions,
         # then allow that batch to finish. No second bus or optimistic state.
-        def hold_offer():
-            Peer.offer_waiting.clear()
-            Peer.offer_release.clear()
-            Peer.hold_next_offer = True
-
-        async def start_held_capture():
-            api = entry.runtime_data.relay_coordinator.api
-            read_batch = api.read_configuration_batch
-            armed = False
-
-            def hold_batch(*args, **kwargs):
-                nonlocal armed
-                if not armed:
-                    armed = True
-                    hold_offer()
-                return read_batch(*args, **kwargs)
-
-            Peer.offer_waiting.clear()
-            Peer.offer_release.clear()
-            with patch.object(api, "read_configuration_batch", new=hold_batch):
-                await hass.services.async_call(
-                    "button", "press", {"entity_id": button}, blocking=True
-                )
-                assert await hass.async_add_executor_job(Peer.offer_waiting.wait, 10)
-            assert entry.runtime_data.capture.status == "running"
-            return entry.runtime_data.capture
-
         with (
             patch("custom_components.deltasol.load_catalog", return_value=fixture),
             patch("custom_components.deltasol.discovery.BATCH_SIZE", 1),
         ):
             Peer.events.clear()
-            active = await start_held_capture()
+            active = await start_held_capture(hass, entry, button)
+            try:
+                assert SELECT_UID in relay.data.capabilities, sorted(
+                    relay.data.capabilities
+                )
+                assert registry.async_get(display).unique_id in relay.data.configuration
+                assert relay.last_update_success
+                assert relay.telemetry.last_update_success
+            except AssertionError:
+                Peer.offer_release.set()
+                raise
             relay_action = asyncio.create_task(
                 hass.services.async_call(
                     "select",
@@ -3667,7 +3756,7 @@ async def qualify(directory, phase):
 
             phase_checkpoint("foreground contention PASS")
             # An intentional pause must survive a reload without auto-start.
-            active = await start_held_capture()
+            active = await start_held_capture(hass, entry, button)
             started_at = active.started_at
             try:
                 await hass.services.async_call(
@@ -3691,57 +3780,10 @@ async def qualify(directory, phase):
             assert paused.status == "complete" and paused.offset == 3
 
             phase_checkpoint("paused capture reload PASS")
-            # Reload while an actual read is in progress. The committed batch
-            # must survive and the same capture must resume, not restart.
-            active = await start_held_capture()
-            started_at = active.started_at
-            reload_task = asyncio.create_task(reload_entry())
-            try:
-                await asyncio.sleep(0.1)
-                assert not reload_task.done()
-            finally:
-                Peer.offer_release.set()
-            assert await observed("active capture reload", reload_task)
-            await observed("active capture startup", await_parameter_start(entry))
-            resumed = entry.runtime_data.capture
-            assert resumed.started_at == started_at
-            assert resumed.offset >= 1
-            if entry.runtime_data.capture_task:
-                await observed("active capture resume", entry.runtime_data.capture_task)
-            assert resumed.status == "complete" and resumed.offset == 3
-            assert float(hass.states.get(percent).state) == 100
+            await native_active_capture_reload(hass, entry, registry, button)
 
-        # An acquisition failure must recover the native entity without
-        # repeating a write. The user sees the failed action and can retry.
-        writes_before = Peer.writes
-        relay = entry.runtime_data.relay_coordinator
-        api = relay.api
-        set_relay_mode = api.set_relay_mode
-
-        def drop_action_offer(*args, **kwargs):
-            Peer.drop_next_offer = True
-            return set_relay_mode(*args, **kwargs)
-
-        with patch.object(api, "set_relay_mode", new=drop_action_offer):
-            try:
-                await set_mode(select, "Auto")
-            except HomeAssistantError:
-                pass
-            else:
-                raise AssertionError("Failed acquisition reported success")
-        assert not Peer.drop_next_offer
-        assert Peer.writes == writes_before and Peer.mode == 0
-        assert hass.states.get(select).state == "Off"
-        # The targeted recovery must not falsely renew unrelated controls.
-        # Observe ordinary coordinator recovery of the remaining inventory.
-        async with asyncio.timeout(30):
-            while hass.states.get(em).state != "Auto":
-                await asyncio.sleep(0.1)
-        assert Peer.writes == writes_before
-        await set_mode(select, "Auto")
-        await set_mode(display, "°F")
+        await native_failed_action_recovery(hass, entry, registry)
         assert Peer.mode == 2 and Peer.settings[60] == 1
-        assert Peer.writes == writes_before + 1
         assert Peer.saves == 4
 
         phase_checkpoint("capture lifecycle PASS")
@@ -5391,46 +5433,19 @@ async def qualify(directory, phase):
         semantic_pacing.close()
         print("ISOLATED_HA native semantic matrix PASS", flush=True)
 
-        # Lose the first stage acknowledgement after it changed the day.
-        # The requested third interval lives in word two, which is never sent.
-        Peer.fail_bulk_subindex = 0
-        error = await rejected_schedule("06:00-07:00, 09:00-10:00, 11:00-12:00")
-        assert "outcome uncertain: partial" in error
-        assert Peer.bulk_saves == bulk_before + 2
-        assert Peer.weekly_words[18419] == [0x28241C18, -1, -1]
-        assert hass.states.get(schedule).state == "06:00-07:00, 09:00-10:00"
-        # The persisted pre-write observation survives the partial outcome.
-        # Recover through the same reviewed Undo action; never replay blindly.
-        from custom_components.deltasol.configuration import configuration_change_view
+        async def undo_schedule(entity_id, token):
+            return await dashboard_request(
+                admin,
+                "deltasol/dashboard/action",
+                entry_id=entry.entry_id,
+                entity_id=entity_id,
+                value=None,
+                change_action="undo",
+                change_token=token,
+            )
 
-        schedule_uid = registry.async_get(schedule).unique_id
-        runtime = entry.runtime_data
-        record = runtime.configuration_changes[schedule_uid]
-        stored = await runtime.capture_store.async_load()
-        assert stored["configuration_changes"][schedule_uid] == record
-        assert record["pending"]
-        assert record["previous"]["value"] == "08:30-10:00, 18:00-20:00"
-        review = configuration_change_view(
-            record, runtime.relay_coordinator.data.configuration[schedule_uid]
-        )
-        assert review["status"] == "change_uncertain" and review["undo"]
-        restored = await dashboard_request(
-            admin,
-            "deltasol/dashboard/action",
-            entry_id=entry.entry_id,
-            entity_id=schedule,
-            value=None,
-            change_action="undo",
-            change_token=review["token"],
-        )
-        assert restored["success"], restored
-        assert hass.states.get(schedule).state == "08:30-10:00, 18:00-20:00"
+        await native_partial_weekly_write(hass, entry, registry, request=undo_schedule)
         assert Peer.bulk_saves == bulk_before + 3
-        assert json.loads(Peer.weekly_file.read_text(encoding="utf-8"))["18419"] == [
-            0x50482822,
-            -1,
-            -1,
-        ]
 
         await native_partial_dependency_readback(hass, registry)
 
@@ -5444,6 +5459,18 @@ async def qualify(directory, phase):
             # This explicit refresh is teardown, not autonomous recovery proof.
             await entry.runtime_data.relay_coordinator.async_refresh()
             assert entry.runtime_data.relay_coordinator.last_update_success
+
+        await native_priority_control_recovery(hass, entry, registry)
+        await native_vbus_performance_test(hass, entry, registry)
+
+        # Preserve evidence that the peer actually persisted the commissioned
+        # values before stopping. A restart failure must distinguish missing
+        # live authority from an incorrect test fixture or lost device setting.
+        persisted = json.loads(Peer.persistent_file.read_text(encoding="utf-8"))
+        assert Peer.settings[60] == persisted["60"] == 1
+        assert Peer.settings[56] == persisted["56"] == 0
+        assert hass.states.get(display).state == "°F"
+        assert hass.states.get(daylight).state == "off"
 
         # Stop the actual HA process with an incomplete active capture. The
         # following restart phase must restore the same committed checkpoint.
@@ -5766,6 +5793,174 @@ async def native_weekly_dependencies(hass, registry, *, restore=False):
     assert entity("Wsu2_Schaltuhr_Woche_TagMo_Daten", "text") == day
     assert Peer.saves == before[1] + (2 if restore else 3)
     print("NATIVE_CONTRACT DS-PAR weekly dependency completion PASS", flush=True)
+
+
+async def native_partial_weekly_write(hass, entry, registry, *, request=None):
+    """A lost acknowledgement must publish the actual partial day, never replay."""
+    from homeassistant.exceptions import HomeAssistantError
+
+    from custom_components.deltasol import parameters
+    from custom_components.deltasol.configuration import configuration_change_view
+
+    uid = "isolated-gateway_7112_Wsu1_Schaltuhr_Woche_TagMo_Daten_configuration"
+    schedule = registry.async_get_entity_id("text", "deltasol", uid)
+    assert schedule
+    original = hass.states.get(schedule).state
+    original_words = list(Peer.weekly_words[18419])
+    assert original in ("08:00-10:00, 18:00-20:00", "08:30-10:00, 18:00-20:00")
+    runtime = entry.runtime_data
+    relay = runtime.relay_coordinator
+    before = (Peer.writes, Peer.saves, Peer.bulk_saves)
+    siblings = {
+        key: cap.raw
+        for key, cap in relay.data.configuration.items()
+        if cap.setting.weekly_slot is not None and key != uid
+    }
+    other_words = {
+        index: tuple(words)
+        for index, words in Peer.weekly_words.items()
+        if index != 18419
+    }
+
+    def assert_siblings():
+        assert all(
+            key in relay.data.configuration and relay.data.configuration[key].raw == raw
+            for key, raw in siblings.items()
+        )
+        assert all(
+            tuple(Peer.weekly_words[index]) == words
+            for index, words in other_words.items()
+        )
+
+    # First word changes physically, its acknowledgement is lost. The
+    # requested third interval lives in word two, which is never sent.
+    # Exercise the actual production failure cooldown, not a synthetic error
+    # or a timing lottery. Allow an independent refresh to enter while the
+    # native write owns the lock and the peer acknowledgement has been lost.
+    cooldown = threading.Event()
+    release = threading.Event()
+    refresh_entered = asyncio.Event()
+    original_sleep = parameters.sleep
+    original_refresh = relay._async_update_data
+
+    def hold_failure_cooldown(seconds):
+        health = relay.api.parameter_transport_health() or {}
+        if (
+            Peer.fail_bulk_subindex is None
+            and health.get("consecutive_transport_failures")
+            and not cooldown.is_set()
+        ):
+            cooldown.set()
+            if not release.wait(12):
+                raise AssertionError("Concurrent refresh did not enter")
+        original_sleep(seconds)
+
+    async def observe_refresh():
+        # An already queued scheduled refresh can own HA's refresh lock.
+        # It also participates in the race; do not require a second entry.
+        refresh_entered.set()
+        return await original_refresh()
+
+    async def write():
+        try:
+            await hass.services.async_call(
+                "text",
+                "set_value",
+                {
+                    "entity_id": schedule,
+                    "value": "06:00-07:00, 09:00-10:00, 11:00-12:00",
+                },
+                blocking=True,
+            )
+        except HomeAssistantError as error:
+            outcome = str(error)
+            assert "outcome uncertain: partial" in outcome, outcome
+            return outcome
+        raise AssertionError("Partial weekly write reported success")
+
+    # Finish any earlier refresh so the new refresh is observed entering
+    # during the failed write's independent readback cooldown.
+    await relay.async_refresh()
+    assert relay.last_update_success
+    assert hass.states.get(schedule).state == original
+    Peer.fail_bulk_subindex = 0
+    try:
+        with (
+            patch.object(parameters, "SESSION_GAP_SECONDS", 1.5),
+            patch.object(parameters, "sleep", hold_failure_cooldown),
+            patch.object(relay, "_async_update_data", observe_refresh),
+        ):
+            command = asyncio.create_task(write())
+            refresh = None
+            try:
+                assert await asyncio.to_thread(cooldown.wait, 10)
+                refresh = asyncio.create_task(relay.async_refresh())
+                await asyncio.wait_for(refresh_entered.wait(), 8)
+                await asyncio.sleep(0)
+                assert relay._lock.locked()
+                assert relay.last_update_success, relay.last_exception
+                assert (
+                    relay.api.parameter_transport_health()[
+                        "consecutive_transport_failures"
+                    ]
+                    > 0
+                )
+                assert not command.done()
+                assert not refresh.done()
+            finally:
+                release.set()
+                outcome = await command
+                if refresh is not None:
+                    await refresh
+        assert relay.last_update_success, relay.last_exception
+        assert not relay._control_recovery
+        print(
+            "NATIVE_CONTRACT refresh during uncertain-write cooldown PASS", flush=True
+        )
+        assert Peer.fail_bulk_subindex is None
+        assert (Peer.writes, Peer.saves, Peer.bulk_saves) == before
+        assert Peer.weekly_words[18419] == [0x28241C18, -1, -1]
+        assert hass.states.get(schedule).state == "06:00-07:00, 09:00-10:00", {
+            "state": hass.states.get(schedule).state,
+            "live": uid in relay.data.configuration,
+            "outcome": outcome,
+            "coordinator_current": relay.last_update_success,
+            "http_current": relay.telemetry.last_update_success,
+            "control_recovery": relay._control_recovery,
+            "pending_relays": sorted(relay._pending_relay_recovery),
+            "pending_names": sorted(relay._pending_names),
+            "property_reason": relay.data.property_reasons.get(
+                "Wsu1_Schaltuhr_Woche_TagMo_Daten"
+            ),
+            "retained": uid in relay.data.retained_settings,
+            "health": relay.api.parameter_transport_health(),
+        }
+        assert_siblings()
+        record = runtime.configuration_changes[uid]
+        stored = await runtime.capture_store.async_load()
+        assert stored["configuration_changes"][uid] == record
+        assert record["pending"] and record["previous"]["value"] == original
+        review = configuration_change_view(record, relay.data.configuration[uid])
+        assert review["status"] == "change_uncertain" and review["undo"]
+        if request is None:
+            await relay.async_set_configuration(
+                uid, None, change_action="undo", change_token=review["token"]
+            )
+        else:
+            restored = await request(schedule, review["token"])
+            assert restored["success"], restored
+        assert hass.states.get(schedule).state == original
+        assert_siblings()
+        assert (Peer.writes, Peer.saves, Peer.bulk_saves) == (
+            before[0],
+            before[1],
+            before[2] + 1,
+        )
+        persisted_words = json.loads(Peer.weekly_file.read_text(encoding="utf-8"))
+        assert persisted_words["18419"] == original_words
+    finally:
+        Peer.fail_bulk_subindex = None
+    print("NATIVE_CONTRACT partial weekly readback and reviewed undo PASS", flush=True)
 
 
 async def native_partial_dependency_readback(hass, registry):
@@ -6124,11 +6319,11 @@ async def representative_refresh(hass, entry, registry, directory, button):
                 f"controls={len(relay.data.configuration)}",
                 flush=True,
             )
-            # The exact same functional journeys run before release qualification.
+            # Archive-specific restoration and production-pacing checks.
+            # The general partial-readback journey runs on the packaged upgrade.
             await native_hqm_dependencies(hass, registry, restore=True)
             await native_unit_dependencies(hass, registry, restore=True)
             await native_weekly_dependencies(hass, registry, restore=True)
-            await native_partial_dependency_readback(hass, registry)
             started = time.monotonic()
             before = relay.api.parameter_transport_health()["sessions"]
             with patch(
@@ -6274,9 +6469,28 @@ async def representative_refresh(hass, entry, registry, directory, button):
             await native_temperature_fallback(hass, entry, registry)
         # Keep the existing archive/actions deadline. Independent lifecycle
         # and source-reconciliation journeys have their own bounded budget.
-        async with asyncio.timeout(60):
+        async with asyncio.timeout(100):
             await native_monitoring_lifecycle(hass, entry, registry)
+        async with asyncio.timeout(60):
             await native_hqm_fallback(hass, entry, registry)
+        # Match the packaged matrix's simultaneously active weekly programs.
+        # Exercise the existing native dependency and uncertain-write journeys.
+        await native_weekly_dependencies(hass, registry)
+        timer = registry.async_get_entity_id(
+            "switch",
+            "deltasol",
+            "isolated-gateway_7112_Anlage_Wf8_OSchaltuhr_configuration",
+        )
+        try:
+            await native_partial_weekly_write(hass, entry, registry)
+        finally:
+            await hass.services.async_call(
+                "switch", "turn_off", {"entity_id": timer}, blocking=True
+            )
+        # Full multi-fault manual recovery is measured once on the exact
+        # packaged upgrade. Keep the report/reload-to-configuration regression
+        # here because this archive-specific sequence previously failed.
+        await native_vbus_performance_test(hass, entry, registry)
         async with asyncio.timeout(90):
             await native_configuration_change_lifecycle(hass, entry, registry)
 
@@ -6291,7 +6505,38 @@ async def native_configuration_change_lifecycle(hass, entry, registry, request=N
     uid = "isolated-gateway_7112_SDKarte_Logging_Intervall_configuration"
     entity_id = registry.async_get_entity_id("number", "deltasol", uid)
     assert entity_id
-    relay = entry.runtime_data.relay_coordinator
+
+    async def ready_configuration_owner():
+        # A registered entity is not necessarily ready after startup/reload.
+        # Observe autonomous revalidation on the current owner, never force it.
+        current = None
+        try:
+            async with asyncio.timeout(45):
+                while True:
+                    runtime = getattr(entry, "runtime_data", None)
+                    current = runtime.relay_coordinator if runtime else None
+                    state = hass.states.get(entity_id)
+                    if (
+                        entry.state == ConfigEntryState.LOADED
+                        and runtime is not None
+                        and not runtime.closing
+                        and current is not None
+                        and not current.closing
+                        and current.last_update_success
+                        and current.data is not None
+                        and uid in current.data.configuration
+                        and state is not None
+                        and state.state not in ("unknown", "unavailable")
+                    ):
+                        return runtime
+                    await asyncio.sleep(0.1)
+        except TimeoutError as error:
+            reason = getattr(current, "last_exception", None)
+            raise AssertionError(
+                f"Configuration did not recover: {entry.state}, {reason}"
+            ) from error
+
+    relay = (await ready_configuration_owner()).relay_coordinator
     cap = relay.data.configuration[uid]
     original = cap.value
     assert uid not in entry.runtime_data.configuration_changes
@@ -6340,39 +6585,20 @@ async def native_configuration_change_lifecycle(hass, entry, registry, request=N
     assert stored["configuration_changes"][uid]["original"]["raw"] == cap.raw
 
     if request is None:
-        # Use a real HA reload, not merely a JSON round trip.
-        assert await hass.config_entries.async_reload(entry.entry_id)
-        await await_parameter_start(entry)
+        # Exercise the same replacement-owner startup boundary as packaged
+        # qualification, in the existing journal persistence reload.
+        sensor = registry.async_get_entity_id(
+            "sensor", "deltasol", f"isolated-gateway_{SENSOR_UID}"
+        )
+        assert sensor
+        await native_reload_while_startup_waits(
+            hass,
+            entry,
+            sensor,
+            lambda: hass.config_entries.async_reload(entry.entry_id),
+        )
         assert entry.runtime_data.relay_coordinator is not relay
-        # HA can schedule another reload after registry re-enables. Follow
-        # the currently installed owner, never wait on an unloaded instance.
-        # Require autonomous recovery within the same deadline, with no
-        # forced refresh, invalidation or suppression of registry events.
-        try:
-            async with asyncio.timeout(45):
-                while True:
-                    runtime = getattr(entry, "runtime_data", None)
-                    current = runtime.relay_coordinator if runtime else None
-                    state = hass.states.get(entity_id)
-                    if (
-                        entry.state == ConfigEntryState.LOADED
-                        and runtime is not None
-                        and not runtime.closing
-                        and current is not None
-                        and not current.closing
-                        and current.last_update_success
-                        and current.data is not None
-                        and uid in current.data.configuration
-                        and state is not None
-                        and state.state not in ("unknown", "unavailable")
-                    ):
-                        break
-                    await asyncio.sleep(0.1)
-        except TimeoutError as error:
-            reason = getattr(current, "last_exception", None)
-            raise AssertionError(
-                f"Configuration reload did not recover: {entry.state}, {reason}"
-            ) from error
+        runtime = await ready_configuration_owner()
         persisted = stored["configuration_changes"][uid]
         assert runtime.configuration_changes[uid] == persisted
         assert registry.async_get_entity_id("number", "deltasol", uid) == entity_id
@@ -6543,6 +6769,7 @@ async def native_hqm_fallback(hass, entry, registry):
 
 async def native_monitoring_lifecycle(hass, entry, registry):
     """Native registry disable/re-enable must change optional read demand."""
+    from homeassistant.config_entries import ConfigEntryState
     from homeassistant.helpers import entity_registry as er
 
     uid = f"isolated-gateway_{SENSOR_UID}"
@@ -6559,11 +6786,23 @@ async def native_monitoring_lifecycle(hass, entry, registry):
     original_unit = registry.async_get(unit)
     assert original_static.disabled_by is None and original_unit.disabled_by is None
 
-    async def reload_healthy():
+    async def reload_healthy(*, automatic=False):
         Peer.temperature_missing = False
         started = time.monotonic()
         grants = Peer.grants
-        assert await hass.config_entries.async_reload(entry.entry_id)
+        previous = entry.runtime_data
+        if automatic:
+            # HA schedules a 30-second reload when an entity is re-enabled.
+            # Do not manually reload as well: the queued native reload would
+            # replace the parameter owner during the following fault test.
+            async with asyncio.timeout(60):
+                while (
+                    entry.state is not ConfigEntryState.LOADED
+                    or getattr(entry, "runtime_data", None) is previous
+                ):
+                    await asyncio.sleep(0.1)
+        else:
+            assert await hass.config_entries.async_reload(entry.entry_id)
         await await_parameter_start(entry)
         await hass.async_block_till_done()
         runtime = entry.runtime_data
@@ -6619,7 +6858,7 @@ async def native_monitoring_lifecycle(hass, entry, registry):
         assert relay.data.configuration[static_uid].raw == Peer.settings[18260]
 
         registry.async_update_entity(sensor, disabled_by=None)
-        telemetry, relay = await reload_healthy()
+        telemetry, relay = await reload_healthy(automatic=True)
         assert registry.async_get(sensor).disabled_by is None
         assert float(hass.states.get(sensor).state) == 42
         await relay.async_refresh()
@@ -6809,23 +7048,27 @@ async def native_temperature_fallback(hass, entry, registry):
         # the serialized grant, but HTTP recovery must prevent the read.
         planned = asyncio.Event()
         original_plans = relay._measurement_plans
+        queued = None
 
         def observe_plan(*args, **kwargs):
             plans = original_plans(*args, **kwargs)
-            if SENSOR_UID in plans:
+            if asyncio.current_task() is queued and SENSOR_UID in plans:
                 planned.set()
             return plans
 
         for recover in (False, True):
-            Peer.snapshot_timestamp += 30
-            await telemetry.async_refresh()
-            assert SENSOR_UID in telemetry.stale_http_keys
-            before = Peer.temperature_reads
             planned.clear()
+            queued = None
             with patch.object(relay, "_measurement_plans", observe_plan):
-                queued = None
                 try:
                     async with relay._lock:
+                        # Hold the actual grant lock before making HTTP stale
+                        # and taking the counter baseline. A normal scheduled
+                        # HA refresh cannot read in the setup window.
+                        before = Peer.temperature_reads
+                        Peer.snapshot_timestamp += 30
+                        await telemetry.async_refresh()
+                        assert SENSOR_UID in telemetry.stale_http_keys
                         queued = asyncio.create_task(
                             relay._async_refresh_missing_measurements(
                                 relay.data.controller
@@ -6836,11 +7079,18 @@ async def native_temperature_fallback(hass, entry, registry):
                         if recover:
                             Peer.packet_timestamp = Peer.snapshot_timestamp
                         await telemetry.async_refresh()
+                        assert (SENSOR_UID in telemetry.stale_http_keys) is not recover
+                        assert Peer.temperature_reads == before
                 finally:
                     if queued is not None:
                         await queued
             if recover:
-                assert Peer.temperature_reads == before
+                assert Peer.temperature_reads == before, (
+                    before,
+                    Peer.temperature_reads,
+                    telemetry.http_revision,
+                    sorted(telemetry.stale_http_keys),
+                )
             else:
                 assert Peer.temperature_reads > before
                 assert float(hass.states.get(sensor).state) == 43.7
@@ -6869,10 +7119,26 @@ async def native_temperature_fallback(hass, entry, registry):
         Peer.deny_http_data = True
         await telemetry.async_refresh()
         assert not telemetry.last_update_success
+        before = Peer.temperature_reads
+        revision = telemetry.http_revision
         await relay.async_refresh()
         assert not relay.last_update_success
-        assert float(hass.states.get(sensor).state) == 43.7
-        assert hass.states.get(sensor).attributes["source"] == "vbus"
+        state = hass.states.get(sensor)
+        assert state.state not in ("unknown", "unavailable"), (
+            "HTTP-only temperature fallback lost",
+            {
+                "state": state.state,
+                "control_recovery": relay._control_recovery,
+                "pending_relays": sorted(relay._pending_relay_recovery),
+                "temperature_reads": Peer.temperature_reads - before,
+                "http_revision_before": revision,
+                "http_revision_after": telemetry.http_revision,
+                "fallback_present": SENSOR_UID in telemetry.fallback_keys,
+                "transport": relay.api.parameter_transport_health(),
+            },
+        )
+        assert float(state.state) == 43.7
+        assert state.attributes["source"] == "vbus"
         # Identity unavailable: fail closed, no new VBus reads.
         Peer.deny_http = True
         before = Peer.temperature_reads
@@ -7235,6 +7501,7 @@ async def keep_connected_lifecycle(hass, entry, registry):
                 Peer.drop_relay_response = True
                 async with asyncio.timeout(90):
                     await relay.async_refresh()
+                    await await_native_control_recovery(relay, controls.keys())
                     assert relay.last_update_success
                 assert not Peer.drop_relay_response
                 recovered = api.parameter_transport_health()
@@ -7423,6 +7690,815 @@ def make_relay_observations_due(relay):
             **dict.fromkeys(snapshot.capabilities, stamp),
         },
     )
+
+
+async def await_native_control_recovery(relay, expected=(), *, timeout=90):
+    """Observe autonomous HA polling; do not trigger recovery from the test."""
+    # The pinned 1.3.0 predecessor has pending relay recovery but not the
+    # new two-stage recovery flag. Both artifacts must regain the same
+    # positive native capability set before the shared lifecycle continues.
+    async with asyncio.timeout(timeout):
+        while (
+            not relay.last_update_success
+            or getattr(relay, "_control_recovery", False)
+            or relay._pending_relay_recovery
+            or not set(expected)
+            <= (relay.data.capabilities.keys() | relay.data.configuration.keys())
+        ):
+            await asyncio.sleep(0.1)
+
+
+async def start_held_capture(hass, entry, button):
+    """Hold only the actual Discovery grant, never a background poll."""
+    api = entry.runtime_data.relay_coordinator.api
+    read_batch = api.read_configuration_batch
+    armed = False
+
+    def hold_batch(*args, **kwargs):
+        nonlocal armed
+        if not armed:
+            armed = True
+            Peer.offer_waiting.clear()
+            Peer.offer_release.clear()
+            Peer.hold_next_offer = True
+        return read_batch(*args, **kwargs)
+
+    Peer.offer_waiting.clear()
+    Peer.offer_release.clear()
+    try:
+        with patch.object(api, "read_configuration_batch", new=hold_batch):
+            await hass.services.async_call(
+                "button", "press", {"entity_id": button}, blocking=True
+            )
+            assert await hass.async_add_executor_job(Peer.offer_waiting.wait, 10)
+        assert entry.runtime_data.capture.status == "running"
+    except BaseException:
+        Peer.offer_release.set()
+        raise
+    return entry.runtime_data.capture
+
+
+async def native_active_capture_reload(hass, entry, registry, button):
+    """Reload a real held grant, retaining the committed capture checkpoint."""
+    from homeassistant.exceptions import HomeAssistantError
+
+    async with asyncio.timeout(120):
+        active = await start_held_capture(hass, entry, button)
+        started_at = active.started_at
+        retiring = entry.runtime_data.relay_coordinator
+        mutations = (Peer.writes, Peer.saves, Peer.bulk_saves)
+        reload_task = asyncio.create_task(
+            hass.config_entries.async_reload(entry.entry_id)
+        )
+        try:
+            async with asyncio.timeout(5):
+                while not retiring.runtime.closing:
+                    await asyncio.sleep(0.01)
+            assert not reload_task.done()
+            assert retiring.closing and retiring._lock.locked()
+            # Admission closes immediately, rather than queueing behind the
+            # held grant. Neither native owner entrypoint may mutate now.
+            for operation in (
+                retiring.async_set_mode(SELECT_UID, "Off"),
+                retiring.async_set_configuration("not-admitted", True),
+            ):
+                try:
+                    await asyncio.wait_for(operation, timeout=1)
+                except HomeAssistantError as error:
+                    assert "unavailable" in str(error), error
+                else:
+                    raise AssertionError("Retiring owner admitted a mutation")
+            assert (Peer.writes, Peer.saves, Peer.bulk_saves) == mutations
+        finally:
+            Peer.offer_release.set()
+            assert await reload_task
+        assert (Peer.writes, Peer.saves, Peer.bulk_saves) == mutations
+        await await_parameter_start(entry)
+        resumed = entry.runtime_data.capture
+        assert resumed.started_at == started_at and resumed.offset >= 1
+        if entry.runtime_data.capture_task:
+            await entry.runtime_data.capture_task
+        assert resumed.status == "complete" and resumed.offset == 3
+        percent = registry.async_get_entity_id(
+            "sensor", "deltasol", f"{entry.entry_id}_configuration_discovery_progress"
+        )
+        assert percent and float(hass.states.get(percent).state) == 100
+    print("NATIVE_CONTRACT active capture reload/resume PASS", flush=True)
+
+
+async def native_failed_action_recovery(hass, entry, registry, *, restore=False):
+    """Failed command, autonomous full recovery, then two real native actions."""
+    from homeassistant.exceptions import HomeAssistantError
+
+    runtime = entry.runtime_data
+    relay = runtime.relay_coordinator
+    unit_uid = "isolated-gateway_7112_TemperatureHysteresisSelector_configuration"
+    select = registry.async_get_entity_id("select", "deltasol", SELECT_UID)
+    em = registry.async_get_entity_id("select", "deltasol", EM_UID)
+    display = registry.async_get_entity_id("select", "deltasol", unit_uid)
+    assert select and em and display
+    expected = (
+        relay.data.capabilities.keys()
+        | relay.data.configuration.keys()
+        | relay.data.known_relays.keys()
+        | {SELECT_UID, EM_UID, unit_uid}
+    )
+
+    async def require_recovery():
+        try:
+            await await_native_control_recovery(relay, expected, timeout=30)
+        except TimeoutError as error:
+            missing = expected - (
+                relay.data.capabilities.keys() | relay.data.configuration.keys()
+            )
+            raise AssertionError(
+                "Native command recovery incomplete",
+                {
+                    "missing": sorted(missing),
+                    "control_recovery": relay._control_recovery,
+                    "pending_relays": sorted(relay._pending_relay_recovery),
+                    "transport": relay.api.parameter_transport_health(),
+                },
+            ) from error
+        assert entry.runtime_data is runtime
+        assert relay.telemetry.last_update_success
+        assert hass.states.get(em).state == "Auto"
+        assert hass.states.get(display).state == "°C"
+
+    async def set_mode(entity_id, option):
+        state = hass.states.get(entity_id)
+        assert state and state.state not in ("unknown", "unavailable"), (
+            entity_id,
+            state,
+        )
+        await hass.services.async_call(
+            "select",
+            "select_option",
+            {"entity_id": entity_id, "option": option},
+            blocking=True,
+        )
+        assert hass.states.get(entity_id).state == option, (
+            entity_id,
+            option,
+            hass.states.get(entity_id).state,
+            Peer.mode,
+            Peer.settings[60],
+        )
+
+    await require_recovery()
+    assert hass.states.get(select).state == "Off"
+    assert Peer.mode == 0 and Peer.settings[60] == 0
+    mutations = (Peer.writes, Peer.saves, Peer.bulk_saves)
+    api = relay.api
+    set_relay_mode = api.set_relay_mode
+
+    def drop_action_offer(*args, **kwargs):
+        Peer.drop_next_offer = True
+        return set_relay_mode(*args, **kwargs)
+
+    with patch.object(api, "set_relay_mode", new=drop_action_offer):
+        try:
+            await set_mode(select, "Auto")
+        except HomeAssistantError:
+            pass
+        else:
+            raise AssertionError("Failed acquisition reported success")
+    assert not Peer.drop_next_offer
+    assert (Peer.writes, Peer.saves, Peer.bulk_saves) == mutations
+    assert Peer.mode == 0 and hass.states.get(select).state == "Off"
+    # A recovered sibling relay is not evidence that static settings are
+    # live. Require the exact pre-fault cohort within the original 30s gate.
+    # No forced refresh, extra write attempt, or renewed historical authority.
+    await require_recovery()
+    assert (Peer.writes, Peer.saves, Peer.bulk_saves) == mutations
+    await set_mode(select, "Auto")
+    await set_mode(display, "°F")
+    assert Peer.mode == 2 and Peer.settings[60] == 1
+    assert (Peer.writes, Peer.saves, Peer.bulk_saves) == (
+        mutations[0] + 1,
+        mutations[1] + 1,
+        mutations[2],
+    )
+    if restore:
+        await set_mode(display, "°C")
+        await set_mode(select, "Off")
+        assert Peer.mode == 0 and Peer.settings[60] == 0
+    print("NATIVE_CONTRACT failed action and full native recovery PASS", flush=True)
+
+
+async def native_transport_fault_recovery(relay):
+    """Recover the pre-fault cohort, including the next native action targets."""
+    # Do not derive the acceptance cohort from a partially recovered snapshot.
+    # Known relay identities establish read demand, never live write authority.
+    expected = (
+        relay.data.capabilities.keys()
+        | relay.data.configuration.keys()
+        | relay.data.known_relays.keys()
+        | {
+            SELECT_UID,
+            EM_UID,
+            "isolated-gateway_7112_TemperatureHysteresisSelector_configuration",
+        }
+    )
+    await await_native_control_recovery(relay, expected)
+    mutations = (Peer.writes, Peer.saves, Peer.bulk_saves)
+    Peer.release_silence = 1
+    make_relay_observations_due(relay)
+    await relay.async_refresh()
+    assert relay.last_update_success
+    Peer.release_other_first = True
+    make_relay_observations_due(relay)
+    await relay.async_refresh()
+    assert relay.last_update_success
+    Peer.failed_release_sessions = 1
+    Peer.silent_offers = 1
+    make_relay_observations_due(relay)
+    await relay.async_refresh()
+    try:
+        await await_native_control_recovery(relay, expected)
+    except TimeoutError as error:
+        missing = expected - (
+            relay.data.capabilities.keys() | relay.data.configuration.keys()
+        )
+        raise AssertionError(
+            "Autonomous pre-fault cohort recovery incomplete",
+            {
+                "missing": sorted(missing),
+                "update_success": relay.last_update_success,
+                "control_recovery": relay._control_recovery,
+                "pending_relays": sorted(relay._pending_relay_recovery),
+                "transport": relay.api.parameter_transport_health(),
+            },
+        ) from error
+    assert not Peer.release_silence and not Peer.release_other_first
+    assert not Peer.failed_release_sessions and not Peer.silent_offers
+    assert (Peer.writes, Peer.saves, Peer.bulk_saves) == mutations
+    print(
+        f"NATIVE_CONTRACT transport fault cohort recovery PASS count={len(expected)}",
+        flush=True,
+    )
+
+
+async def native_vbus_performance_test(hass, entry, registry):
+    """Native diagnostic action, live options and persisted read-only reports."""
+    from datetime import UTC, datetime, timedelta
+
+    from custom_components.deltasol import DeltasolRelayCoordinator
+
+    runtime = entry.runtime_data
+    relay = runtime.relay_coordinator
+    test = runtime.performance_test
+    button = registry.async_get_entity_id(
+        "button", "deltasol", f"{entry.entry_id}_vbus_performance_test"
+    )
+    assert button
+    assert not test.periodic
+    original = {
+        uid: cap.current_option
+        for uid, cap in relay.data.known_relays.items()
+        if cap.current_option != "Auto"
+    }
+
+    async def set_mode(uid, option):
+        entity = registry.async_get_entity_id("select", "deltasol", uid)
+        assert entity and option is not None
+        await hass.services.async_call(
+            "select",
+            "select_option",
+            {"entity_id": entity, "option": option},
+            blocking=True,
+        )
+        assert hass.states.get(entity).state == option
+
+    async def configure_periodic(enabled, engineering):
+        capture = runtime.capture
+        telemetry = runtime.coordinator
+        api = relay.api
+        flow = hass.config_entries.options
+        result = await flow.async_init(entry.entry_id)
+        assert result["step_id"] == "init"
+        options = {
+            key: value
+            for key, value in entry.options.items()
+            if key
+            in (
+                "vbus_password",
+                "keep_connected",
+                "enable_dashboard",
+                "show_engineering",
+            )
+        }
+        options["periodic_vbus_performance_test"] = enabled
+        options["show_engineering"] = engineering
+        result = await flow.async_configure(result["flow_id"], options)
+        assert result["type"] == "create_entry", result
+        await hass.async_block_till_done()
+        current = entry.runtime_data
+        assert current is runtime and current.relay_coordinator is relay
+        assert current.coordinator is telemetry and relay.api is api
+        assert current.capture is capture and current.performance_test is test
+        assert current.performance_test.periodic == enabled
+        assert entry.options["show_engineering"] is engineering
+        assert (
+            registry.async_get_entity_id(
+                "button", "deltasol", f"{entry.entry_id}_vbus_performance_test"
+            )
+            == button
+        )
+        return current.relay_coordinator, current.performance_test
+
+    with patch("custom_components.deltasol.parameters.SESSION_GAP_SECONDS", 0.05):
+        try:
+            async with asyncio.timeout(120):
+                for uid in original:
+                    await set_mode(uid, "Auto")
+                await relay.async_refresh()
+                assert relay.last_update_success
+                assert not relay.data.incomplete
+                assert not relay.data.failed_objects
+                assert all(
+                    cap.current_option == "Auto"
+                    for cap in relay.data.known_relays.values()
+                )
+                previous = test.latest
+                mutations = (Peer.writes, Peer.saves, Peer.bulk_saves)
+                reads_before = Peer.reads
+                await hass.services.async_call(
+                    "button", "press", {"entity_id": button}, blocking=True
+                )
+                while test.latest is previous:
+                    await relay.async_refresh()
+                    if test.latest is previous:
+                        await asyncio.sleep(0.1)
+                report = test.latest
+                assert report["status"] == "complete", report
+                assert report["maximum_verified_batch"] == 16, report
+                assert [sample["requested"] for sample in report["samples"]] == (
+                    [1] * 3 + [4] * 3 + [8] * 3 + [16] * 3
+                )
+                assert all(
+                    sample["sessions"] == 1
+                    and sample["verified"] == sample["requested"]
+                    and sample["release_failures"] == 0
+                    for sample in report["samples"]
+                )
+                assert Peer.reads - reads_before >= sum(
+                    sample["requested"] for sample in report["samples"]
+                )
+                assert (Peer.writes, Peer.saves, Peer.bulk_saves) == mutations
+                await relay.async_refresh()
+                assert test.latest is report and not test.active
+                print(
+                    "NATIVE_CONTRACT bounded read-only VBus performance PASS",
+                    flush=True,
+                )
+            # Exercise the actual options flow without replacing either owner.
+            # Only the isolated test's recurrence clock is accelerated.
+            async with asyncio.timeout(120):
+                engineering = entry.options.get("show_engineering", False)
+                relay, test = await configure_periodic(True, not engineering)
+                assert test.latest == report and not test.active
+                assert test.next_due() > datetime.now(UTC)
+                await relay.async_refresh()
+                assert test.latest == report and not test.active
+                with patch(
+                    "custom_components.deltasol.discovery.PERFORMANCE_PERIOD",
+                    timedelta(0),
+                ):
+                    while test.latest == report:
+                        await relay.async_refresh()
+                        if test.latest == report:
+                            await asyncio.sleep(0.1)
+                repeated = test.latest
+                assert repeated["status"] == "complete", repeated
+                assert repeated["maximum_verified_batch"] == 16
+                assert test.previous == report and test.report()["comparable"]
+                assert test.next_due() > datetime.now(UTC)
+                relay, test = await configure_periodic(False, engineering)
+                assert test.latest == repeated and test.previous == report
+                assert not test.due(datetime.now(UTC))
+                assert (Peer.writes, Peer.saves, Peer.bulk_saves) == mutations
+                print(
+                    "NATIVE_CONTRACT periodic VBus live options PASS",
+                    flush=True,
+                )
+        finally:
+            for uid, mode in original.items():
+                await set_mode(uid, mode)
+
+        # One real reload tests both report persistence and the priority
+        # of a retained manual override. A local peer change is not an HA
+        # mutation, and the original physical fixture is restored below.
+        original_wire_mode = Peer.extra_values[1977]
+        startup_observations = []
+        update = DeltasolRelayCoordinator._async_update_data
+
+        async def observe_startup(owner):
+            snapshot = await update(owner)
+            if owner is not relay and len(startup_observations) < 2:
+                startup_observations.append(snapshot)
+            return snapshot
+
+        manual = registry.async_get_entity_id("select", "deltasol", MAIN_R1_UID)
+        assert manual
+        mutations = (Peer.writes, Peer.saves, Peer.bulk_saves)
+        try:
+            Peer.extra_values[1977] = 1  # R1 Min, selected locally on the peer
+            make_relay_observations_due(relay)
+            await relay.async_refresh()
+            assert hass.states.get(manual).state == "Min"
+            expected = {
+                uid
+                for uid, cap in relay.data.known_relays.items()
+                if cap.current_option not in (None, "Auto")
+            }
+            assert MAIN_R1_UID in expected
+            cohort = relay.data.capabilities.keys() | relay.data.configuration.keys()
+            base_settings = {
+                f"isolated-gateway_7112_{name}_configuration": Peer.settings[index]
+                for name, index in (
+                    ("TemperatureHysteresisSelector", 60),
+                    ("AutoSommerWinterzeit", 56),
+                )
+            }
+            assert base_settings.keys() <= cohort
+            started = datetime.now(UTC)
+            with patch.object(
+                DeltasolRelayCoordinator, "_async_update_data", new=observe_startup
+            ):
+                assert await hass.config_entries.async_reload(entry.entry_id)
+                await await_parameter_start(entry)
+                current = entry.runtime_data
+                assert current is not runtime
+                assert len(startup_observations) == 2, startup_observations
+                first, second = startup_observations
+                assert set(first.capabilities) == expected, {
+                    "expected_manual": sorted(expected),
+                    "first_live_relays": sorted(first.capabilities),
+                    "first_known_modes": {
+                        uid: cap.current_option
+                        for uid, cap in first.known_relays.items()
+                    },
+                    "history_restored": current.relay_coordinator._observations_restored,
+                }
+                assert not first.configuration
+                assert all(first.last_observation(uid)[1] > started for uid in expected)
+                for uid, raw in base_settings.items():
+                    assert uid in second.configuration, (
+                        uid,
+                        sorted(second.configuration),
+                    )
+                    assert second.configuration[uid].raw == raw
+                    assert second.last_observation(uid)[1] > started
+                print(
+                    "NATIVE_CONTRACT base settings after manual startup PASS",
+                    flush=True,
+                )
+                assert current.performance_test.latest == repeated
+                assert current.performance_test.previous == report
+                assert not current.performance_test.periodic
+                assert (
+                    registry.async_get_entity_id("select", "deltasol", MAIN_R1_UID)
+                    == manual
+                )
+                await await_native_control_recovery(
+                    current.relay_coordinator, cohort, timeout=90
+                )
+                assert hass.states.get(manual).state == "Min"
+                assert (Peer.writes, Peer.saves, Peer.bulk_saves) == mutations
+                print(
+                    "NATIVE_CONTRACT manual priority and VBus report reload PASS",
+                    flush=True,
+                )
+        finally:
+            Peer.extra_values[1977] = original_wire_mode
+            current = entry.runtime_data.relay_coordinator
+            make_relay_observations_due(current)
+            await current.async_refresh()
+
+
+async def paired_control_recovery(hass, entry, registry, cohort):
+    """Measure the same read-only outage on the predecessor and candidate."""
+    from datetime import UTC, datetime
+
+    runtime = entry.runtime_data
+    telemetry = runtime.coordinator
+    relay = runtime.relay_coordinator
+    api = relay.api
+    manual = registry.async_get_entity_id("select", "deltasol", MAIN_R1_UID)
+    assert manual and MAIN_R1_UID in cohort
+    assert cohort <= operational_ids(relay.data)
+    mutations = (Peer.writes, Peer.saves, Peer.bulk_saves)
+    # A local controller change on the independent peer establishes a
+    # confirmed manual mode in both artifacts without modifying write counts.
+    original_mode = Peer.extra_values[1977]
+    original_sibling = Peer.mode
+    original_packets = (
+        Peer.all_packet_timestamps,
+        Peer.packet_timestamp,
+        Peer.snapshot_timestamp,
+    )
+    batches = api.relay_discovery_batches
+    armed = False
+    first_verified = None
+    cohort_verified = None
+    refresh = None
+
+    def inject_faults(*args, **kwargs):
+        nonlocal armed
+        if not armed:
+            armed = True
+            Peer.drop_next_offer = True
+            Peer.silent_offers = 1
+            Peer.failed_release_sessions = 1
+        return batches(*args, **kwargs)
+
+    try:
+        Peer.extra_values[1977] = 1  # independent R1 Min wire value
+        Peer.mode = 2  # independent R4 Auto wire value
+        make_relay_observations_due(relay)
+        await relay.async_refresh()
+        assert hass.states.get(manual).state == "Min"
+        Peer.all_packet_timestamps = True
+        Peer.packet_timestamp = int(time.time())
+        Peer.snapshot_timestamp = Peer.packet_timestamp
+        await telemetry.async_refresh()
+        Peer.snapshot_timestamp += 55
+        await telemetry.async_refresh()
+        assert telemetry.last_update_success
+        assert set(telemetry.data) == telemetry.stale_http_keys
+        make_relay_observations_due(relay)
+        await hass.async_add_executor_job(api.close_parameter_connection)
+        before = api.parameter_transport_health()["failed_sessions"]
+        stamp = datetime.now(UTC)
+        started = time.monotonic()
+        # This is an observation window, not a production timeout or
+        # a claim that the predecessor has to recover within it.
+        window = 150
+        with patch.object(api, "relay_discovery_batches", new=inject_faults):
+            refresh = asyncio.create_task(relay.async_refresh())
+            while time.monotonic() - started < window:
+                assert entry.runtime_data is runtime, (
+                    "Config entry reloaded during paired recovery"
+                )
+                health = api.parameter_transport_health()
+                if (
+                    health["failed_sessions"] >= before + 3
+                    and relay.last_update_success
+                    and telemetry.last_update_success
+                ):
+                    snapshot = relay.data
+                    verified = set()
+                    for uid in cohort & operational_ids(snapshot):
+                        observed = snapshot.last_observation(uid)[1]
+                        if observed is not None and observed > stamp:
+                            verified.add(uid)
+                    if (
+                        first_verified is None
+                        and MAIN_R1_UID in verified
+                        and hass.states.get(manual).state == "Min"
+                    ):
+                        first_verified = time.monotonic() - started
+                    if first_verified is not None and cohort <= verified:
+                        cohort_verified = time.monotonic() - started
+                        break
+                await asyncio.sleep(0.1)
+        assert armed
+        assert (Peer.writes, Peer.saves, Peer.bulk_saves) == mutations
+        return {
+            "window_seconds": window,
+            "first_verified_seconds": first_verified,
+            "cohort_verified_seconds": cohort_verified,
+            "failed_sessions": (
+                api.parameter_transport_health()["failed_sessions"] - before
+            ),
+            "cohort": sorted(cohort),
+        }
+    finally:
+        Peer.drop_next_offer = False
+        Peer.silent_offers = 0
+        Peer.failed_release_sessions = 0
+        if refresh is not None:
+            await refresh
+        Peer.extra_values[1977] = original_mode
+        Peer.mode = original_sibling
+        (
+            Peer.all_packet_timestamps,
+            Peer.packet_timestamp,
+            Peer.snapshot_timestamp,
+        ) = original_packets
+        await telemetry.async_refresh()
+        make_relay_observations_due(relay)
+        await relay.async_refresh()
+        assert relay.last_update_success
+        assert (Peer.writes, Peer.saves, Peer.bulk_saves) == mutations
+
+
+async def native_priority_control_recovery(hass, entry, registry):
+    """Actual controller and module overrides, loss, readback and new action."""
+    from datetime import UTC, datetime
+
+    from homeassistant.exceptions import HomeAssistantError
+
+    from custom_components.deltasol.parameters import SESSION_FAILURE_GAPS
+
+    runtime = entry.runtime_data
+    telemetry = runtime.coordinator
+    relay = runtime.relay_coordinator
+    api = relay.api
+    sibling = registry.async_get_entity_id("select", "deltasol", SELECT_UID)
+    assert sibling
+    previous_sibling = hass.states.get(sibling).state
+
+    async def set_mode(entity, option):
+        await hass.services.async_call(
+            "select",
+            "select_option",
+            {"entity_id": entity, "option": option},
+            blocking=True,
+        )
+        assert hass.states.get(entity).state == option
+
+    if previous_sibling != "Auto":
+        await set_mode(sibling, "Auto")
+
+    async def recover(uid):
+        manual = registry.async_get_entity_id("select", "deltasol", uid)
+        assert manual
+        previous_manual = hass.states.get(manual).state
+        assert previous_manual != "unavailable"
+        await set_mode(manual, "Min")
+        cohort = operational_ids(relay.data)
+        assert {uid, SELECT_UID} <= cohort
+        expected = frozenset(
+            key
+            for key, cap in relay.data.known_relays.items()
+            if cap.current_option not in (None, "Auto")
+        )
+        assert uid in expected
+        mutations = (Peer.writes, Peer.saves, Peer.bulk_saves)
+        batches = api.relay_discovery_batches
+        scopes = []
+        armed = False
+        original_packet = Peer.packet_timestamp
+        original_snapshot = Peer.snapshot_timestamp
+        original_interval = telemetry._normal_http_interval or telemetry.update_interval
+        failure_count = 3 if uid == MAIN_R1_UID else 1
+
+        def observe_batches(*args, **kwargs):
+            nonlocal armed
+            scopes.append(args[4] if len(args) > 4 else None)
+            if not armed:
+                armed = True
+                Peer.drop_next_offer = True
+                if failure_count == 3:
+                    Peer.silent_offers = 1
+                    Peer.failed_release_sessions = 1
+            return batches(*args, **kwargs)
+
+        try:
+            Peer.all_packet_timestamps = True
+            Peer.packet_timestamp = int(time.time())
+            Peer.snapshot_timestamp = Peer.packet_timestamp
+            await telemetry.async_refresh()
+            Peer.snapshot_timestamp += 55
+            await telemetry.async_refresh()
+            assert telemetry.last_update_success
+            assert set(telemetry.data) == telemetry.stale_http_keys
+            assert telemetry.update_interval.total_seconds() == 5
+            make_relay_observations_due(relay)
+            await hass.async_add_executor_job(api.close_parameter_connection)
+            baseline = api.parameter_transport_health()
+            before = baseline["failed_sessions"]
+            stamp = datetime.now(UTC)
+            started = time.monotonic()
+            with (
+                patch("custom_components.deltasol.parameters.SESSION_GAP_SECONDS", 1.5),
+                patch.object(api, "relay_discovery_batches", new=observe_batches),
+            ):
+                await relay.async_refresh()
+                health = api.parameter_transport_health()
+                # The first failure returns control to the scheduler; no
+                # exhausted three-attempt background plan.
+                assert armed and health["failed_sessions"] == before + 1
+                assert not relay.last_update_success
+                assert hass.states.get(manual).state == "unavailable"
+                assert hass.states.get(sibling).state == "unavailable"
+                assert (
+                    relay.update_interval.total_seconds()
+                    <= max(1, health["cooldown_seconds"]) + 1
+                )
+                async with asyncio.timeout(90):
+                    while hass.states.get(manual).state != "Min":
+                        assert entry.runtime_data is runtime, (
+                            "Config entry reloaded during manual recovery"
+                        )
+                        await asyncio.sleep(0.05)
+                assert entry.runtime_data is runtime
+                observed = relay.data.last_observation(uid)[1]
+                assert observed is not None and observed > stamp
+                first_control = time.monotonic() - started
+                # Read the completed transport counters at the verified
+                # entity transition, not the last asynchronous polling sample.
+                health = api.parameter_transport_health()
+                failures = Counter(health["failure_counts"]) - Counter(
+                    baseline["failure_counts"]
+                )
+                expected_failures = {"bus_acquisition": 1}
+                if failure_count == 3:
+                    expected_failures = {
+                        "bus_acquisition": 2,
+                        "release_unconfirmed": 1,
+                    }
+                remaining_faults = (
+                    Peer.drop_next_offer,
+                    Peer.silent_offers,
+                    Peer.failed_release_sessions,
+                )
+                assert (
+                    health["failed_sessions"] == before + failure_count
+                    and failures == expected_failures
+                    and remaining_faults == (False, 0, 0)
+                ), (
+                    f"{uid}: expected {expected_failures}, actual {dict(failures)}, "
+                    f"sessions={health['failed_sessions'] - before}, "
+                    f"remaining_peer_faults={remaining_faults}, "
+                    f"last_failure={health['last_failure']}, "
+                    f"first_control={first_control:.2f}s, scopes={scopes}"
+                )
+                last_fault = datetime.fromisoformat(
+                    health["last_failure"]["observed_at"]
+                )
+                last_cooldown = SESSION_FAILURE_GAPS[failure_count - 1]
+                assert (
+                    datetime.now(UTC) - last_fault
+                ).total_seconds() <= last_cooldown + 5
+                assert hass.states.get(sibling).state == "unavailable"
+                assert all(
+                    scope and scope.recovery_relays == expected for scope in scopes[1:]
+                ), scopes
+                assert (
+                    hass.states.get(manual).attributes["command_identity_current"]
+                    is False
+                )
+                # No command may be sent while the gateway cannot supply
+                # fresh ownership evidence, despite a live VBus readback.
+                try:
+                    await set_mode(manual, "Auto")
+                except HomeAssistantError:
+                    pass
+                else:
+                    raise AssertionError("Stale identity authorized a write")
+                assert (Peer.writes, Peer.saves, Peer.bulk_saves) == mutations
+                async with asyncio.timeout(90):
+                    while (
+                        not relay.last_update_success
+                        or not cohort <= operational_ids(relay.data)
+                        or relay._control_recovery
+                    ):
+                        assert entry.runtime_data is runtime, (
+                            "Config entry reloaded during control cohort recovery"
+                        )
+                        await asyncio.sleep(0.1)
+                assert entry.runtime_data is runtime
+                assert any(
+                    scope and scope.control_recovery and not scope.rotate_inventory
+                    for scope in scopes
+                )
+                assert hass.states.get(sibling).state == "Auto"
+                assert (Peer.writes, Peer.saves, Peer.bulk_saves) == mutations
+                # Make a fresh packet available at the peer, not in HA.
+                # The explicit action must itself refresh identity and obtain
+                # actual native write/readback; no artificial fresh snapshot.
+                revision = telemetry.http_revision
+                Peer.packet_timestamp = Peer.snapshot_timestamp + 1
+                Peer.snapshot_timestamp = Peer.packet_timestamp
+                await set_mode(manual, "Auto")
+                assert telemetry.http_revision > revision
+                assert Peer.writes == mutations[0] + 1
+                assert not telemetry.stale_http_keys
+                assert telemetry.update_interval == original_interval
+                print(
+                    "NATIVE_CONTRACT priority control recovery PASS "
+                    f"uid={uid} failures={failure_count} "
+                    f"first={first_control:.2f}s "
+                    f"command_ready={time.monotonic() - started:.2f}s",
+                    flush=True,
+                )
+        finally:
+            Peer.drop_next_offer = False
+            Peer.silent_offers = 0
+            Peer.failed_release_sessions = 0
+            Peer.all_packet_timestamps = False
+            Peer.packet_timestamp = original_packet
+            Peer.snapshot_timestamp = original_snapshot
+            await telemetry.async_refresh()
+        await set_mode(manual, previous_manual)
+        await relay.async_refresh()
+
+    for uid in (MAIN_R1_UID, EM_UID):
+        await recover(uid)
+    await set_mode(sibling, previous_sibling)
 
 
 async def sustained_discovery_recovery(hass, entry, button):
@@ -8165,9 +9241,11 @@ async def developer_smoke(directory, phase):
                         before["read_resync_successes"] + 1
                     )
                     print("DEVELOPER_VBUS resync PASS; reconnect", flush=True)
+                    expected = operational_ids(relay.data)
                     make_relay_observations_due(relay)
                     Peer.drop_relay_response = True
                     await relay.async_refresh()
+                    await await_native_control_recovery(relay, expected)
                     assert not Peer.drop_relay_response
                     assert relay.last_update_success
                     assert Peer.writes == Peer.saves == 0
@@ -8209,8 +9287,9 @@ async def developer_smoke(directory, phase):
                     f"DEVELOPER_VBUS unit change PASS sessions={sessions}",
                     flush=True,
                 )
-                # Exercise the actual foreground contention chain from the
-                # cancelled full run, using production pacing and one owner.
+                # Exercise the same fault-to-foreground journey as the
+                # packaged upgrade, using production pacing and one owner.
+                await native_transport_fault_recovery(relay)
                 button = registry.async_get_entity_id(
                     "button", "deltasol", f"{entry.entry_id}_configuration_discovery"
                 )
@@ -8244,6 +9323,15 @@ async def developer_smoke(directory, phase):
                             assert await asyncio.to_thread(Peer.offer_waiting.wait, 10)
                             capture = runtime.capture
                             assert capture.status == "running"
+                            assert SELECT_UID in relay.data.capabilities, sorted(
+                                relay.data.capabilities
+                            )
+                            assert (
+                                registry.async_get(display).unique_id
+                                in relay.data.configuration
+                            )
+                            assert relay.last_update_success
+                            assert relay.telemetry.last_update_success
                             relay_action = asyncio.create_task(
                                 select_option(select, "Off")
                             )
@@ -8346,6 +9434,21 @@ async def developer_smoke(directory, phase):
                         assert entry.runtime_data.capture_task is None
                         assert entry.runtime_data.auto_start_task is None
                         assert Peer.writes == 1 and Peer.saves == 2
+                    async with asyncio.timeout(120):
+                        # Resume the same paused checkpoint before starting
+                        # the identical active-reload and failed-action chain.
+                        await hass.services.async_call(
+                            "button", "press", {"entity_id": button}, blocking=True
+                        )
+                        if entry.runtime_data.capture_task:
+                            await entry.runtime_data.capture_task
+                        assert paused.status == "complete" and paused.offset == 3
+                        await native_active_capture_reload(
+                            hass, entry, registry, button
+                        )
+                    await native_failed_action_recovery(
+                        hass, entry, registry, restore=True
+                    )
                 print(
                     "DEVELOPER_VBUS offline recovery and paused reload PASS", flush=True
                 )

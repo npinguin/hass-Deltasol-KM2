@@ -12,6 +12,7 @@ DEFAULT_USERNAME = "admin"
 
 CONF_VBUS_PASSWORD = "vbus_password"
 CONF_KEEP_CONNECTED = "keep_connected"
+CONF_VBUS_PERFORMANCE = "periodic_vbus_performance_test"
 
 CONF_DASHBOARD = "enable_dashboard"
 CONF_ENGINEERING = "show_engineering"

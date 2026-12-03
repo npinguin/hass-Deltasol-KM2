@@ -11,7 +11,7 @@ import asyncio
 import struct
 from collections import Counter
 from collections.abc import Callable
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from functools import cached_property, partial
@@ -694,6 +694,14 @@ class ConfigurationConstraintRejected(VBusError):
     """The observed current contract rejects the requested value."""
 
 
+class ConfigurationWriteUncertain(VBusError):
+    """A failed write may carry positively verified, independently read evidence."""
+
+    def __init__(self, outcome, observed=None):
+        super().__init__(f"VBus write outcome uncertain: {outcome}")
+        self.observed = observed
+
+
 @dataclass(frozen=True)
 class RefreshScope:
     """Read exact dependent properties or recover an entire failed object."""
@@ -706,6 +714,7 @@ class RefreshScope:
     rotate_inventory: bool = False
     monitoring_disabled: frozenset[str] = frozenset()
     routine: bool = False
+    control_recovery: bool = False
 
 
 @dataclass(frozen=True)
@@ -771,6 +780,27 @@ class RelayDiscovery:
             **{uid: cap for uid, (cap, _) in self.retained_settings.items()},
             **self.configuration,
         }
+
+    def recovery_setting_names(self):
+        """Revalidate operating controls and their known controller context."""
+        settings = tuple(cap.setting for cap in self.known_settings.values())
+        operating = tuple(
+            setting for setting in settings if is_operating_control(setting)
+        )
+        names = {name for setting in operating for name in setting.expected}
+        # Independent controller preferences also precede optional inventory.
+        # This includes the unit selectors and daylight saving setting without
+        # assuming a BX-specific name or treating retained values as live.
+        names.update(
+            setting.name
+            for setting in settings
+            if setting.save
+            and setting.owner_address in (None, self.controller.address)
+            and setting.owner_relay is None
+            and setting.weekly_slot is None
+            and len(setting.expected) == 1
+        )
+        return names & {setting.name for setting in settings}
 
     def affected_configuration(self, name, *, timer_owner=None):
         """Reuse exact profile contracts and positively observed native links."""
@@ -2198,23 +2228,23 @@ async def refresh_relay_modes(
     previous=None,
     scope=None,
     progress=None,
+    interrupt_on_failure=False,
 ):
-    """Retry reads, releasing async ownership between attempts."""
+    """Serialize each read and its observation commit, yielding between grants."""
+    owner = lock if lock is not None else nullcontext()
 
     async def read(operation):
-        for delay in (None,) if initial else (*RELAY_RETRY_DELAYS, None):
+        for delay in (
+            (None,) if initial or interrupt_on_failure else (*RELAY_RETRY_DELAYS, None)
+        ):
             try:
-                if not telemetry.last_update_success:
-                    raise VBusTransientError(
-                        "Controller telemetry is unavailable", "telemetry"
-                    )
-                if lock is None:
+                async with owner:
                     if guard is not None:
                         guard()
-                    return await run_parameter_job(telemetry.hass, operation)
-                async with lock:
-                    if guard is not None:
-                        guard()
+                    if not telemetry.last_update_success:
+                        raise VBusTransientError(
+                            "Controller telemetry is unavailable", "telemetry"
+                        )
                     return await run_parameter_job(telemetry.hass, operation)
             except VBusTransientError:
                 if delay is None:
@@ -2227,33 +2257,41 @@ async def refresh_relay_modes(
     if scope is not None:
         arguments += (scope,)
     batches = telemetry.api.relay_discovery_batches(
-        *arguments, **({"progressive": True} if progress else {})
+        *arguments,
+        **({"progressive": True} if progress else {}),
+        **({"interrupt_on_failure": True} if interrupt_on_failure else {}),
     )
     result = None
     try:
         while True:
-            try:
-                operation = (
-                    batches.throw(result)
-                    if isinstance(result, VBusTransientError)
-                    else batches.send(result)
-                )
-            except StopIteration as finished:
-                return finished.value
-            if isinstance(operation, RelayDiscovery):
-                # This is a completed, positively released grant, not I/O.
+            # A queued action may have taken ownership after the last grant.
+            # Check its commit before advancing or publishing the old plan,
+            # including the final result. No publication inside another action.
+            async with owner:
                 if guard is not None:
                     guard()
-                if not telemetry.last_update_success:
-                    raise VBusTransientError(
-                        "Controller telemetry is unavailable", "telemetry"
+                try:
+                    operation = (
+                        batches.throw(result)
+                        if isinstance(result, VBusTransientError)
+                        else batches.send(result)
                     )
-                progress(operation)
-                result = None
-                continue
+                except StopIteration as finished:
+                    return finished.value
+                if isinstance(operation, RelayDiscovery):
+                    if not telemetry.last_update_success:
+                        raise VBusTransientError(
+                            "Controller telemetry is unavailable", "telemetry"
+                        )
+                    progress(operation)
+                    result = None
+                    continue
             try:
                 result = await read(operation)
             except VBusTransientError as error:
+                # The existing generator owns partial-scope reconciliation.
+                # An interrupted first grant raises; a later failure can
+                # return only the positively completed observations.
                 result = error
             # No exclusive async or transport owner is held here. A queued
             # action or capture batch can take its normal scheduling turn.
@@ -2575,6 +2613,7 @@ class RelayParameters:
         scope=None,
         *,
         progressive=False,
+        interrupt_on_failure=False,
     ):
         """Plan successive dependency-complete grants for the existing owner."""
         inventory = device_inventory(telemetry)
@@ -2780,7 +2819,11 @@ class RelayParameters:
                 relay_stamp = datetime.now(UTC)
                 # A local controller action can invalidate pump properties just
                 # like an HA action. Revalidate only its known dependencies.
-                old_relays = previous.capabilities
+                old_relays = (
+                    previous.known_relays
+                    if scope.control_recovery
+                    else previous.capabilities
+                )
                 for uid in old_relays.keys() | capabilities.keys():
                     old = old_relays.get(uid)
                     current = capabilities.get(uid)
@@ -3242,9 +3285,10 @@ class RelayParameters:
                     )
                     stamp = datetime.now(UTC)
             except VBusTransientError as error:
-                # The failed grant has exhausted its own retries. Keep
-                # completed observations; unread controls remain historical.
-                if error.phase != "response":
+                # Keep completed observations; unread controls remain
+                # historical. Commissioned refreshes stop after the first
+                # channel fault instead of continuing optional grants.
+                if interrupt_on_failure or error.phase != "response":
                     # Give unattempted objects a turn before retrying the
                     # same interruption. Preserve their native order.
                     unread = {
@@ -3485,10 +3529,14 @@ class RelayParameters:
                 if not attempted:
                     raise
                 outcome = "unavailable"
+                confirmed = None
                 try:
                     with self._session(profile.address) as session:
                         observed = current_contract(session)
+                    # Only a successfully released independent grant and the
+                    # same live contract can provide usable readback evidence.
                     if same_context(observed):
+                        confirmed = observed
                         outcome = (
                             "previous"
                             if observed.raw == capability.raw
@@ -3498,7 +3546,7 @@ class RelayParameters:
                         )
                 except (OSError, VBusError):
                     pass
-                raise VBusError(f"VBus write outcome uncertain: {outcome}") from error
+                raise ConfigurationWriteUncertain(outcome, confirmed) from error
         return verified
 
     def set_mode(self, telemetry, capability, option):

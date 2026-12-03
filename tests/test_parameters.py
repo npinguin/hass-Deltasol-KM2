@@ -61,6 +61,44 @@ class QualificationFixtureTests(unittest.TestCase):
         module.additional_relays()
         module.additional_configuration()
 
+    def test_shared_recovery_wait_supports_predecessor_and_candidate(self):
+        wait = self.fixture["await_native_control_recovery"]
+        for version in ("predecessor", "candidate"):
+            for blocked in ("update", "pending", "capability", "setting", "control"):
+                if version == "predecessor" and blocked == "control":
+                    continue
+                with self.subTest(version=version, blocked=blocked):
+                    settings = {} if blocked == "setting" else {"setting": 1}
+                    relay = SimpleNamespace(
+                        last_update_success=blocked != "update",
+                        _pending_relay_recovery=(
+                            {"relay"} if blocked == "pending" else set()
+                        ),
+                        data=SimpleNamespace(
+                            capabilities=(
+                                {} if blocked == "capability" else {"relay": 1}
+                            ),
+                            configuration=settings,
+                        ),
+                    )
+                    if version == "candidate":
+                        relay._control_recovery = blocked == "control"
+
+                    async def recover(_delay, owner=relay):
+                        owner.last_update_success = True
+                        owner._pending_relay_recovery.clear()
+                        owner.data.capabilities["relay"] = 1
+                        owner.data.configuration["setting"] = 1
+                        if hasattr(owner, "_control_recovery"):
+                            owner._control_recovery = False
+
+                    with patch("asyncio.sleep", side_effect=recover) as sleep:
+                        asyncio.run(wait(relay, {"relay", "setting"}))
+                        sleep.assert_awaited_once()
+                    with patch("asyncio.sleep") as sleep:
+                        asyncio.run(wait(relay, {"relay", "setting"}))
+                        sleep.assert_not_awaited()
+
     def test_http_trial_is_confirmed_once_and_later_boots_require_stable(self):
         config = {"server_port": 18123, "server_host": ["127.0.0.1"], "error": None}
         store = SimpleNamespace(
@@ -401,6 +439,55 @@ class ParameterTests(unittest.TestCase):
         hints["Owner"] = row(90, 0)
         previous.property_reasons.clear()
         self.assertEqual(rotation(previous, (owner, other), hints), {1, 2})
+
+    def test_recovery_scope_includes_known_controller_context(self):
+        profile = parameters.PROFILES[0]
+        base = {
+            setting.name: setting
+            for setting in profile.settings
+            if setting.name in ("TemperatureHysteresisSelector", "AutoSommerWinterzeit")
+        }
+        self.assertEqual(len(base), 2)
+        operating = parameters.Setting(
+            "Heating_TSoll",
+            100,
+            "Target",
+            "number",
+            True,
+            dependencies=(
+                parameters_configuration.Dependency(
+                    "TemperatureHysteresisSelector", 60, (1,)
+                ),
+                parameters_configuration.Dependency("UnknownSelector", 99, (1,)),
+            ),
+        )
+        unrelated = parameters.Setting(
+            "OptionalLogging",
+            101,
+            "Logging",
+            "switch",
+            True,
+            dependencies=(parameters_configuration.Dependency("SDPresent", 102, (1,)),),
+        )
+        foreign = parameters.Setting(
+            "ForeignSetting", 103, "Foreign", "switch", True, owner_address=0x6651
+        )
+        settings = (*base.values(), operating, unrelated, foreign)
+        snapshot = parameters.RelayDiscovery(
+            profile,
+            {},
+            {},
+            controller=SimpleNamespace(address=profile.address),
+            retained_settings={
+                setting.name: (SimpleNamespace(setting=setting), None)
+                for setting in settings
+            },
+        )
+        self.assertEqual(
+            snapshot.recovery_setting_names(), set(base) | {operating.name}
+        )
+        self.assertFalse(snapshot.configuration)
+        self.assertFalse(snapshot.capabilities)
 
     def test_due_scope_preserves_fairness_and_recent_observations(self):
         now = datetime.now(UTC)
@@ -2464,11 +2551,39 @@ class ParameterTests(unittest.TestCase):
             raise parameters.VBusError("VBus write outcome uncertain")
 
         self.session.write_packed_verified.side_effect = partial
-        with self.assertRaisesRegex(parameters.VBusError, "outcome uncertain: partial"):
+        with self.assertRaisesRegex(
+            parameters.ConfigurationWriteUncertain, "outcome uncertain: partial"
+        ) as failure:
             self.api.set_configuration(
                 telemetry(), updated, "06:00-07:00, 09:00-10:00, 11:00-12:00", catalogue
             )
+        observed = failure.exception.observed
+        self.assertEqual(observed.unique_id, updated.unique_id)
+        self.assertEqual(observed.raw, (0x28241C18, -1, -1))
+        self.assertEqual(observed.value, "06:00-07:00, 09:00-10:00")
+        self.assertEqual(observed.owners, updated.owners)
+        self.assertEqual(observed.reference_context, updated.reference_context)
         self.assertEqual(self.session.write_packed_verified.call_count, 2)
+        self.session.write_verified.assert_not_called()
+
+        # The same failed mutation without a live, allocated program cannot
+        # supply command authority. No stale snapshot or automatic retry.
+        state[:] = updated.raw
+
+        def lost_allocation(address, index, before, wanted, changeset):
+            state[0] = wanted[0]
+            self.values["Wsu1_Belegt"] = (18414, 0)
+            raise parameters.VBusError("VBus write outcome uncertain")
+
+        self.session.write_packed_verified.side_effect = lost_allocation
+        with self.assertRaisesRegex(
+            parameters.ConfigurationWriteUncertain, "outcome uncertain: unavailable"
+        ) as failure:
+            self.api.set_configuration(
+                telemetry(), updated, "06:00-07:00, 09:00-10:00, 11:00-12:00", catalogue
+            )
+        self.assertIsNone(failure.exception.observed)
+        self.assertEqual(self.session.write_packed_verified.call_count, 3)
         self.session.write_verified.assert_not_called()
 
     def test_compound_differential_requires_live_parent_child_and_unit(self):
@@ -3456,6 +3571,47 @@ class ParameterTests(unittest.TestCase):
         self.assertEqual(profile.binding_review(source.changeset + 1, vendor), ((), {}))
         self.assertFalse(profile.weekly_owners)
         self.assertIsNone(profile.menu_review)
+
+    def test_verified_archive_reuses_only_exact_contents(self):
+        import hashlib
+        import io
+        import tempfile
+        import zipfile
+
+        catalogue = importlib.import_module(f"{PACKAGE}.catalog")
+        source = catalogue.CATALOG_SOURCES[0]
+        name = "Schema"
+        xml = (
+            f'<menu><value id="{name}" index="1" '
+            f'idHash="{catalogue.parameter_hash(name)}">'
+            '<type id="Number"/></value></menu>'
+        ).encode()
+        stream = io.BytesIO()
+        with zipfile.ZipFile(stream, "w") as archive:
+            archive.writestr(source.menu_member, xml)
+        data = stream.getvalue()
+        source = replace(source, digest=hashlib.sha256(data).hexdigest())
+        self.addCleanup(catalogue._parse_verified_archive.cache_clear)
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            patch.object(catalogue, "CATALOG_SOURCES", (source,)),
+            patch.object(catalogue, "parse_menu", wraps=catalogue.parse_menu) as parse,
+        ):
+            path = Path(directory) / source.filename
+            path.write_bytes(data)
+            first = catalogue.load_catalog(path, source)
+            self.assertTrue(first.matches(source.address, source.changeset))
+            self.assertIs(catalogue.load_catalog(path, source), first)
+            parse.assert_called_once()
+            path.write_bytes(data + b"altered")
+            with self.assertRaises(catalogue.CatalogError):
+                catalogue.load_catalog(path, source)
+            path.unlink()
+            with self.assertRaises(catalogue.CatalogMissing):
+                catalogue.load_catalog(path, source)
+            path.write_bytes(data)
+            self.assertIs(catalogue.load_catalog(path, source), first)
+            parse.assert_called_once()
 
     def test_catalogue_provenance_never_changes_identity_or_authorizes_write(self):
         catalogue = importlib.import_module(f"{PACKAGE}.catalog")
@@ -7492,6 +7648,174 @@ class WeeklyReviewTests(unittest.IsolatedAsyncioTestCase):
 
 
 class ActionCompletionTests(unittest.IsolatedAsyncioTestCase):
+    async def test_retiring_owner_rejects_new_and_queued_actions(self):
+        path = (
+            Path(__file__).resolve().parents[1]
+            / "custom_components/deltasol/__init__.py"
+        )
+        names = {"_async_set_mode", "_async_set_configuration"}
+        methods = [
+            node
+            for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
+            if isinstance(node, ast.AsyncFunctionDef) and node.name in names
+        ]
+        namespace = {"HomeAssistantError": ValueError}
+        exec(  # noqa: S102
+            compile(ast.Module(body=methods, type_ignores=[]), str(path), "exec"),
+            namespace,
+        )
+        for name in sorted(names):
+            with self.subTest(method=name):
+                action = namespace[name]
+                owner = SimpleNamespace(
+                    closing=False,
+                    _lock=asyncio.Lock(),
+                    telemetry=Mock(),
+                )
+                async with owner._lock:
+                    queued = asyncio.create_task(action(owner, "uid", True))
+                    await asyncio.sleep(0)
+                    self.assertFalse(queued.done())
+                    owner.closing = True
+                    with self.assertRaisesRegex(ValueError, "unavailable"):
+                        await asyncio.wait_for(action(owner, "uid", True), 1)
+                with self.assertRaisesRegex(ValueError, "unavailable"):
+                    await queued
+                owner.telemetry.assert_not_called()
+
+    async def test_configuration_readback_has_one_commit_boundary(self):
+        path = (
+            Path(__file__).resolve().parents[1]
+            / "custom_components/deltasol/__init__.py"
+        )
+        names = {
+            "async_set_configuration",
+            "_async_set_configuration",
+            "_async_action_failed",
+            "_parameter_grant_failed",
+        }
+        methods = [
+            node
+            for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+            and node.name in names
+        ]
+        identity = parameters.DeviceIdentity(0, 0x7112, "controller", "gateway")
+        setting = parameters_configuration.Setting(
+            "Example", 100, "Example", "switch", True
+        )
+        capability = parameters_configuration.ConfigurationCapability(
+            setting, identity, identity, 123, 0
+        )
+        confirmed = replace(capability, raw=1)
+        sibling = replace(
+            capability, setting=replace(setting, name="Sibling", index=101)
+        )
+        uid = capability.unique_id
+        snapshot = parameters.RelayDiscovery(
+            None,
+            {},
+            {},
+            controller=identity,
+            changeset=123,
+            configuration={uid: capability, sibling.unique_id: sibling},
+        )
+        for success, observed, current, streak in (
+            (True, confirmed, True, 0),
+            (False, confirmed, True, 0),
+            (False, confirmed, False, 0),
+            (False, None, True, 0),
+            (False, None, True, 1),
+        ):
+            with self.subTest(success=success, current=current, streak=streak):
+                error = parameters.ConfigurationWriteUncertain(
+                    "partial" if observed else "unavailable", observed
+                )
+                error.__cause__ = parameters.VBusTransientError("Lost ack", "response")
+                if not observed and not streak:
+                    error.__cause__ = parameters.VBusError("Local rejection")
+                run = AsyncMock(
+                    return_value=confirmed, side_effect=None if success else error
+                )
+                namespace = {
+                    "asyncio": asyncio,
+                    "HomeAssistantError": ValueError,
+                    "VBusError": parameters.VBusError,
+                    "VBusTransientError": parameters.VBusTransientError,
+                    "ConfigurationWriteUncertain": parameters.ConfigurationWriteUncertain,
+                    "ConfigurationConstraintRejected": parameters.ConfigurationConstraintRejected,
+                    "encode_action": parameters.encode_action,
+                    "run_parameter_job": run,
+                }
+                exec(  # noqa: S102
+                    compile(
+                        ast.Module(body=methods, type_ignores=[]), str(path), "exec"
+                    ),
+                    namespace,
+                )
+                live = telemetry()
+                coordinator = SimpleNamespace(
+                    _lock=asyncio.Lock(),
+                    closing=False,
+                    last_update_success=True,
+                    data=snapshot,
+                    runtime=SimpleNamespace(closing=False, configuration_changes={}),
+                    telemetry=SimpleNamespace(
+                        last_update_success=True,
+                        data=live,
+                        async_action_telemetry=AsyncMock(return_value=live),
+                        has_action_identity=Mock(return_value=current),
+                    ),
+                    api=SimpleNamespace(
+                        set_configuration=Mock(),
+                        parameter_transport_health=Mock(
+                            return_value={"consecutive_transport_failures": streak}
+                        ),
+                    ),
+                    hass=object(),
+                    _configuration_catalog=Mock(return_value=None),
+                    _async_save_change=AsyncMock(),
+                    _publish_action=Mock(),
+                    _async_confirm_action_dependencies=AsyncMock(),
+                    _pending_names=set(),
+                    _pending_weekly_owners=set(),
+                    _prioritize_control_recovery=Mock(),
+                    async_set_update_error=Mock(),
+                    async_refresh=AsyncMock(),
+                )
+                for name in names - {"_parameter_grant_failed"}:
+                    setattr(
+                        coordinator,
+                        name,
+                        types.MethodType(namespace[name], coordinator),
+                    )
+                if success:
+                    await coordinator.async_set_configuration(uid, True)
+                else:
+                    with self.assertRaisesRegex(ValueError, str(error)):
+                        await coordinator.async_set_configuration(uid, True)
+                run.assert_awaited_once()
+                coordinator._async_save_change.assert_not_called()
+                if observed and current:
+                    coordinator._publish_action.assert_called_once()
+                    published = coordinator._publish_action.call_args.args[0]
+                    self.assertEqual(published.configuration[uid], confirmed)
+                    self.assertEqual(
+                        published.configuration[sibling.unique_id], sibling
+                    )
+                    coordinator.async_set_update_error.assert_not_called()
+                    coordinator._async_confirm_action_dependencies.assert_awaited_once()
+                else:
+                    coordinator._publish_action.assert_not_called()
+                    coordinator.async_set_update_error.assert_called_once_with(error)
+                    coordinator._async_confirm_action_dependencies.assert_not_called()
+                self.assertEqual(
+                    coordinator.async_refresh.await_count, int(not observed)
+                )
+                self.assertEqual(
+                    coordinator._prioritize_control_recovery.call_count, streak
+                )
+
     async def test_verified_mutation_reports_failed_dependency_read(self):
         path = (
             Path(__file__).resolve().parents[1]
@@ -7509,6 +7833,7 @@ class ActionCompletionTests(unittest.IsolatedAsyncioTestCase):
         namespace = {
             "HomeAssistantError": ValueError,
             "VBusError": parameters.VBusError,
+            "VBusTransientError": parameters.VBusTransientError,
             "RefreshScope": parameters.RefreshScope,
             "find_profile": lambda inventory: (None, identity),
             "refresh_relay_modes": refresh,
@@ -7556,6 +7881,464 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
             hass=SimpleNamespace(async_add_executor_job=execute),
             api=SimpleNamespace(relay_discovery_batches=batches),
         )
+
+    async def test_refresh_uses_completed_action_health(self):
+        path = (
+            Path(__file__).resolve().parents[1]
+            / "custom_components/deltasol/__init__.py"
+        )
+        names = {
+            "_async_update_data",
+            "_parameter_grant_failed",
+            "RefreshSuperseded",
+        }
+        methods = [
+            node
+            for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
+            and node.name in names
+        ]
+        identity = parameters.DeviceIdentity(0, 0x7112, "controller", "gateway")
+        snapshot = SimpleNamespace(
+            controller=identity,
+            selector_coverage={"pending": 0},
+            failed_objects=(),
+            property_reasons={},
+            configuration={},
+            due_scope=Mock(return_value=parameters.RefreshScope()),
+        )
+        snapshot.reconcile = Mock(return_value=snapshot)
+        newer = SimpleNamespace(controller=identity)
+        namespace = {
+            "datetime": datetime,
+            "UTC": UTC,
+            "timedelta": timedelta,
+            "monotonic": lambda: 100,
+            "MIN_SCAN_INTERVAL": 5,
+            "OPERATIONAL_REFRESH_LEAD": timedelta(0),
+            "FAILED_OBJECTS_PER_REFRESH": 1,
+            "RefreshScope": parameters.RefreshScope,
+            "VBusError": parameters.VBusError,
+            "VBusTransientError": parameters.VBusTransientError,
+            "ConfigurationWriteUncertain": parameters.ConfigurationWriteUncertain,
+            "UpdateFailed": RuntimeError,
+            "find_profile": Mock(return_value=(None, identity)),
+            "disabled_static_setting_names": Mock(return_value=frozenset()),
+            "er": Mock(),
+            "dr": Mock(),
+        }
+        exec(  # noqa: S102
+            compile(ast.Module(body=methods, type_ignores=[]), str(path), "exec"),
+            namespace,
+        )
+        refresh = namespace["_async_update_data"]
+        for phase in ("planning", "after_fallback", "real_fault"):
+            with self.subTest(phase=phase):
+                owner = SimpleNamespace(
+                    _lock=asyncio.Lock(),
+                    closing=False,
+                    runtime=SimpleNamespace(
+                        closing=False, performance_test=SimpleNamespace(active=False)
+                    ),
+                    telemetry=SimpleNamespace(
+                        last_update_success=True,
+                        observed_inventory=(),
+                        entry_id="test",
+                        fallback_keys=set(),
+                    ),
+                    api=SimpleNamespace(parameter_transport_health=Mock()),
+                    hass=object(),
+                    data=snapshot,
+                    last_update_success=True,
+                    last_exception=None,
+                    initial_refresh=False,
+                    _inventory_revision=0,
+                    _last_full_attempt=99,
+                    _pending_names=set(),
+                    _pending_weekly_owners=set(),
+                    _pending_relay_recovery=set(),
+                    _control_recovery=False,
+                    _configuration_catalog=Mock(return_value=object()),
+                    _full_refresh_interval=Mock(return_value=timedelta(seconds=60)),
+                    _async_restore_initial_observations=AsyncMock(),
+                    _async_performance_step=AsyncMock(),
+                    _check_open=Mock(),
+                    _prioritize_control_recovery=Mock(),
+                    _next_refresh_interval=Mock(return_value=timedelta(seconds=5)),
+                )
+                health = owner.api.parameter_transport_health
+                health.return_value = {"consecutive_transport_failures": 1}
+                owner._async_refresh_missing_measurements = AsyncMock()
+                if phase == "real_fault":
+                    with self.assertRaisesRegex(RuntimeError, "parameter access"):
+                        await refresh(owner)
+                    owner._prioritize_control_recovery.assert_called_once()
+                    continue
+                if phase == "planning":
+                    async with owner._lock:
+                        task = asyncio.create_task(refresh(owner))
+                        await asyncio.sleep(0)
+                        try:
+                            owner._async_restore_initial_observations.assert_not_awaited()
+                            health.assert_not_called()
+                        finally:
+                            health.return_value = {"consecutive_transport_failures": 0}
+                    self.assertIs(await task, snapshot)
+                else:
+                    fallback_started = asyncio.Event()
+                    action_started = asyncio.Event()
+                    finish_action = asyncio.Event()
+
+                    async def no_grant(
+                        _identity, started=fallback_started, action=action_started
+                    ):
+                        started.set()
+                        await action.wait()
+
+                    async def action(
+                        owner=owner,
+                        health=health,
+                        started=action_started,
+                        finish=finish_action,
+                    ):
+                        async with owner._lock:
+                            started.set()
+                            await finish.wait()
+                            owner.data = newer
+                            health.return_value = {"consecutive_transport_failures": 0}
+
+                    owner._async_refresh_missing_measurements.side_effect = no_grant
+                    task = asyncio.create_task(refresh(owner))
+                    await fallback_started.wait()
+                    command = asyncio.create_task(action())
+                    await action_started.wait()
+                    try:
+                        await asyncio.sleep(0)
+                        health.assert_not_called()
+                        self.assertFalse(task.done())
+                    finally:
+                        finish_action.set()
+                        await command
+                    self.assertIs(await task, newer)
+                owner._prioritize_control_recovery.assert_not_called()
+
+    async def test_http_only_interruption_is_not_a_failed_bus_grant(self):
+        path = (
+            Path(__file__).resolve().parents[1]
+            / "custom_components/deltasol/__init__.py"
+        )
+        method = next(
+            node
+            for node in ast.parse(path.read_text(encoding="utf-8")).body
+            if isinstance(node, ast.FunctionDef)
+            and node.name == "_parameter_grant_failed"
+        )
+        namespace = {
+            "VBusTransientError": parameters.VBusTransientError,
+            "ConfigurationWriteUncertain": parameters.ConfigurationWriteUncertain,
+        }
+        exec(  # noqa: S102
+            compile(ast.Module(body=[method], type_ignores=[]), str(path), "exec"),
+            namespace,
+        )
+        failed = namespace["_parameter_grant_failed"]
+        for phase in ("telemetry", "acquisition", "response", "release"):
+            with self.subTest(phase=phase):
+                error = parameters.VBusTransientError("Interrupted", phase)
+                wrapped = RuntimeError("Refresh failed")
+                wrapped.__cause__ = error
+                self.assertEqual(failed(error), phase != "telemetry")
+                self.assertEqual(failed(wrapped), phase != "telemetry")
+        self.assertFalse(failed(None))
+        self.assertFalse(failed(parameters.VBusError("Identity changed")))
+        for observed in (None, object()):
+            error = parameters.ConfigurationWriteUncertain("partial", observed)
+            error.__cause__ = parameters.VBusTransientError("Lost ack", "response")
+            self.assertEqual(failed(error), observed is None)
+
+    def recovery_owner(self, **fields):
+        """Bind the actual interdependent recovery methods to one test owner."""
+        path = (
+            Path(__file__).resolve().parents[1]
+            / "custom_components/deltasol/__init__.py"
+        )
+        names = {
+            "_known_manual_relays",
+            "_prioritize_restored_overrides",
+            "_prioritize_control_recovery",
+        }
+        methods = [
+            node
+            for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
+            if isinstance(node, ast.FunctionDef) and node.name in names
+        ]
+        self.assertEqual({method.name for method in methods}, names)
+        namespace = {}
+        exec(  # noqa: S102
+            compile(ast.Module(body=methods, type_ignores=[]), str(path), "exec"),
+            namespace,
+        )
+        owner = type(
+            "RecoveryOwner",
+            (SimpleNamespace,),
+            {name: namespace[name] for name in names},
+        )
+        return owner(**fields)
+
+    async def test_later_recovery_fault_does_not_restart_manual_pass(self):
+        coordinator = self.recovery_owner(
+            _control_recovery=False,
+            _pending_relay_recovery=set(),
+            last_update_success=True,
+            data=SimpleNamespace(
+                known_relays={
+                    "manual": SimpleNamespace(current_option="Min"),
+                    "auto": SimpleNamespace(current_option="Auto"),
+                }
+            ),
+            _recovery_interval=Mock(return_value=timedelta(seconds=10)),
+            runtime=SimpleNamespace(closing=False),
+            hass=SimpleNamespace(async_create_task=Mock()),
+            telemetry=SimpleNamespace(async_request_refresh=Mock()),
+        )
+        coordinator._prioritize_control_recovery()
+        self.assertTrue(coordinator._control_recovery)
+        self.assertEqual(coordinator._pending_relay_recovery, {"manual"})
+        coordinator._pending_relay_recovery.clear()
+        # The manual pass has succeeded; a later grant failed. Keep its
+        # observations and continue the operational recovery plan.
+        coordinator._prioritize_control_recovery()
+        self.assertFalse(coordinator._pending_relay_recovery)
+        coordinator._pending_relay_recovery.add("uncertain")
+        coordinator._prioritize_control_recovery()
+        self.assertEqual(coordinator._pending_relay_recovery, {"uncertain"})
+        # Complete channel loss requires manual priority again.
+        coordinator.last_update_success = False
+        coordinator._prioritize_control_recovery()
+        self.assertEqual(coordinator._pending_relay_recovery, {"manual", "uncertain"})
+        coordinator.hass.async_create_task.assert_called_once()
+        self.assertEqual(coordinator.update_interval, timedelta(seconds=10))
+
+    async def test_restored_manual_priority_is_read_demand_only(self):
+        snapshot = SimpleNamespace(
+            known_relays={
+                "manual": SimpleNamespace(current_option="Min"),
+                "off": SimpleNamespace(current_option="Off"),
+                "auto": SimpleNamespace(current_option="Auto"),
+                "unknown": SimpleNamespace(current_option=None),
+            },
+            capabilities={},
+            configuration={},
+        )
+        coordinator = self.recovery_owner(
+            data=snapshot,
+            _control_recovery=False,
+            _pending_relay_recovery=set(),
+            last_update_success=False,
+        )
+        coordinator._prioritize_restored_overrides()
+        self.assertEqual(coordinator._pending_relay_recovery, {"manual", "off"})
+        self.assertTrue(coordinator._control_recovery)
+        self.assertFalse(coordinator.last_update_success)
+        self.assertIs(coordinator.data, snapshot)
+        self.assertFalse(snapshot.capabilities)
+        self.assertFalse(snapshot.configuration)
+        # No known override: normal first live refresh owns readiness.
+        snapshot.known_relays = {"auto": SimpleNamespace(current_option="Auto")}
+        coordinator._pending_relay_recovery.clear()
+        coordinator._control_recovery = False
+        coordinator._prioritize_restored_overrides()
+        self.assertFalse(coordinator._pending_relay_recovery)
+        self.assertFalse(coordinator._control_recovery)
+
+    async def test_initial_observations_restore_once(self):
+        path = (
+            Path(__file__).resolve().parents[1]
+            / "custom_components/deltasol/__init__.py"
+        )
+        method = next(
+            node
+            for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
+            if isinstance(node, ast.AsyncFunctionDef)
+            and node.name == "_async_restore_initial_observations"
+        )
+        restore = AsyncMock()
+        namespace = {"_async_restore_observations": restore}
+        exec(  # noqa: S102
+            compile(ast.Module(body=[method], type_ignores=[]), str(path), "exec"),
+            namespace,
+        )
+        owner = SimpleNamespace(
+            _observations_restored=False, hass=object(), runtime=object()
+        )
+        initialize = namespace[method.name]
+        await initialize(owner)
+        self.assertTrue(owner._observations_restored)
+        await initialize(owner)
+        restore.assert_awaited_once_with(owner.hass, owner.runtime)
+
+    async def test_runtime_options_preserve_existing_owner(self):
+        path = (
+            Path(__file__).resolve().parents[1]
+            / "custom_components/deltasol/__init__.py"
+        )
+        names = {"_reload_config", "_async_reload_entry"}
+        methods = [
+            node
+            for node in ast.parse(path.read_text(encoding="utf-8")).body
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+            and node.name in names
+        ]
+        self.assertEqual({method.name for method in methods}, names)
+        namespace = {
+            "CONF_VBUS_PASSWORD": "vbus_password",
+            "CONF_KEEP_CONNECTED": "keep_connected",
+            "CONF_DASHBOARD": "enable_dashboard",
+            "CONF_VBUS_PERFORMANCE": "periodic_vbus_performance_test",
+            "CONF_ENGINEERING": "show_engineering",
+        }
+        exec(  # noqa: S102
+            compile(ast.Module(body=methods, type_ignores=[]), str(path), "exec"),
+            namespace,
+        )
+        reload_config = namespace["_reload_config"]
+        listener = namespace["_async_reload_entry"]
+        reload_entry = AsyncMock()
+        hass = SimpleNamespace(
+            config_entries=SimpleNamespace(async_reload=reload_entry)
+        )
+        entry = SimpleNamespace(
+            entry_id="resol",
+            data={"host": "gateway", "scan_interval": 60},
+            options={},
+        )
+        report = {"status": "complete"}
+        performance = SimpleNamespace(periodic=False, latest=report, active=True)
+        runtime = SimpleNamespace(
+            closing=False,
+            reload_config=reload_config(entry),
+            performance_test=performance,
+            notify_capture=Mock(),
+        )
+        entry.runtime_data = runtime
+        entry.options = {
+            "vbus_password": "",
+            "keep_connected": True,
+            "enable_dashboard": False,
+            "show_engineering": True,
+            "periodic_vbus_performance_test": True,
+        }
+        await listener(hass, entry)
+        self.assertIs(entry.runtime_data, runtime)
+        self.assertIs(runtime.performance_test, performance)
+        self.assertIs(performance.latest, report)
+        self.assertTrue(performance.active)
+        self.assertTrue(performance.periodic)
+        runtime.notify_capture.assert_called_once()
+        reload_entry.assert_not_awaited()
+        entry.options["periodic_vbus_performance_test"] = False
+        await listener(hass, entry)
+        self.assertFalse(performance.periodic)
+        self.assertTrue(performance.active)
+        reload_entry.assert_not_awaited()
+        for key, value in (
+            ("vbus_password", "changed"),
+            ("keep_connected", False),
+            ("enable_dashboard", True),
+            ("future_option", True),
+        ):
+            with self.subTest(key=key):
+                entry.options = {key: value}
+                reload_entry.reset_mock()
+                await listener(hass, entry)
+                reload_entry.assert_awaited_once_with(entry.entry_id)
+        entry.options = {}
+        entry.data["scan_interval"] = 120
+        reload_entry.reset_mock()
+        await listener(hass, entry)
+        reload_entry.assert_awaited_once_with(entry.entry_id)
+
+    async def test_command_identity_rejects_ambiguous_controller(self):
+        path = (
+            Path(__file__).resolve().parents[1]
+            / "custom_components/deltasol/__init__.py"
+        )
+        method = next(
+            node
+            for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
+            if isinstance(node, ast.FunctionDef) and node.name == "has_action_identity"
+        )
+        namespace = {
+            "device_inventory": parameters.device_inventory,
+            "find_profile": parameters.find_profile,
+            "find_device": parameters.find_device,
+        }
+        exec(  # noqa: S102
+            compile(ast.Module(body=[method], type_ignores=[]), str(path), "exec"),
+            namespace,
+        )
+        live = telemetry()
+        identity = parameters.find_profile(parameters.device_inventory(live))[1]
+        self.assertIsNotNone(identity)
+        capability = SimpleNamespace(controller=identity, device=identity)
+        coordinator = SimpleNamespace(action_telemetry=live)
+        ready = namespace["has_action_identity"]
+        self.assertTrue(ready(coordinator, capability))
+        self.assertFalse(ready(coordinator, capability, {}))
+        other = telemetry(channel="01", source="Other controller")
+        self.assertFalse(ready(coordinator, capability, {**live, **other}))
+
+    async def test_capture_distinguishes_control_wait_from_http_outage(self):
+        path = (
+            Path(__file__).resolve().parents[1]
+            / "custom_components/deltasol/__init__.py"
+        )
+        method = next(
+            node
+            for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
+            if isinstance(node, ast.AsyncFunctionDef)
+            and node.name == "async_read_configuration_batch"
+        )
+        read = AsyncMock()
+        namespace = {
+            "asyncio": asyncio,
+            "DISCOVERY_BATCH_GAP_SECONDS": 1,
+            "VBusError": parameters.VBusError,
+            "VBusTransientError": parameters.VBusTransientError,
+            "run_parameter_job": read,
+        }
+        exec(  # noqa: S102
+            compile(ast.Module(body=[method], type_ignores=[]), str(path), "exec"),
+            namespace,
+        )
+        telemetry = SimpleNamespace(last_update_success=True)
+        checks = 0
+
+        async def wait():
+            nonlocal checks
+            checks += 1
+            if checks == 2:
+                telemetry.last_update_success = False
+
+        coordinator = SimpleNamespace(
+            runtime=SimpleNamespace(
+                stop_capture=False, capture_wakeup=SimpleNamespace(wait=wait)
+            ),
+            telemetry=telemetry,
+            _control_recovery=True,
+            _pending_relay_recovery={"manual"},
+            async_refresh=AsyncMock(),
+        )
+        with self.assertRaisesRegex(
+            parameters.VBusTransientError, "Controller telemetry is unavailable"
+        ):
+            await asyncio.wait_for(
+                namespace["async_read_configuration_batch"](coordinator, None, ()),
+                timeout=2,
+            )
+        self.assertEqual(checks, 2)
+        read.assert_not_awaited()
+        coordinator.async_refresh.assert_not_awaited()
 
     async def test_cancelled_executor_drains_before_releasing_ownership(self):
         started = asyncio.Event()
@@ -7609,6 +8392,68 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await refresh, "verified")
         await foreground
         self.assertEqual(order, ["first", "action", "second"])
+
+    async def test_read_plan_cannot_commit_during_foreground_action(self):
+        async def exercise(checkpoint):
+            lock = asyncio.Lock()
+            grant_started = asyncio.Event()
+            finish_grant = asyncio.Event()
+            action_started = asyncio.Event()
+            finish_action = asyncio.Event()
+            committed = False
+            published = Mock()
+            snapshot = parameters.RelayDiscovery(None, {}, {})
+
+            async def execute(function, *args):
+                grant_started.set()
+                await finish_grant.wait()
+                return function(*args)
+
+            def batches(*args, **kwargs):
+                yield lambda: None
+                if checkpoint:
+                    yield snapshot
+                return snapshot
+
+            def guard():
+                if committed:
+                    raise parameters.VBusError("superseded")
+
+            async def action():
+                nonlocal committed
+                async with lock:
+                    action_started.set()
+                    await finish_action.wait()
+                    committed = True
+
+            source = self.coordinator(Mock())
+            source.hass.async_add_executor_job = execute
+            source.api.relay_discovery_batches = batches
+            refresh = asyncio.create_task(
+                parameters.refresh_relay_modes(
+                    source, lock, guard=guard, progress=published
+                )
+            )
+            await grant_started.wait()
+            foreground = asyncio.create_task(action())
+            await asyncio.sleep(0)
+            finish_grant.set()
+            await action_started.wait()
+            try:
+                await asyncio.sleep(0)
+                await asyncio.sleep(0)
+                self.assertFalse(refresh.done())
+                published.assert_not_called()
+            finally:
+                finish_action.set()
+                await foreground
+            with self.assertRaisesRegex(parameters.VBusError, "superseded"):
+                await refresh
+            published.assert_not_called()
+
+        for checkpoint in (False, True):
+            with self.subTest(checkpoint=checkpoint):
+                await exercise(checkpoint)
 
     async def test_progress_respects_guard_before_publishing(self):
         source = self.coordinator(Mock())
@@ -7676,6 +8521,23 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
             await parameters.refresh_relay_modes(self.coordinator(read), guard=guard)
         read.assert_called_once()
         sleep.assert_not_awaited()
+
+    async def test_commissioned_refresh_interrupts_first_failed_grant(self):
+        failure = parameters.VBusTransientError(
+            "VBus bus acquisition failed", "acquire"
+        )
+        operation = Mock(side_effect=failure)
+        source = self.coordinator(operation)
+
+        def batches(*args, **kwargs):
+            self.assertTrue(kwargs["interrupt_on_failure"])
+            yield lambda: operation()
+            self.fail("Started an optional grant after a channel fault")
+
+        source.api.relay_discovery_batches = batches
+        with self.assertRaises(parameters.VBusTransientError):
+            await parameters.refresh_relay_modes(source, interrupt_on_failure=True)
+        operation.assert_called_once()
 
     async def test_initial_refresh_attempts_only_once(self):
         operation = Mock(

@@ -121,6 +121,9 @@ class DeltasolRelaySelect(CoordinatorEntity, SelectEntity):
         evidence = {
             "last_observed_mode": OBSERVED_MODES.get(known.value) if known else None,
             "last_observed_at": stamp.isoformat() if stamp else None,
+            "command_identity_current": (
+                self.coordinator.telemetry.has_action_identity(cap) if cap else False
+            ),
         }
         if snapshot:
             evidence.update(

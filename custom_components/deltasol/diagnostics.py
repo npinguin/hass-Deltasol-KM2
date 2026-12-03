@@ -142,6 +142,8 @@ def telemetry_field_inventory(telemetry, discovery, capture, catalogue_identity)
         observed = previous if fallback else endpoint
         value = observed.value
         unit = observed.unit
+        if isinstance(unit, str) and unit.casefold() in ("ω", "ohm", "ohms"):
+            unit = "Ω"
         # The gateway may contain arbitrary text. Export only native
         # numerical evidence and a bounded set of measurement units.
         if unit not in (
@@ -694,6 +696,15 @@ async def async_get_config_entry_diagnostics(hass, entry):
             "current_sensor_count": len(telemetry.data or {})
             if telemetry.last_update_success
             else 0,
+            "fresh_http_field_count": len(
+                (telemetry.data or {}).keys() - telemetry.stale_http_keys
+            )
+            if telemetry.last_update_success
+            else 0,
+            "stale_http_field_count": len(telemetry.stale_http_keys)
+            if telemetry.last_update_success
+            else 0,
+            "fallback_field_count": len(telemetry.fallback_keys),
             "missing_sensor_count": len(
                 telemetry.telemetry_observations.keys() - (telemetry.data or {}).keys()
             )
@@ -725,6 +736,10 @@ async def async_get_config_entry_diagnostics(hass, entry):
                 if relay and relay._configuration_catalog() is not None
                 else "not_confirmed"
             ),
+            "control_recovery": bool(relay and relay._control_recovery),
+            "pending_relay_recovery_count": len(relay._pending_relay_recovery)
+            if relay
+            else 0,
             "refresh_incomplete": bool(discovery and discovery.incomplete),
             "failed_objects": [
                 {"kind": kind, "native_id": native_id}
@@ -738,6 +753,7 @@ async def async_get_config_entry_diagnostics(hass, entry):
             ).selector_coverage,
             "comparison_checkpoint_rejected": runtime.rejected_previous is not None,
             "transport": api.parameter_transport_health(),
+            "performance_test": runtime.performance_test.report() if relay else None,
             "relays": relays,
             "module_flags": module_flags,
             "discovery_observed_at": discovery.observed_at.isoformat()

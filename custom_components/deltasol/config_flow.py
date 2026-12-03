@@ -26,6 +26,7 @@ from .const import (
     CONF_ENGINEERING,
     CONF_KEEP_CONNECTED,
     CONF_VBUS_PASSWORD,
+    CONF_VBUS_PERFORMANCE,
     DEFAULT_PORT,
     DEFAULT_SCAN_INTERVAL,
     DEFAULT_USERNAME,
@@ -383,6 +384,11 @@ class ResolOptionsFlow(OptionsFlow):
                     ),
                     CONF_DASHBOARD: user_input.get(CONF_DASHBOARD, False),
                     CONF_ENGINEERING: user_input.get(CONF_ENGINEERING, False),
+                    **(
+                        {CONF_VBUS_PERFORMANCE: user_input[CONF_VBUS_PERFORMANCE]}
+                        if CONF_VBUS_PERFORMANCE in user_input
+                        else {}
+                    ),
                 },
             )
         schema = vol.Schema(
@@ -404,6 +410,10 @@ class ResolOptionsFlow(OptionsFlow):
                 vol.Optional(
                     CONF_ENGINEERING,
                     default=self.config_entry.options.get(CONF_ENGINEERING, False),
+                ): bool,
+                vol.Optional(
+                    CONF_VBUS_PERFORMANCE,
+                    default=self.config_entry.options.get(CONF_VBUS_PERFORMANCE, False),
                 ): bool,
             }
         )
