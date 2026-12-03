@@ -3015,10 +3015,24 @@ async def qualify(directory, phase):
             == registry.async_get(sensor).device_id
         )
         assert registry.async_get(display).entity_category == "config"
-        assert hass.states.get(display).state == ("°F" if phase == "restart" else "°C")
-        assert hass.states.get(daylight).state == (
-            "off" if phase == "restart" else "on"
-        )
+        for entity_id, index, expected in (
+            (display, 60, "°F" if phase == "restart" else "°C"),
+            (daylight, 56, "off" if phase == "restart" else "on"),
+        ):
+            state = hass.states.get(entity_id)
+            owner = entry.runtime_data.relay_coordinator
+            uid = registry.async_get(entity_id).unique_id
+            assert state is not None and state.state == expected, {
+                "phase": phase,
+                "entity": entity_id,
+                "expected": expected,
+                "actual": state.state if state else None,
+                "peer_raw": Peer.settings[index],
+                "live": uid in owner.data.configuration,
+                "quality": owner.data.property_quality(uid),
+                "control_recovery": getattr(owner, "_control_recovery", False),
+                "transport": owner.api.parameter_transport_health(),
+            }
         assert (
             diagnostic["configuration_controls"]["TemperatureHysteresisSelector"][
                 "write_access"
@@ -5448,6 +5462,15 @@ async def qualify(directory, phase):
 
         await native_priority_control_recovery(hass, entry, registry)
         await native_vbus_performance_test(hass, entry, registry)
+
+        # Preserve evidence that the peer actually persisted the commissioned
+        # values before stopping. A restart failure must distinguish missing
+        # live authority from an incorrect test fixture or lost device setting.
+        persisted = json.loads(Peer.persistent_file.read_text(encoding="utf-8"))
+        assert Peer.settings[60] == persisted["60"] == 1
+        assert Peer.settings[56] == persisted["56"] == 0
+        assert hass.states.get(display).state == "°F"
+        assert hass.states.get(daylight).state == "off"
 
         # Stop the actual HA process with an incomplete active capture. The
         # following restart phase must restore the same committed checkpoint.
@@ -8067,13 +8090,13 @@ async def native_vbus_performance_test(hass, entry, registry):
         # of a retained manual override. A local peer change is not an HA
         # mutation, and the original physical fixture is restored below.
         original_wire_mode = Peer.extra_values[1977]
-        first_observation = []
+        startup_observations = []
         update = DeltasolRelayCoordinator._async_update_data
 
         async def observe_startup(owner):
             snapshot = await update(owner)
-            if owner is not relay and not first_observation:
-                first_observation.append(snapshot)
+            if owner is not relay and len(startup_observations) < 2:
+                startup_observations.append(snapshot)
             return snapshot
 
         manual = registry.async_get_entity_id("select", "deltasol", MAIN_R1_UID)
@@ -8091,6 +8114,14 @@ async def native_vbus_performance_test(hass, entry, registry):
             }
             assert MAIN_R1_UID in expected
             cohort = relay.data.capabilities.keys() | relay.data.configuration.keys()
+            base_settings = {
+                f"isolated-gateway_7112_{name}_configuration": Peer.settings[index]
+                for name, index in (
+                    ("TemperatureHysteresisSelector", 60),
+                    ("AutoSommerWinterzeit", 56),
+                )
+            }
+            assert base_settings.keys() <= cohort
             started = datetime.now(UTC)
             with patch.object(
                 DeltasolRelayCoordinator, "_async_update_data", new=observe_startup
@@ -8099,8 +8130,8 @@ async def native_vbus_performance_test(hass, entry, registry):
                 await await_parameter_start(entry)
                 current = entry.runtime_data
                 assert current is not runtime
-                assert first_observation
-                first = first_observation[0]
+                assert len(startup_observations) == 2, startup_observations
+                first, second = startup_observations
                 assert set(first.capabilities) == expected, {
                     "expected_manual": sorted(expected),
                     "first_live_relays": sorted(first.capabilities),
@@ -8112,6 +8143,16 @@ async def native_vbus_performance_test(hass, entry, registry):
                 }
                 assert not first.configuration
                 assert all(first.last_observation(uid)[1] > started for uid in expected)
+                for uid, raw in base_settings.items():
+                    assert uid in second.configuration, (
+                        uid,
+                        sorted(second.configuration),
+                    )
+                    assert second.configuration[uid].raw == raw
+                    assert second.last_observation(uid)[1] > started
+                print(
+                    "NATIVE_CONTRACT base settings after manual startup PASS", flush=True
+                )
                 assert current.performance_test.latest == repeated
                 assert current.performance_test.previous == report
                 assert not current.performance_test.periodic

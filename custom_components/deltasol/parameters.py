@@ -781,6 +781,27 @@ class RelayDiscovery:
             **self.configuration,
         }
 
+    def recovery_setting_names(self):
+        """Revalidate operating controls and their known controller context."""
+        settings = tuple(cap.setting for cap in self.known_settings.values())
+        operating = tuple(
+            setting for setting in settings if is_operating_control(setting)
+        )
+        names = {name for setting in operating for name in setting.expected}
+        # Independent controller preferences also precede optional inventory.
+        # This includes the unit selectors and daylight saving setting without
+        # assuming a BX-specific name or treating retained values as live.
+        names.update(
+            setting.name
+            for setting in settings
+            if setting.save
+            and setting.owner_address in (None, self.controller.address)
+            and setting.owner_relay is None
+            and setting.weekly_slot is None
+            and len(setting.expected) == 1
+        )
+        return names & {setting.name for setting in settings}
+
     def affected_configuration(self, name, *, timer_owner=None):
         """Reuse exact profile contracts and positively observed native links."""
         contracts = (

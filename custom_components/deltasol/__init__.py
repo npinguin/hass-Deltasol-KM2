@@ -2824,13 +2824,9 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                 previous and previous.controller == identity and self._control_recovery
             ):
                 # The first verified relay read is already available. Restore
-                # other installed relays and operating settings before inventory.
+                # other installed relays and their operating context before inventory.
                 recovering_controls = True
-                names.update(
-                    cap.setting.name
-                    for cap in previous.known_settings.values()
-                    if is_operating_control(cap.setting)
-                )
+                names.update(previous.recovery_setting_names())
                 scope = RefreshScope(
                     names=frozenset(names),
                     owners=frozenset(owners),

@@ -440,6 +440,58 @@ class ParameterTests(unittest.TestCase):
         previous.property_reasons.clear()
         self.assertEqual(rotation(previous, (owner, other), hints), {1, 2})
 
+    def test_recovery_scope_includes_known_controller_context(self):
+        profile = parameters.PROFILES[0]
+        base = {
+            setting.name: setting
+            for setting in profile.settings
+            if setting.name
+            in ("TemperatureHysteresisSelector", "AutoSommerWinterzeit")
+        }
+        self.assertEqual(len(base), 2)
+        operating = parameters.Setting(
+            "Heating_TSoll",
+            100,
+            "Target",
+            "number",
+            True,
+            dependencies=(
+                parameters_configuration.Dependency(
+                    "TemperatureHysteresisSelector", 60, (1,)
+                ),
+                parameters_configuration.Dependency("UnknownSelector", 99, (1,)),
+            ),
+        )
+        unrelated = parameters.Setting(
+            "OptionalLogging",
+            101,
+            "Logging",
+            "switch",
+            True,
+            dependencies=(
+                parameters_configuration.Dependency("SDPresent", 102, (1,)),
+            ),
+        )
+        foreign = parameters.Setting(
+            "ForeignSetting", 103, "Foreign", "switch", True, owner_address=0x6651
+        )
+        settings = (*base.values(), operating, unrelated, foreign)
+        snapshot = parameters.RelayDiscovery(
+            profile,
+            {},
+            {},
+            controller=SimpleNamespace(address=profile.address),
+            retained_settings={
+                setting.name: (SimpleNamespace(setting=setting), None)
+                for setting in settings
+            },
+        )
+        self.assertEqual(
+            snapshot.recovery_setting_names(), set(base) | {operating.name}
+        )
+        self.assertFalse(snapshot.configuration)
+        self.assertFalse(snapshot.capabilities)
+
     def test_due_scope_preserves_fairness_and_recent_observations(self):
         now = datetime.now(UTC)
         interval = timedelta(seconds=5)
