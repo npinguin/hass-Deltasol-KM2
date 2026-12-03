@@ -2841,8 +2841,8 @@ class RelayParameters:
             if session is not None:
                 verify_scoped_layout(session)
             if scope.recovery_relays:
-                # Recover only the affected relay(s) after a channel failure.
-                # Other observations remain historical until revalidated.
+                # Read only requested relays; a channel failure does not
+                # retain unrelated live authority.
                 capabilities = {}
                 status = {}
                 module_flags = {}
@@ -2871,16 +2871,61 @@ class RelayParameters:
                         module_flags,
                     )
                     capabilities.update(relays)
+                times = dict.fromkeys(capabilities, datetime.now(UTC))
+                configuration = {}
+                if not scope.control_recovery:
+                    # An interrupted preflight need not invalidate unrelated
+                    # confirmed controls. A channel failure still starts empty.
+                    for uid, cap in previous.capabilities.items():
+                        group = cap.group.key
+                        if (
+                            uid not in scope.recovery_relays
+                            and cap.matches(inventory)
+                            and (
+                                group not in status
+                                or (
+                                    status[group] in ("supported", "no_supported_relays")
+                                    and module_flags.get(group)
+                                    == previous.module_flags.get(group)
+                                )
+                            )
+                        ):
+                            capabilities[uid] = cap
+                            if status.get(group) == "no_supported_relays":
+                                status[group] = "supported"
+                    changed = {
+                        cap.name
+                        for uid, cap in previous.capabilities.items()
+                        if capabilities.get(uid) != cap
+                    }
+                    dependents, _, _ = previous.affected_configuration(*changed)
+                    configuration = {
+                        uid: cap
+                        for uid, cap in previous.configuration.items()
+                        if cap.setting.name not in dependents
+                        and find_device(inventory, cap.device.address) == cap.device
+                    }
+                    for uid in capabilities.keys() | configuration.keys():
+                        times.setdefault(
+                            uid, previous.observation_times.get(uid, previous.observed_at)
+                        )
+                    module_flags = {
+                        **{
+                            group: flags
+                            for group, flags in previous.module_flags.items()
+                            if group not in status
+                        },
+                        **module_flags,
+                    }
+                    status = {**previous.group_status, **status}
                 return (
                     replace(
                         previous,
                         capabilities=capabilities,
-                        configuration={},
+                        configuration=configuration,
                         group_status=status,
                         module_flags=module_flags,
-                        observation_times=dict.fromkeys(
-                            capabilities, datetime.now(UTC)
-                        ),
+                        observation_times=times,
                     ),
                     (),
                     {},
