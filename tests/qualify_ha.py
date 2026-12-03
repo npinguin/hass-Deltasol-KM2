@@ -4728,16 +4728,16 @@ async def qualify(directory, phase):
         assert Peer.saves == before_native + 5
         mixer = entity("Heizung_Heizkreis1_MischerIntervall", "number")
         Peer.extra_values[13780] = 0
-        await refresh_external_inventory(entry.runtime_data.relay_coordinator)
+        await refresh_external_inventory(entry.runtime_data.relay_coordinator, 13780)
         assert hass.states.get(mixer).state == "unavailable"
         Peer.extra_values[13780] = 3
-        await refresh_external_inventory(entry.runtime_data.relay_coordinator)
+        await refresh_external_inventory(entry.runtime_data.relay_coordinator, 13780)
         assert float(await observed_state(mixer, 6)) == 6
 
         before_curve = Peer.saves
         root = "Heizung_Heizkreis1_Heizsystem_"
         Peer.extra_values[13978] = 3
-        await refresh_external_inventory(entry.runtime_data.relay_coordinator)
+        await refresh_external_inventory(entry.runtime_data.relay_coordinator, 13978)
         await hass.async_block_till_done()
         for suffix, value in (
             ("Gerade_TAussen1", 32),
@@ -4748,7 +4748,7 @@ async def qualify(directory, phase):
             await number(root + suffix, value)
         assert Peer.saves == before_curve + 4
         Peer.extra_values[13978] = 4
-        await refresh_external_inventory(entry.runtime_data.relay_coordinator)
+        await refresh_external_inventory(entry.runtime_data.relay_coordinator, 13978)
         await hass.async_block_till_done()
         await number(root + "Raum_TStart", 122)
         aggregation = entity(root + "Raumeinfluss_Abweichung", "select")
@@ -4756,16 +4756,18 @@ async def qualify(directory, phase):
         await set_mode(aggregation, "Maximum")
         assert Peer.saves == before_curve + 6
         Peer.extra_values[13978] = 5
-        await refresh_external_inventory(entry.runtime_data.relay_coordinator)
+        await refresh_external_inventory(entry.runtime_data.relay_coordinator, 13978)
         await hass.async_block_till_done()
         await number(root + "Raumeinfluss_Faktor", 7)
         assert Peer.saves == before_curve + 7
         Peer.extra_values[13834] = 0
-        await refresh_external_inventory(entry.runtime_data.relay_coordinator)
+        await refresh_external_inventory(entry.runtime_data.relay_coordinator, 13834)
         assert hass.states.get(aggregation).state == "unavailable"
         Peer.extra_values[13834] = 4
         Peer.extra_values[13978] = 1
-        await refresh_external_inventory(entry.runtime_data.relay_coordinator)
+        await refresh_external_inventory(
+            entry.runtime_data.relay_coordinator, 13834, 13978
+        )
 
         async def change_request(entity_id, action, token):
             payload = {
@@ -4801,7 +4803,7 @@ async def qualify(directory, phase):
         await number(cooling + "Kuehlsystem_TVorlauf", 50)
         assert Peer.saves == before_cooling + 6
         Peer.extra_values[14075] = 1
-        await refresh_external_inventory(entry.runtime_data.relay_coordinator)
+        await refresh_external_inventory(entry.runtime_data.relay_coordinator, 14075)
         await hass.async_block_till_done()
         for suffix, value in (
             ("TAussen1", 68),
@@ -4815,10 +4817,12 @@ async def qualify(directory, phase):
         assert hass.states.get(constant).state == "unavailable"
         Peer.extra_values[14075] = 0
         Peer.extra_values[18231] = 1
-        await refresh_external_inventory(entry.runtime_data.relay_coordinator)
+        await refresh_external_inventory(
+            entry.runtime_data.relay_coordinator, 14075, 18231
+        )
         assert hass.states.get(logging_method).state == "unavailable"
         Peer.extra_values[18231] = 0
-        await refresh_external_inventory(entry.runtime_data.relay_coordinator)
+        await refresh_external_inventory(entry.runtime_data.relay_coordinator, 18231)
         assert (
             await observed_state(logging_method, "Cyclic (overwrite oldest)")
             == "Cyclic (overwrite oldest)"
@@ -4868,10 +4872,10 @@ async def qualify(directory, phase):
         assert Peer.saves == before_analogue + 4
         interval = entity(root + "Vorlauf_dtIntervall", "number")
         Peer.extra_values[10775] = 0
-        await refresh_external_inventory(entry.runtime_data.relay_coordinator)
+        await refresh_external_inventory(entry.runtime_data.relay_coordinator, 10775)
         assert hass.states.get(interval).state == "unavailable"
         Peer.extra_values[10775] = 2
-        await refresh_external_inventory(entry.runtime_data.relay_coordinator)
+        await refresh_external_inventory(entry.runtime_data.relay_coordinator, 10775)
         assert float(await observed_state(interval, 35)) == 35
 
         matrix_checkpoint("priority/analogue PASS")
@@ -4881,7 +4885,7 @@ async def qualify(directory, phase):
         assert Peer.saves == before_spread + 1
         spread = entity(name, "number")
         Peer.extra_values[3439] = 0
-        await refresh_external_inventory(entry.runtime_data.relay_coordinator)
+        await refresh_external_inventory(entry.runtime_data.relay_coordinator, 3439)
         assert hass.states.get(spread).state == "unavailable"
         # HA may skip a service on an already unavailable entity without
         # raising. Test the service's observable no-op separately from the
@@ -4909,7 +4913,7 @@ async def qualify(directory, phase):
         assert (Peer.writes, Peer.saves, Peer.settings[3425]) == before_rejected
         assert Peer.saves == before_spread + 1
         Peer.extra_values[3439] = 1
-        await refresh_external_inventory(entry.runtime_data.relay_coordinator)
+        await refresh_external_inventory(entry.runtime_data.relay_coordinator, 3439)
         assert float(await observed_state(spread, 70)) == 70
 
         matrix_checkpoint("spread eligibility PASS")
@@ -5173,7 +5177,9 @@ async def qualify(directory, phase):
         # action edits activity, not allocation, sensor or variant preferences.
         for variant in range(5):
             Peer.extra_values[11405] = variant
-            await refresh_external_inventory(entry.runtime_data.relay_coordinator)
+            await refresh_external_inventory(
+                entry.runtime_data.relay_coordinator, 11405
+            )
             await hass.async_block_till_done()
             await set_mode(circulation_activity, "Deactivated")
             before = Peer.saves
@@ -5195,7 +5201,7 @@ async def qualify(directory, phase):
             assert Peer.extra_values[11405] == variant
             assert Peer.extra_values[11346] == 2
         Peer.extra_values[11405] = 0
-        await refresh_external_inventory(entry.runtime_data.relay_coordinator)
+        await refresh_external_inventory(entry.runtime_data.relay_coordinator, 11405)
         await hass.async_block_till_done()
         # Existing dedicated solar functions use the same activity owner.
         for root, index, companion in (
@@ -8579,7 +8585,14 @@ async def native_vbus_performance_test(hass, entry, registry):
             Peer.extra_values[1977] = 1  # R1 Min, selected locally on the peer
             make_relay_observations_due(relay)
             await relay.async_refresh()
-            assert hass.states.get(manual).state == "Min"
+            # A local peer change is observed by ordinary polling. The first
+            # refresh can legitimately reconcile pending action dependencies.
+            # Do not force additional refreshes or accept stale history.
+            async with asyncio.timeout(30):
+                while hass.states.get(manual).state != "Min":
+                    await asyncio.sleep(0.1)
+            assert relay.data.capabilities[MAIN_R1_UID].current_option == "Min"
+            assert (Peer.writes, Peer.saves, Peer.bulk_saves) == mutations
             expected = {
                 uid
                 for uid, cap in relay.data.known_relays.items()
