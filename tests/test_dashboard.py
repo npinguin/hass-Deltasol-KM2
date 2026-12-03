@@ -9,6 +9,7 @@ import re
 import sys
 import types
 import unittest
+from copy import copy
 from math import isclose
 from pathlib import Path
 from types import SimpleNamespace
@@ -55,6 +56,7 @@ class DashboardTests(unittest.TestCase):
             "POLICY_CONTROL": "control",
             "HomeAssistantError": ValueError,
             "isclose": isclose,
+            "copy": copy,
             "re": re,
             "base64": base64,
             "gzip": gzip,
@@ -73,7 +75,32 @@ class DashboardTests(unittest.TestCase):
             if isinstance(node, ast.FunctionDef)
             and node.name in ("is_operating_control", "capability_device_key")
         )
+        diagnostics = ast.parse(
+            PATH.with_name("diagnostics.py").read_text(encoding="utf-8")
+        )
+        tree.body.extend(
+            node
+            for node in diagnostics.body
+            if isinstance(node, ast.FunctionDef) and node.name == "snapshot_capture"
+        )
         exec(compile(tree, str(PATH), "exec"), cls.ns)  # noqa: S102
+
+    def test_diagnostics_snapshot_retains_coherent_capture_without_copying_catalogue(self):
+        capture = SimpleNamespace(
+            catalog=object(),
+            results={"Schema": (1, 42)},
+            status="running",
+            last_failure={"phase": "acquire"},
+        )
+        snapshot = self.ns["snapshot_capture"](capture)
+        capture.results["Schema"] = (1, 43)
+        capture.results["New"] = (2, 1)
+        capture.last_failure["phase"] = "release"
+        capture.status = "complete"
+        self.assertEqual(snapshot.results, {"Schema": (1, 42)})
+        self.assertEqual(snapshot.last_failure, {"phase": "acquire"})
+        self.assertEqual(snapshot.status, "running")
+        self.assertIs(snapshot.catalog, capture.catalog)
 
     def test_historical_sensor_projects_only_to_unique_visible_physical_owner(self):
         project = self.ns["canonical_dashboard_device"]

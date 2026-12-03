@@ -753,7 +753,13 @@ class ResolDashboard extends HTMLElement {
   formatNumber(value){return new Intl.NumberFormat(this.language(),{maximumFractionDigits:6,useGrouping:false}).format(value);}
 
   get pending(){return Boolean(this.actions?.get(this.context)?.pending);}
-  feedback(){const action=this.actions?.get(this.context);return action?.pending?action.label+": "+this.t("working")+(action.requested? " · "+action.requested:""):this.notice||(action?.message?action.label+": "+action.message:"");}
+  feedback(){
+    const action=this.actions?.get(this.context);
+    if(!action||!this.row(action.id))return this.notice||"";
+    if(action.pending)return action.label+": "+this.t("working")+(action.requested?" · "+action.requested:"");
+    if(this.notice&&this.notice!==action.message)return this.notice;
+    return action.message?action.label+": "+action.message:"";
+  }
   beginAction(row,value=null){
     if(!this.allowed(row))return null;
     const context=this.context;
@@ -765,7 +771,7 @@ class ResolDashboard extends HTMLElement {
   finishAction(action,message){
     if(this.actions.get(action.context)!==action)return;
     action.pending=false;action.message=message;
-    if(this.context===action.context){this.notice=message;this.render();}
+    if(this.context===action.context){this.notice=this.row(action.id)?message:"";this.render();}
   }
   current(){return this.installations.find(item=>item.id===this.context);}
   rows(){return this.current()?.objects.flatMap(asset=>asset.capabilities)||[];}
@@ -786,7 +792,8 @@ class ResolDashboard extends HTMLElement {
     const scope=installation=>JSON.stringify((installation?.objects||[]).flatMap(asset=>asset.capabilities.map(row=>[asset.id,row.entity_id,row.depth,row.control])).sort());
     this.installations=installations;
     if(!this.current()){this.context=installations[0]?.id||"";this.object="";}
-    const current=this.current();
+    const current=this.current(),action=this.actions?.get(this.context);
+    if(oldContext!==this.context||action&&!this.row(action.id))this.notice="";
     const scopeChanged=oldContext!==this.context||before?.engineering!==current?.engineering||before?.settings!==current?.settings||scope(before)!==scope(current);
     if(oldContext!==this.context||!current?.engineering){this.report=null;this.engineeringRequest=null;this.query="";this.filter="all";this.page=0;}
     if(!this.tabs().includes(this.tab))this.tab="overview";
@@ -1163,6 +1170,7 @@ class ResolDashboard extends HTMLElement {
     return cards.length?'<div class="grid">'+cards.join("")+'</div>':this.tab==="settings"&&this.weekPrograms().length?"":'<p class="muted">'+escape(this.t("empty"))+'</p>';
   }
   updateObservationLabels(){
+    if(!this.shadowRoot)return;
     const rows=new Map(this.rows().map(row=>[row.entity_id,row]));
     for(const node of this.shadowRoot.querySelectorAll("[data-live-value],[data-observed]")){
       if(node.dataset.liveValue){

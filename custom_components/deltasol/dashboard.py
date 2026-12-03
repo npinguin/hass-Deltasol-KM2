@@ -1140,7 +1140,13 @@ def engineering_catalogue(profile, catalog, discovery):
 
 
 def scoped_control(hass, user, entry_id, entity_id):
-    if entity_id.partition(".")[0] not in ("select", "number", "switch", "text", "button"):
+    if entity_id.partition(".")[0] not in (
+        "select",
+        "number",
+        "switch",
+        "text",
+        "button",
+    ):
         raise HomeAssistantError("Control is unavailable or not permitted")
     for installation in dashboard_objects(hass, user, entry_id, entity_id):
         if installation["id"] != entry_id:

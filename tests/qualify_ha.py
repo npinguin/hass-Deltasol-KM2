@@ -4164,9 +4164,12 @@ async def qualify(directory, phase):
         report = await report_task
         report_elapsed = monotonic() - report_started
         assert independent_latencies
+        p95 = sorted(independent_latencies)[
+            (len(independent_latencies) * 95 + 99) // 100 - 1
+        ]
         print(
             "NATIVE_CONTRACT independent HA API during engineering report "
-            f"samples={len(independent_latencies)} "
+            f"samples={len(independent_latencies)} p95_seconds={p95:.3f} "
             f"max_seconds={max(independent_latencies):.3f}",
             flush=True,
         )
@@ -8172,7 +8175,34 @@ async def native_failed_action_recovery(hass, entry, registry, *, restore=False)
     await require_recovery()
     assert hass.states.get(select).state == "Off"
     assert (Peer.writes, Peer.saves, Peer.bulk_saves) == mutations
-    await set_mode(select, "Auto")
+    # Hold the real command's bus acquisition, not an artificial UI promise.
+    # The independent HTTP coordinator and HA loop must remain available.
+    def hold_action_offer(*args, **kwargs):
+        Peer.hold_next_offer = True
+        return set_relay_mode(*args, **kwargs)
+
+    Peer.offer_waiting.clear()
+    Peer.offer_release.clear()
+    with patch.object(api, "set_relay_mode", new=hold_action_offer):
+        action = asyncio.create_task(set_mode(select, "Auto"))
+        try:
+            assert await asyncio.to_thread(Peer.offer_waiting.wait, 10)
+            assert not action.done()
+            started = time.monotonic()
+            await asyncio.wait_for(relay.telemetry.async_refresh(), timeout=3)
+            independent_seconds = time.monotonic() - started
+            assert relay.telemetry.last_update_success
+            assert not action.done()
+            assert hass.states.get(select).state == "Off"
+            assert (Peer.writes, Peer.saves, Peer.bulk_saves) == mutations
+            print(
+                "NATIVE_CONTRACT telemetry during held relay command "
+                f"seconds={independent_seconds:.3f}",
+                flush=True,
+            )
+        finally:
+            Peer.offer_release.set()
+            await action
     await set_mode(display, "°F")
     assert Peer.mode == 2 and Peer.settings[60] == 1
     assert (Peer.writes, Peer.saves, Peer.bulk_saves) == (

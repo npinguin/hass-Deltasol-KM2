@@ -243,6 +243,9 @@ test("delayed actions preserve native values and independent installation naviga
   assert.ok(!p.pending);
   p.change({target:{id:"installation",value:"one",dataset:{}}});
   assert.ok(p.feedback().includes(p.t("observed")));
+  // Revoked projection must not disclose a retained action label or outcome.
+  p.applyProjection([{id:"one",objects:[],settings:false}]);
+  assert.ok(!p.feedback().includes(p.t("observed")));
 });
 test("weekly programs use native object and program identity, not duplicate schedules",()=>{
   const p=model(true,true);
