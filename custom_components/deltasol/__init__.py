@@ -2539,8 +2539,19 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
         return catalog
 
     def _configuration_hints(self):
+        if self.runtime.capture_needs_confirmation:
+            return {}
         profile, controller = find_profile(self.telemetry.observed_inventory)
         if not profile:
+            return {}
+        captures = tuple(
+            capture
+            for capture in (self.runtime.previous_capture, self.runtime.capture)
+            if capture
+            and capture.controller == controller
+            and capture.changeset == profile.configuration_changeset
+        )
+        if not captures:
             return {}
         contracts = profile.settings_for(
             profile.configuration_changeset, self._configuration_catalog()
@@ -2555,19 +2566,12 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
         hints = {}
         # The previous completed capture avoids temporarily losing controls
         # during a new scan. The newer observations replace previous hints.
-        if self.runtime.capture_needs_confirmation:
-            return hints
-        for capture in (self.runtime.previous_capture, self.runtime.capture):
-            if (
-                capture
-                and capture.controller == controller
-                and capture.changeset == profile.configuration_changeset
-            ):
-                hints.update(
-                    (name, capture.results[name])
-                    for name in selectors
-                    if name in capture.results
-                )
+        for capture in captures:
+            hints.update(
+                (name, capture.results[name])
+                for name in selectors
+                if name in capture.results
+            )
         return hints
 
     def _measurement_plans(self, identity, live, catalog, *, http_failed):
@@ -3190,7 +3194,8 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                 if result.controller is None and self.data and self.data.controller:
                     # Missing/ambiguous telemetry is not a new empty installation.
                     raise VBusError("Controller parameter access is unavailable")
-                result = result.reconcile(self.data)
+                if result is not self.data:
+                    result = result.reconcile(self.data)
                 health = self.api.parameter_transport_health() or {}
                 optional = not recovering_controls and not health.get(
                     "consecutive_transport_failures", 0

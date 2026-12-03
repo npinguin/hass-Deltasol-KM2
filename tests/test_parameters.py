@@ -7194,6 +7194,57 @@ class ParameterTests(unittest.TestCase):
         self.assertEqual(changed.retained_settings, updated.retained_settings)
         self.session.write_verified.assert_not_called()
 
+    def test_batch_invalidation_preserves_static_and_observed_dependencies(self):
+        identity = parameters.DeviceIdentity(0, 0x7112, "controller", "gateway")
+        profile = parameters.PROFILES[0]
+        changeset = profile.configuration_changeset
+        setting = parameters.Setting("Dependent", 100, "Dependent", "switch", True)
+        first = replace(
+            setting,
+            dependencies=(
+                parameters_configuration.Dependency("Changed_A", 101, (1,)),
+            ),
+        )
+        linked = replace(setting, name="Linked", index=102)
+        unrelated = replace(setting, name="Unrelated", index=103)
+        profile = replace(profile, settings=(first, linked, unrelated))
+        caps = [
+            parameters.ConfigurationCapability(s, identity, identity, changeset, 0)
+            for s in (first, linked, unrelated)
+        ]
+        observed = replace(caps[1], reference_context=(("Changed_B", 1),))
+        snapshot = parameters.RelayDiscovery(
+            profile,
+            {},
+            {},
+            controller=identity,
+            changeset=changeset,
+            configuration={caps[0].unique_id: caps[0], caps[2].unique_id: caps[2]},
+            retained_settings={observed.unique_id: (observed, None)},
+        )
+        first_names, first_objects, first_owners = snapshot.affected_configuration(
+            "Changed_A"
+        )
+        other_names, other_objects, other_owners = snapshot.affected_configuration(
+            "Changed_B"
+        )
+        self.assertEqual(first_names, {"Dependent"})
+        self.assertEqual(other_names, {"Linked"})
+        self.assertEqual(
+            snapshot.affected_configuration("Changed_A", "Changed_B"),
+            (
+                first_names | other_names,
+                first_objects | other_objects,
+                first_owners | other_owners,
+            ),
+        )
+        self.assertEqual(
+            snapshot.affected_configuration("Changed_A", "Dependent")[0], set()
+        )
+        self.assertEqual(
+            snapshot.last_observation(observed.unique_id), (observed, None)
+        )
+
     def test_write_invalidation_retains_evidence_without_refreshing_other_times(self):
         first = self.api.discover(telemetry())
         first = replace(first, configuration={"dependent": SimpleNamespace(value=20)})

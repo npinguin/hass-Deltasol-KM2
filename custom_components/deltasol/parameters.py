@@ -863,29 +863,30 @@ class RelayDiscovery:
         )
         return names & {setting.name for setting in settings}
 
-    def affected_configuration(self, name, *, timer_owner=None):
-        """Reuse exact profile contracts and positively observed native links."""
-        contracts = (
-            self.profile.dependent_settings(self.changeset, name)
-            if self.profile
-            else ()
-        )
-        owners = (
-            self.profile.affected_weekly_owners(self.changeset, name)
-            if self.profile
-            else set()
-        )
+    def affected_configuration(self, *names, timer_owner=None):
+        """Find affected properties once for a set of changed native names."""
+        changed = set(names)
+        contracts = ()
+        owners = set()
+        if self.profile:
+            contracts = tuple(
+                setting
+                for name in changed
+                for setting in self.profile.dependent_settings(self.changeset, name)
+            )
+            for name in changed:
+                owners.update(self.profile.affected_weekly_owners(self.changeset, name))
         if timer_owner:
             owners.add(timer_owner)
-        dependents = {setting.name for setting in contracts if setting.name != name}
+        dependents = {setting.name for setting in contracts} - changed
         objects = {setting.object_key(self.controller.address) for setting in contracts}
         for cap in self.known_settings.values():
-            if cap.setting.name == name:
+            if cap.setting.name in changed:
                 continue
             if (
                 cap.setting.name in dependents
-                or name in cap.setting.expected
-                or name in dict(cap.reference_context)
+                or changed.intersection(cap.setting.expected)
+                or changed.intersection(dict(cap.reference_context))
                 or owners.intersection(cap.owners)
             ):
                 dependents.add(cap.setting.name)
@@ -3289,24 +3290,25 @@ class RelayParameters:
         )
         invalidated = set()
 
-        def invalidate(name):
-            if prior_live is not None:
-                dependents, _, _ = prior_live.affected_configuration(name)
-                invalidated.update(dependents)
-                invalidated.add(name)
+        def invalidate(changed):
+            if changed:
+                dependents, _, _ = prior_live.affected_configuration(*changed)
+                invalidated.update(dependents | changed)
 
         if prior_live is not None:
+            changed = set()
             for uid in prior_live.capabilities.keys() | snapshot.capabilities.keys():
                 old = prior_live.capabilities.get(uid)
                 current = snapshot.capabilities.get(uid)
                 if old != current:
-                    invalidate((current or old).name)
+                    changed.add((current or old).name)
             for name, row in snapshot.selector_hints.items():
                 prior = prior_live.selector_hints.get(
                     name, (configuration_hints or {}).get(name)
                 )
                 if prior is not None and row != prior:
-                    invalidate(name)
+                    changed.add(name)
+            invalidate(changed)
 
         def checkpoint():
             # Unattempted live observations retain their original stamps.
@@ -3383,10 +3385,14 @@ class RelayParameters:
                 )
             else:
                 if prior_live is not None:
-                    for uid, cap in observed.items():
-                        old = prior_live.configuration.get(uid)
-                        if old is not None and old.raw != cap.raw:
-                            invalidate(cap.setting.name)
+                    invalidate(
+                        {
+                            cap.setting.name
+                            for uid, cap in observed.items()
+                            if uid in prior_live.configuration
+                            and prior_live.configuration[uid].raw != cap.raw
+                        }
+                    )
                 configuration.update(observed)
                 reasons.update(quality)
                 times.update(dict.fromkeys(observed, stamp))
