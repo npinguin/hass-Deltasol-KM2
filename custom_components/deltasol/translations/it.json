@@ -85,12 +85,172 @@
       },
       "vbus_performance": {
         "name": "Test prestazioni VBus"
+      },
+      "outdoor_temperature": {
+        "name": "Temperatura esterna"
+      },
+      "flow_temperature": {
+        "name": "Temperatura di mandata"
+      },
+      "return_temperature": {
+        "name": "Temperatura di ritorno"
+      },
+      "storage_temperature": {
+        "name": "Temperatura dell'accumulo"
+      },
+      "collector_temperature": {
+        "name": "Temperatura del collettore"
+      },
+      "temperature": {
+        "name": "Temperatura"
+      },
+      "temperature_channel": {
+        "name": "Temperatura {number}"
+      },
+      "relay_output": {
+        "name": "Uscita relè {number}"
+      },
+      "heat_energy": {
+        "name": "Energia termica"
+      },
+      "power": {
+        "name": "Potenza"
+      },
+      "volume_flow": {
+        "name": "Portata volumetrica"
+      },
+      "pressure": {
+        "name": "Pressione"
+      },
+      "discovery_status": {
+        "name": "Stato del rilevamento configurazione"
+      },
+      "discovery_progress": {
+        "name": "Avanzamento del rilevamento configurazione"
       }
     },
     "button": {
       "vbus_performance_test": {
         "name": "Avvia test delle prestazioni VBus"
+      },
+      "discover_configuration": {
+        "name": "Rileva configurazione (avvia/pausa/riprendi)"
       }
+    },
+    "select": {
+      "relay_mode": {
+        "name": "Modalità relè R{number}"
+      },
+      "named_relay_mode": {
+        "name": "Modalità {output_name} (R{number})"
+      },
+      "display_temperature_unit": {
+        "name": "Unità di temperatura visualizzata"
+      },
+      "display_flow_unit": {
+        "name": "Unità di portata visualizzata"
+      },
+      "display_pressure_unit": {
+        "name": "Unità di pressione visualizzata"
+      },
+      "display_energy_unit": {
+        "name": "Unità di energia visualizzata"
+      },
+      "logging_method": {
+        "name": "Metodo di registrazione su scheda SD"
+      },
+      "heating_mode": {
+        "name": "Modalità riscaldamento configurata"
+      },
+      "coupled_heating_mode": {
+        "name": "Modalità riscaldamento configurata (inclusi circuiti accoppiati)"
+      }
+    },
+    "switch": {
+      "invert_display": {
+        "name": "Inverti display del regolatore"
+      },
+      "daylight_saving": {
+        "name": "Ora legale automatica"
+      }
+    },
+    "number": {
+      "logging_interval": {
+        "name": "Intervallo di registrazione su scheda SD"
+      },
+      "flow_setpoint": {
+        "name": "Setpoint di mandata costante"
+      },
+      "store_setpoint": {
+        "name": "Temperatura obiettivo accumulo"
+      },
+      "room_setpoint": {
+        "name": "Setpoint termostato ambiente {number}"
+      },
+      "holiday_remaining_days": {
+        "name": "Giorni di vacanza rimanenti del regolatore"
+      }
+    },
+    "text": {
+      "monday": {
+        "name": "Lunedì"
+      },
+      "tuesday": {
+        "name": "Martedì"
+      },
+      "wednesday": {
+        "name": "Mercoledì"
+      },
+      "thursday": {
+        "name": "Giovedì"
+      },
+      "friday": {
+        "name": "Venerdì"
+      },
+      "saturday": {
+        "name": "Sabato"
+      },
+      "sunday": {
+        "name": "Domenica"
+      }
+    }
+  },
+  "device": {
+    "weekly_program": {
+      "name": "RESOL Programma settimanale {number}"
+    },
+    "function_anlage_wf": {
+      "name": "RESOL Funzione impianto {number}"
+    },
+    "function_solar_wf": {
+      "name": "RESOL Funzione solare opzionale {number}"
+    },
+    "function_solar_sp": {
+      "name": "RESOL Accumulo solare {number}"
+    },
+    "function_solar_kol": {
+      "name": "RESOL Collettore solare {number}"
+    },
+    "function_solar_bypass": {
+      "name": "RESOL Bypass solare {number}"
+    },
+    "function_solar_csbypass": {
+      "name": "RESOL Bypass solare CS {number}"
+    },
+    "function_solar_zieltemperatur": {
+      "name": "RESOL Temperatura obiettivo solare {number}"
+    },
+    "function_solar_roehrenkollektor": {
+      "name": "RESOL Collettore a tubi solare {number}"
+    },
+    "function_solar_extwt": {
+      "name": "RESOL Scambiatore di calore solare esterno {number}"
+    },
+    "function_heizung_wf": {
+      "name": "RESOL Funzione riscaldamento opzionale {number}"
+    },
+    "function_heizung_heizkreis": {
+      "name": "RESOL Circuito di riscaldamento {number}"
     }
   }
 }

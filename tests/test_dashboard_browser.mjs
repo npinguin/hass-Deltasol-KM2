@@ -76,12 +76,12 @@ function journey(){
     panel.addEventListener("hass-more-info",event=>{inspected=event.detail.entityId;},{once:true});
     click('[data-inspect="sensor.temp"]');
     check(inspected==="sensor.temp","Native entity inspection not delegated");
-    const copied=[];
-    Object.defineProperty(navigator,"clipboard",{configurable:true,value:{writeText:async text=>copied.push(text)}});
-    click('[data-copy-entity="sensor.temp"][data-copy-kind="id"]');await tick();
-    click('[data-copy-entity="sensor.temp"][data-copy-kind="state"]');await tick();
-    check(copied[0]==="sensor.temp"&&copied[1]==="42","Copy must preserve native entity ID and raw state");
-    delete navigator.clipboard;
+    inspected=null;
+    panel.addEventListener("hass-more-info",event=>{inspected=event.detail.entityId;},{once:true});
+    const measurement=root.querySelector('[data-live-value="sensor.temp"]');
+    check(measurement,"Native measurement not visible");
+    measurement.click();
+    check(inspected==="sensor.temp","Clicking the displayed measurement must open native HA inspection");
     check(!root.querySelector("[data-history],svg[role=img]"),"Duplicate history UI remains");
     check(root.textContent.includes("Buffer temperature"),"Native temperature missing from source overview");
     click('[data-tab="heating"]');

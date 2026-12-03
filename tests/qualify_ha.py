@@ -2052,7 +2052,8 @@ async def qualify_native_browser(
                         "return !p.shadowRoot.querySelector('[data-history],svg[role=img]');"
                     )
                     await panel(
-                        f"p.shadowRoot.querySelector({inspect_button}).click();"
+                        f"const entity=p.shadowRoot.querySelector({inspect_button});"
+                        "(entity.querySelector('[data-live-value]')||entity).click();"
                         "return true;"
                     )
                     await ready(
@@ -8939,6 +8940,7 @@ async def native_naming_continuity(hass, entry, registry, sensor, power):
             ("nl", "Temperatuur 1", "Vermogen"),
             ("fr", "Température 1", "Puissance"),
             ("de", "Temperatur 1", "Leistung"),
+            ("it", "Temperatura 1", "Potenza"),
             ("en", "Temperature 1", "Power"),
         ):
             await locale(language, channel_name, power_name)

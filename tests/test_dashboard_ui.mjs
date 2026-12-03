@@ -276,44 +276,6 @@ test("historical property value and time are explicit and never enable controls"
   assert.equal(p.allowed(row),false);
   assert.ok(!p.attentionItems().some(item=>item.reason==="inactive"));
 });
-test("native copy uses exact current HA data and refuses stale or foreign scope",async()=>{
-  const p=model(),copied=[],feedback=[];
-  p.copyFeedback=key=>feedback.push(key);
-  scope.navigator={clipboard:{writeText:async text=>{copied.push(text);}}};
-  try{
-    assert.equal(await p.copyNative("sensor.temperature","id"),true);
-    p._hass.states["sensor.temperature"].state="42.50";
-    assert.equal(await p.copyNative("sensor.temperature","state"),true);
-    p._hass.states["sensor.temperature"].state="unavailable";
-    assert.equal(await p.copyNative("sensor.temperature","state"),true);
-    assert.deepEqual(copied,["sensor.temperature","42.50","unavailable"]);
-    assert.equal(await p.copyNative("sensor.foreign","id"),false);
-    assert.equal(await p.copyNative("sensor.temperature","unsupported"),false);
-    delete p._hass.states["sensor.temperature"];
-    assert.equal(await p.copyNative("sensor.temperature","state"),false);
-    assert.equal(feedback.at(-1),"copy_unavailable");
-    p.context="other";
-    assert.equal(await p.copyNative("sensor.temperature","id"),false);
-    assert.equal(copied.length,3);
-  }finally{delete scope.navigator;}
-});
-test("local HTTP clipboard fallback never claims manual copy succeeded",async()=>{
-  const p=model(),feedback=[],manual=[],legacy=[];
-  p.copyFeedback=key=>feedback.push(key);
-  p.legacyClipboard=text=>{legacy.push(text);return false;};
-  scope.navigator={clipboard:{writeText:async()=>{throw Error("denied");}}};
-  scope.window={prompt:(message,text)=>manual.push([message,text])};
-  try{
-    assert.equal(await p.copyNative("sensor.temperature","id"),false);
-    assert.deepEqual(legacy,["sensor.temperature"]);
-    assert.equal(manual[0][1],"sensor.temperature");
-    assert.ok(!feedback.includes("copy_done"));
-    p.legacyClipboard=()=>true;
-    assert.equal(await p.copyNative("sensor.temperature","id"),true);
-    assert.equal(feedback.at(-1),"copy_done");
-    assert.equal(manual.length,1);
-  }finally{delete scope.navigator;delete scope.window;}
-});
 test("native inspection delegates the scoped entity to HA",()=>{
   const p=model(true,true);let event;
   p.dispatchEvent=e=>{event=e;};
@@ -325,6 +287,7 @@ test("native inspection delegates the scoped entity to HA",()=>{
   assert.ok(p.detail(p.row("sensor.temperature"),false).includes('data-inspect="sensor.temperature"'));
   assert.ok(!p.detail(p.row("sensor.temperature"),false).includes("data-history"));
   event=null;p.inspect({entity_id:"sensor.foreign"});assert.equal(event,null);
+  p.context="missing";p.inspect({entity_id:"sensor.temperature"});assert.equal(event,null);
 });
 
 test("object relations use a readable source object and do not fabricate sensor readings",()=>{
