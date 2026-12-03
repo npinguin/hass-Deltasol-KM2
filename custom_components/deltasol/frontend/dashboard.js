@@ -42,7 +42,7 @@ const LABELS={
 };
 const MODE_LABELS={"nl":{"AND":"EN","Activated":"Geactiveerd","Auto":"Auto","Average":"Gemiddelde","Both":"Beide","CO2":"CO₂","Coal":"Steenkool","Collector cooling":"Collectorkoeling","Cyclic (overwrite oldest)":"Cyclisch (oudste overschrijven)","Day":"Dag","Day/Night":"Dag/Nacht","Day/Off":"Dag/Uit","Deactivated":"Gedeactiveerd","Disabled":"Uitgeschakeld","External switch":"Externe schakelaar","Gallon":"Gallon","Gas":"Gas","Holiday":"Vakantie","Linear":"Lineair","Litre":"Liter","MBTU":"MBTU","Max":"Maximum","Maximum":"Maximum","Min":"Minimum","Minimum":"Minimum","NAND":"NIET-EN","NOR":"NIET-OF","Night":"Nacht","None":"Geen","OR":"OF","Off":"Uit","Oil":"Stookolie","On":"Aan","On/Off":"Aan/Uit","Outdoor":"Buiten","Pendulum":"Pendelladen","Successive":"Opeenvolgend","Summer":"Zomer","System cooling":"Systeemkoeling","Temperature":"Temperatuur","Thermostat":"Thermostaat","Time":"Tijd","Zone":"Zone","bar":"bar","kWh":"kWh","psi":"psi","°C":"°C","°F":"°F"},"fr":{"AND":"ET","Activated":"Activé","Auto":"Auto","Average":"Moyenne","Both":"Les deux","CO2":"CO₂","Coal":"Charbon","Collector cooling":"Refroidissement du capteur","Cyclic (overwrite oldest)":"Cyclique (écraser le plus ancien)","Day":"Jour","Day/Night":"Jour/Nuit","Day/Off":"Jour/Arrêt","Deactivated":"Désactivé","Disabled":"Désactivé","External switch":"Commutateur externe","Gallon":"Gallon","Gas":"Gaz","Holiday":"Vacances","Linear":"Linéaire","Litre":"Litre","MBTU":"MBTU","Max":"Maximum","Maximum":"Maximum","Min":"Minimum","Minimum":"Minimum","NAND":"NON-ET","NOR":"NON-OU","Night":"Nuit","None":"Aucun","OR":"OU","Off":"Arrêt","Oil":"Fioul","On":"Marche","On/Off":"Marche/Arrêt","Outdoor":"Extérieur","Pendulum":"Alternance","Successive":"Successif","Summer":"Été","System cooling":"Refroidissement du système","Temperature":"Température","Thermostat":"Thermostat","Time":"Temps","Zone":"Zone","bar":"bar","kWh":"kWh","psi":"psi","°C":"°C","°F":"°F"}};
 const DAYS=["Mo","Di","Mi","Do","Fr","Sa","So"];
-const SECTIONS = ["overview","solar","heating","hot_water","outputs","energy","settings","engineering"];
+const SECTIONS = ["overview","solar","heating","hot_water","outputs","energy","settings","engineering","diagnostics"];
 const escape = value => String(value ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const style = " :host{display:block;color:var(--primary-text-color);background:var(--primary-background-color);min-height:100%;font:inherit}*{box-sizing:border-box}main{max-width:1440px;margin:auto;padding:clamp(12px,3vw,32px)}header{display:flex;gap:12px;align-items:center;flex-wrap:wrap}h1{font-size:1.8rem;margin:0}h2{font-size:1.1rem;margin:0 0 12px}h3{font-size:1rem;margin:0 0 6px}p{line-height:1.45}nav{display:flex;gap:6px;flex-wrap:wrap;border-bottom:1px solid var(--divider-color);padding:12px 0;margin:10px 0 18px}button,input,select{font:inherit;color:inherit;background:var(--card-background-color);border:1px solid var(--divider-color);border-radius:8px;padding:9px;max-width:100%}button{cursor:pointer;min-height:40px}button:disabled{opacity:.5;cursor:not-allowed}button.active,button.primary{background:var(--primary-color);color:var(--text-primary-color,#fff);border-color:transparent}button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid var(--primary-color);outline-offset:2px}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,320px),1fr));gap:14px}.card{padding:16px;border:1px solid var(--divider-color);border-radius:14px;background:var(--card-background-color);min-width:0}.line{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding:10px 0;border-bottom:1px solid var(--divider-color)}.line:last-child{border:0}.inspect{padding:0;border:0;background:none;text-align:left;min-height:32px;color:var(--primary-color);overflow-wrap:anywhere}.brand{width:36px;height:36px;object-fit:contain}.value{font-weight:600;overflow-wrap:anywhere}.muted,small{color:var(--secondary-text-color)}.warning{color:var(--warning-color,#aa6b00)}.actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap}.grow{flex:1}.toolbar{margin:12px 0;display:flex;gap:8px;align-items:center;flex-wrap:wrap}.technical{overflow:auto;max-height:65vh}pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:.85rem}.notice{padding:10px 0;min-height:1.8em}.interval{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:8px 0}.interval input{max-width:135px}table{width:100%;border-collapse:collapse;text-align:left;font-size:.85rem}th,td{padding:8px;border-bottom:1px solid var(--divider-color);overflow-wrap:anywhere}a{color:var(--primary-color)}@media(max-width:520px){main{padding:12px}nav button{font-size:.9rem;padding:8px}.card{padding:12px}.line{align-items:flex-start}.actions{width:100%}header select{width:100%}}";
 class ResolDashboard extends HTMLElement {
@@ -314,10 +314,11 @@ class ResolDashboard extends HTMLElement {
   visibleRows(asset,tab=this.tab){
     // Keep unconfirmed, unnamed inputs in object details and Engineering.
     // Previously measured inputs, named inputs and native alarms remain visible.
-    const rows=this.object||tab==="engineering"?asset.capabilities:asset.capabilities.filter(row=>row.availability!=="input_unconfirmed"||row.renamed);
+    if(tab==="diagnostics")return asset.capabilities.filter(row=>row.depth==="diagnostics");
+    const rows=asset.capabilities.filter(row=>row.depth!=="diagnostics"&&(tab==="engineering"||row.availability!=="module_not_observed")&&(this.object||tab==="engineering"||row.availability!=="input_unconfirmed"||row.renamed));
     if(tab==="outputs")return rows.filter(row=>row.section==="outputs");
     if(tab==="settings")return rows.filter(row=>row.depth==="settings"||row.depth==="controls");
-    if(tab==="engineering")return this.object?rows:rows.filter(row=>row.depth==="engineering"||row.availability==="input_unconfirmed");
+    if(tab==="engineering")return this.object?rows:rows.filter(row=>row.depth==="engineering"||["input_unconfirmed","module_not_observed"].includes(row.availability));
     if(tab==="energy")return rows.filter(row=>row.section==="energy"&&row.depth!=="engineering");
     if(tab==="overview"){
       const operational=rows.filter(row=>row.depth==="status"||row.depth==="controls"||row.role==="configured_activity");
@@ -347,7 +348,7 @@ class ResolDashboard extends HTMLElement {
         else if(row.role==="attention"&&this.valid(row)&&this.state(row)?.state==="on")reason="alarm_action";
         else if(!this.valid(row))reason=row.availability&&row.availability!=="available"?row.availability:"unknown";
         else continue;
-        if(reason==="inactive"||reason==="input_unconfirmed"&&!row.renamed||reason==="parameter_unavailable"&&h?.parameter_current===false)continue;
+        if(reason==="inactive"||reason==="module_not_observed"||reason==="input_unconfirmed"&&!row.renamed||reason==="parameter_unavailable"&&h?.parameter_current===false)continue;
         if(!groups.has(reason))groups.set(reason,[]);
         groups.get(reason).push(row);
       }
@@ -495,7 +496,35 @@ class ResolDashboard extends HTMLElement {
     }catch(error){if(this.context===context)this.notice=this.t(error?.code==="action_rejected"?"action_rejected":"action_uncertain");}
     finally{this.pending=false;await this.load();this.render();}
   }
+  diagnosticsView(){
+    const rows=this.rows().filter(row=>row.depth==="diagnostics");
+    const value=(raw,unit="")=>raw==null?this.t("not_confirmed"):typeof raw==="number"?this.formatNumber(raw)+unit:typeof raw==="boolean"?this.optionLabel(raw?"On":"Off"):String(raw).replaceAll("_"," ");
+    const line=(label,raw,unit="")=>'<div class="line"><span>'+escape(label)+'</span><strong>'+escape(value(raw,unit))+'</strong></div>';
+    const metric=(attrs,label,key,unit="")=>line(label,attrs[key],unit);
+    const stageTable=report=>{
+      if(!report)return '<p class="muted">'+escape(this.t("not_confirmed"))+'</p>';
+      return line("Release",report.release_version)+line("Finished",report.finished_at)+line("Result",report.status)+line("Stop reason",report.reason)+line("Maximum verified batch",report.maximum_verified_batch)+'<table><thead><tr><th>Batch</th><th>Passed / samples</th><th>Mean (s)</th><th>Failed sessions</th><th>Release failures</th></tr></thead><tbody>'+Object.entries(report.stages||{}).map(([size,s])=>'<tr><td>'+escape(size)+'</td><td>'+escape(s.passed+" / "+s.samples)+'</td><td>'+escape(value(s.mean_seconds))+'</td><td>'+escape(s.failed_sessions)+'</td><td>'+escape(s.release_failures)+'</td></tr>').join("")+'</tbody></table>';
+    };
+    return '<div class="grid">'+rows.filter(row=>row.kind!=="button").map(row=>{
+      const state=this.state(row),a=state?.attributes||{};
+      let body=line(this.t("status"),state?.state);
+      if(row.role==="http_communication"){
+        body+=[["Desired polling","desired_poll_interval_seconds"," s"],["Effective polling","effective_poll_interval_seconds"," s"],["Actual request spacing","last_spacing_seconds"," s"],["Last response","last_duration_seconds"," s"],["Average response","average_duration_seconds"," s"],["Maximum response","maximum_duration_seconds"," s"],["Successful polls","successful_polls"],["Failed polls","failed_polls"],["Last successful poll","last_success_at"],["Last error","last_error"],["Recovery reason","recovery_reason"],["Reported fields","reported_field_count"],["Relevant fields","relevant_field_count"],["Unobserved module fields","unobserved_module_field_count"],["Cached relevant fields","cached_relevant_field_count"],["Maximum reported packet age","maximum_reported_packet_age_seconds"," s"],["Recommended polling","recommended_poll_interval_seconds"," s"],["Recommendation evidence","recommendation_status"]].map(([label,key,unit])=>metric(a,label,key,unit)).join("");
+      }else if(row.role==="vbus_communication"){
+        body+=[["Successful sessions","successful_sessions"],["Failed sessions","failed_sessions"],["TCP connections","tcp_connections"],["Reused connections","reused_connections"],["Connection reuse","connection_reuse_percent"," %"],["Reads","read_requests"],["Lookups","lookup_requests"],["Release failures","release_failures"],["Resync attempts","read_resync_attempts"],["Last session","last_session_finished_at"]].map(([label,key,unit])=>metric(a,label,key,unit)).join("");
+        if(a.last_failure)body+=line("Last error",a.last_failure.error)+line("Failure phase",a.last_failure.phase)+line("Failure observed",a.last_failure.observed_at);
+        body+='<h3>Session timings</h3>'+Object.entries(a.phase_timings||{}).map(([phase,t])=>line(phase,t.average_seconds," s")+ '<small>Maximum: '+escape(value(t.maximum_seconds," s"))+' · Last: '+escape(value(t.last_seconds," s"))+'</small>').join("");
+      }else if(row.role==="vbus_performance"){
+        body+=[["Periodic","periodic"],["Next due","next_due"],["Wait reason","wait_reason"],["Active samples","active_sample_count"],["Comparable context","comparable"]].map(([label,key])=>metric(a,label,key)).join("");
+        body+='<h3>Latest benchmark</h3>'+stageTable(a.latest)+'<h3>Previous benchmark</h3>'+stageTable(a.previous);
+        const button=rows.find(item=>item.role==="vbus_performance_test"&&item.kind==="button");
+        if(button)body+=this.detail(button,true);
+      }
+      return '<section class="card"><h2><button class="inspect" data-inspect="'+escape(row.entity_id)+'">'+escape(this.capabilityLabel(row))+'</button></h2>'+body+'</section>';
+    }).join("")+'</div>';
+  }
   cards(){
+    if(this.tab==="diagnostics")return this.diagnosticsView();
     const assets=(this.current()?.objects||[]).filter(asset=>!this.object||asset.id===this.object);
     const cards=assets.map(asset=>{
       const rows=this.visibleRows(asset).filter(row=>this.tab!=="settings"||!row.schedule||!row.program);

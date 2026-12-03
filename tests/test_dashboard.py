@@ -134,6 +134,18 @@ class DashboardTests(unittest.TestCase):
         self.assertFalse(self.ns["enabled"](entry))
         self.assertFalse(self.ns["engineering_enabled"](entry, admin))
 
+    def test_diagnostics_permission_is_independent_of_engineering(self):
+        access = self.ns["capability_access"]
+        row = SimpleNamespace(entity_id="sensor.health", entity_category="diagnostic")
+        state = SimpleNamespace(state="connected")
+        admin = SimpleNamespace(is_admin=True)
+        resident = SimpleNamespace(is_admin=False)
+        self.assertEqual(
+            access(row, None, state, admin, False, diagnostic=True),
+            ("diagnostics", False),
+        )
+        self.assertIsNone(access(row, None, state, resident, True, diagnostic=True))
+
     def test_permitted_control_is_not_engineering_permission(self):
         check = MagicMock(return_value=True)
         user = SimpleNamespace(

@@ -46,6 +46,22 @@ test("administrator Settings and optional Engineering share same object",()=>{
   assert.equal(p.visibleRows(p.current().objects[0]).length,1);
   assert.equal(p.allowed(p.row("button.discovery")),true);
 });
+test("Diagnostics is rightmost and reads native states without Engineering",()=>{
+  const p=model(true,false);
+  const asset=p.current().objects[0];
+  asset.capabilities.push({entity_id:"sensor.http",depth:"diagnostics",section:"diagnostics",kind:"sensor",role:"http_communication"});
+  p._hass.states["sensor.http"]={state:"connected",attributes:{desired_poll_interval_seconds:60,effective_poll_interval_seconds:60}};
+  assert.equal(p.tabs().at(-1),"diagnostics");
+  assert.ok(!p.tabs().includes("engineering"));
+  p.current().engineering=true;
+  assert.equal(p.tabs().at(-2),"engineering");
+  assert.equal(p.tabs().at(-1),"diagnostics");
+  assert.ok(!p.visibleRows(asset,"overview").some(row=>row.depth==="diagnostics"));
+  p.tab="diagnostics";
+  assert.match(p.diagnosticsView(),/Desired polling/);
+  assert.match(p.diagnosticsView(),/60 s/);
+  assert.equal(p.visibleRows(asset).length,1);
+});
 test("weekly preview carries authoritative baseline to native action",async()=>{
   const p=model(true,true);
   p.editor={id:"text.week",windows:[["08:00","10:00"]],review:null};
