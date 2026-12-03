@@ -118,10 +118,10 @@ DISCOVERY_BATCH_GAP_SECONDS = 1
 DISCOVERY_START_RETRY_SECONDS = 60
 OBSERVATION_SAVE_INTERVAL = 60
 UNRESOLVED_MEASUREMENT_RETRY_SECONDS = 30
-# Relay and operating-setting reads can need separate serialized grants.
-# Reserve two 1.5s cooldowns plus a small scheduling/wire margin, without
-# changing the physical grant cooldown or the five-second target.
-OPERATIONAL_REFRESH_LEAD = timedelta(seconds=3.5)
+# Parameters share the slow physical grant channel, unlike bulk HTTP packets.
+# A normal read cycle must leave capacity for live telemetry and user actions.
+# Initial corrective candidate; validate the cadence against field-paced traces.
+OPERATIONAL_REFRESH_INTERVAL = timedelta(seconds=30)
 
 PLATFORMS: list[Platform] = [
     Platform.SENSOR,
@@ -2290,28 +2290,22 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
     def _next_refresh_interval(self, result):
         if result.controller is None:
             return timedelta(seconds=30)
-        # HA schedules after refresh completion, not after its first grant.
-        # Use actual observation deadlines so early grants do not incur
-        # another full five-second sleep behind later background grants.
-        interval = max(
-            1,
-            result.operational_deadline(
-                datetime.now(UTC),
-                timedelta(seconds=MIN_SCAN_INTERVAL),
-                lead=OPERATIONAL_REFRESH_LEAD,
-            ),
+        # Use actual observation deadlines but never spin on an overdue
+        # routine read. Explicit actions and recovery use their existing paths.
+        interval = result.operational_deadline(
+            datetime.now(UTC), OPERATIONAL_REFRESH_INTERVAL
         )
         if result.selector_coverage["pending"] > 0:
             # Bootstrap bounded selector batches on ordinary polling. A
             # completed property grant does not complete selector discovery.
-            return timedelta(seconds=1)
+            return timedelta(seconds=MIN_SCAN_INTERVAL)
         if self._last_full_attempt is not None:
             # A scoped read must not reset the full-scan deadline.
             remaining = self._full_refresh_interval().total_seconds() - (
                 monotonic() - self._last_full_attempt
             )
-            interval = min(interval, max(1, remaining))
-        return timedelta(seconds=interval)
+            interval = min(interval, remaining)
+        return timedelta(seconds=max(MIN_SCAN_INTERVAL, interval))
 
     def _publish_action(self, snapshot):
         # The verified action updates the existing snapshot, not the polling
@@ -3110,9 +3104,8 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                     }
                     due = previous.due_scope(
                         datetime.now(UTC),
-                        timedelta(seconds=MIN_SCAN_INTERVAL),
+                        OPERATIONAL_REFRESH_INTERVAL,
                         self._full_refresh_interval(),
-                        lead=OPERATIONAL_REFRESH_LEAD,
                         excluded_names=disabled,
                     )
                     # Recover failed objects alongside ordinary due observations.
