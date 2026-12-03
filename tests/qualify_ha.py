@@ -8862,6 +8862,13 @@ async def native_priority_control_recovery(hass, entry, registry):
         previous_manual = hass.states.get(manual).state
         assert previous_manual != "unavailable"
         await set_mode(manual, "Min")
+        # A confirmed relay action can queue secondary property reads. Finish
+        # that demand before injecting a fault into the next relay observation.
+        # A property-only partial refresh has a different availability contract.
+        await relay.async_refresh()
+        await hass.async_block_till_done()
+        assert relay.last_update_success and not relay._control_recovery
+        assert not relay._pending_names and not relay._pending_weekly_owners
         cohort = operational_ids(relay.data)
         assert {uid, SELECT_UID} <= cohort
         expected = frozenset(
@@ -8883,6 +8890,8 @@ async def native_priority_control_recovery(hass, entry, registry):
             nonlocal armed
             scopes.append(args[4] if len(args) > 4 else None)
             if not armed:
+                scope = scopes[-1]
+                assert scope is None or scope.relays, scope
                 armed = True
                 Peer.drop_next_offer = True
                 if failure_count == 3:
@@ -8915,7 +8924,7 @@ async def native_priority_control_recovery(hass, entry, registry):
                 # The first failure returns control to the scheduler; no
                 # exhausted three-attempt background plan.
                 assert armed and health["failed_sessions"] == before + 1
-                assert not relay.last_update_success
+                assert not relay.last_update_success, (scopes, health)
                 assert hass.states.get(manual).state == "unavailable"
                 assert hass.states.get(sibling).state == "unavailable"
                 assert (
