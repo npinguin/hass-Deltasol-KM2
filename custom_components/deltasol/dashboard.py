@@ -417,8 +417,9 @@ def dashboard_objects(hass, user):
         # A newly reported fault may have no valid historical observation.
         # Retain exact source metadata for classification, not a value or stamp.
         for key, endpoint in (telemetry.data or {}).items():
-            if key in telemetry.telemetry_observations or not reserved_temperature(
-                endpoint
+            if key in telemetry.telemetry_observations or not (
+                reserved_temperature(endpoint)
+                or key in telemetry.unobserved_module_keys
             ):
                 continue
             serial = endpoint.product_details["serial"]

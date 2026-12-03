@@ -560,6 +560,7 @@ class Peer:
     mode = 4
     em_mode = 2
     em_present = True
+    unused_module_commands = False
     presence_lookup = True
     deny = False
     authentication_denials = 0
@@ -1571,6 +1572,38 @@ class HttpHandler(BaseHTTPRequestHandler):
             if Peer.all_packet_timestamps and Peer.packet_timestamp is not None:
                 for packet in result["headersets"][0]["packets"]:
                     packet["timestamp"] = Peer.packet_timestamp
+            if Peer.unused_module_commands:
+                # The actual KM2 bulk HTTP representation: BX Plus emits
+                # commands even to module addresses that never return data.
+                for address in range(0x6652, 0x6656):
+                    fields = {}
+                    for number in range(5):
+                        for channel in range(2):
+                            offset = 8 * number + 4 * channel
+                            fields[f"{offset:03d}_1_0"] = ("Speed", "%", 0)
+                            fields[f"{offset + 1:03d}_3_0"] = ("Timer", "s", 0)
+                    for number in range(6):
+                        fields[f"{40 + number:03d}_1_0"] = ("Output type", "", 0)
+                    result["headers"].append(
+                        {
+                            "id": f"00_{address:04X}_7112_0200",
+                            "description": "Module command",
+                            "destination_name": f"EM #{address - 0x6650}",
+                            "source_name": "DeltaSol BX Plus",
+                            "fields": [
+                                {"id": field, "name": name, "unit": unit}
+                                for field, (name, unit, _) in fields.items()
+                            ],
+                        }
+                    )
+                    result["headersets"][0]["packets"].append(
+                        {
+                            "timestamp": Peer.snapshot_timestamp - 55,
+                            "field_values": [
+                                {"raw_value": value} for _, _, value in fields.values()
+                            ],
+                        }
+                    )
             if self.server.server_port in GENERIC_GATEWAYS or (
                 Peer.secondary_unknown and self.server.server_port == 18081
             ):
@@ -6892,8 +6925,88 @@ async def native_monitoring_lifecycle(hass, entry, registry):
                 registry.async_update_entity(entity_id, disabled_by=None)
 
 
+async def native_diagnostics_topology(hass, entry, registry):
+    """Real HTTP packets to unobserved modules never create operational demand."""
+    runtime = entry.runtime_data
+    telemetry = runtime.coordinator
+    relay = runtime.relay_coordinator
+    entities = {
+        kind: registry.async_get_entity_id(
+            "sensor", "deltasol", f"{entry.entry_id}_{kind}"
+        )
+        for kind in ("http_communication", "vbus_communication", "vbus_performance")
+    }
+    assert all(entities.values())
+    devices = {registry.async_get(entity).device_id for entity in entities.values()}
+    assert len(devices) == 1
+    assert all(
+        registry.async_get(entity).entity_category.value == "diagnostic"
+        for entity in entities.values()
+    )
+    original = (
+        Peer.all_packet_timestamps,
+        Peer.packet_timestamp,
+        Peer.snapshot_timestamp,
+    )
+    mutations = (Peer.writes, Peer.saves, Peer.bulk_saves)
+    try:
+        Peer.packet_timestamp = int(time.time())
+        Peer.snapshot_timestamp = Peer.packet_timestamp
+        Peer.all_packet_timestamps = True
+        Peer.unused_module_commands = True
+        await telemetry.async_refresh()
+        await hass.async_block_till_done()
+        excluded = telemetry.unobserved_module_keys
+        assert len(excluded) == 104, sorted(excluded)
+        assert excluded <= telemetry.stale_http_keys
+        assert not excluded & telemetry.telemetry_observations.keys()
+        assert not excluded & telemetry.action_telemetry.keys()
+        assert all(
+            registry.async_get_entity_id("sensor", "deltasol", f"isolated-gateway_{key}")
+            is None
+            for key in excluded
+        )
+        http = hass.states.get(entities["http_communication"])
+        assert http.state == "connected"
+        assert http.attributes["desired_poll_interval_seconds"] == 60
+        assert http.attributes["effective_poll_interval_seconds"] == 60
+        assert http.attributes["unobserved_module_field_count"] == 104
+        assert http.attributes["module_presence"] == {
+            "0x6651": "source_observed",
+            **{f"0x{address:04X}": "not_observed" for address in range(0x6652, 0x6656)},
+        }
+        assert http.attributes["last_duration_seconds"] >= 0
+        assert http.attributes["successful_polls"] >= 1
+        assert not http.attributes["recovery_reason"]
+        assert hass.states.get(entities["vbus_performance"]).attributes[
+            "periodic"
+        ] == runtime.performance_test.periodic
+        before = (Peer.temperature_reads, Peer.module_temperature_reads, Peer.hqm_reads)
+        await relay.async_refresh()
+        assert before == (
+            Peer.temperature_reads,
+            Peer.module_temperature_reads,
+            Peer.hqm_reads,
+        )
+        vbus = hass.states.get(entities["vbus_communication"])
+        assert vbus.attributes["successful_sessions"] > 0
+        assert vbus.attributes["phase_timings"]["session"]["average_seconds"] >= 0
+        assert (Peer.writes, Peer.saves, Peer.bulk_saves) == mutations
+        print("NATIVE_CONTRACT 104 excluded module fields and native diagnostics PASS", flush=True)
+    finally:
+        Peer.unused_module_commands = False
+        (
+            Peer.all_packet_timestamps,
+            Peer.packet_timestamp,
+            Peer.snapshot_timestamp,
+        ) = original
+        await telemetry.async_refresh()
+        await hass.async_block_till_done()
+
+
 async def native_temperature_fallback(hass, entry, registry):
     """DS-REL-01/03/04: shared exact HTTP/VBus identity and recovery journey."""
+    await native_diagnostics_topology(hass, entry, registry)
     # Missing temperature in a healthy HTTP snapshot, with a live
     # controller packet still present. Exercise the real fallback
     # through normal relay refresh, no new entity or writer.
@@ -8071,6 +8184,12 @@ async def native_vbus_performance_test(hass, entry, registry):
                 assert report["status"] == "complete", report
                 assert report["release_version"] == "1.3.2", report
                 assert report["maximum_verified_batch"] == 16, report
+                diagnostic = registry.async_get_entity_id(
+                    "sensor", "deltasol", f"{entry.entry_id}_vbus_performance"
+                )
+                assert diagnostic
+                assert hass.states.get(diagnostic).attributes["latest"]["release_version"] == "1.3.2"
+                assert hass.states.get(diagnostic).attributes["latest"]["maximum_verified_batch"] == 16
                 assert [sample["requested"] for sample in report["samples"]] == (
                     [1] * 3 + [4] * 3 + [8] * 3 + [16] * 3
                 )
@@ -8207,6 +8326,13 @@ async def native_vbus_performance_test(hass, entry, registry):
                 assert current.performance_test.latest == repeated
                 assert current.performance_test.previous == report
                 assert not current.performance_test.periodic
+                assert registry.async_get_entity_id(
+                    "sensor", "deltasol", f"{entry.entry_id}_vbus_performance"
+                ) == diagnostic
+                attributes = hass.states.get(diagnostic).attributes
+                assert attributes["latest"]["release_version"] == "1.3.2"
+                assert attributes["previous"]["finished_at"] == report["finished_at"]
+                assert not attributes["periodic"]
                 assert (
                     registry.async_get_entity_id("select", "deltasol", MAIN_R1_UID)
                     == manual

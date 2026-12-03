@@ -29,6 +29,42 @@ def safe_version(value):
     return None
 
 
+def module_presence(current, historical):
+    """Distinguish reported sources from command targets and retained evidence."""
+    inventory = device_inventory(current)
+    previous = device_inventory(historical)
+    profile, controller = find_profile(inventory)
+    if controller is None:
+        profile, controller = find_profile(previous)
+    if not profile or not profile.telemetry_binding:
+        return {}
+
+    def matching_owner(devices, address):
+        device = find_device(devices, address)
+        return bool(
+            device
+            and device.channel == controller.channel
+            and device.serial == controller.serial
+        )
+
+    addresses = {group.address for group in profile.groups}
+    addresses.discard(controller.address)
+    for key, endpoint in {**historical, **current}.items():
+        binding = profile.telemetry_binding(key, endpoint, controller)
+        if binding and binding[1].startswith("command/"):
+            addresses.add(binding[0])
+    return {
+        f"0x{address:04X}": (
+            "source_observed"
+            if matching_owner(inventory, address)
+            else "previously_observed_unavailable"
+            if matching_owner(previous, address)
+            else "not_observed"
+        )
+        for address in sorted(addresses)
+    }
+
+
 def http_communication_summary(telemetry):
     """Compact evidence from normal HTTP polls, never a new network probe."""
     stats = telemetry.http_statistics
@@ -78,6 +114,10 @@ def http_communication_summary(telemetry):
         ),
         "reported_field_count": len(telemetry.data or {}),
         "unobserved_module_field_count": len(telemetry.unobserved_module_keys),
+        "module_presence": module_presence(
+            telemetry.data or {} if telemetry.last_update_success else {},
+            telemetry.historical_data,
+        ),
         "relevant_field_count": len(relevant) if telemetry.last_update_success else 0,
         "cached_relevant_field_count": len(relevant & telemetry.stale_http_keys),
         "maximum_reported_packet_age_seconds": max(ages, default=None),
@@ -349,7 +389,9 @@ def telemetry_field_inventory(telemetry, discovery, capture, catalogue_identity)
             "unit": unit,
             "value": value if unit and numeric else None,
             "quality": (
-                "vbus_fallback"
+                "module_not_observed"
+                if key in getattr(telemetry, "unobserved_module_keys", ())
+                else "vbus_fallback"
                 if fallback
                 else "http_stale"
                 if stale
