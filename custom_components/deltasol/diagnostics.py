@@ -448,9 +448,7 @@ def telemetry_field_inventory(telemetry, discovery, capture, catalogue_identity)
             candidates, row["vbus_candidates"], strict=True
         ):
             current_context = (kind, components) in live_candidates
-            candidate["identity_context"] = (
-                "fresh" if current_context else "historical"
-            )
+            candidate["identity_context"] = "fresh" if current_context else "historical"
             candidate["runtime_eligible"] &= current_context
             if kind == "temperature_proxy":
                 candidate["encoding_evidence"] = (
