@@ -418,19 +418,26 @@ class DashboardTests(unittest.TestCase):
         secret = SimpleNamespace(
             name="Password", index=2, type_id="text", storage="persistent", metadata={}
         )
+        alias = SimpleNamespace(
+            name="Alias", index=2, type_id="text", storage="persistent", metadata={}
+        )
+        sensitivity = Mock(side_effect=lambda item: item.name == "Password")
         self.ns.update(
-            is_sensitive=lambda item: item.name == "Password",
+            is_sensitive=sensitivity,
             configuration_evidence=lambda *_: {"write_access": "not_verified"},
             menu_parameter_reason=lambda *_: "hardware_or_topology_assignment",
         )
         profile = SimpleNamespace(settings=(), binding_review=lambda *_: ((), {}))
-        catalog = SimpleNamespace(definitions=(public, secret), digest="verified")
+        catalog = SimpleNamespace(
+            definitions=(public, alias, secret), digest="verified"
+        )
         snapshot = SimpleNamespace(profile=profile, changeset=1)
         pack = self.ns["pack_engineering_report"]
         result = pack({"payload": "x" * 150000}, catalog, snapshot)
         self.assertEqual(result["encoding"], "gzip+base64")
         report = json.loads(gzip.decompress(base64.b64decode(result["data"])))
         self.assertEqual(set(report["reference_inventory"]), {"Schema"})
+        self.assertEqual(sensitivity.call_count, 3)
         self.assertEqual(
             report["operational_contracts_source"],
             {"changeset": "00000001", "digest": "verified"},

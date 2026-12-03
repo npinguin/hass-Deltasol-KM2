@@ -631,6 +631,12 @@ def configuration_report(
                 row["catalogue_binding"] = "verified"
             if setting.name in rejected:
                 row["rejected_variant_reasons"] = list(rejected[setting.name])
+    compatible_capture = (
+        capture
+        and profile
+        and capture.changeset == profile.configuration_changeset
+        and capture.catalog.matches(profile.address, capture.changeset)
+    )
     coverage = Counter()
     contract_coverage = Counter()
     for name, item in configuration.get("parameters", {}).items():
@@ -656,23 +662,14 @@ def configuration_report(
         elif control or relay_control or name in reference_contracts:
             item["write_access_reason"] = "live_capability_not_confirmed"
         elif (
-            capture
-            and profile
+            compatible_capture
             and profile.weekly_factory is not None
-            and capture.catalog.matches(profile.address, capture.changeset)
-            and capture.changeset == profile.configuration_changeset
             and re.fullmatch(
                 r"Wsu0_Schaltuhr_Woche_Tag(?:Mo|Di|Mi|Do|Fr|Sa|So)_Daten", name
             )
         ):
             item["write_access_reason"] = "reserved_native_weekly_slot"
-        elif (
-            capture
-            and profile
-            and profile.menu_review is not None
-            and capture.changeset == profile.configuration_changeset
-            and capture.catalog.matches(profile.address, capture.changeset)
-        ):
+        elif compatible_capture and profile.menu_review is not None:
             definition = capture.catalog.by_name.get(name)
             if reason := menu_parameter_reason(profile, definition):
                 item["write_access_reason"] = reason

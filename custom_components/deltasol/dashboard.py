@@ -1074,15 +1074,19 @@ def engineering_catalogue(profile, catalog, discovery):
     Static variants describe possible prerequisites. Only native discovery and
     the typed writer determine live applicability and permission to act.
     """
-    sensitive_indices = {
-        item.index
-        for item in catalog.definitions
-        if item.index is not None and is_sensitive(item)
-    }
+    sensitive_indices = set()
+    definitions = {}
+    for item in catalog.definitions:
+        if is_sensitive(item):
+            if item.index is not None:
+                sensitive_indices.add(item.index)
+        else:
+            definitions[item.name] = item
+    # Redact public aliases of sensitive indices, regardless of catalogue order.
     definitions = {
-        item.name: item
-        for item in catalog.definitions
-        if not is_sensitive(item) and item.index not in sensitive_indices
+        name: item
+        for name, item in definitions.items()
+        if item.index not in sensitive_indices
     }
     bound, rejected = profile.binding_review(discovery.changeset, catalog)
     contracts = {}
