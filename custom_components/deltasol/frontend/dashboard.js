@@ -306,8 +306,9 @@ class ResolDashboard extends HTMLElement {
     const attrs=state?.attributes||{};
     const limits=control&&row.kind==="number"&&Number.isFinite(attrs.min)&&Number.isFinite(attrs.max)?'<small style="display:block">'+escape(this.t("range_limits")+": "+attrs.min+" – "+attrs.max+(attrs.unit_of_measurement?" "+attrs.unit_of_measurement:"")+(Number.isFinite(attrs.step)?" · "+this.t("increment")+" "+attrs.step:""))+'</small>':"";
     const access=control&&["number","select","switch","text"].includes(row.kind)&&!row.control&&this.valid(row)?'<small>'+escape(this.t("not_writable"))+'</small>':"";
+    const liveValue=row.kind==="sensor"&&row.depth==="status"&&this.valid(row)?' data-live-value="'+escape(row.entity_id)+'"':"";
     const evidence=this.tab==="engineering"?'<details><summary>'+escape(this.t("source"))+'</summary><pre>'+escape(JSON.stringify({entity_id:row.entity_id,parameter:row.parameter,index:row.reference_index,source_address:row.source_address,controller_address:row.controller_address,references:row.live_reference_context,telemetry_packet:row.telemetry_packet,telemetry_field:row.telemetry_field,telemetry_source:row.telemetry_source,telemetry_parameter_mapping:row.telemetry_parameter_mapping,availability:row.availability},null,2))+'</pre></details>':"";
-    return '<div class="line"><div class="grow"><button class="inspect" title="'+escape(this.t("inspect"))+'" data-inspect="'+escape(row.entity_id)+'">'+escape(this.capabilityLabel(row))+'</button><div class="value'+(this.valid(row)||["inactive","module_not_observed","input_unconfirmed"].includes(row.availability)?"":" warning")+'">'+escape(this.value(row))+'</div>'+(reason?'<small class="'+(["module_not_observed","input_unconfirmed"].includes(row.availability)?"muted":"warning")+'">'+escape(reason)+'</small>':"")+(historical?'<div class="muted">'+escape(this.t("last_known")+": "+previous)+'</div>':"")+(historical?'<small style="display:block">'+escape(this.t("last_observed"))+': '+escape(new Date(row.last_observed_at).toLocaleString(this._hass?.language))+'</small>':'<small data-observed="'+escape(row.entity_id)+'" hidden></small>')+limits+access+evidence+'</div><div class="actions">'+(control?this.control(row):"")+'</div></div>';
+    return '<div class="line"><div class="grow"><button class="inspect" title="'+escape(this.t("inspect"))+'" data-inspect="'+escape(row.entity_id)+'">'+escape(this.capabilityLabel(row))+'</button><div class="value'+(this.valid(row)||["inactive","module_not_observed","input_unconfirmed"].includes(row.availability)?"":" warning")+'"'+liveValue+'>'+escape(this.value(row))+'</div>'+(reason?'<small class="'+(["module_not_observed","input_unconfirmed"].includes(row.availability)?"muted":"warning")+'">'+escape(reason)+'</small>':"")+(historical?'<div class="muted">'+escape(this.t("last_known")+": "+previous)+'</div>':"")+(historical?'<small style="display:block">'+escape(this.t("last_observed"))+': '+escape(new Date(row.last_observed_at).toLocaleString(this._hass?.language))+'</small>':'<small data-observed="'+escape(row.entity_id)+'" hidden></small>')+limits+access+evidence+'</div><div class="actions">'+(control?this.control(row):"")+'</div></div>';
   }
   visibleRows(asset,tab=this.tab){
     // Keep unconfirmed, unnamed inputs in object details and Engineering.
@@ -548,7 +549,13 @@ class ResolDashboard extends HTMLElement {
   }
   updateObservationLabels(){
     const rows=new Map(this.rows().map(row=>[row.entity_id,row]));
-    for(const node of this.shadowRoot.querySelectorAll("[data-observed]")){
+    for(const node of this.shadowRoot.querySelectorAll("[data-live-value],[data-observed]")){
+      if(node.dataset.liveValue){
+        const row=rows.get(node.dataset.liveValue);
+        const text=row?this.value(row):"";
+        if(node.textContent!==text)node.textContent=text;
+        continue;
+      }
       const row=rows.get(node.dataset.observed);
       const attrs=row?this.state(row)?.attributes:null;
       const stamp=attrs?.observed_at||attrs?.packet_at||row?.last_observed_at||attrs?.["Last Updated"];
@@ -573,7 +580,10 @@ class ResolDashboard extends HTMLElement {
     const options=this.installations.map(item=>'<option value="'+escape(item.id)+'" '+(item.id===this.context?"selected":"")+'>'+escape(item.name)+'</option>').join("");
     const objects=assets.map(asset=>'<option value="'+escape(asset.id)+'" '+(asset.id===this.object?"selected":"")+'>'+escape(this.objectTitle(asset))+'</option>').join("");
     const markup='<style>'+style+'</style><main><header>'+(this.brandUrl?'<img class="brand" alt="" src="'+escape(this.brandUrl)+'">':"")+'<h1 class="grow">RESOL</h1><select id="installation" aria-label="'+escape(this.t("installation"))+'">'+options+'</select><button data-refresh>'+escape(this.t("refresh"))+'</button></header><nav aria-label="'+escape(this.t("navigation"))+'">'+tabs.map(tab=>'<button data-tab="'+tab+'" class="'+(this.tab===tab?"active":"")+'" aria-current="'+(this.tab===tab?"page":"false")+'">'+escape(this.t(tab))+'</button>').join("")+'</nav><div role="status" aria-live="polite" class="notice">'+escape(this.notice)+'</div>'+(!this.loaded?'<p>'+escape(this.t("loading"))+'</p>':!installation?'<p>'+escape(this.t("empty"))+'</p>':'<div class="toolbar"><select id="object" aria-label="'+escape(this.t("choose"))+'"><option value="">'+escape(this.t("all"))+'</option>'+objects+'</select>'+(this.tab==="overview"?'<span class="'+(count?"warning":"muted")+'">'+escape(count?this.t("attention")+": "+count:this.t("status"))+'</span>':"")+'</div>'+(this.tab==="settings"?'<section class="card"><h2>'+escape(this.t("configure"))+'</h2><p>'+escape(this.t("configure_help"))+'</p><p class="muted">'+escape(this.t("unsupported"))+'</p><a href="/config/integrations/integration/deltasol">'+escape(this.t("configure"))+'</a></section>':"")+(this.tab==="engineering"?this.summary()+this.engineeringView():"")+(this.tab==="overview"?this.summary()+this.attentionView()+(!this.object?this.routineView():""):"")+this.domainTask()+(this.tab==="settings"?this.changesView():"")+this.cards()+(this.tab==="settings"?this.weekView():this.object&&this.tab!=="engineering"?this.weekView(false):""))+(this.editor?this.editorView():"")+'</main>';
-    if(this.renderedMarkup===markup){
+    // Only the text of valid native read-only measurements is dynamic.
+    // Availability, warnings, controls and permissions stay in the structure.
+    const structure=markup.replace(/(<div class="value" data-live-value="[^"]*">)[^<]*(<\/div>)/g,"$1$2");
+    if(this.renderedMarkup===structure){
       this.updateObservationLabels();
       if(this.tab==="engineering")this.renderInventory();
       return;
@@ -581,7 +591,7 @@ class ResolDashboard extends HTMLElement {
     const oldInventory=this.tab==="engineering"?this.shadowRoot.querySelector("#inventory"):null;
     const retainInventory=oldInventory&&this.inventoryReport===this.report&&this.inventoryRenderContext===this.inventoryContext();
     this.shadowRoot.innerHTML=markup;
-    this.renderedMarkup=markup;
+    this.renderedMarkup=structure;
     if(retainInventory)this.shadowRoot.querySelector("#inventory")?.replaceWith(oldInventory);
     this.updateObservationLabels();
     if(this.tab==="engineering")this.renderInventory();

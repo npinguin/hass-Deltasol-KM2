@@ -61,6 +61,24 @@ test("observation timestamps update independently of displayed value markup",()=
   assert.notEqual(node.textContent,original);
   assert.equal(node.hidden,false);
 });
+test("valid measurement changes update text without replacing dashboard structure",()=>{
+  const p=model();
+  p.loaded=true;p.object="";
+  const row=p.row("sensor.temperature");
+  const node={dataset:{liveValue:row.entity_id},textContent:""};
+  let replacements=0;
+  p.shadowRoot={querySelectorAll:()=>[node],querySelector:()=>null,set innerHTML(_markup){replacements++;}};
+  p.render();
+  assert.equal(replacements,1);
+  assert.equal(node.textContent,"42 °C");
+  p._hass.states[row.entity_id].state="43";
+  p.render();
+  assert.equal(node.textContent,"43 °C");
+  assert.equal(replacements,1);
+  p._hass.states[row.entity_id].state="unavailable";
+  p.render();
+  assert.equal(replacements,2);
+});
 test("Diagnostics is rightmost and reads native states without Engineering",()=>{
   const p=model(true,false);
   const asset=p.current().objects[0];
