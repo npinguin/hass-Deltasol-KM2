@@ -7952,7 +7952,7 @@ async def native_vbus_performance_test(hass, entry, registry):
         "button", "deltasol", f"{entry.entry_id}_vbus_performance_test"
     )
     assert button
-    assert not test.periodic
+    assert test.periodic == entry.options.get("periodic_vbus_performance_test", True)
     original = {
         uid: cap.current_option
         for uid, cap in relay.data.known_relays.items()
@@ -8007,6 +8007,16 @@ async def native_vbus_performance_test(hass, entry, registry):
         )
         return current.relay_coordinator, current.performance_test
 
+    # Assert the real native defaults before explicitly disabling recurrence
+    # for the deterministic manual-only benchmark journey.
+    if test.periodic:
+        await configure_periodic(False, entry.options.get("show_engineering", False))
+        async with asyncio.timeout(120):
+            while test.active:
+                await relay.async_refresh()
+                if test.active:
+                    await asyncio.sleep(0.1)
+
     with patch("custom_components.deltasol.parameters.SESSION_GAP_SECONDS", 0.05):
         try:
             async with asyncio.timeout(120):
@@ -8032,6 +8042,7 @@ async def native_vbus_performance_test(hass, entry, registry):
                         await asyncio.sleep(0.1)
                 report = test.latest
                 assert report["status"] == "complete", report
+                assert report["release_version"] == "1.3.2", report
                 assert report["maximum_verified_batch"] == 16, report
                 assert [sample["requested"] for sample in report["samples"]] == (
                     [1] * 3 + [4] * 3 + [8] * 3 + [16] * 3

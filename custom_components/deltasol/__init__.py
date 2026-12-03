@@ -42,13 +42,13 @@ from homeassistant.helpers.update_coordinator import (
     DataUpdateCoordinator,
     UpdateFailed,
 )
+from homeassistant.loader import async_get_integration
 from homeassistant.util.unit_conversion import (
     EnergyConverter,
     PowerConverter,
     TemperatureConverter,
     VolumeFlowRateConverter,
 )
-from homeassistant.loader import async_get_integration
 
 from .catalog import (
     Catalog,
@@ -1991,6 +1991,7 @@ class DeltasolCoordinator(DataUpdateCoordinator):
             stats["last_spacing_seconds"] = round(started - self._http_started, 3)
         self._http_started = started
         error = None
+        completed = False
         try:
             data = await self._async_fetch_snapshot()
         except TimeoutError:
@@ -2001,6 +2002,7 @@ class DeltasolCoordinator(DataUpdateCoordinator):
             error = "http_error"
             raise
         else:
+            completed = True
             stats["successful_polls"] += 1
             stats["last_success_at"] = datetime.now(UTC).isoformat()
             return data
@@ -2008,7 +2010,7 @@ class DeltasolCoordinator(DataUpdateCoordinator):
             if error is not None:
                 stats["failed_polls"] += 1
                 stats["last_error"] = error
-            if error is not None or stats["last_success_at"] is not None:
+            if error is not None or completed:
                 duration = round(monotonic() - started, 3)
                 stats["last_duration_seconds"] = duration
                 stats["maximum_duration_seconds"] = max(
