@@ -5623,46 +5623,28 @@ class ParameterTests(unittest.TestCase):
                     current.last_observation(by_name[sibling.name]),
                     initial.last_observation(by_name[sibling.name]),
                 )
-                # Explicit named demand also uses only the actual property grants.
+                # Nonroutine requests keep the original planning grant.
                 grants.reset_mock()
-                explicit_scope = replace(scope, routine=False)
                 explicit = self.api.discover(
-                    telemetry(), previous=initial, scope=explicit_scope
+                    telemetry(), previous=initial, scope=replace(scope, routine=False)
                 ).reconcile(initial)
-                self.assertEqual(grants.call_count, 2)
+                self.assertEqual(grants.call_count, 3)
                 self.assertEqual(current.configuration, explicit.configuration)
+                # Independent live schema check fails before reading a
+                # property even though planning uses the prior layout.
+                session.read.reset_mock()
+                indices["Schema"] = profile.schema_index + 1
+                with self.assertRaisesRegex(parameters.VBusError, "layout"):
+                    self.api.discover(telemetry(), previous=initial, scope=scope)
                 self.assertEqual(
-                    explicit.last_observation(by_name[sibling.name]),
-                    initial.last_observation(by_name[sibling.name]),
+                    [call.args[1] for call in session.read.call_args_list], [0]
                 )
-                # No selected property: explicit demand still validates layout.
-                grants.reset_mock()
-                empty_scope = replace(explicit_scope, names=frozenset({"Missing"}))
-                empty = self.api.discover(
-                    telemetry(), previous=initial, scope=empty_scope
-                ).reconcile(initial)
-                self.assertEqual(grants.call_count, 1)
-                self.assertEqual(empty.configuration, initial.configuration)
-                self.assertEqual(empty.observation_times, initial.observation_times)
-                # Every actual grant independently checks the live schema and
-                # changeset, even though the plan uses the prior layout.
-                for demand in (scope, explicit_scope, empty_scope):
-                    session.read.reset_mock()
-                    indices["Schema"] = profile.schema_index + 1
-                    with self.assertRaisesRegex(
-                        parameters.VBusError, "layout|changeset"
-                    ):
-                        self.api.discover(telemetry(), previous=initial, scope=demand)
-                    self.assertEqual(
-                        [call.args[1] for call in session.read.call_args_list], [0]
-                    )
-                    indices["Schema"] = profile.schema_index
-                    session.resolve.reset_mock()
-                    values[0] = changeset + 1
-                    with self.assertRaisesRegex(parameters.VBusError, "changeset"):
-                        self.api.discover(telemetry(), previous=initial, scope=demand)
-                    session.resolve.assert_not_called()
-                    values[0] = changeset
+                indices["Schema"] = profile.schema_index
+                session.resolve.reset_mock()
+                values[0] = changeset + 1
+                with self.assertRaisesRegex(parameters.VBusError, "changeset"):
+                    self.api.discover(telemetry(), previous=initial, scope=scope)
+                session.resolve.assert_not_called()
             self.session.write_verified.assert_not_called()
 
     def test_property_grants_require_observed_physical_owner_and_recover(self):

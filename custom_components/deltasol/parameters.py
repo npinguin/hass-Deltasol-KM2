@@ -3154,6 +3154,7 @@ class RelayParameters:
             raise VBusError("Controller identity changed during discovery")
         local_plan = (
             scoped
+            and scope.routine
             and scope.names
             and not scope.relays
             and not scope.rotate_inventory
@@ -3176,17 +3177,6 @@ class RelayParameters:
             )
         )
         snapshot, settings, hints, completed = yield operation
-        if (
-            local_plan
-            and not scope.routine
-            and not any(setting.weekly_slot is None for setting in settings)
-        ):
-            # Explicit demand still verifies the live layout when no ordinary
-            # property grant is guaranteed to follow the local plan.
-            local_plan = False
-            snapshot, settings, hints, completed = yield partial(
-                self._read_only_session, profile.address, read_scoped
-            )
         changeset = snapshot.changeset
         configuration = dict(snapshot.configuration)
         reasons = dict(snapshot.property_reasons)
