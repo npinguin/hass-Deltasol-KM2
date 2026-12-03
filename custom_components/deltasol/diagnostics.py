@@ -288,8 +288,17 @@ def telemetry_field_inventory(telemetry, discovery, capture, catalogue_identity)
     )
     profile, observed_controller = find_profile(inventory)
     controller = discovery.controller if discovery else observed_controller
-    if profile is None and discovery:
+    if discovery and observed_controller != controller:
         profile = discovery.profile
+    # Retained packet identities and the exact catalogue can explain a
+    # historical mapping; they must never qualify a live fallback or write.
+    historical_inventory = device_inventory(
+        {key: endpoint for key, (endpoint, _) in known.items()}
+    )
+    if find_profile(historical_inventory)[1] != controller:
+        historical_inventory = {}
+    if find_profile(fresh_inventory)[1] != controller:
+        fresh_inventory = {}
     changeset = discovery.changeset if discovery else None
     owner, layout, catalog = catalogue_identity or (None, None, None)
     if owner != controller or layout != changeset:
@@ -424,15 +433,25 @@ def telemetry_field_inventory(telemetry, discovery, capture, catalogue_identity)
             row["logical_device_address"] = f"{address:04X}"
             row["capability"] = capability
             row["mapping_status"] = "packet_semantics_verified"
-        candidates = telemetry_parameter_candidates(
+        live_candidates = telemetry_parameter_candidates(
             key, endpoint, controller, changeset, catalog, fresh_inventory
         )
+        # Historical inventory is diagnostic-only; prefer fresh associations.
+        historical_candidates = telemetry_parameter_candidates(
+            key, endpoint, controller, changeset, catalog, historical_inventory
+        )
+        candidates = tuple(dict.fromkeys((*live_candidates, *historical_candidates)))
         row["vbus_candidates"] = candidate_read_evidence(
             candidates, capture if matching_capture else None
         )
         for (kind, components), candidate in zip(
             candidates, row["vbus_candidates"], strict=True
         ):
+            current_context = (kind, components) in live_candidates
+            candidate["identity_context"] = (
+                "fresh" if current_context else "historical"
+            )
+            candidate["runtime_eligible"] &= current_context
             if kind == "temperature_proxy":
                 candidate["encoding_evidence"] = (
                     "same_input_typed_proxy_corroborated"
@@ -700,6 +719,8 @@ async def async_get_config_entry_diagnostics(hass, entry):
     inventory = device_inventory(telemetry.data)
     profile, controller = find_profile(inventory)
     discovery = relay.data if relay else None
+    action_inventory = device_inventory(telemetry.action_telemetry)
+    action_controller = find_profile(action_inventory)[1]
     current = bool(
         relay
         and relay.last_update_success
@@ -797,6 +818,11 @@ async def async_get_config_entry_diagnostics(hass, entry):
                         else "not_confirmed"
                     ),
                     "writable_options": list(cap.options) if valid else [],
+                    "command_identity_current": bool(
+                        valid
+                        and action_controller == cap.controller
+                        and cap.matches(action_inventory)
+                    ),
                     "mode": OBSERVED_MODES.get(cap.value) if valid else None,
                     "last_observed_mode": OBSERVED_MODES.get(cap.value)
                     if cap
@@ -882,6 +908,12 @@ async def async_get_config_entry_diagnostics(hass, entry):
                 "device_address": f"0x{capability.device.address:04X}",
                 "kind": capability.setting.kind,
                 "write_access": "profile_verified" if valid else "not_confirmed",
+                "command_identity_current": bool(
+                    valid
+                    and action_controller == capability.controller
+                    and find_device(action_inventory, capability.device.address)
+                    == capability.device
+                ),
                 "storage_action": "save" if capability.setting.save else "volatile",
                 "value": capability.value if valid else None,
                 "last_observed_value": capability.value,
