@@ -386,9 +386,7 @@ def _parse_verified_archive(data, source):
             info = archive.getinfo(source.menu_member)
             if info.file_size > MAX_XML:
                 raise CatalogError("RPT menu exceeds size limit")
-            return replace(
-                parse_menu(archive.read(info), source.digest), source=source
-            )
+            return replace(parse_menu(archive.read(info), source.digest), source=source)
     except (KeyError, zipfile.BadZipFile) as err:
         raise CatalogError("Invalid RPT archive") from err
 
