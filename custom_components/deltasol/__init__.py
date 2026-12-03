@@ -3639,9 +3639,7 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
         try:
             await self._async_set_mode(unique_id, option)
         except VBusError as error:
-            # Report the actual failed/uncertain command now. Recover through
-            # the same HA coordinator; never hold the service open for recovery.
-            self.hass.async_create_task(self._async_action_failed(error))
+            # The serialized relay path has already recorded read recovery.
             raise HomeAssistantError(str(error)) from error
 
     async def _async_set_mode(self, unique_id, option):
@@ -3659,11 +3657,17 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
             prior = capability = self.data.capabilities[unique_id]
             # A verified readback can coexist with stale HTTP. Refresh the
             # required identity before a new command, never bypass it.
-            live = await self.telemetry.async_action_telemetry(
-                capability,
-                refresh=capability.registration_source
-                == "activation_and_observed_module",
-            )
+            try:
+                live = await self.telemetry.async_action_telemetry(
+                    capability,
+                    refresh=capability.registration_source
+                    == "activation_and_observed_module",
+                )
+            except HomeAssistantError:
+                if not self.closing and not self.runtime.closing:
+                    self._pending_relay_recovery.add(unique_id)
+                    self._request_control_recovery()
+                raise
             if self.closing:
                 raise HomeAssistantError("Relay capability is unavailable")
             try:
@@ -3674,16 +3678,22 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                     capability,
                     option,
                 )
+            except asyncio.CancelledError:
+                # The worker drains before releasing ownership. Its mutation
+                # may have completed even though the caller lost the result.
+                if not self.closing and not self.runtime.closing:
+                    self.async_set_update_error(VBusError("Relay outcome uncertain"))
+                    self._pending_relay_recovery.add(unique_id)
+                    self._request_control_recovery()
+                raise
             except VBusError as error:
+                self.async_set_update_error(error)
                 if ERROR_CODES.get(str(error)) == "authentication":
-                    # Rejected credentials apply to the entire channel, not
-                    # an uncertain write to one relay. Revalidate inventory
-                    # after authentication recovers, never replay the action.
+                    # Authentication failure belongs to the whole channel.
                     self.invalidate_inventory_refresh()
                 else:
                     self._pending_relay_recovery.add(unique_id)
-                    self._prioritize_control_recovery()
-                self.async_set_update_error(error)
+                    self._request_control_recovery()
                 raise
             # Manual mode is a prerequisite of pump settings. Invalidate
             # dependent controls immediately rather than leave writable stale
@@ -3693,7 +3703,26 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                 if capability != prior
                 else (set(), set(), set())
             )
-            self._publish_verified_action(unique_id, capability, dependents)
+            try:
+                self._publish_verified_action(unique_id, capability, dependents)
+            except HomeAssistantError:
+                if (
+                    not self.closing
+                    and not self.runtime.closing
+                    and self.data
+                    and capability.unique_id == unique_id
+                    and capability.controller == self.data.controller
+                    and capability.changeset == self.data.changeset
+                ):
+                    # The bus readback is evidence even if live authority was
+                    # lost afterwards. The failed coordinator stays unavailable.
+                    self.data = self.data.after_action(capability, dependents)
+                    self._pending_names.update(dependents)
+                    self._pending_weekly_owners.update(owners)
+                    self._pending_relay_recovery.add(unique_id)
+                    self._request_control_recovery()
+                    self.async_update_listeners()
+                raise
             if dependents or owners:
                 # The relay readback and release are already confirmed. Only
                 # its invalidated dependencies wait for the next scoped grant.
