@@ -3386,15 +3386,6 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
     async def async_read_configuration_batch(self, capture, names):
         """Pause optional capture at grant boundaries during control recovery."""
         while not self.runtime.stop_capture:
-            try:
-                await asyncio.wait_for(
-                    self.runtime.capture_wakeup.wait(),
-                    timeout=DISCOVERY_BATCH_GAP_SECONDS,
-                )
-            except TimeoutError:
-                pass
-            if self.runtime.stop_capture:
-                return None
             if not self.telemetry.last_update_success:
                 # An actual HTTP outage is not merely waiting for a grant.
                 # Report it through the capture's existing recovery cadence.
@@ -3402,8 +3393,15 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                     "Controller telemetry is unavailable", "telemetry"
                 )
             if self._control_recovery or self._pending_relay_recovery:
-                # The existing coordinator owns the recovery plan. Waiting
-                # is not a failed read and must not consume capture retries.
+                # Wait only for recovery, not again before every healthy
+                # grant. The existing read slot already enforces the gap.
+                try:
+                    await asyncio.wait_for(
+                        self.runtime.capture_wakeup.wait(),
+                        timeout=DISCOVERY_BATCH_GAP_SECONDS,
+                    )
+                except TimeoutError:
+                    pass
                 continue
             if not self.last_update_success:
                 await self.async_refresh()
@@ -3417,9 +3415,12 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                         "Controller parameter access is unavailable", "availability"
                     )
             async with parameter_read_slot(
-                self._lock, self.api, DISCOVERY_BATCH_GAP_SECONDS
-            ):
-                if self.runtime.stop_capture:
+                self._lock,
+                self.api,
+                DISCOVERY_BATCH_GAP_SECONDS,
+                wakeup=self.runtime.capture_wakeup,
+            ) as admitted:
+                if not admitted or self.runtime.stop_capture:
                     return None
                 self._check_open()
                 if not self.telemetry.last_update_success:
