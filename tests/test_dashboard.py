@@ -85,7 +85,9 @@ class DashboardTests(unittest.TestCase):
         )
         exec(compile(tree, str(PATH), "exec"), cls.ns)  # noqa: S102
 
-    def test_diagnostics_snapshot_retains_coherent_capture_without_copying_catalogue(self):
+    def test_diagnostics_snapshot_retains_coherent_capture_without_copying_catalogue(
+        self,
+    ):
         capture = SimpleNamespace(
             catalog=object(),
             results={"Schema": (1, 42)},

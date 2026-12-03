@@ -8175,6 +8175,7 @@ async def native_failed_action_recovery(hass, entry, registry, *, restore=False)
     await require_recovery()
     assert hass.states.get(select).state == "Off"
     assert (Peer.writes, Peer.saves, Peer.bulk_saves) == mutations
+
     # Hold the real command's bus acquisition, not an artificial UI promise.
     # The independent HTTP coordinator and HA loop must remain available.
     def hold_action_offer(*args, **kwargs):
