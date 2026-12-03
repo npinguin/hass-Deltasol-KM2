@@ -6423,7 +6423,9 @@ async def representative_refresh(hass, entry, registry, directory, button):
         patch("custom_components.deltasol.parameters.SESSION_GAP_SECONDS", 0.05),
         patch("custom_components.deltasol.DISCOVERY_BATCH_GAP_SECONDS", 0.02),
     ):
-        async with asyncio.timeout(180):
+        # Includes an unchanged 65s production-cadence observation window
+        # rather than assuming every parameter is read within 16 seconds.
+        async with asyncio.timeout(240):
             assert await hass.config_entries.async_reload(entry.entry_id), (
                 entry.state,
                 entry.reason,
@@ -6530,7 +6532,17 @@ async def representative_refresh(hass, entry, registry, directory, button):
             # An overdue periodic scan must not replace a local action.
             with patch.object(relay, "_last_full_attempt", 0.0):
                 await select_option(heating, "Day")
-                assert relay.update_interval.total_seconds() == 1
+                from custom_components import deltasol
+
+                # A due full scan remains due after a local action. The
+                # candidate's routine floor is intentional; the predecessor
+                # scheduled its next refresh after one second.
+                floor = (
+                    deltasol.MIN_SCAN_INTERVAL
+                    if hasattr(deltasol, "OPERATIONAL_REFRESH_INTERVAL")
+                    else 1
+                )
+                assert relay.update_interval.total_seconds() == floor
             action_sessions = Peer.sessions - before
             assert hass.states.get(heating).state == "Day"
             assert Peer.settings[14014] == 1 and Peer.saves == saves + 1
@@ -6619,7 +6631,7 @@ async def representative_refresh(hass, entry, registry, directory, button):
             with patch(
                 "custom_components.deltasol.parameters.SESSION_GAP_SECONDS", 1.5
             ):
-                cadence = await scheduled_cadence(relay, observed_ids, 16)
+                cadence = await scheduled_cadence(relay, observed_ids, 65)
             assert relay.last_update_success
             assert known_controls <= relay.data.configuration.keys()
             assert not cadence["unrenewed"], cadence
@@ -8415,6 +8427,63 @@ async def native_failed_action_recovery(hass, entry, registry, *, restore=False)
         mutations[1] + 1,
         mutations[2],
     )
+    # A full native round-trip with the gateway cache ageing after On.
+    # Recovery of fresh evidence must authorize exactly one explicit Auto,
+    # never replay either mutation or confuse HTTP success with freshness.
+    telemetry = relay.telemetry
+    original_packets = (
+        Peer.packet_timestamp,
+        Peer.snapshot_timestamp,
+        Peer.all_packet_timestamps,
+    )
+    try:
+        Peer.all_packet_timestamps = True
+        Peer.packet_timestamp = int(time.time())
+        Peer.snapshot_timestamp = Peer.packet_timestamp
+        await telemetry.async_refresh()
+        await await_native_control_recovery(relay, expected)
+        before = (Peer.writes, Peer.saves, Peer.bulk_saves)
+        await set_mode(select, "On")
+        assert Peer.mode == 4 and Peer.writes == before[0] + 1
+        await relay.async_refresh()
+        Peer.snapshot_timestamp += 55
+        await telemetry.async_refresh()
+        assert telemetry.last_update_success and telemetry.stale_http_keys
+        assert hass.states.get(select).state == "On"
+        assert not hass.states.get(select).attributes["command_identity_current"]
+        revision = telemetry.http_revision
+        action = asyncio.create_task(set_mode(select, "Auto"))
+        try:
+            async with asyncio.timeout(30):
+                while telemetry.http_revision <= revision:
+                    assert not action.done()
+                    await asyncio.sleep(0.01)
+            assert Peer.mode == 4 and Peer.writes == before[0] + 1
+            assert not action.done()
+            # Supply a new physical packet through the real HTTP peer.
+            Peer.packet_timestamp = Peer.snapshot_timestamp + 1
+            Peer.snapshot_timestamp = Peer.packet_timestamp
+            await asyncio.wait_for(action, timeout=30)
+        finally:
+            if not action.done():
+                action.cancel()
+                await asyncio.gather(action, return_exceptions=True)
+        assert Peer.mode == 2
+        assert (Peer.writes, Peer.saves, Peer.bulk_saves) == (
+            before[0] + 2,
+            before[1],
+            before[2],
+        )
+        assert hass.states.get(select).state == "Auto"
+        assert not telemetry.stale_http_keys
+        print("NATIVE_CONTRACT stale cache On-to-Auto renewal PASS", flush=True)
+    finally:
+        (
+            Peer.packet_timestamp,
+            Peer.snapshot_timestamp,
+            Peer.all_packet_timestamps,
+        ) = original_packets
+        await telemetry.async_refresh()
     if restore:
         await set_mode(display, "°C")
         await set_mode(select, "Off")
