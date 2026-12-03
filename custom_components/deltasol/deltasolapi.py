@@ -319,8 +319,10 @@ class DeltasolApi:
         """Cached, sanitized transport metrics, independent of HTTP state."""
         return self._parameters.transport_health() if self._parameters else None
 
-    def parameter_cooldown_remaining(self):
-        return self._parameters.cooldown_remaining() if self._parameters else 0
+    def parameter_cooldown_remaining(self, minimum_gap=0):
+        return (
+            self._parameters.cooldown_remaining(minimum_gap) if self._parameters else 0
+        )
 
     def close_parameter_connection(self):
         if self._parameters:
