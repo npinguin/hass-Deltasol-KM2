@@ -436,11 +436,11 @@ def telemetry_field_inventory(telemetry, discovery, capture, catalogue_identity)
         live_candidates = telemetry_parameter_candidates(
             key, endpoint, controller, changeset, catalog, fresh_inventory
         )
-        # Historical inventory is diagnostic-only; prefer fresh associations.
-        historical_candidates = telemetry_parameter_candidates(
+        # Historical inventory is diagnostic-only. Reuse the same mapping
+        # rather than maintaining a second catalogue or duplicating live work.
+        candidates = live_candidates or telemetry_parameter_candidates(
             key, endpoint, controller, changeset, catalog, historical_inventory
         )
-        candidates = tuple(dict.fromkeys((*live_candidates, *historical_candidates)))
         row["vbus_candidates"] = candidate_read_evidence(
             candidates, capture if matching_capture else None
         )
@@ -488,7 +488,7 @@ def telemetry_field_inventory(telemetry, discovery, capture, catalogue_identity)
         binding = temperature_binding(
             key, endpoint, controller, changeset, catalog, fresh_inventory
         )
-        if binding:
+        if binding and (controller in fresh_inventory or fallback):
             name, index = binding
             result = capture.results.get(name) if matching_capture else None
             mapping = (
