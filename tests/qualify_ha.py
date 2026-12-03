@@ -6656,6 +6656,8 @@ async def representative_refresh(hass, entry, registry, directory, button):
         await native_vbus_performance_test(hass, entry, registry)
         async with asyncio.timeout(90):
             await native_configuration_change_lifecycle(hass, entry, registry)
+        # Reuse the same native transport lifecycle before package qualification.
+        await keep_connected_lifecycle(hass, entry, registry, exercise_overlap=True)
 
 
 async def native_configuration_change_lifecycle(hass, entry, registry, request=None):
@@ -7791,7 +7793,7 @@ async def native_temperature_fallback(hass, entry, registry):
         Peer.em_present = True
 
 
-async def keep_connected_lifecycle(hass, entry, registry):
+async def keep_connected_lifecycle(hass, entry, registry, *, exercise_overlap=False):
     """Exercise both transport modes on the same installed native controls."""
     relay = entry.runtime_data.relay_coordinator
     controls = dict(relay.data.configuration)
@@ -7820,28 +7822,75 @@ async def keep_connected_lifecycle(hass, entry, registry):
                 assert state.state not in ("unknown", "unavailable"), uid
 
     async def set_connection_mode(enabled):
-        previous = entry.runtime_data.relay_coordinator.data
+        retiring = entry.runtime_data.relay_coordinator
         result = await flow.async_init(entry.entry_id)
         assert "keep_connected" in result["data_schema"].schema
-        result = await flow.async_configure(
-            result["flow_id"], {**options, "keep_connected": enabled}
-        )
-        assert result["type"] == "create_entry"
-        await hass.async_block_till_done()
-        await await_parameter_start(entry)
-        assert bool(entry.options["keep_connected"]) == enabled
-        assert entry.runtime_data.capture.status == "complete"
-        restored = entry.runtime_data.capture
-        assert (restored.started_at, restored.offset) == capture_marker
-        await hass.async_block_till_done()
+        if exercise_overlap and enabled:
+            # Reproduce the qualification race with a real observation while
+            # the Options Flow is open. Do not assign a synthetic timestamp.
+            uid = (
+                "isolated-gateway_7112_"
+                "Heizung_Heizkreis1_Raumthermostat1_Aktiviert_configuration"
+            )
+            assert uid in controls
+            before = retiring.data.last_observation(uid)[1]
+            await refresh_external_inventory(retiring, 13820)
+            after = retiring.data.last_observation(uid)[1]
+            assert before is not None and after is not None and after > before
+            print("DEVELOPER_VBUS observation during Options Flow PASS", flush=True)
+
+        restored_history = None
+        renewed = {}
+        notify = type(retiring).async_update_listeners
+
+        def observe_publication(owner):
+            nonlocal restored_history
+            if owner is not retiring and owner.data is not None:
+                if restored_history is None:
+                    restored_history = owner.data
+                for uid in controls.keys() & owner.data.configuration.keys():
+                    renewed[uid] = owner.data.last_observation(uid)[1]
+            notify(owner)
+
+        # Observe the actual historical publication and subsequent verified
+        # updates, rather than assuming no native poll can run during reload.
+        with patch.object(
+            type(retiring), "async_update_listeners", new=observe_publication
+        ):
+            result = await flow.async_configure(
+                result["flow_id"], {**options, "keep_connected": enabled}
+            )
+            assert result["type"] == "create_entry"
+            await hass.async_block_till_done()
+            await await_parameter_start(entry)
+            assert bool(entry.options["keep_connected"]) == enabled
+            assert entry.runtime_data.capture.status == "complete"
+            restored = entry.runtime_data.capture
+            assert (restored.started_at, restored.offset) == capture_marker
+            await hass.async_block_till_done()
+
         relay = entry.runtime_data.relay_coordinator
-        # Initial live readiness is intentionally bounded. Persisted observations
-        # retain identity and values, not permission to write an unverified control.
+        assert retiring.closing and relay is not retiring
+        # The retiring owner can publish between opening Options Flow and
+        # unload. Its final committed snapshot, not an earlier sample, is
+        # the source of the persisted observations.
+        previous = retiring.data
+        assert restored_history is not None
+        assert not restored_history.configuration and not restored_history.capabilities
+        assert_parity(restored_history, live=False)
+        for uid in controls:
+            actual = restored_history.last_observation(uid)[1]
+            expected = previous.last_observation(uid)[1]
+            assert actual == expected, (uid, expected, actual)
+        # Later reads may legitimately renew a property before another
+        # observation invalidates it. Retained stamps must have published
+        # live evidence or exactly match the restored historical observation.
         assert_parity(relay.data, live=False)
         for uid in controls.keys() - relay.data.configuration.keys():
             assert hass.states.get(entity_ids[uid]).state == "unavailable", uid
-            observed_at = relay.data.last_observation(uid)[1]
-            assert observed_at == previous.last_observation(uid)[1], uid
+            actual = relay.data.last_observation(uid)[1]
+            expected = renewed.get(uid, restored_history.last_observation(uid)[1])
+            assert actual == expected, (uid, expected, actual)
         return relay
 
     # Exercise the explicit reconnect opt-out and the independent write
