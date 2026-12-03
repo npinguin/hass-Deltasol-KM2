@@ -376,12 +376,14 @@ def canonical_dashboard_device(row, device, observations, identities, visible_ta
     return next(iter(targets.values())) if len(targets) == 1 else device
 
 
-def dashboard_objects(hass, user):
+def dashboard_objects(hass, user, target_entry=None, target_entity=None):
     """One scoped projection of existing device and entity registry objects."""
     registry = er.async_get(hass)
     devices = dr.async_get(hass)
     installations = []
     for entry in hass.config_entries.async_entries(DOMAIN):
+        if target_entry is not None and entry.entry_id != target_entry:
+            continue
         if not enabled(entry):
             continue
         engineering = engineering_enabled(entry, user)
@@ -410,25 +412,34 @@ def dashboard_objects(hass, user):
         assignments = {}
         visible_devices = {}
         observations = {}
-        for key, (endpoint, timestamp) in telemetry.telemetry_observations.items():
-            serial = endpoint.product_details["serial"]
-            for uid in registered_sensor_ids(registry, entry.entry_id, serial, key):
-                observations.setdefault(uid, []).append((key, endpoint, timestamp))
-        # A newly reported fault may have no valid historical observation.
-        # Retain exact source metadata for classification, not a value or stamp.
-        for key, endpoint in (telemetry.data or {}).items():
-            if key in telemetry.telemetry_observations or not (
-                reserved_temperature(endpoint)
-                or key in telemetry.unobserved_module_keys
-            ):
-                continue
-            serial = endpoint.product_details["serial"]
-            for uid in registered_sensor_ids(registry, entry.entry_id, serial, key):
-                observations.setdefault(uid, []).append((key, endpoint, None))
+        # Single-control authorization needs no sensor routing or alias scan.
+        # Non-sensor controls use the exact same row/access logic below.
+        if target_entity is None:
+            for key, (endpoint, timestamp) in telemetry.telemetry_observations.items():
+                serial = endpoint.product_details["serial"]
+                for uid in registered_sensor_ids(registry, entry.entry_id, serial, key):
+                    observations.setdefault(uid, []).append((key, endpoint, timestamp))
+            # A newly reported fault may have no valid historical observation.
+            # Retain exact source metadata for classification, not a value or stamp.
+            for key, endpoint in (telemetry.data or {}).items():
+                if key in telemetry.telemetry_observations or not (
+                    reserved_temperature(endpoint)
+                    or key in telemetry.unobserved_module_keys
+                ):
+                    continue
+                serial = endpoint.product_details["serial"]
+                for uid in registered_sensor_ids(registry, entry.entry_id, serial, key):
+                    observations.setdefault(uid, []).append((key, endpoint, None))
         visible_rows = []
-        for row in er.async_entries_for_config_entry(registry, entry.entry_id):
+        registered = (
+            er.async_entries_for_config_entry(registry, entry.entry_id)
+            if target_entity is None
+            else (registry.async_get(target_entity),)
+        )
+        for row in registered:
             if (
-                row.platform != DOMAIN
+                row is None
+                or row.platform != DOMAIN
                 or row.config_entry_id != entry.entry_id
                 or row.disabled_by is not None
                 or row.hidden_by is not None
@@ -503,14 +514,15 @@ def dashboard_objects(hass, user):
         # visibility filtering. A denied primary cannot disclose its state.
         current = telemetry.data or {} if telemetry_current else {}
         duplicates = set()
-        for group in canonical_sensor_groups(
-            (row for row, *_ in visible_rows),
-            entry.entry_id,
-            {**telemetry.historical_data, **current},
-            telemetry.equivalent_sensor_identity_groups,
-        ):
-            primary = canonical_sensor_primary(group)
-            duplicates.update(row.entity_id for row in group if row != primary)
+        if target_entity is None:
+            for group in canonical_sensor_groups(
+                (row for row, *_ in visible_rows),
+                entry.entry_id,
+                {**telemetry.historical_data, **current},
+                telemetry.equivalent_sensor_identity_groups,
+            ):
+                primary = canonical_sensor_primary(group)
+                duplicates.update(row.entity_id for row in group if row != primary)
         visible_targets = {}
         for row, device, *_ in visible_rows:
             if row.entity_id in duplicates:
@@ -963,10 +975,10 @@ async def ws_engineering(hass, connection, msg):
         connection.send_error(msg["id"], "not_allowed", "Engineering is not enabled")
         return
     runtime = entry.runtime_data
-    report = await async_get_config_entry_diagnostics(hass, entry)
     relay = runtime.relay_coordinator
     discovery = relay.data if relay else None
     catalog = relay._configuration_catalog() if relay else None
+    report = await async_get_config_entry_diagnostics(hass, entry)
     # The static projection and packing are CPU work. Pass only the captured
     # catalogue/snapshot and the private report, never HA registry access.
     payload = await hass.async_add_executor_job(
@@ -1128,7 +1140,9 @@ def engineering_catalogue(profile, catalog, discovery):
 
 
 def scoped_control(hass, user, entry_id, entity_id):
-    for installation in dashboard_objects(hass, user):
+    if entity_id.partition(".")[0] not in ("select", "number", "switch", "text", "button"):
+        raise HomeAssistantError("Control is unavailable or not permitted")
+    for installation in dashboard_objects(hass, user, entry_id, entity_id):
         if installation["id"] != entry_id:
             continue
         for asset in installation["objects"]:

@@ -238,11 +238,16 @@ class DashboardTests(unittest.TestCase):
     def test_action_scope_rejects_other_entry_or_denied_entity(self):
         allowed = {"entity_id": "number.allowed", "control": True}
         denied = {"entity_id": "number.denied", "control": False}
-        self.ns["dashboard_objects"] = lambda *_: [
-            {"id": "one", "objects": [{"capabilities": [allowed, denied]}]}
-        ]
+        calls = []
+
+        def project(*args):
+            calls.append(args[2:])
+            return [{"id": "one", "objects": [{"capabilities": [allowed, denied]}]}]
+
+        self.ns["dashboard_objects"] = project
         scope = self.ns["scoped_control"]
         self.assertIs(scope(None, None, "one", "number.allowed"), allowed)
+        self.assertEqual(calls, [("one", "number.allowed")])
         for entry, entity in (
             ("two", "number.allowed"),
             ("one", "number.denied"),

@@ -3534,7 +3534,9 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
         try:
             await self._async_set_mode(unique_id, option)
         except VBusError as error:
-            await self._async_action_failed(error)
+            # Report the actual failed/uncertain command now. Recover through
+            # the same HA coordinator; never hold the service open for recovery.
+            self.hass.async_create_task(self._async_action_failed(error))
             raise HomeAssistantError(str(error)) from error
 
     async def _async_set_mode(self, unique_id, option):
@@ -3587,4 +3589,11 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                 else (set(), set(), set())
             )
             self._publish_action(self.data.after_action(capability, dependents))
-            await self._async_confirm_action_dependencies(dependents, owners)
+            if dependents or owners:
+                # The relay readback and release are already confirmed. Only
+                # its invalidated dependencies wait for the next scoped grant.
+                # Existing refresh planning gives these demands priority and
+                # preserves them on supersession or transport failure.
+                self._pending_names.update(dependents)
+                self._pending_weekly_owners.update(owners)
+                self.hass.async_create_task(self.async_request_refresh())

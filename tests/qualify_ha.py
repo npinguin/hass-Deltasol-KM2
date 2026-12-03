@@ -4146,10 +4146,30 @@ async def qualify(directory, phase):
         assert listed["result"][0]["id"] == entry.entry_id
         report_started = monotonic()
         report_cpu = process_time()
-        report = await dashboard_request(
-            admin, "deltasol/dashboard/engineering", entry_id=entry.entry_id
+        report_task = asyncio.create_task(
+            dashboard_request(
+                admin, "deltasol/dashboard/engineering", entry_id=entry.entry_id
+            )
         )
+        # Sample an independent authenticated native HA request while the
+        # complete report is being produced. Record latency, not layout or
+        # an exact executor implementation.
+        independent_latencies = []
+        while not report_task.done():
+            started = monotonic()
+            independent = await dashboard_request(admin, "get_config")
+            assert independent["success"]
+            independent_latencies.append(monotonic() - started)
+            await asyncio.sleep(0.05)
+        report = await report_task
         report_elapsed = monotonic() - report_started
+        assert independent_latencies
+        print(
+            "NATIVE_CONTRACT independent HA API during engineering report "
+            f"samples={len(independent_latencies)} "
+            f"max_seconds={max(independent_latencies):.3f}",
+            flush=True,
+        )
         report_cpu = process_time() - report_cpu
         assert report["success"]
         payload = report["result"]
@@ -5716,7 +5736,7 @@ async def native_hqm_dependencies(hass, registry, *, restore=False):
 
 
 async def native_pump_dependencies(hass, registry, *, restore=False):
-    """DS-REL-02/03/06/07 and DS-PAR: immediate reciprocal bounds and mode."""
+    """DS-REL-02/03/06/07 and DS-PAR: verified mode and dependent recovery."""
     from homeassistant.exceptions import HomeAssistantError
 
     def entity(name):
@@ -5795,6 +5815,15 @@ async def native_pump_dependencies(hass, registry, *, restore=False):
             assert hass.states.get(minimum).state == "unavailable"
             assert hass.states.get(maximum).state == "unavailable"
         else:
+            # Confirmed relay result no longer waits for the dependent read
+            # grant. Require autonomous recovery of both exact controls.
+            async with asyncio.timeout(30):
+                while any(
+                    hass.states.get(target).state in ("unknown", "unavailable")
+                    for target in (minimum, maximum)
+                ):
+                    unaffected()
+                    await asyncio.sleep(0.1)
             assert float(hass.states.get(minimum).state) == Peer.settings[2170]
             assert float(hass.states.get(maximum).state) == Peer.settings[2171]
         unaffected()
@@ -8135,11 +8164,13 @@ async def native_failed_action_recovery(hass, entry, registry, *, restore=False)
             raise AssertionError("Failed acquisition reported success")
     assert not Peer.drop_next_offer
     assert (Peer.writes, Peer.saves, Peer.bulk_saves) == mutations
-    assert Peer.mode == 0 and hass.states.get(select).state == "Off"
+    assert Peer.mode == 0
+    assert hass.states.get(select).state in ("Off", "unavailable")
     # A recovered sibling relay is not evidence that static settings are
     # live. Require the exact pre-fault cohort within the original 30s gate.
     # No forced refresh, extra write attempt, or renewed historical authority.
     await require_recovery()
+    assert hass.states.get(select).state == "Off"
     assert (Peer.writes, Peer.saves, Peer.bulk_saves) == mutations
     await set_mode(select, "Auto")
     await set_mode(display, "°F")
