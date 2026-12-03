@@ -2278,6 +2278,7 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
         self._last_full_attempt = None
         self._inventory_revision = 0
         self._measurement_retries = {}
+        self.last_relay_action = None
         super().__init__(
             hass,
             _LOGGER,
@@ -3684,13 +3685,46 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
 
     async def async_set_mode(self, unique_id, option):
         """Do not accept calls that bypass entity availability."""
+        started = monotonic()
+        timing = {}
+        capability = self.data.known_relays.get(unique_id) if self.data else None
+        completed = False
+        cancelled = False
         try:
-            await self._async_set_mode(unique_id, option)
+            await self._async_set_mode(unique_id, option, timing=timing)
+            completed = True
+        except asyncio.CancelledError:
+            cancelled = True
+            raise
         except VBusError as error:
             # The serialized relay path has already recorded read recovery.
             raise HomeAssistantError(str(error)) from error
+        finally:
+            # One bounded, privacy-safe diagnostic record, not another
+            # command owner or persisted action journal.
+            self.last_relay_action = {
+                "relay": capability.key if capability else None,
+                "requested_mode": (
+                    option if option in ("Auto", "Off", "On", "Min", "Max") else None
+                ),
+                "outcome": (
+                    "confirmed"
+                    if completed
+                    else "readback_confirmed_publication_failed"
+                    if "readback" in timing
+                    else "dispatched_outcome_unconfirmed"
+                    if "dispatched" in timing
+                    else "not_dispatched"
+                ),
+                "cancelled": cancelled,
+                "elapsed_seconds": monotonic() - started,
+                "phase_offsets_seconds": {
+                    phase: stamp - started for phase, stamp in timing.items()
+                },
+                "completed_at": datetime.now(UTC).isoformat(),
+            }
 
-    async def _async_set_mode(self, unique_id, option):
+    async def _async_set_mode(self, unique_id, option, *, timing=None):
         if self.closing:
             raise HomeAssistantError("Relay capability is unavailable")
         async with self._lock:
@@ -3702,6 +3736,8 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                 or unique_id not in self.data.capabilities
             ):
                 raise HomeAssistantError("Relay capability is unavailable")
+            if timing is not None:
+                timing["admitted"] = monotonic()
             prior = capability = self.data.capabilities[unique_id]
             # A verified readback can coexist with stale HTTP. Refresh the
             # required identity before a new command, never bypass it.
@@ -3718,6 +3754,8 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                 raise
             if self.closing:
                 raise HomeAssistantError("Relay capability is unavailable")
+            if timing is not None:
+                timing["dispatched"] = monotonic()
             try:
                 capability = await run_parameter_job(
                     self.hass,
@@ -3743,6 +3781,8 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                     self._pending_relay_recovery.add(unique_id)
                     self._request_control_recovery()
                 raise
+            if timing is not None:
+                timing["readback"] = monotonic()
             # Manual mode is a prerequisite of pump settings. Invalidate
             # dependent controls immediately rather than leave writable stale
             # projections until the next scheduled parameter refresh.
@@ -3771,6 +3811,8 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                     self._request_control_recovery()
                     self.async_update_listeners()
                 raise
+            if timing is not None:
+                timing["published"] = monotonic()
             if dependents or owners:
                 # The relay readback and release are already confirmed. Only
                 # its invalidated dependencies wait for the next scoped grant.
