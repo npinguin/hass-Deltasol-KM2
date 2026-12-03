@@ -7924,7 +7924,9 @@ class ActionCompletionTests(unittest.IsolatedAsyncioTestCase):
         snapshot = parameters.RelayDiscovery(
             None, {uid: capability}, {}, controller=identity, changeset=123
         )
-        for fault in (None, "identity", "closing", "layout", "telemetry"):
+        for fault in (
+            None, "identity", "closing", "layout", "telemetry", "preflight", "cancel"
+        ):
             with self.subTest(fault=fault):
                 live = telemetry()
                 owner = SimpleNamespace(
@@ -7943,7 +7945,16 @@ class ActionCompletionTests(unittest.IsolatedAsyncioTestCase):
                     hass=object(),
                     _publish_action=Mock(),
                     async_set_update_error=Mock(),
+                    async_update_listeners=Mock(),
+                    _pending_names=set(),
+                    _pending_weekly_owners=set(),
+                    _pending_relay_recovery=set(),
+                    _request_control_recovery=Mock(),
                 )
+                if fault == "preflight":
+                    owner.telemetry.async_action_telemetry.side_effect = ValueError(
+                        "Controller telemetry is unavailable"
+                    )
 
                 async def run(*_, fault=fault, owner=owner):
                     if fault == "identity":
@@ -7954,10 +7965,13 @@ class ActionCompletionTests(unittest.IsolatedAsyncioTestCase):
                         owner.data = replace(snapshot, changeset=124)
                     elif fault == "telemetry":
                         owner.telemetry.last_update_success = False
+                    elif fault == "cancel":
+                        raise asyncio.CancelledError
                     return verified
 
                 job = AsyncMock(side_effect=run)
                 namespace = {
+                    "asyncio": asyncio,
                     "HomeAssistantError": ValueError,
                     "VBusError": parameters.VBusError,
                     "run_parameter_job": job,
@@ -7976,6 +7990,22 @@ class ActionCompletionTests(unittest.IsolatedAsyncioTestCase):
                     published = owner._publish_action.call_args.args[0]
                     self.assertEqual(published.capabilities[uid], verified)
                     owner.async_set_update_error.assert_not_called()
+                elif fault == "preflight":
+                    with self.assertRaisesRegex(ValueError, "telemetry is unavailable"):
+                        await owner._async_set_mode(uid, "On")
+                    owner._publish_action.assert_not_called()
+                    owner.async_set_update_error.assert_not_called()
+                    self.assertEqual(owner._pending_relay_recovery, {uid})
+                    owner._request_control_recovery.assert_called_once()
+                    job.assert_not_awaited()
+                    continue
+                elif fault == "cancel":
+                    with self.assertRaises(asyncio.CancelledError):
+                        await owner._async_set_mode(uid, "On")
+                    owner._publish_action.assert_not_called()
+                    owner.async_set_update_error.assert_called_once()
+                    self.assertEqual(owner._pending_relay_recovery, {uid})
+                    owner._request_control_recovery.assert_called_once()
                 else:
                     with self.assertRaisesRegex(
                         ValueError, "identity no longer current"
@@ -7983,6 +8013,13 @@ class ActionCompletionTests(unittest.IsolatedAsyncioTestCase):
                         await owner._async_set_mode(uid, "On")
                     owner._publish_action.assert_not_called()
                     owner.async_set_update_error.assert_called_once()
+                    if fault in ("identity", "telemetry"):
+                        self.assertEqual(owner.data.last_observation(uid)[0], verified)
+                        self.assertEqual(owner._pending_relay_recovery, {uid})
+                        owner._request_control_recovery.assert_called_once()
+                    else:
+                        self.assertFalse(owner._pending_relay_recovery)
+                        owner._request_control_recovery.assert_not_called()
                 job.assert_awaited_once()
 
     async def test_verified_mutation_reports_failed_dependency_read(self):
@@ -8084,7 +8121,7 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
             "timedelta": timedelta,
             "monotonic": lambda: 100,
             "MIN_SCAN_INTERVAL": 5,
-            "OPERATIONAL_REFRESH_LEAD": timedelta(0),
+            "OPERATIONAL_REFRESH_INTERVAL": timedelta(seconds=30),
             "FAILED_OBJECTS_PER_REFRESH": 1,
             "RefreshScope": parameters.RefreshScope,
             "VBusError": parameters.VBusError,
@@ -8101,7 +8138,14 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
             namespace,
         )
         refresh = namespace["_async_update_data"]
-        for phase in ("planning", "after_fallback", "real_fault"):
+        for phase in (
+            "planning",
+            "after_fallback",
+            "real_fault",
+            "identity_missing",
+            "identity_lost_during_recovery",
+            "replacement",
+        ):
             with self.subTest(phase=phase):
                 owner = SimpleNamespace(
                     _lock=asyncio.Lock(),
@@ -8138,6 +8182,61 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                 health = owner.api.parameter_transport_health
                 health.return_value = {"consecutive_transport_failures": 1}
                 owner._async_refresh_missing_measurements = AsyncMock()
+                if phase in (
+                    "identity_missing", "identity_lost_during_recovery", "replacement"
+                ):
+                    owner._pending_names.add("dependent")
+                    owner._pending_weekly_owners.add("weekly")
+                    owner._pending_relay_recovery.add("relay")
+                    owner._control_recovery = True
+                    owner._configuration_hints = Mock(return_value={})
+                    owner._recovery_interval = Mock(return_value=timedelta(seconds=1))
+                    observed = namespace["find_profile"]
+
+                    async def interrupted(*args, **kwargs):
+                        observed.return_value = (None, None)
+                        kwargs["guard"]()
+                        self.fail("A missing identity must stop the read plan")
+
+                    read = AsyncMock(side_effect=interrupted)
+                    namespace["refresh_relay_modes"] = read
+                    try:
+                        if phase == "identity_missing":
+                            observed.return_value = (None, None)
+                        elif phase == "replacement":
+                            other = replace(identity, serial="other")
+                            observed.return_value = (None, other)
+
+                            async def replaced(*args, **kwargs):
+                                self.assertIsNone(kwargs["scope"])
+                                self.assertFalse(owner._pending_relay_recovery)
+                                self.assertFalse(owner._pending_names)
+                                self.assertFalse(owner._pending_weekly_owners)
+                                raise parameters.VBusError("Replacement observed")
+
+                            read.side_effect = replaced
+                        with self.assertRaises(RuntimeError):
+                            await refresh(owner)
+                        if phase == "replacement":
+                            self.assertFalse(owner._pending_relay_recovery)
+                            self.assertFalse(owner._pending_names)
+                            self.assertFalse(owner._pending_weekly_owners)
+                        else:
+                            self.assertEqual(owner._pending_relay_recovery, {"relay"})
+                            self.assertEqual(owner._pending_names, {"dependent"})
+                            self.assertEqual(owner._pending_weekly_owners, {"weekly"})
+                            owner._prioritize_control_recovery.assert_called()
+                            self.assertEqual(owner.update_interval, timedelta(seconds=5))
+                            if phase == "identity_missing":
+                                read.assert_not_awaited()
+                            else:
+                                self.assertEqual(
+                                    read.call_args.kwargs["scope"].recovery_relays,
+                                    frozenset({"relay"}),
+                                )
+                    finally:
+                        observed.return_value = (None, identity)
+                    continue
                 if phase == "real_fault":
                     with self.assertRaisesRegex(RuntimeError, "parameter access"):
                         await refresh(owner)
