@@ -5665,7 +5665,10 @@ class ParameterTests(unittest.TestCase):
                             )
                         self.assertTrue(session.read.call_args_list)
                         self.assertTrue(
-                            all(call.args[1] == 0 for call in session.read.call_args_list)
+                            all(
+                                call.args[1] == 0
+                                for call in session.read.call_args_list
+                            )
                         )
                         session.resolve.assert_called_once_with(
                             profile.address, "Schema"

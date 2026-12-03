@@ -3258,7 +3258,9 @@ class RelayParameters:
         if local_plan and not scope.routine and not grants:
             # An explicit read demand must establish live layout even when
             # selection yields no properties. Do not execute the plan again.
-            yield partial(self._read_only_session, profile.address, verify_scoped_layout)
+            yield partial(
+                self._read_only_session, profile.address, verify_scoped_layout
+            )
 
         def grant_objects(batch):
             return tuple(
