@@ -697,11 +697,7 @@ async def _async_restore_observations(hass, runtime, *, telemetry_only=False):
                 telemetry.stale_http_keys = stale_packet_keys(historical, live, stamp)
                 telemetry.unobserved_module_keys = unobserved_module_routes(live)
                 telemetry._update_http_cadence(
-                    http_recovery_reason(
-                        live,
-                        telemetry.stale_http_keys,
-                        telemetry.unobserved_module_keys,
-                    )
+                    http_recovery_reason(live)
                 )
                 telemetry.data = live
                 telemetry.source_routes = {
@@ -1319,7 +1315,9 @@ def measurement_value(endpoint, target_unit):
     return None
 
 
-def select_equivalent_sensor_routes(current, groups, stale, fallback=()):
+def select_equivalent_sensor_routes(
+    current, groups, stale, fallback=(), *, allow_cached=False
+):
     """Choose one observation per proven equivalent native property.
 
     Temperature routes compare in Celsius; spelling-only aliases keep their
@@ -1328,6 +1326,13 @@ def select_equivalent_sensor_routes(current, groups, stale, fallback=()):
     selected = {}
     for group in dict.fromkeys(groups.values()):
         candidates = [key for key in group if key in current and key not in stale]
+        alternatives = [key for key in group if key in fallback]
+        if (
+            allow_cached
+            and not candidates
+            and not alternatives
+        ):
+            candidates = [key for key in group if key in current and key in stale]
         if candidates:
             unit = current[candidates[0]].unit
             if unit in ("°C", "°F"):
@@ -1355,7 +1360,6 @@ def select_equivalent_sensor_routes(current, groups, stale, fallback=()):
                 )
             chosen = candidates[0] if agrees else None
         else:
-            alternatives = [key for key in group if key in fallback]
             chosen = alternatives[0] if len(alternatives) == 1 else None
         selected.update(dict.fromkeys(group, chosen))
     return selected
@@ -1720,21 +1724,9 @@ def stale_packet_keys(previous, current, received_at):
     return stale
 
 
-def http_recovery_reason(current, stale, unobserved):
-    """Distinguish loss of a usable snapshot from individual older packets."""
-    if not current:
-        return "empty_snapshot"
-    relevant = {key: value for key, value in current.items() if key not in unobserved}
-    if not relevant:
-        return None
-    if relevant.keys() <= stale:
-        return "all_observed_packets_cached"
-    _, controller = find_profile(device_inventory(relevant))
-    if controller is not None:
-        fresh = {key: value for key, value in relevant.items() if key not in stale}
-        if find_profile(device_inventory(fresh))[1] != controller:
-            return "controller_packets_cached"
-    return None
+def http_recovery_reason(current):
+    """Packet age alone is not an HTTP communication failure."""
+    return None if current else "empty_snapshot"
 
 
 def reconcile_telemetry(previous, current, serial, observed_at, *, rebased=()):
@@ -1940,7 +1932,7 @@ class DeltasolCoordinator(DataUpdateCoordinator):
             self._projection_structure = structure
             self._structure_revision += 1
         self._equivalent_routes = select_equivalent_sensor_routes(
-            current, self._equivalent_groups, stale, fallback
+            current, self._equivalent_groups, stale, fallback, allow_cached=True
         )
         self._equivalent_history_routes = select_equivalent_sensor_routes(
             historical, self._history_groups, ()
@@ -2102,9 +2094,7 @@ class DeltasolCoordinator(DataUpdateCoordinator):
                     self.stale_http_keys.clear()
                     self.unobserved_module_keys.clear()
                 self._update_http_cadence(
-                    http_recovery_reason(
-                        data, self.stale_http_keys, self.unobserved_module_keys
-                    )
+                    http_recovery_reason(data)
                 )
                 return data
 

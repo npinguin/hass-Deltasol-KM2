@@ -840,8 +840,9 @@ class DeltasolSensor(CoordinatorEntity, SensorEntity):
             return self.data_key
         if not self.coordinator.last_update_success:
             return None
-        stale = getattr(self.coordinator, "stale_http_keys", ())
-        return self.data_key if self.data_key not in stale else None
+        # A reported cached packet is a displayable observation, not fresh
+        # action authority. The coordinator still rejects it for writes.
+        return self.data_key
 
     @property
     def _live_endpoint(self):
@@ -891,6 +892,13 @@ class DeltasolSensor(CoordinatorEntity, SensorEntity):
     def _last_updated(self):
         observation = self.coordinator.telemetry_observations.get(self._observation_key)
         if observation and measurement_value(observation[0], self._unit) is not None:
+            if (
+                self.available
+                and not getattr(self._live_endpoint, "parameter_mapping", None)
+                and getattr(observation[0], "parameter_mapping", None)
+            ):
+                # A retained VBus read is not the receipt time of cached HTTP.
+                return None
             return observation[1]
         return None
 
@@ -986,7 +994,13 @@ class DeltasolSensor(CoordinatorEntity, SensorEntity):
         # capture time. Keep this evidence distinct from measurement age.
         key = self._observation_key
         observed = self.coordinator.telemetry_observations.get(key, (None, None))[0]
-        mapping = getattr(observed, "parameter_mapping", None)
+        endpoint = self._live_endpoint if available else observed
+        mapping = getattr(endpoint, "parameter_mapping", None)
+        cached = (
+            available
+            and not mapping
+            and key in getattr(self.coordinator, "stale_http_keys", ())
+        )
         attr = {
             "source": "vbus" if mapping else "http",
             "source_mapping": mapping
@@ -1001,9 +1015,7 @@ class DeltasolSensor(CoordinatorEntity, SensorEntity):
                 packet_at.isoformat()
                 if (
                     packet_at := getattr(
-                        self.coordinator.telemetry_observations.get(key, (None, None))[
-                            0
-                        ],
+                        endpoint,
                         "packet_at",
                         None,
                     )
@@ -1011,7 +1023,9 @@ class DeltasolSensor(CoordinatorEntity, SensorEntity):
                 else None
             ),
             "freshness": (
-                "unknown"
+                "cached"
+                if cached
+                else "unknown"
                 if available
                 else "stale_last_known"
                 if stamp

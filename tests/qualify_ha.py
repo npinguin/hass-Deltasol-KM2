@@ -6997,6 +6997,9 @@ async def native_temperature_fallback(hass, entry, registry):
         await telemetry.async_refresh()
         assert SENSOR_UID in telemetry.data
         assert SENSOR_UID in telemetry.stale_http_keys
+        assert float(hass.states.get(sensor).state) == 42
+        assert hass.states.get(sensor).attributes["freshness"] == "cached"
+        assert SENSOR_UID not in telemetry.action_telemetry
         before = Peer.temperature_reads
         original_read = relay.api.read_configuration_batch
         ready = threading.Event()
@@ -8376,7 +8379,7 @@ async def native_priority_control_recovery(hass, entry, registry):
             await telemetry.async_refresh()
             assert telemetry.last_update_success
             assert set(telemetry.data) == telemetry.stale_http_keys
-            assert telemetry.update_interval.total_seconds() == 5
+            assert telemetry.update_interval == original_interval
             make_relay_observations_due(relay)
             await hass.async_add_executor_job(api.close_parameter_connection)
             baseline = api.parameter_transport_health()

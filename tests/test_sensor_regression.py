@@ -910,11 +910,8 @@ class TelemetryContinuityTests(unittest.TestCase):
                     absent.add(key)
         self.assertEqual(len(absent), 104)
         self.assertEqual(excluded(data), absent)
-        self.assertIsNone(recovery(data, absent, excluded(data)))
-        self.assertEqual(
-            recovery(data, set(data), excluded(data)), "all_observed_packets_cached"
-        )
-        self.assertEqual(recovery({}, set(), set()), "empty_snapshot")
+        self.assertIsNone(recovery(data))
+        self.assertEqual(recovery({}), "empty_snapshot")
         # A newly observed physical source enters normal monitoring without
         # any active probe; when it disappears commands no longer imply presence.
         new_module = "00_7112_6652_10_0100__000_4_0"
@@ -1223,6 +1220,7 @@ class DeltasolSensorRegressionTests(unittest.TestCase):
                     getattr(self, "equivalent_sensor_groups", {}),
                     getattr(self, "stale_http_keys", ()),
                     getattr(self, "fallback_keys", ()),
+                    allow_cached=True,
                 )
 
             @property
@@ -1336,7 +1334,9 @@ class DeltasolSensorRegressionTests(unittest.TestCase):
             sensor.extra_state_attributes["capability_identity"],
         )
         coordinator.stale_http_keys = {alternate}
-        self.assertFalse(sensor.available)
+        self.assertTrue(sensor.available)
+        self.assertEqual(sensor.native_value, 39.6)
+        self.assertEqual(sensor.extra_state_attributes["freshness"], "cached")
         coordinator.stale_http_keys.clear()
         coordinator.data[original] = SimpleNamespace(
             **{**vars(sensor._endpoint), "value": 41}
@@ -1476,11 +1476,13 @@ class DeltasolSensorRegressionTests(unittest.TestCase):
         self.assertEqual(sensor.native_value, 23.4)
         sensor.coordinator.last_update_success = True
         sensor.coordinator.fallback_keys.clear()
-        self.assertFalse(sensor.available)
+        self.assertTrue(sensor.available)
+        self.assertEqual(sensor.native_value, 14)
+        attrs = sensor.extra_state_attributes
+        self.assertEqual(attrs["source"], "http")
+        self.assertEqual(attrs["freshness"], "cached")
+        self.assertIsNone(attrs["observed_at"])
         self.assertEqual(sensor._last_observed_value, 23.4)
-        self.assertEqual(
-            sensor.extra_state_attributes["Measurement status"], "packet_stale"
-        )
 
     def test_alternative_route_requires_missing_or_invalid_exact_temperature(self):
         namespace = self.reconcile.__globals__
