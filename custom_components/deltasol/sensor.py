@@ -585,9 +585,7 @@ class CommunicationDiagnosticSensor(SensorEntity):
 
     @property
     def extra_state_attributes(self):
-        return {
-            key: value for key, value in self._summary().items() if key != "status"
-        }
+        return {key: value for key, value in self._summary().items() if key != "status"}
 
     async def async_added_to_hass(self):
         await super().async_added_to_hass()
@@ -600,7 +598,9 @@ class CommunicationDiagnosticSensor(SensorEntity):
         if self.kind == "vbus_performance":
             self.runtime.capture_listeners.add(self.async_write_ha_state)
             self.async_on_remove(
-                lambda: self.runtime.capture_listeners.discard(self.async_write_ha_state)
+                lambda: self.runtime.capture_listeners.discard(
+                    self.async_write_ha_state
+                )
             )
 
 

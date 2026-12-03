@@ -696,9 +696,7 @@ async def _async_restore_observations(hass, runtime, *, telemetry_only=False):
                 )
                 telemetry.stale_http_keys = stale_packet_keys(historical, live, stamp)
                 telemetry.unobserved_module_keys = unobserved_module_routes(live)
-                telemetry._update_http_cadence(
-                    http_recovery_reason(live)
-                )
+                telemetry._update_http_cadence(http_recovery_reason(live))
                 telemetry.data = live
                 telemetry.source_routes = {
                     key: telemetry.source_routes.get(route, route)
@@ -1327,11 +1325,7 @@ def select_equivalent_sensor_routes(
     for group in dict.fromkeys(groups.values()):
         candidates = [key for key in group if key in current and key not in stale]
         alternatives = [key for key in group if key in fallback]
-        if (
-            allow_cached
-            and not candidates
-            and not alternatives
-        ):
+        if allow_cached and not candidates and not alternatives:
             candidates = [key for key in group if key in current and key in stale]
         if candidates:
             unit = current[candidates[0]].unit
@@ -2093,9 +2087,7 @@ class DeltasolCoordinator(DataUpdateCoordinator):
                     self.fallback_keys.clear()
                     self.stale_http_keys.clear()
                     self.unobserved_module_keys.clear()
-                self._update_http_cadence(
-                    http_recovery_reason(data)
-                )
+                self._update_http_cadence(http_recovery_reason(data))
                 return data
 
 

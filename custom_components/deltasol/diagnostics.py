@@ -49,7 +49,11 @@ def http_communication_summary(telemetry):
         ).total_seconds(),
         "effective_poll_interval_seconds": telemetry.update_interval.total_seconds(),
         "recovery_reason": telemetry.http_recovery_reason,
-        **{key: value for key, value in stats.items() if key != "total_duration_seconds"},
+        **{
+            key: value
+            for key, value in stats.items()
+            if key != "total_duration_seconds"
+        },
         "average_duration_seconds": (
             round(stats["total_duration_seconds"] / completed, 3) if completed else None
         ),

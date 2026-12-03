@@ -191,7 +191,14 @@ def restore_performance_report(row):
         ):
             version = None
         return performance_report(
-            started, finished, address, changeset, keep_connected, samples, reason, version
+            started,
+            finished,
+            address,
+            changeset,
+            keep_connected,
+            samples,
+            reason,
+            version,
         )
     except (KeyError, TypeError, ValueError, OverflowError):
         return None

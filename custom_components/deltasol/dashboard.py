@@ -595,8 +595,10 @@ def dashboard_objects(hass, user):
                 parameter_current,
             )
             routes = observations.get(row.unique_id, ())
-            if telemetry_current and routes and all(
-                key in telemetry.unobserved_module_keys for key, _, _ in routes
+            if (
+                telemetry_current
+                and routes
+                and all(key in telemetry.unobserved_module_keys for key, _, _ in routes)
             ):
                 availability = "module_not_observed"
             if (

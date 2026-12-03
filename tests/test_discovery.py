@@ -111,7 +111,9 @@ class VBusPerformanceTests(unittest.TestCase):
         report = test.latest
         self.assertEqual(report["status"], "complete")
         self.assertEqual(report["release_version"], "1.3.2")
-        legacy = {key: value for key, value in report.items() if key != "release_version"}
+        legacy = {
+            key: value for key, value in report.items() if key != "release_version"
+        }
         self.assertEqual(discovery.restore_performance_report(legacy), legacy)
         self.assertEqual(report["maximum_verified_batch"], 16)
         self.assertEqual(report["samples"][0]["phase_seconds"], {"acquire": 2.0})
