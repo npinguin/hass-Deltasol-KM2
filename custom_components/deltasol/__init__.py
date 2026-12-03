@@ -1359,8 +1359,8 @@ def select_equivalent_sensor_routes(
     return selected
 
 
-def temperature_route_needs_fallback(key, previous, current, stale, routes):
-    """Only a missing, stale or invalid value on an unambiguous exact route."""
+def temperature_route_needs_fallback(key, previous, current, routes):
+    """Only a missing or invalid value on an unambiguous exact route."""
     route = http_field_identity(key, previous)
     if route is None or previous.unit not in ("°C", "°F"):
         return False
@@ -1372,7 +1372,7 @@ def temperature_route_needs_fallback(key, previous, current, stale, routes):
     # An incompatible current unit is conflicting evidence, not absence.
     if endpoint.unit not in ("°C", "°F") or endpoint.bus_dest != previous.bus_dest:
         return False
-    return key in stale or measurement_value(endpoint, previous.unit) is None
+    return measurement_value(endpoint, previous.unit) is None
 
 
 def temperature_fallback_candidates(previous, current, stale, controller):
@@ -1410,7 +1410,7 @@ def temperature_fallback_candidates(previous, current, stale, controller):
             return False
         if group := exact.get(key):
             # All known spellings must represent the exact same route, and
-            # every live spelling must be absent, invalid or stale.
+            # every live spelling must be absent or invalid. Age is metadata.
             return (
                 set(known_routes[route]).issubset(group)
                 and set(live_routes.get(route, ())).issubset(group)
@@ -1420,16 +1420,13 @@ def temperature_fallback_candidates(previous, current, stale, controller):
                         http_field_identity(alias, current[alias]) == route
                         and current[alias].bus_dest == endpoint.bus_dest
                         and current[alias].unit in ("°C", "°F")
-                        and (
-                            alias in stale
-                            or measurement_value(current[alias], endpoint.unit) is None
-                        )
+                        and measurement_value(current[alias], endpoint.unit) is None
                     )
                     for alias in group
                 )
             )
         return len(known_routes[route]) == 1 and temperature_route_needs_fallback(
-            key, endpoint, current, stale, live_routes
+            key, endpoint, current, live_routes
         )
 
     candidates = [
@@ -1503,8 +1500,7 @@ def telemetry_fallback_candidates(previous, current, stale, controller):
                 profile.telemetry_binding(key, current[key], controller) != binding
                 or current[key].bus_dest != historical.get(key, current[key]).bus_dest
                 or (
-                    key not in stale
-                    and type(current[key].value) in (int, float)
+                    type(current[key].value) in (int, float)
                     and isfinite(current[key].value)
                 )
             )
@@ -2551,7 +2547,7 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
         return missing
 
     async def _async_refresh_missing_measurements(self, identity, *, http_failed=False):
-        """Use one read-only grant for missing or stale mapped HTTP fields."""
+        """Use one read-only grant for missing or invalid mapped HTTP fields."""
         telemetry = self.telemetry
         if (
             identity is None

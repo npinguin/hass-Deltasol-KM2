@@ -1464,7 +1464,7 @@ class DeltasolSensorRegressionTests(unittest.TestCase):
         plan = ns["temperature_fallback_candidates"]
         self.assertEqual(plan(previous, {full: endpoint}, set(), controller), ())
         self.assertEqual(plan(previous, {}, set(), controller), (short,))
-        self.assertEqual(plan(previous, {full: endpoint}, {full}, controller), (short,))
+        self.assertEqual(plan(previous, {full: endpoint}, {full}, controller), ())
         conflict = SimpleNamespace(**{**vars(endpoint), "unit": "W"})
         self.assertEqual(plan(previous, {full: conflict}, set(), controller), ())
         # Both preserved identities see the same VBus observation even if
@@ -1527,44 +1527,41 @@ class DeltasolSensorRegressionTests(unittest.TestCase):
             bus_dest="gateway",
         )
         route = route_of(key, endpoint)
-        self.assertTrue(needs_fallback(key, endpoint, {}, set(), {}))
+        self.assertTrue(needs_fallback(key, endpoint, {}, {}))
         self.assertFalse(
-            needs_fallback(key, endpoint, {key: endpoint}, set(), {route: [key]})
-        )
-        self.assertTrue(
-            needs_fallback(key, endpoint, {key: endpoint}, {key}, {route: [key]})
+            needs_fallback(key, endpoint, {key: endpoint}, {route: [key]})
         )
         for value in (None, "", "42", False, float("inf")):
             invalid = SimpleNamespace(**{**vars(endpoint), "value": value})
             self.assertTrue(
-                needs_fallback(key, endpoint, {key: invalid}, set(), {route: [key]})
+                needs_fallback(key, endpoint, {key: invalid}, {route: [key]})
             )
         wrong_unit = SimpleNamespace(**{**vars(endpoint), "unit": "bar"})
         self.assertFalse(
-            needs_fallback(key, endpoint, {key: wrong_unit}, {key}, {route: [key]})
+            needs_fallback(key, endpoint, {key: wrong_unit}, {route: [key]})
         )
         wrong_destination = SimpleNamespace(
             **{**vars(endpoint), "bus_dest": "different"}
         )
         self.assertFalse(
             needs_fallback(
-                key, endpoint, {key: wrong_destination}, {key}, {route: [key]}
+                key, endpoint, {key: wrong_destination}, {route: [key]}
             )
         )
         other = SimpleNamespace(**{**vars(endpoint), "bus_src": "different"})
         self.assertFalse(
             needs_fallback(
-                key, endpoint, {key: other}, {key}, {route_of(key, other): [key]}
+                key, endpoint, {key: other}, {route_of(key, other): [key]}
             )
         )
         self.assertFalse(
             needs_fallback(
-                key, endpoint, {key: endpoint}, {key}, {route: [key, "alias"]}
+                key, endpoint, {key: endpoint}, {route: [key, "alias"]}
             )
         )
         self.assertFalse(
             needs_fallback(
-                key, endpoint, {"alias": endpoint}, set(), {route: ["alias"]}
+                key, endpoint, {"alias": endpoint}, {route: ["alias"]}
             )
         )
 
@@ -1648,7 +1645,7 @@ class DeltasolSensorRegressionTests(unittest.TestCase):
                 {aggregate},
                 controller,
             ),
-            (direct,),
+            (),
         )
 
     def test_hqm_fallback_uses_current_meter_and_one_exact_property(self):
@@ -1682,6 +1679,10 @@ class DeltasolSensorRegressionTests(unittest.TestCase):
             plan(previous, {**live, power: power_endpoint}, set(), controller), ()
         )
         self.assertEqual(plan(previous, live, {energy}, controller), ())
+        self.assertEqual(
+            plan(previous, {**live, power: power_endpoint}, {power}, controller),
+            (),
+        )
         self.assertEqual(plan(previous, {}, set(), controller), ())
         invalid = endpoint("Power", "W", "invalid", "HQM")
         self.assertEqual(

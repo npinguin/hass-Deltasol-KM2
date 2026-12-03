@@ -6987,7 +6987,8 @@ async def native_temperature_fallback(hass, entry, registry):
         await telemetry.async_refresh()
         assert float(hass.states.get(sensor).state) == 42
         assert hass.states.get(sensor).attributes["source"] == "http"
-        # A cached but present packet is not fresh HTTP evidence.
+        # A cached but present packet is neither fresh action authority
+        # nor missing measurement demand. The 60s normal cadence is retained.
         Peer.temperature_refused = False
         Peer.packet_timestamp = int(time.time())
         Peer.snapshot_timestamp = Peer.packet_timestamp
@@ -7000,7 +7001,16 @@ async def native_temperature_fallback(hass, entry, registry):
         assert float(hass.states.get(sensor).state) == 42
         assert hass.states.get(sensor).attributes["freshness"] == "cached"
         assert SENSOR_UID not in telemetry.action_telemetry
+        assert telemetry.update_interval.total_seconds() == 60
         before = Peer.temperature_reads
+        await relay.async_refresh()
+        assert Peer.temperature_reads == before
+        assert float(hass.states.get(sensor).state) == 42
+        assert hass.states.get(sensor).attributes["source"] == "http"
+        print("NATIVE_CONTRACT cached HTTP no extra VBus demand PASS", flush=True)
+        Peer.temperature_missing = True
+        await telemetry.async_refresh()
+        assert SENSOR_UID not in telemetry.data
         original_read = relay.api.read_configuration_batch
         ready = threading.Event()
         release = threading.Event()
@@ -7013,16 +7023,16 @@ async def native_temperature_fallback(hass, entry, registry):
                     raise AssertionError("Overlapping HTTP poll did not complete")
             return result
 
-        # The real VBus response must survive an intervening stale HTTP poll.
+        # The real VBus response must survive an intervening HTTP poll
+        # in which this exact temperature remains missing.
         with patch.object(relay.api, "read_configuration_batch", held_measurement):
             refresh = asyncio.create_task(relay.async_refresh())
             try:
                 assert await hass.async_add_executor_job(ready.wait, 10)
                 Peer.snapshot_timestamp += 5
                 await telemetry.async_refresh()
-                assert SENSOR_UID in telemetry.stale_http_keys
+                assert SENSOR_UID not in telemetry.data
                 assert telemetry.http_poll_evidence["sessions_before"] is not None
-                assert telemetry.http_packet_times[SENSOR_UID][0] is not None
             finally:
                 release.set()
                 await refresh
@@ -7040,6 +7050,7 @@ async def native_temperature_fallback(hass, entry, registry):
             try:
                 assert await hass.async_add_executor_job(ready.wait, 10)
                 Peer.packet_timestamp = Peer.snapshot_timestamp
+                Peer.temperature_missing = False
                 await telemetry.async_refresh()
             finally:
                 release.set()
@@ -7065,13 +7076,13 @@ async def native_temperature_fallback(hass, entry, registry):
             with patch.object(relay, "_measurement_plans", observe_plan):
                 try:
                     async with relay._lock:
-                        # Hold the actual grant lock before making HTTP stale
-                        # and taking the counter baseline. A normal scheduled
-                        # HA refresh cannot read in the setup window.
+                        # Hold the actual grant lock before removing the
+                        # field and taking the counter baseline.
                         before = Peer.temperature_reads
+                        Peer.temperature_missing = True
                         Peer.snapshot_timestamp += 30
                         await telemetry.async_refresh()
-                        assert SENSOR_UID in telemetry.stale_http_keys
+                        assert SENSOR_UID not in telemetry.data
                         queued = asyncio.create_task(
                             relay._async_refresh_missing_measurements(
                                 relay.data.controller
@@ -7081,8 +7092,9 @@ async def native_temperature_fallback(hass, entry, registry):
                         Peer.snapshot_timestamp += 5
                         if recover:
                             Peer.packet_timestamp = Peer.snapshot_timestamp
+                            Peer.temperature_missing = False
                         await telemetry.async_refresh()
-                        assert (SENSOR_UID in telemetry.stale_http_keys) is not recover
+                        assert (SENSOR_UID in telemetry.data) is recover
                         assert Peer.temperature_reads == before
                 finally:
                     if queued is not None:
@@ -7099,6 +7111,7 @@ async def native_temperature_fallback(hass, entry, registry):
                 assert float(hass.states.get(sensor).state) == 43.7
                 assert hass.states.get(sensor).attributes["source"] == "vbus"
                 Peer.packet_timestamp = Peer.snapshot_timestamp
+                Peer.temperature_missing = False
                 await telemetry.async_refresh()
             assert float(hass.states.get(sensor).state) == 42
             assert hass.states.get(sensor).attributes["source"] == "http"
