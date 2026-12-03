@@ -7925,7 +7925,13 @@ class ActionCompletionTests(unittest.IsolatedAsyncioTestCase):
             None, {uid: capability}, {}, controller=identity, changeset=123
         )
         for fault in (
-            None, "identity", "closing", "layout", "telemetry", "preflight", "cancel"
+            None,
+            "identity",
+            "closing",
+            "layout",
+            "telemetry",
+            "preflight",
+            "cancel",
         ):
             with self.subTest(fault=fault):
                 live = telemetry()
@@ -8122,6 +8128,7 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
             "monotonic": lambda: 100,
             "MIN_SCAN_INTERVAL": 5,
             "OPERATIONAL_REFRESH_INTERVAL": timedelta(seconds=30),
+            "DISCOVERY_BATCH_GAP_SECONDS": 5,
             "FAILED_OBJECTS_PER_REFRESH": 1,
             "RefreshScope": parameters.RefreshScope,
             "VBusError": parameters.VBusError,
@@ -8183,7 +8190,9 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                 health.return_value = {"consecutive_transport_failures": 1}
                 owner._async_refresh_missing_measurements = AsyncMock()
                 if phase in (
-                    "identity_missing", "identity_lost_during_recovery", "replacement"
+                    "identity_missing",
+                    "identity_lost_during_recovery",
+                    "replacement",
                 ):
                     owner._pending_names.add("dependent")
                     owner._pending_weekly_owners.add("weekly")
@@ -8626,6 +8635,98 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
         finish.set()
         with self.assertRaises(asyncio.CancelledError):
             await task
+
+    async def test_background_slot_waits_without_holding_foreground_lock(self):
+        lock = asyncio.Lock()
+        api = SimpleNamespace(
+            parameter_cooldown_remaining=Mock(side_effect=(5, 3, 0))
+        )
+        waits = []
+
+        async def normal_traffic(delay):
+            self.assertFalse(lock.locked())
+            async with lock:
+                waits.append(delay)
+
+        with patch.object(parameters.asyncio, "sleep", side_effect=normal_traffic):
+            async with parameters.parameter_read_slot(lock, api, 5):
+                self.assertTrue(lock.locked())
+                self.assertEqual(waits, [5, 3])
+        self.assertFalse(lock.locked())
+        self.assertEqual(api.parameter_cooldown_remaining.call_count, 3)
+        async with parameters.parameter_read_slot(lock, api):
+            self.assertTrue(lock.locked())
+        self.assertEqual(api.parameter_cooldown_remaining.call_count, 3)
+
+    def test_background_gap_preserves_transport_failure_backoff(self):
+        owner = parameters.RelayParameters("gateway", "password")
+        with (
+            patch.object(parameters, "monotonic", return_value=100),
+            patch.object(parameters, "SESSION_GAP_SECONDS", 1.5),
+        ):
+            self.assertEqual(owner.cooldown_remaining(5), 0)
+            owner._next_session = 101.5
+            self.assertEqual(owner.cooldown_remaining(), 1.5)
+            self.assertEqual(owner.cooldown_remaining(5), 5)
+            owner._failure_streak = 3
+            owner._next_session = 110
+            self.assertEqual(owner.cooldown_remaining(5), 10)
+
+    async def test_command_preflight_allows_one_renewal_not_wrong_identity(self):
+        path = (
+            Path(__file__).resolve().parents[1]
+            / "custom_components/deltasol/__init__.py"
+        )
+        method = next(
+            node
+            for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
+            if isinstance(node, ast.AsyncFunctionDef)
+            and node.name == "async_action_telemetry"
+        )
+        identity = object()
+        fresh = object()
+        capability = SimpleNamespace(controller=identity)
+        observed = Mock(return_value=(None, identity))
+        namespace = {
+            "asyncio": asyncio,
+            "MIN_SCAN_INTERVAL": 5,
+            "HomeAssistantError": ValueError,
+            "find_profile": observed,
+        }
+        exec(  # noqa: S102
+            compile(ast.Module(body=[method], type_ignores=[]), str(path), "exec"),
+            namespace,
+        )
+        for replacement in (False, True):
+            with self.subTest(replacement=replacement):
+                owner = SimpleNamespace(
+                    action_telemetry={},
+                    observed_inventory={},
+                    last_update_success=True,
+                    has_action_identity=lambda _cap, live: live is fresh,
+                )
+                observed.return_value = (None, object() if replacement else identity)
+                refreshes = []
+
+                async def refresh(owner=owner, refreshes=refreshes):
+                    refreshes.append(True)
+                    if len(refreshes) == 2:
+                        owner.action_telemetry = fresh
+
+                owner.async_refresh = AsyncMock(side_effect=refresh)
+                with patch.object(asyncio, "sleep", new_callable=AsyncMock) as wait:
+                    if replacement:
+                        with self.assertRaisesRegex(ValueError, "unavailable"):
+                            await namespace["async_action_telemetry"](owner, capability)
+                        wait.assert_not_awaited()
+                        owner.async_refresh.assert_awaited_once()
+                    else:
+                        result = await namespace["async_action_telemetry"](
+                            owner, capability
+                        )
+                        self.assertIs(result, fresh)
+                        wait.assert_awaited_once_with(5)
+                        self.assertEqual(owner.async_refresh.await_count, 2)
 
     async def test_foreground_action_runs_between_discovery_grants(self):
         lock = asyncio.Lock()
