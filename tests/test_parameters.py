@@ -8703,9 +8703,11 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
         waiting = asyncio.Event()
         api = SimpleNamespace(parameter_cooldown_remaining=Mock(return_value=30))
 
-        async def wait():
+        original_wait = wakeup.wait
+
+        async def wait_for_stop():
             waiting.set()
-            await wakeup.wait()
+            await original_wait()
 
         async def capture():
             async with parameters.parameter_read_slot(
@@ -8713,14 +8715,7 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
             ) as admitted:
                 self.assertFalse(admitted)
 
-        original_wait = wakeup.wait
-        with patch.object(wakeup, "wait", side_effect=wait):
-            # Keep the actual Event wait separate from the instrumented entry.
-            async def wait_for_stop():
-                waiting.set()
-                await original_wait()
-
-            wakeup.wait.side_effect = wait_for_stop
+        with patch.object(wakeup, "wait", side_effect=wait_for_stop):
             task = asyncio.create_task(capture())
             await asyncio.wait_for(waiting.wait(), timeout=1)
             async with lock:
