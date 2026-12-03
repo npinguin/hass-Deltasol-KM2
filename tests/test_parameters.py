@@ -5861,7 +5861,9 @@ class ParameterTests(unittest.TestCase):
             recovered = self.api.discover(
                 telemetry(),
                 previous=initial,
-                scope=parameters.RefreshScope(recovery_relays=frozenset({UID})),
+                scope=parameters.RefreshScope(
+                    recovery_relays=frozenset({UID}), control_recovery=True
+                ),
             ).reconcile(initial)
             self.assertEqual(self.api.transport_health()["sessions"], before + 1)
             self.assertEqual(set(recovered.capabilities), {UID})
@@ -5878,6 +5880,43 @@ class ParameterTests(unittest.TestCase):
             }
             self.assertIn(NAME, read_names)
             self.assertNotIn(setting.name, read_names)
+            self.session.write_verified.assert_not_called()
+
+    def test_local_relay_recovery_preserves_independent_observations(self):
+        setting = parameters_configuration.Setting("Test_A", 100, "A", "switch", True)
+        profile = replace(parameters.PROFILES[0], settings=(setting,))
+        self.session.read.return_value = profile.configuration_changeset
+        self.values[setting.name] = (100, 0)
+        self.values["Relais_Regler_R1_Handbetrieb"] = (1977, 2)
+        self.values["Relais_Regler_R1_ODrehzahl"] = (1973, 0)
+        with patch.object(parameters, "PROFILES", (profile,)):
+            initial = self.api.discover(telemetry())
+            (setting_uid,) = initial.configuration
+            sibling = next(uid for uid in initial.capabilities if uid != UID)
+            self.values[NAME] = (2019, 0)
+            self.session.read_parameter_observations.reset_mock()
+            recovered = self.api.discover(
+                telemetry(),
+                previous=initial,
+                scope=parameters.RefreshScope(recovery_relays=frozenset({UID})),
+            ).reconcile(initial)
+            self.assertEqual(recovered.capabilities[UID].current_option, "Off")
+            self.assertEqual(
+                recovered.last_observation(sibling), initial.last_observation(sibling)
+            )
+            self.assertEqual(
+                recovered.last_observation(setting_uid),
+                initial.last_observation(setting_uid),
+            )
+            self.assertIn(sibling, recovered.capabilities)
+            self.assertIn(setting_uid, recovered.configuration)
+            read_names = {
+                name
+                for call in self.session.read_parameter_observations.call_args_list
+                for name in call.args[1]
+            }
+            self.assertIn(NAME, read_names)
+            self.assertNotIn("Relais_Regler_R1_Handbetrieb", read_names)
             self.session.write_verified.assert_not_called()
 
     def test_discovery_missing_controller_is_transient_not_replacement(self):
