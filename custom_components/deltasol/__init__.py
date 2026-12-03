@@ -107,6 +107,7 @@ from .parameters import (
     telemetry_read_observation,
     telemetry_read_plan,
     telemetry_structure_signature,
+    unobserved_module_routes,
 )
 from .vbus import ERROR_CODES, VBusError, VBusTransientError
 
@@ -692,6 +693,12 @@ async def _async_restore_observations(hass, runtime, *, telemetry_only=False):
                     rebased=rebased,
                 )
                 telemetry.stale_http_keys = stale_packet_keys(historical, live, stamp)
+                telemetry.unobserved_module_keys = unobserved_module_routes(live)
+                telemetry._update_http_cadence(
+                    http_recovery_reason(
+                        live, telemetry.stale_http_keys, telemetry.unobserved_module_keys
+                    )
+                )
                 telemetry.data = live
                 telemetry.source_routes = {
                     key: telemetry.source_routes.get(route, route)
@@ -703,6 +710,7 @@ async def _async_restore_observations(hass, runtime, *, telemetry_only=False):
                         key: endpoint
                         for key, endpoint in live.items()
                         if key not in telemetry.stale_http_keys
+                        and key not in telemetry.unobserved_module_keys
                     },
                     telemetry.api.product_details["serial"],
                     stamp,
@@ -1708,6 +1716,23 @@ def stale_packet_keys(previous, current, received_at):
     return stale
 
 
+def http_recovery_reason(current, stale, unobserved):
+    """Distinguish loss of a usable snapshot from individual older packets."""
+    if not current:
+        return "empty_snapshot"
+    relevant = {key: value for key, value in current.items() if key not in unobserved}
+    if not relevant:
+        return None
+    if relevant.keys() <= stale:
+        return "all_observed_packets_cached"
+    _, controller = find_profile(device_inventory(relevant))
+    if controller is not None:
+        fresh = {key: value for key, value in relevant.items() if key not in stale}
+        if find_profile(device_inventory(fresh))[1] != controller:
+            return "controller_packets_cached"
+    return None
+
+
 def reconcile_telemetry(previous, current, serial, observed_at, *, rebased=()):
     """Keep prior observations only within the same verified gateway identity.
 
@@ -1775,6 +1800,8 @@ class DeltasolCoordinator(DataUpdateCoordinator):
         # Live alternative-route authority is never restored from checkpoint.
         self.fallback_keys = set()
         self.stale_http_keys = set()
+        self.unobserved_module_keys = set()
+        self.http_recovery_reason = None
         self.http_revision = 0
         self.http_packet_times = {}
         self.http_poll_evidence = None
@@ -1804,9 +1831,10 @@ class DeltasolCoordinator(DataUpdateCoordinator):
             ),
         )
 
-    def _update_http_cadence(self, recovering):
+    def _update_http_cadence(self, reason):
         """Use the existing poller at its safe minimum during source loss."""
-        if recovering:
+        self.http_recovery_reason = reason
+        if reason:
             if self._normal_http_interval is None:
                 self._normal_http_interval = self.update_interval
             self.update_interval = timedelta(seconds=MIN_SCAN_INTERVAL)
@@ -1823,7 +1851,11 @@ class DeltasolCoordinator(DataUpdateCoordinator):
         stale = self.stale_http_keys | stale_packet_keys(
             self.telemetry_observations, live, datetime.now(UTC)
         )
-        return {key: endpoint for key, endpoint in live.items() if key not in stale}
+        return {
+            key: endpoint
+            for key, endpoint in live.items()
+            if key not in stale and key not in self.unobserved_module_keys
+        }
 
     def has_action_identity(self, capability, data=None):
         """Current identity evidence, not permission to skip VBus verification."""
@@ -1950,7 +1982,8 @@ class DeltasolCoordinator(DataUpdateCoordinator):
                 self.packet_clock_candidates.clear()
                 self.fallback_keys.clear()
                 self.stale_http_keys.clear()
-                self._update_http_cadence(True)
+                self.unobserved_module_keys.clear()
+                self._update_http_cadence("http_error")
                 raise UpdateFailed(str(error)) from error
             else:
                 if data is not None and self.api.product_details:
@@ -1987,6 +2020,7 @@ class DeltasolCoordinator(DataUpdateCoordinator):
                     self.stale_http_keys = stale_packet_keys(
                         self.telemetry_observations, data, received_at
                     )
+                    self.unobserved_module_keys = unobserved_module_routes(data)
                     _, controller = find_profile(device_inventory(data))
                     if self.fallback_keys:
                         self.fallback_keys.intersection_update(
@@ -2006,6 +2040,7 @@ class DeltasolCoordinator(DataUpdateCoordinator):
                             key: endpoint
                             for key, endpoint in data.items()
                             if key not in self.stale_http_keys
+                            and key not in self.unobserved_module_keys
                         },
                         self.api.product_details["serial"],
                         received_at,
@@ -2015,7 +2050,12 @@ class DeltasolCoordinator(DataUpdateCoordinator):
                     self.packet_clock_candidates.clear()
                     self.fallback_keys.clear()
                     self.stale_http_keys.clear()
-                self._update_http_cadence(bool(self.stale_http_keys) or not data)
+                    self.unobserved_module_keys.clear()
+                self._update_http_cadence(
+                    http_recovery_reason(
+                        data, self.stale_http_keys, self.unobserved_module_keys
+                    )
+                )
                 return data
 
 

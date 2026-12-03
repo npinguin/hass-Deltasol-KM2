@@ -267,6 +267,30 @@ def telemetry_device_owner(key, endpoint, inventory, profile, controller):
     return source
 
 
+def unobserved_module_routes(current):
+    """Controller-directed commands are not positive module presence evidence."""
+    inventory = device_inventory(current)
+    profile, controller = find_profile(inventory)
+    if not profile or not profile.telemetry_binding:
+        return set()
+    excluded = set()
+    for key, endpoint in current.items():
+        binding = profile.telemetry_binding(key, endpoint, controller)
+        if binding is None:
+            continue
+        address, capability = binding
+        if not capability.startswith("command/"):
+            continue
+        owner = find_device(inventory, address)
+        if (
+            owner is None
+            or owner.serial != controller.serial
+            or owner.channel != controller.channel
+        ):
+            excluded.add(key)
+    return excluded
+
+
 def telemetry_structure_signature(endpoints):
     """Only fields that can change the native physical/semantic structure."""
     return frozenset(

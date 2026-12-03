@@ -468,7 +468,11 @@ async def async_setup_entry(
         for key, endpoint in known.items():
             ids = owned_ids[key]
             if not ids:
-                if key not in current or key in existing_keys:
+                if (
+                    key not in current
+                    or key in existing_keys
+                    or key in coordinator.unobserved_module_keys
+                ):
                     continue
                 if (group := groups.get(key)) and (
                     existing_keys.intersection(group)
@@ -756,6 +760,8 @@ class DeltasolSensor(CoordinatorEntity, SensorEntity):
     @property
     def _live_key(self):
         """Select current equivalent HTTP evidence without changing entity ID."""
+        if self.data_key in getattr(self.coordinator, "unobserved_module_keys", ()):
+            return None
         routes = self.coordinator.equivalent_sensor_routes
         if self.data_key in routes:
             return routes[self.data_key]
@@ -950,7 +956,9 @@ class DeltasolSensor(CoordinatorEntity, SensorEntity):
         if stamp is not None:
             attr["Last Updated"] = stamp
         if not available:
-            if stamp is None and normalized_unit(self._unit) in (
+            if self.data_key in getattr(self.coordinator, "unobserved_module_keys", ()):
+                attr["Measurement status"] = "module_not_observed"
+            elif stamp is None and normalized_unit(self._unit) in (
                 UnitOfTemperature.CELSIUS,
                 UnitOfTemperature.FAHRENHEIT,
             ):

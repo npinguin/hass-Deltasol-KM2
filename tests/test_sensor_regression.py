@@ -121,6 +121,7 @@ def load_sensor_properties():
             "packet_observation_order",
             "current_telemetry",
             "stale_packet_keys",
+            "http_recovery_reason",
             "reconcile_telemetry",
         )
     ]
@@ -157,6 +158,7 @@ def load_sensor_properties():
                 "equivalent_packet_groups",
                 "telemetry_equivalence_groups",
                 "telemetry_structure_signature",
+                "unobserved_module_routes",
                 "bx_plus_telemetry_binding",
                 "module_temperature_groups",
                 "device_inventory",
@@ -865,6 +867,63 @@ class TelemetryContinuityTests(unittest.TestCase):
         self.assertEqual(
             set(ns["restore_telemetry"](stored, product)), {"packet__date"}
         )
+
+    def test_unobserved_module_commands_do_not_drive_http_recovery(self):
+        _, reconcile = load_sensor_properties()
+        ns = reconcile.__globals__
+        excluded = ns["unobserved_module_routes"]
+        recovery = ns["http_recovery_reason"]
+
+        def endpoint(source, destination, unit):
+            return SimpleNamespace(
+                product_details={"serial": "gateway"},
+                bus_src=source,
+                bus_dest=destination,
+                unit=unit,
+                value=0,
+            )
+
+        controller = "00_0010_7112_10_0100__000_2_0"
+        module = "00_7112_6651_10_0100__000_4_0"
+        data = {
+            controller: endpoint("Controller", "Broadcast", "°C"),
+            module: endpoint("EM1", "Controller", "Ω"),
+        }
+        absent = set()
+        for address in range(0x6651, 0x6656):
+            target = f"{address:04X}"
+            for relay in range(5):
+                for channel in range(2):
+                    offset = 8 * relay + 4 * channel
+                    for field, unit in (
+                        (f"{offset:03d}_1_0", "%"),
+                        (f"{offset + 1:03d}_3_0", "s"),
+                    ):
+                        key = f"00_{target}_7112_10_0200__{field}"
+                        data[key] = endpoint("Controller", target, unit)
+                        if address != 0x6651:
+                            absent.add(key)
+            for number in range(6):
+                key = f"00_{target}_7112_10_0200__{40 + number:03d}_1_0"
+                data[key] = endpoint("Controller", target, "")
+                if address != 0x6651:
+                    absent.add(key)
+        self.assertEqual(len(absent), 104)
+        self.assertEqual(excluded(data), absent)
+        self.assertIsNone(recovery(data, absent, excluded(data)))
+        self.assertEqual(
+            recovery(data, set(data), excluded(data)), "all_observed_packets_cached"
+        )
+        self.assertEqual(recovery({}, set(), set()), "empty_snapshot")
+        # A newly observed physical source enters normal monitoring without
+        # any active probe; when it disappears commands no longer imply presence.
+        new_module = "00_7112_6652_10_0100__000_4_0"
+        data[new_module] = endpoint("EM2", "Controller", "Ω")
+        self.assertEqual(len(excluded(data)), 78)
+        data.pop(new_module)
+        self.assertEqual(excluded(data), absent)
+        generic = {"00_0010_1234_10_0100__000_2_0": data[controller]}
+        self.assertFalse(excluded(generic))
 
     def test_same_gateway_packet_does_not_renew_observation_or_accept_older(self):
         _, reconcile = load_sensor_properties()
