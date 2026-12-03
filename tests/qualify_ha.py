@@ -7959,10 +7959,25 @@ async def keep_connected_lifecycle(hass, entry, registry, *, exercise_overlap=Fa
                 recovered = api.parameter_transport_health()
                 assert recovered["tcp_connections"] > after["tcp_connections"]
                 assert_parity(relay.data, live=True)
+                # Recovery deliberately schedules one more ordinary inventory
+                # refresh at the recovery interval, even when every control is
+                # already live. Complete that real refresh before testing idle
+                # socket expiry; a busy socket must not expire.
+                await relay.async_refresh()
+                await hass.async_block_till_done()
+                assert relay.last_update_success
+                assert not getattr(relay, "_control_recovery", False)
+                assert not relay._pending_relay_recovery
+                assert relay.update_interval == timedelta(seconds=10)
+                assert_parity(relay.data, live=True)
+                idle_before = api.parameter_transport_health()
                 assert api._parameters._connection_session is not None
                 await asyncio.sleep(2.2)
                 idle_health = api.parameter_transport_health()
-                assert idle_health["sessions"] == recovered["sessions"]
+                assert idle_health["sessions"] == idle_before["sessions"], (
+                    idle_before,
+                    idle_health,
+                )
                 assert api._parameters._connection_session is None
                 assert not Peer.owner.locked()
 
