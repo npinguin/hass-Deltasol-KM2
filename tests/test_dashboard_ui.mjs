@@ -46,6 +46,21 @@ test("administrator Settings and optional Engineering share same object",()=>{
   assert.equal(p.visibleRows(p.current().objects[0]).length,1);
   assert.equal(p.allowed(p.row("button.discovery")),true);
 });
+test("observation timestamps update independently of displayed value markup",()=>{
+  const p=model();
+  const row=p.row("sensor.temperature");
+  const node={dataset:{observed:row.entity_id},textContent:"",hidden:true};
+  p.shadowRoot={querySelectorAll:()=>[node]};
+  p._hass.states[row.entity_id].attributes.observed_at="2026-12-03T08:00:00Z";
+  const first=p.detail(row,false);
+  p.updateObservationLabels();
+  const original=node.textContent;
+  p._hass.states[row.entity_id].attributes.observed_at="2026-12-03T08:01:00Z";
+  assert.equal(p.detail(row,false),first);
+  p.updateObservationLabels();
+  assert.notEqual(node.textContent,original);
+  assert.equal(node.hidden,false);
+});
 test("Diagnostics is rightmost and reads native states without Engineering",()=>{
   const p=model(true,false);
   const asset=p.current().objects[0];
