@@ -421,7 +421,7 @@ class DashboardTests(unittest.TestCase):
         alias = SimpleNamespace(
             name="Alias", index=2, type_id="text", storage="persistent", metadata={}
         )
-        sensitivity = Mock(side_effect=lambda item: item.name == "Password")
+        sensitivity = MagicMock(side_effect=lambda item: item.name == "Password")
         self.ns.update(
             is_sensitive=sensitivity,
             configuration_evidence=lambda *_: {"write_access": "not_verified"},
