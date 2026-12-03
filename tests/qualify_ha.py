@@ -3310,7 +3310,9 @@ async def qualify(directory, phase):
                     observed = hass.states.get(entity).state
                     assert (float(observed) if kind == "number" else observed) == value
                 Peer.extra_values[14075] = 1
-                await refresh_external_inventory(entry.runtime_data.relay_coordinator)
+                await refresh_external_inventory(
+                    entry.runtime_data.relay_coordinator, 14075
+                )
                 await hass.async_block_till_done()
                 for suffix, value in (
                     ("TAussen1", 68),
@@ -3347,7 +3349,7 @@ async def qualify(directory, phase):
                 ):
                     Peer.extra_values[13978] = mode
                     await refresh_external_inventory(
-                        entry.runtime_data.relay_coordinator
+                        entry.runtime_data.relay_coordinator, 14075, 13978
                     )
                     await hass.async_block_till_done()
                     for suffix, kind, value in expected:
@@ -4506,10 +4508,10 @@ async def qualify(directory, phase):
         await number(solar_name, 14)
         assert Peer.settings[3579] == 70 and Peer.saves == 22
         Peer.extra_values[3452] = 0
-        await refresh_external_inventory(entry.runtime_data.relay_coordinator)
+        await refresh_external_inventory(entry.runtime_data.relay_coordinator, 3452)
         assert hass.states.get(solar).state == "unavailable"
         Peer.extra_values[3452] = 1
-        await refresh_external_inventory(entry.runtime_data.relay_coordinator)
+        await refresh_external_inventory(entry.runtime_data.relay_coordinator, 3452)
         assert entity(solar_name, "number") == solar
         assert float(await observed_state(solar, 14)) == 14
 
@@ -4842,7 +4844,7 @@ async def qualify(directory, phase):
             raise AssertionError("Priority exceeds actual native store count")
         assert Peer.saves == before_priority + 2
         Peer.extra_values[7835] = 0
-        await refresh_external_inventory(entry.runtime_data.relay_coordinator)
+        await refresh_external_inventory(entry.runtime_data.relay_coordinator, 7835)
         assert (
             hass.states.get(
                 entity("Anlage_Wf6_Waermeaustausch_HMinMax", "number")
@@ -4850,7 +4852,7 @@ async def qualify(directory, phase):
             == "unavailable"
         )
         Peer.extra_values[7835] = 2
-        await refresh_external_inventory(entry.runtime_data.relay_coordinator)
+        await refresh_external_inventory(entry.runtime_data.relay_coordinator, 7835)
         assert (
             float(
                 hass.states.get(
@@ -5122,7 +5124,7 @@ async def qualify(directory, phase):
         await set_mode(heating_mode, "Day")
         assert Peer.saves == before + 6 and Peer.settings[14014] == 1
         Peer.extra_values[14534] = 0
-        await refresh_external_inventory(entry.runtime_data.relay_coordinator)
+        await refresh_external_inventory(entry.runtime_data.relay_coordinator, 14534)
         await hass.async_block_till_done()
         independent = entity("Heizung_Heizkreis2_Betriebsart", "select")
         assert independent
@@ -5265,7 +5267,7 @@ async def qualify(directory, phase):
         await reject_mode(logic, "AND")
         assert Peer.settings[7740] == 2 and Peer.saves == before + 1
         Peer.extra_values[7741] = 257
-        await refresh_external_inventory(entry.runtime_data.relay_coordinator)
+        await refresh_external_inventory(entry.runtime_data.relay_coordinator, 7741)
         await hass.async_block_till_done()
         await set_mode(logic, "OR")
         assert Peer.settings[7740] == 0
@@ -8054,13 +8056,14 @@ async def refresh_external_inventory(relay, *changed_indices):
     before = Peer.sessions
     if changed_indices:
         snapshot = relay.data
-        changed = {
-            name
+        matches = {
+            (name, index)
             for setting in snapshot.profile.settings
             for name, index in setting.expected.items()
             if index in changed_indices
         }
-        assert changed, f"No profile dependencies for {changed_indices}"
+        assert {index for _, index in matches} == set(changed_indices), changed_indices
+        changed = {name for name, _ in matches}
         names = set(changed)
         owners = set()
         for name in changed:
