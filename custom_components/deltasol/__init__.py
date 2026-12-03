@@ -3087,7 +3087,10 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                 # restore unrelated stale capabilities from the old snapshot.
                 recovering_controls = True
                 self._control_recovery = True
-                scope = RefreshScope(recovery_relays=frozenset(recovery))
+                scope = RefreshScope(
+                    recovery_relays=frozenset(recovery),
+                    control_recovery=not was_current,
+                )
                 self._pending_names.update(names)
                 self._pending_weekly_owners.update(owners)
                 names = set()
