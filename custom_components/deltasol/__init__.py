@@ -2764,7 +2764,11 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
         async with self._lock:
             if self.runtime.closing or self.data is not expected_snapshot:
                 return
-            live = self.telemetry.action_telemetry
+            # This is read-only and the native VBus batch independently
+            # verifies controller, schema and exact parameter indices. A
+            # valid cached HTTP observation is not fresh write authority,
+            # but ageing during a slow grant is not a communication fault.
+            live = self.telemetry.data or {} if self.telemetry.last_update_success else {}
             inventory = device_inventory(live)
             if (
                 not snapshot.controller
@@ -2797,7 +2801,11 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                 error = caught
                 reason = "parameter_access_error"
             after = self.api.parameter_transport_health() or {}
-            live_after = self.telemetry.action_telemetry
+            live_after = (
+                self.telemetry.data or {}
+                if self.telemetry.last_update_success
+                else {}
+            )
             inventory_after = device_inventory(live_after)
             if (
                 find_profile(inventory_after)[1] != snapshot.controller

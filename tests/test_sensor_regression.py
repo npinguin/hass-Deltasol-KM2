@@ -1528,9 +1528,7 @@ class DeltasolSensorRegressionTests(unittest.TestCase):
         )
         route = route_of(key, endpoint)
         self.assertTrue(needs_fallback(key, endpoint, {}, {}))
-        self.assertFalse(
-            needs_fallback(key, endpoint, {key: endpoint}, {route: [key]})
-        )
+        self.assertFalse(needs_fallback(key, endpoint, {key: endpoint}, {route: [key]}))
         for value in (None, "", "42", False, float("inf")):
             invalid = SimpleNamespace(**{**vars(endpoint), "value": value})
             self.assertTrue(
@@ -1544,25 +1542,17 @@ class DeltasolSensorRegressionTests(unittest.TestCase):
             **{**vars(endpoint), "bus_dest": "different"}
         )
         self.assertFalse(
-            needs_fallback(
-                key, endpoint, {key: wrong_destination}, {route: [key]}
-            )
+            needs_fallback(key, endpoint, {key: wrong_destination}, {route: [key]})
         )
         other = SimpleNamespace(**{**vars(endpoint), "bus_src": "different"})
         self.assertFalse(
-            needs_fallback(
-                key, endpoint, {key: other}, {route_of(key, other): [key]}
-            )
+            needs_fallback(key, endpoint, {key: other}, {route_of(key, other): [key]})
         )
         self.assertFalse(
-            needs_fallback(
-                key, endpoint, {key: endpoint}, {route: [key, "alias"]}
-            )
+            needs_fallback(key, endpoint, {key: endpoint}, {route: [key, "alias"]})
         )
         self.assertFalse(
-            needs_fallback(
-                key, endpoint, {"alias": endpoint}, {route: ["alias"]}
-            )
+            needs_fallback(key, endpoint, {"alias": endpoint}, {route: ["alias"]})
         )
 
     def test_reserved_history_does_not_schedule_temperature_fallback(self):

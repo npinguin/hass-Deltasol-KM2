@@ -8046,6 +8046,17 @@ async def native_vbus_performance_test(hass, entry, registry):
                     cap.current_option == "Auto"
                     for cap in relay.data.known_relays.values()
                 )
+                # Read-only benchmark must tolerate normal packet age across
+                # a long grant without borrowing write authority or polling.
+                telemetry = runtime.coordinator
+                Peer.all_packet_timestamps = True
+                Peer.packet_timestamp = int(time.time())
+                Peer.snapshot_timestamp = Peer.packet_timestamp
+                await telemetry.async_refresh()
+                Peer.snapshot_timestamp += 30
+                await telemetry.async_refresh()
+                assert telemetry.stale_http_keys
+                assert not telemetry.action_telemetry
                 previous = test.latest
                 mutations = (Peer.writes, Peer.saves, Peer.bulk_saves)
                 reads_before = Peer.reads
@@ -8073,8 +8084,16 @@ async def native_vbus_performance_test(hass, entry, registry):
                     sample["requested"] for sample in report["samples"]
                 )
                 assert (Peer.writes, Peer.saves, Peer.bulk_saves) == mutations
+                assert telemetry.update_interval.total_seconds() == 60
+                Peer.packet_timestamp = Peer.snapshot_timestamp + 1
+                Peer.snapshot_timestamp = Peer.packet_timestamp
+                await telemetry.async_refresh()
                 await relay.async_refresh()
                 assert test.latest is report and not test.active
+                Peer.all_packet_timestamps = False
+                Peer.packet_timestamp = None
+                Peer.snapshot_timestamp = None
+                await telemetry.async_refresh()
                 print(
                     "NATIVE_CONTRACT bounded read-only VBus performance PASS",
                     flush=True,
@@ -8110,6 +8129,10 @@ async def native_vbus_performance_test(hass, entry, registry):
                     flush=True,
                 )
         finally:
+            Peer.all_packet_timestamps = False
+            Peer.packet_timestamp = None
+            Peer.snapshot_timestamp = None
+            await runtime.coordinator.async_refresh()
             for uid, mode in original.items():
                 await set_mode(uid, mode)
 
