@@ -8202,7 +8202,7 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                     owner._recovery_interval = Mock(return_value=timedelta(seconds=1))
                     observed = namespace["find_profile"]
 
-                    async def interrupted(*args, **kwargs):
+                    async def interrupted(*args, observed=observed, **kwargs):
                         observed.return_value = (None, None)
                         kwargs["guard"]()
                         self.fail("A missing identity must stop the read plan")
@@ -8216,7 +8216,7 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                             other = replace(identity, serial="other")
                             observed.return_value = (None, other)
 
-                            async def replaced(*args, **kwargs):
+                            async def replaced(*args, owner=owner, **kwargs):
                                 self.assertIsNone(kwargs["scope"])
                                 self.assertFalse(owner._pending_relay_recovery)
                                 self.assertFalse(owner._pending_names)
