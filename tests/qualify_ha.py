@@ -2068,6 +2068,26 @@ async def qualify_native_browser(
                     )
                     assert await panel("return p.object==='';")
                 if user.is_admin:
+                    assert await panel(
+                        "return p.tabs().at(-1)==='diagnostics' && "
+                        "p.tabs().at(-2)==='engineering' && "
+                        "p.shadowRoot.querySelector('nav button:last-child').dataset.tab"
+                        "==='diagnostics';"
+                    )
+                    await panel(
+                        "p.shadowRoot.querySelector('[data-tab=diagnostics]').click();"
+                        "return true;"
+                    )
+                    await ready(
+                        "return p.tab==='diagnostics' && "
+                        "p.rows().some(row=>row.role==='http_communication' && "
+                        "p.state(row)?.attributes?.desired_poll_interval_seconds===60)"
+                        " && !p.report && !p.engineeringRequest;"
+                    )
+                    assert await panel(
+                        "return !p.shadowRoot.querySelector('#inventory') && "
+                        "!!p.shadowRoot.querySelector('[data-inspect]');"
+                    )
                     await panel(
                         "p.shadowRoot.querySelector('[data-tab=engineering]').click();"
                         "return true;"
@@ -2092,7 +2112,8 @@ async def qualify_native_browser(
                 else:
                     assert await panel(
                         "return !p.shadowRoot.querySelector('[data-tab=engineering]')"
-                        " && !p.shadowRoot.querySelector('[data-tab=settings]');"
+                        " && !p.shadowRoot.querySelector('[data-tab=settings]')"
+                        " && !p.shadowRoot.querySelector('[data-tab=diagnostics]');"
                     )
                 if relay_output:
                     target = json.dumps(relay_output)
@@ -6992,7 +7013,10 @@ async def native_diagnostics_topology(hass, entry, registry):
         assert vbus.attributes["successful_sessions"] > 0
         assert vbus.attributes["phase_timings"]["session"]["average_seconds"] >= 0
         assert (Peer.writes, Peer.saves, Peer.bulk_saves) == mutations
-        print("NATIVE_CONTRACT 104 excluded module fields and native diagnostics PASS", flush=True)
+        print(
+            "NATIVE_CONTRACT 104 excluded module fields and native diagnostics PASS",
+            flush=True,
+        )
     finally:
         Peer.unused_module_commands = False
         (
@@ -7444,6 +7468,25 @@ async def native_temperature_fallback(hass, entry, registry):
         await relay.async_refresh()
         assert Peer.module_temperature_reads == before
         assert hass.states.get(entity).state == "unavailable"
+        http_diagnostic = registry.async_get_entity_id(
+            "sensor", "deltasol", f"{entry.entry_id}_http_communication"
+        )
+        assert hass.states.get(http_diagnostic).attributes["module_presence"][
+            "0x6651"
+        ] == "previously_observed_unavailable"
+        # Passive rediscovery of a real module must preserve its native entity.
+        Peer.em_present = True
+        Peer.module_temperature_packets = {"7113": (40.0, "°C")}
+        await telemetry.async_refresh()
+        await hass.async_block_till_done()
+        assert registry.async_get_entity_id(
+            "sensor", "deltasol", f"isolated-gateway_{direct}"
+        ) == entity
+        assert float(hass.states.get(entity).state) == 40
+        assert hass.states.get(http_diagnostic).attributes["module_presence"][
+            "0x6651"
+        ] == "source_observed"
+        Peer.module_temperature_packets.clear()
         # Capture evidence comes from actual read-only wire observations on
         # the independent peer, not an injected decoded sensor state.
         capture = runtime.capture
@@ -8188,8 +8231,9 @@ async def native_vbus_performance_test(hass, entry, registry):
                     "sensor", "deltasol", f"{entry.entry_id}_vbus_performance"
                 )
                 assert diagnostic
-                assert hass.states.get(diagnostic).attributes["latest"]["release_version"] == "1.3.2"
-                assert hass.states.get(diagnostic).attributes["latest"]["maximum_verified_batch"] == 16
+                latest = hass.states.get(diagnostic).attributes["latest"]
+                assert latest["release_version"] == "1.3.2"
+                assert latest["maximum_verified_batch"] == 16
                 assert [sample["requested"] for sample in report["samples"]] == (
                     [1] * 3 + [4] * 3 + [8] * 3 + [16] * 3
                 )
@@ -8326,9 +8370,12 @@ async def native_vbus_performance_test(hass, entry, registry):
                 assert current.performance_test.latest == repeated
                 assert current.performance_test.previous == report
                 assert not current.performance_test.periodic
-                assert registry.async_get_entity_id(
-                    "sensor", "deltasol", f"{entry.entry_id}_vbus_performance"
-                ) == diagnostic
+                assert (
+                    registry.async_get_entity_id(
+                        "sensor", "deltasol", f"{entry.entry_id}_vbus_performance"
+                    )
+                    == diagnostic
+                )
                 attributes = hass.states.get(diagnostic).attributes
                 assert attributes["latest"]["release_version"] == "1.3.2"
                 assert attributes["previous"]["finished_at"] == report["finished_at"]
