@@ -7729,6 +7729,7 @@ class ActionCompletionTests(unittest.IsolatedAsyncioTestCase):
             "async_set_configuration",
             "_async_set_configuration",
             "_async_action_failed",
+            "_publish_verified_action",
             "_parameter_grant_failed",
         }
         methods = [
@@ -7852,6 +7853,88 @@ class ActionCompletionTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(
                     coordinator._prioritize_control_recovery.call_count, streak
                 )
+
+    async def test_relay_readback_uses_same_current_owner_boundary(self):
+        path = (
+            Path(__file__).resolve().parents[1]
+            / "custom_components/deltasol/__init__.py"
+        )
+        names = {"_async_set_mode", "_publish_verified_action"}
+        methods = [
+            node
+            for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+            and node.name in names
+        ]
+        identity = parameters.DeviceIdentity(0, 0x7112, "controller", "gateway")
+        capability = parameters.RelayCapability(
+            parameters.PROFILES[0].groups[0], 4, 2019, 123, identity, identity, False, 2
+        )
+        verified = replace(capability, value=4)
+        uid = capability.unique_id
+        snapshot = parameters.RelayDiscovery(
+            None, {uid: capability}, {}, controller=identity, changeset=123
+        )
+        for fault in (None, "identity", "closing", "layout", "telemetry"):
+            with self.subTest(fault=fault):
+                live = telemetry()
+                owner = SimpleNamespace(
+                    _lock=asyncio.Lock(),
+                    closing=False,
+                    last_update_success=True,
+                    data=snapshot,
+                    runtime=SimpleNamespace(closing=False),
+                    telemetry=SimpleNamespace(
+                        last_update_success=True,
+                        data=live,
+                        async_action_telemetry=AsyncMock(return_value=live),
+                        has_action_identity=Mock(return_value=True),
+                    ),
+                    api=SimpleNamespace(set_relay_mode=Mock()),
+                    hass=object(),
+                    _publish_action=Mock(),
+                    async_set_update_error=Mock(),
+                )
+
+                async def run(*_):
+                    if fault == "identity":
+                        owner.telemetry.has_action_identity.return_value = False
+                    elif fault == "closing":
+                        owner.runtime.closing = True
+                    elif fault == "layout":
+                        owner.data = replace(snapshot, changeset=124)
+                    elif fault == "telemetry":
+                        owner.telemetry.last_update_success = False
+                    return verified
+
+                job = AsyncMock(side_effect=run)
+                namespace = {
+                    "HomeAssistantError": ValueError,
+                    "VBusError": parameters.VBusError,
+                    "run_parameter_job": job,
+                }
+                exec(  # noqa: S102
+                    compile(
+                        ast.Module(body=methods, type_ignores=[]), str(path), "exec"
+                    ),
+                    namespace,
+                )
+                for name in names:
+                    setattr(owner, name, types.MethodType(namespace[name], owner))
+                if fault is None:
+                    await owner._async_set_mode(uid, "On")
+                    owner._publish_action.assert_called_once()
+                    published = owner._publish_action.call_args.args[0]
+                    self.assertEqual(published.capabilities[uid], verified)
+                    owner.async_set_update_error.assert_not_called()
+                else:
+                    with self.assertRaisesRegex(
+                        ValueError, "identity no longer current"
+                    ):
+                        await owner._async_set_mode(uid, "On")
+                    owner._publish_action.assert_not_called()
+                    owner.async_set_update_error.assert_called_once()
+                job.assert_awaited_once()
 
     async def test_verified_mutation_reports_failed_dependency_read(self):
         path = (

@@ -2326,6 +2326,26 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
         )
         self.async_update_listeners()
 
+    def _publish_verified_action(self, unique_id, verified, dependents, uncertain=None):
+        """Commit a readback only to the still-current native owner."""
+        if (
+            self.closing
+            or self.runtime.closing
+            or not self.last_update_success
+            or not self.telemetry.last_update_success
+            or self.data is None
+            or verified.unique_id != unique_id
+            or verified.controller != self.data.controller
+            or verified.changeset != self.data.changeset
+            or not self.telemetry.has_action_identity(verified, self.telemetry.data)
+        ):
+            error = uncertain or VBusError("Readback confirmed")
+            self.async_set_update_error(error)
+            raise HomeAssistantError(
+                f"{error}; live identity no longer current"
+            ) from error
+        self._publish_action(self.data.after_action(verified, dependents))
+
     def _known_manual_relays(self):
         known = self.data.known_relays if self.data else {}
         return {
@@ -3572,27 +3592,9 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                     "Configuration readback confirmed; change record pending"
                 ) from error
             finally:
-                # The same projection gate applies to every confirmed result.
-                # Fresh command identity is checked before each new action;
-                # a verified observation does not renew unrelated authority.
-                if (
-                    self.closing
-                    or self.runtime.closing
-                    or not self.last_update_success
-                    or not self.telemetry.last_update_success
-                    or verified.unique_id != unique_id
-                    or verified.controller != self.data.controller
-                    or verified.changeset != self.data.changeset
-                    or not self.telemetry.has_action_identity(
-                        verified, self.telemetry.data
-                    )
-                ):
-                    error = uncertain or VBusError("Configuration readback confirmed")
-                    self.async_set_update_error(error)
-                    raise HomeAssistantError(
-                        f"{error}; live identity no longer current"
-                    ) from error
-                self._publish_action(self.data.after_action(verified, dependents))
+                self._publish_verified_action(
+                    unique_id, verified, dependents, uncertain
+                )
                 try:
                     await self._async_confirm_action_dependencies(dependents, owners)
                 except HomeAssistantError as error:
@@ -3661,7 +3663,7 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                 if capability != prior
                 else (set(), set(), set())
             )
-            self._publish_action(self.data.after_action(capability, dependents))
+            self._publish_verified_action(unique_id, capability, dependents)
             if dependents or owners:
                 # The relay readback and release are already confirmed. Only
                 # its invalidated dependencies wait for the next scoped grant.
