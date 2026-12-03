@@ -133,7 +133,7 @@ test("Diagnostics is reachable and reads native states without Engineering",()=>
   assert.ok(p.tabs().includes("diagnostics"));
   assert.ok(!p.visibleRows(asset,"overview").some(row=>row.depth==="diagnostics"));
   p.tab="diagnostics";
-  for(const language of ["nl","fr","en"]){
+  for(const language of ["nl","fr","en","de","it"]){
     p._hass.language=language;
     assert.ok(p.diagnosticsView().includes(p.t("Desired polling")));
     assert.match(p.diagnosticsView(),/60/);
@@ -346,9 +346,26 @@ test("engineering details navigate only to the existing scoped entity and show t
   row.control=false;assert.ok(p.inventoryDetails(item).includes("Alleen lezen of geen toestemming"));
 });
 
+test("all upstream locales retain native HA translation keys and dashboard labels",()=>{
+  const read=lang=>JSON.parse(readFileSync(new URL("../custom_components/deltasol/translations/"+lang+".json",import.meta.url),"utf8"));
+  const leaves=(obj,prefix="")=>Object.entries(obj).flatMap(([key,value])=>typeof value==="object"?leaves(value,prefix+key+"."):[[prefix+key,value]]);
+  const canonical=leaves(read("en"));
+  const p=model(true,true);
+  for(const lang of ["en","nl","fr","de","it"]){
+    p._hass.language=lang+"-XX";
+    assert.equal(p.language(),lang);
+    const translations=new Map(leaves(read(lang)));
+    for(const [key,value] of canonical){
+      assert.ok(translations.has(key),lang+" "+key);
+      assert.deepEqual((String(translations.get(key)).match(/\{[a-z_]+\}/g)||[]).sort(),(value.match(/\{[a-z_]+\}/g)||[]).sort(),lang+" "+key);
+    }
+    for(const key of ["overview","diagnostics","inspect","override_help","Desired polling","Comparison evidence"])assert.ok(p.t(key));
+  }
+  p._hass.language="unknown";assert.equal(p.language(),"en");
+});
 test("one locale dictionary covers all shell keys and preserves native numeric input",()=>{
   const p=model(true,true);p._hass.states["sensor.temperature"].state="42.5";assert.equal(p.value(p.row("sensor.temperature")),"42,5 °C");
-  for(const lang of ["en","nl","fr"]){p._hass.language=lang;for(const key of ["overview","settings","engineering","save","live_verified","requirements_not_confirmed","native_index","navigation"])assert.notEqual(p.t(key),key);}
+  for(const lang of ["en","nl","fr","de","it"]){p._hass.language=lang;for(const key of ["overview","settings","engineering","save","live_verified","requirements_not_confirmed","native_index","navigation"])assert.notEqual(p.t(key),key);}
   p._hass.language="nl";assert.equal(p.capabilityLabel({native_label:"Arrangement function 1 mixer target temperature"}),"Controllerfunctie 1 · Mengklepdoeltemperatuur");
 });
 test("navigation does not keep a selected object outside the target domain",()=>{
@@ -502,7 +519,7 @@ print(json.dumps({"labels": labels, "options": options}))
   const inventory=JSON.parse(result.stdout);
   assert.ok(inventory.labels.length>100);
   const p=model(true,true);
-  for(const lang of ["en","nl","fr"]){
+  for(const lang of ["en","nl","fr","de","it"]){
     p._hass.language=lang;
     const missing=inventory.labels.filter(label=>!p.nativeLabelTranslation(label));
     assert.deepEqual(missing,[],lang+" native labels");
