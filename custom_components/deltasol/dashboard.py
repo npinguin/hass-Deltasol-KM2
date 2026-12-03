@@ -680,8 +680,7 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
                 )
             ):
                 numbers = {
-                    capability_identities[key].split("/")[-2]
-                    for key, _, _ in routes
+                    capability_identities[key].split("/")[-2] for key, _, _ in routes
                 }
                 if len(numbers) == 1:
                     output_number = int(next(iter(numbers)).removeprefix("R"))
