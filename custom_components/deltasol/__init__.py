@@ -100,6 +100,7 @@ from .parameters import (
     http_route_alias,
     module_route_presence,
     module_temperature_groups,
+    parameter_read_slot,
     reconcile_http_routes,
     refresh_relay_modes,
     run_parameter_job,
@@ -114,7 +115,7 @@ from .parameters import (
 from .vbus import ERROR_CODES, VBusError, VBusTransientError
 
 _LOGGER = logging.getLogger(__name__)
-DISCOVERY_BATCH_GAP_SECONDS = 1
+DISCOVERY_BATCH_GAP_SECONDS = MIN_SCAN_INTERVAL
 DISCOVERY_START_RETRY_SECONDS = 60
 OBSERVATION_SAVE_INTERVAL = 60
 UNRESOLVED_MEASUREMENT_RETRY_SECONDS = 30
@@ -1975,6 +1976,20 @@ class DeltasolCoordinator(DataUpdateCoordinator):
         if refresh or not self.has_action_identity(capability, live):
             await self.async_refresh()
             live = self.action_telemetry
+            if (
+                not self.has_action_identity(capability, live)
+                and self.last_update_success
+                and find_profile(self.observed_inventory)[1]
+                in (None, capability.controller)
+            ):
+                # A freshly completed VBus grant can leave the gateway cache
+                # stale. The caller owns the grant lock, so give ordinary
+                # controller traffic one bounded opportunity to renew.
+                await asyncio.sleep(MIN_SCAN_INTERVAL)
+                live = self.action_telemetry
+                if not self.has_action_identity(capability, live):
+                    await self.async_refresh()
+                    live = self.action_telemetry
         if not self.has_action_identity(capability, live):
             raise HomeAssistantError("Controller telemetry is unavailable")
         return live
@@ -2713,7 +2728,11 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
             }
 
         try:
-            async with self._lock:
+            async with parameter_read_slot(
+                self._lock,
+                self.api,
+                0 if http_failed else DISCOVERY_BATCH_GAP_SECONDS,
+            ):
                 self._check_open()
                 if (
                     self.runtime.closing
@@ -2852,8 +2871,17 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
         if self.telemetry.fallback_keys:
             test.finish("http_not_current", now)
             return
-        async with self._lock:
-            if self.runtime.closing or self.data is not expected_snapshot:
+        async with parameter_read_slot(
+            self._lock, self.api, DISCOVERY_BATCH_GAP_SECONDS
+        ):
+            if (
+                self.runtime.closing
+                or self.data is not expected_snapshot
+                or self._control_recovery
+                or self._pending_relay_recovery
+                or self._pending_names
+                or self._pending_weekly_owners
+            ):
                 return
             # This is read-only and the native VBus batch independently
             # verifies controller, schema and exact parameter indices. A
@@ -3193,6 +3221,15 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                     catalog=self._configuration_catalog(),
                     previous=previous,
                     scope=scope,
+                    background_gap=(
+                        DISCOVERY_BATCH_GAP_SECONDS
+                        if was_current
+                        and not self.initial_refresh
+                        and not recovering_controls
+                        and not names
+                        and not owners
+                        else 0
+                    ),
                     progress=(
                         publish_progress
                         if was_current and not self.initial_refresh
@@ -3369,7 +3406,9 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                     raise VBusTransientError(
                         "Controller parameter access is unavailable", "availability"
                     )
-            async with self._lock:
+            async with parameter_read_slot(
+                self._lock, self.api, DISCOVERY_BATCH_GAP_SECONDS
+            ):
                 if self.runtime.stop_capture:
                     return None
                 self._check_open()
