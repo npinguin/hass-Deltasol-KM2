@@ -2067,6 +2067,11 @@ async def qualify_native_browser(
                         "return true;"
                     )
                     assert await panel("return p.object==='';")
+                    # Closing the native dialog is asynchronous in HA. Do
+                    # not test a different focus owner while it is closing.
+                    await ready(
+                        "return !find(document,'ha-more-info-dialog')?._open;"
+                    )
                 if user.is_admin:
                     assert await panel(
                         "return p.tabs().at(-1)==='diagnostics' && "
@@ -2096,18 +2101,36 @@ async def qualify_native_browser(
                     assert await panel(
                         "return !!p.shadowRoot.querySelector('#inventory');"
                     )
-                    # A real structural refresh must preserve the open native
-                    # disclosure and exact keyboard target, not a stale DOM node.
-                    assert await panel(
+                    # Establish real browser focus before changing the view.
+                    # Native more-info teardown can still own focus after
+                    # closeDialog() returns. Wait for the target, not a sleep.
+                    await ready(
+                        "const detail=p?.shadowRoot.querySelector("
+                        "'details[data-disclosure=transport]');"
+                        "if(!detail||find(document,'ha-more-info-dialog')?._open)"
+                        "return false;"
+                        "detail.open=true;"
+                        "detail.querySelector('summary').focus({preventScroll:true});"
+                        "return p.shadowRoot.activeElement===detail.querySelector('summary');"
+                    )
+                    # Exercise exactly one structural render. No retry or
+                    # post-render focus assignment may conceal a regression.
+                    interaction = await panel(
                         "const selector='details[data-disclosure=transport]';"
                         "const previous=p.shadowRoot.querySelector(selector);"
-                        "previous.open=true;previous.querySelector('summary').focus();"
+                        "const focused=previous.querySelector('summary');"
+                        "const before={open:previous.open,"
+                        "focused:p.shadowRoot.activeElement===focused};"
                         "const notice=p.notice;p.notice='Structural refresh';p.render();"
                         "const updated=p.shadowRoot.querySelector(selector);"
-                        "const retained=previous!==updated&&updated.open&&"
-                        "p.shadowRoot.activeElement===updated.querySelector('summary');"
-                        "p.notice=notice;p.render();return retained;"
+                        "const after={replaced:previous!==updated,open:!!updated?.open,"
+                        "focused:p.shadowRoot.activeElement===updated?.querySelector('summary')};"
+                        "p.notice=notice;p.render();return {before,after};"
                     )
+                    assert interaction == {
+                        "before": {"open": True, "focused": True},
+                        "after": {"replaced": True, "open": True, "focused": True},
+                    }, f"Native structural interaction continuity: {interaction}"
                     # Observe the bytes produced by the real export handler.
                     assert await panel(
                         "const original=URL.createObjectURL;"

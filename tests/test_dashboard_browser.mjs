@@ -92,6 +92,16 @@ function journey(){
     check(calls.some(x=>x.entity_id==="text.week"&&!x.preview&&x.expected==="08:00-10:00"&&x.reference_token==="known-links"),"Missing reviewed schedule save");
     click('[data-tab="engineering"]');await tick();
     check(root.textContent.includes("Schema"),"Missing native parameter inventory");
+    const transport=root.querySelector('details[data-disclosure="transport"]');
+    check(transport,"Missing Engineering transport disclosure");
+    transport.open=true;transport.querySelector("summary").focus();
+    check(root.activeElement===transport.querySelector("summary"),"Transport summary did not acquire initial focus");
+    panel.notice="Structural refresh";panel.render();
+    const replaced=root.querySelector('details[data-disclosure="transport"]');
+    check(replaced!==transport,"Structural refresh did not replace transport disclosure");
+    check(replaced.open,"Open transport disclosure lost on structural refresh");
+    check(root.activeElement===replaced.querySelector("summary"),"Transport summary lost focus on structural refresh");
+    panel.notice="";panel.render();
     choose("#object","native");
     check(root.textContent.includes("Buffer temperature"),"Engineering cannot trace a readable measurement");
     choose("#object","");
