@@ -267,28 +267,65 @@ def telemetry_device_owner(key, endpoint, inventory, profile, controller):
     return source
 
 
-def unobserved_module_routes(current):
-    """Controller-directed commands are not positive module presence evidence."""
+def module_source_status(inventory, previous, controller, address):
+    """Independent source evidence, never inferred from an addressed command."""
+
+    def matches(devices):
+        owner = find_device(devices, address)
+        return bool(
+            owner
+            and owner.serial == controller.serial
+            and owner.channel == controller.channel
+        )
+
+    if matches(inventory):
+        return "source_observed"
+    if matches(previous):
+        return "previously_observed_unavailable"
+    return "not_observed"
+
+
+def module_route_presence(current, historical):
+    """Classify exact module-dependent routes, including retained registrations.
+
+    Only a positively identified current controller permits absence classification.
+    Aggregate temperatures and outgoing commands do not establish module presence.
+    """
     inventory = device_inventory(current)
     profile, controller = find_profile(inventory)
     if not profile or not profile.telemetry_binding:
-        return set()
-    excluded = set()
-    for key, endpoint in current.items():
+        return {}
+    previous = device_inventory(historical)
+    states = {}
+    owners = {}
+    for key, endpoint in {**historical, **current}.items():
         binding = profile.telemetry_binding(key, endpoint, controller)
         if binding is None:
             continue
         address, capability = binding
-        if not capability.startswith("command/"):
+        route = http_field_identity(key, endpoint)
+        aggregate = (
+            route is not None
+            and route[0].address == 0x7113
+            and capability.endswith("/temperature")
+        )
+        if not (capability.startswith("command/") or aggregate):
             continue
-        owner = find_device(inventory, address)
-        if (
-            owner is None
-            or owner.serial != controller.serial
-            or owner.channel != controller.channel
-        ):
-            excluded.add(key)
-    return excluded
+        if address not in owners:
+            owners[address] = module_source_status(
+                inventory, previous, controller, address
+            )
+        states[key] = owners[address]
+    return states
+
+
+def unobserved_module_routes(current):
+    """Exclude current fields without independent module source evidence."""
+    return {
+        key
+        for key, status in module_route_presence(current, {}).items()
+        if status != "source_observed"
+    }
 
 
 def telemetry_structure_signature(endpoints):

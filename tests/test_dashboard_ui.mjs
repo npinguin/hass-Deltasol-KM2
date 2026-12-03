@@ -471,6 +471,30 @@ test("every supported entity depth is reachable in the shared dashboard navigati
   assert.ok(!p.tabs().includes("engineering"));
 });
 
+test("technical history stays inspectable without becoming operational measurements",()=>{
+  const p=model(true,true),asset=p.current().objects[0];
+  const command={entity_id:"sensor.command",kind:"sensor",depth:"engineering",section:"overview",role:"module_command",availability:"module_not_observed",last_observed_value:0,last_observed_unit:"%",last_observed_at:"2026-01-01T00:00:00Z"};
+  const absent={entity_id:"sensor.absent",kind:"sensor",depth:"status",section:"overview",availability:"module_not_observed"};
+  const fault={entity_id:"sensor.lost",kind:"sensor",depth:"status",section:"overview",availability:"previously_observed_unavailable"};
+  asset.capabilities.push(command,absent,fault);
+  for(const row of [command,absent,fault])p._hass.states[row.entity_id]={state:"unavailable",attributes:{}};
+  assert.ok(!p.visibleRows(asset).includes(command));
+  assert.ok(!p.visibleRows(asset).includes(absent));
+  assert.ok(p.visibleRows(asset).includes(fault));
+  assert.equal(p.value(absent),p.t("module_not_observed"));
+  p.tab="engineering";
+  assert.ok(p.visibleRows(asset).includes(command));
+  assert.ok(p.visibleRows(asset).includes(absent));
+  assert.ok(p.visibleRows(asset).includes(fault));
+  const markup=p.technicalDetails(p.visibleRows(asset),asset);
+  assert.ok(markup.includes(command.entity_id)&&markup.includes(absent.entity_id)&&markup.includes(fault.entity_id));
+  assert.ok(markup.includes(p.t("last_known")));
+  absent.availability="available";
+  p._hass.states[absent.entity_id]={state:"40",attributes:{unit_of_measurement:"°C"}};
+  p.tab="overview";
+  assert.ok(p.visibleRows(asset).includes(absent));
+  assert.ok(p.valid(absent));
+});
 test("unconfirmed inputs stay in details without obscuring real sensor faults",()=>{
   const p=model(true,true),a=p.current().objects[0];
   const unused={entity_id:"sensor.input3",depth:"status",section:"overview",kind:"sensor",availability:"input_unconfirmed"};

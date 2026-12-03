@@ -103,8 +103,9 @@ function journey(){
     panel.addEventListener("hass-more-info",event=>{during=event.detail.entityId;},{once:true});
     click('[data-inspect="sensor.temp"]');
     check(during==="sensor.temp","Pending action blocked native inspection");
-    hass.states["sensor.temp"]=state("43",{unit_of_measurement:"°C"});
-    panel.hass=hass;await tick();
+    const nextHass={...hass,states:{...hass.states,"sensor.temp":state("43",{unit_of_measurement:"°C"})}};
+    panel.hass=nextHass;await tick();
+    hass.states=nextHass.states;
     check(root.querySelector('[data-live-value="sensor.temp"]')?.textContent.includes("43"),"Pending action blocked telemetry");
     choose("#installation","two");check(panel.context==="two","Pending action blocked installation navigation");
     delayedAction.resolve({outcome:"observed",value:"Off"});await tick();delayedAction=null;

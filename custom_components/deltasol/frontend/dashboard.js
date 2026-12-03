@@ -888,7 +888,7 @@ class ResolDashboard extends HTMLElement {
   }
   value(row){
     const state=this.state(row);
-    if(row.availability==="inactive")return this.t("inactive");
+    if(["inactive","module_not_observed","input_unconfirmed","previously_observed_unavailable"].includes(row.availability))return this.t(row.availability);
     if(!state||state.state==="unknown"||state.state==="unavailable"||row.availability&&row.availability!=="available")return this.t(state?.state==="unavailable"||row.availability&&row.availability!=="available"?"unavailable":"unknown");
     const unit=state.attributes.unit_of_measurement;
     const numeric=unit&&String(state.state).trim()!==""&&Number.isFinite(Number(state.state));
@@ -923,7 +923,7 @@ class ResolDashboard extends HTMLElement {
     const state=this.state(row);
     const historical=!this.valid(row)&&row.last_observed_at&&row.last_observed_value!=null;
     const previous=historical?(typeof row.last_observed_value==="number"?this.formatNumber(row.last_observed_value):row.kind==="switch"?this.optionLabel(row.last_observed_value?"On":"Off"):this.optionLabel(row.last_observed_value))+(row.last_observed_unit?" "+row.last_observed_unit:""):"";
-    const reason=row.availability&&!(["available","inactive","unavailable","unknown"].includes(row.availability))?this.t(row.availability):"";
+    const reason=row.availability&&!(["available","inactive","unavailable","unknown","module_not_observed","input_unconfirmed","previously_observed_unavailable"].includes(row.availability))?this.t(row.availability):"";
     const attrs=state?.attributes||{};
     const limits=control&&row.kind==="number"&&Number.isFinite(attrs.min)&&Number.isFinite(attrs.max)?'<small style="display:block">'+escape(this.t("range_limits")+": "+attrs.min+" – "+attrs.max+(attrs.unit_of_measurement?" "+attrs.unit_of_measurement:"")+(Number.isFinite(attrs.step)?" · "+this.t("increment")+" "+attrs.step:""))+'</small>':"";
     const access=control&&["number","select","switch","text"].includes(row.kind)&&!row.control&&this.valid(row)?'<small>'+escape(this.t("not_writable"))+'</small>':"";
@@ -938,7 +938,7 @@ class ResolDashboard extends HTMLElement {
     const rows=asset.capabilities.filter(row=>row.depth!=="diagnostics"&&(tab==="engineering"||row.availability!=="module_not_observed")&&(this.object||tab==="engineering"||row.availability!=="input_unconfirmed"||row.renamed));
     if(tab==="outputs")return rows.filter(row=>row.section==="outputs");
     if(tab==="settings")return rows.filter(row=>row.depth==="settings"||row.depth==="controls");
-    if(tab==="engineering")return this.object?rows:rows.filter(row=>row.depth==="engineering"||["input_unconfirmed","module_not_observed"].includes(row.availability));
+    if(tab==="engineering")return this.object?rows:rows.filter(row=>row.depth==="engineering"||["input_unconfirmed","module_not_observed","previously_observed_unavailable"].includes(row.availability));
     if(tab==="energy")return rows.filter(row=>row.section==="energy"&&row.depth!=="engineering");
     if(tab==="overview"){
       const operational=rows.filter(row=>row.depth==="status"||row.depth==="controls"||row.role==="configured_activity");
@@ -1146,6 +1146,17 @@ class ResolDashboard extends HTMLElement {
       return '<section class="card"><h2>'+this.entityLink(row)+'</h2>'+body+'</section>';
     }).join("")+'</div>';
   }
+  technicalDetails(rows,asset){
+    const deferred=row=>row.role==="module_command"||row.availability==="module_not_observed"||row.availability==="input_unconfirmed"&&!row.renamed;
+    const groups=new Map();
+    for(const row of rows.filter(deferred)){
+      const reason=row.availability==="module_not_observed"?"module_not_observed":row.availability==="input_unconfirmed"?"input_unconfirmed":"native_evidence";
+      if(!groups.has(reason))groups.set(reason,[]);
+      groups.get(reason).push(row);
+    }
+    return rows.filter(row=>!deferred(row)).map(row=>this.detail(row,row.depth!=="status")).join("")+
+      [...groups].map(([reason,items])=>'<details data-disclosure="'+escape(JSON.stringify(["technical",asset.id,reason]))+'"><summary>'+escape(this.t(reason))+' ('+items.length+')</summary>'+items.map(row=>this.detail(row,false)).join("")+'</details>').join("");
+  }
   cards(){
     if(this.tab==="diagnostics")return this.diagnosticsView();
     const assets=(this.current()?.objects||[]).filter(asset=>!this.object||asset.id===this.object);
@@ -1165,7 +1176,7 @@ class ResolDashboard extends HTMLElement {
       const ordinary=this.tab!=="settings"&&this.tab!=="engineering"&&this.tab!=="outputs";
       const settingsLink=ordinary&&this.current()?.settings&&asset.capabilities.some(row=>row.depth==="settings"||row.linked_program)?'<button data-object-settings="'+escape(asset.id)+'">'+escape(this.t("domain_settings"))+'</button>':"";
       const scheduleLink=ordinary&&!this.object&&rows.some(row=>row.linked_program)?'<button data-object="'+escape(asset.id)+'">'+escape(this.t("domain_schedule"))+'</button>':"";
-      return '<article class="card">'+header+measurementNotice+(this.tab==="outputs"?this.outputRows(rows):ordinary?this.objectDetail(rows,!this.object&&this.tab!=="energy"):rows.map(row=>this.detail(row,row.depth!=="status")).join(""))+(this.object?this.relationView(asset):"")+settingsLink+scheduleLink+'</article>';
+      return '<article class="card">'+header+measurementNotice+(this.tab==="outputs"?this.outputRows(rows):ordinary?this.objectDetail(rows,!this.object&&this.tab!=="energy"):technical?this.technicalDetails(rows,asset):rows.map(row=>this.detail(row,row.depth!=="status")).join(""))+(this.object?this.relationView(asset):"")+settingsLink+scheduleLink+'</article>';
     }).filter(Boolean);
     return cards.length?'<div class="grid">'+cards.join("")+'</div>':this.tab==="settings"&&this.weekPrograms().length?"":'<p class="muted">'+escape(this.t("empty"))+'</p>';
   }

@@ -186,6 +186,7 @@ def capability_availability(state, setting, cap, telemetry_current, parameter_cu
             "sensor_fault",
             "input_unconfirmed",
             "module_not_observed",
+            "previously_observed_unavailable",
             "packet_stale",
             "field_missing",
         ):
@@ -608,14 +609,17 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
                 parameter_current,
             )
             routes = observations.get(row.unique_id, ())
-            if (
-                telemetry_current
-                and routes
-                and all(key in telemetry.unobserved_module_keys for key, _, _ in routes)
-            ):
+            presence = {
+                telemetry.module_route_presence.get(key)
+                for key, _, _ in routes
+            }
+            if telemetry_current and presence == {"not_observed"}:
                 availability = "module_not_observed"
+            elif telemetry_current and presence == {"previously_observed_unavailable"}:
+                availability = "previously_observed_unavailable"
             if (
-                availability not in ("available", "module_not_observed")
+                availability
+                not in ("available", "module_not_observed", "previously_observed_unavailable")
                 and row.entity_id.startswith("sensor.")
                 and routes
                 and all(endpoint.unit in ("°C", "°F") for _, endpoint, _ in routes)
@@ -645,6 +649,11 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
                 setting, state, confirmed=bool(cap and availability == "available")
             )
             role, priority = capability_role(setting, state, depth)
+            if routes and all(
+                "/command/" in telemetry.capability_identities.get(key, "")
+                for key, _, _ in routes
+            ):
+                role = "module_command"
             if depth == "diagnostics":
                 section = "diagnostics"
                 role = row.unique_id.removeprefix(f"{entry.entry_id}_")

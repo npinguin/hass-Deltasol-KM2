@@ -98,6 +98,7 @@ from .parameters import (
     find_profile,
     http_field_identity,
     http_route_alias,
+    module_route_presence,
     module_temperature_groups,
     reconcile_http_routes,
     refresh_relay_modes,
@@ -1813,6 +1814,7 @@ class DeltasolCoordinator(DataUpdateCoordinator):
         self._equivalent_routes = {}
         self._equivalent_history_routes = {}
         self._capability_identities = {}
+        self._module_route_presence = {}
         self._projection_success = None
         self._projection_fallback = frozenset()
         self._projection_stale = frozenset()
@@ -1959,6 +1961,7 @@ class DeltasolCoordinator(DataUpdateCoordinator):
             self._capability_identities = telemetry_capability_identities(
                 current, historical
             )
+            self._module_route_presence = module_route_presence(current, historical)
             self._projection_structure = structure
             self._structure_revision += 1
         self._equivalent_routes = select_equivalent_sensor_routes(
@@ -1999,6 +2002,11 @@ class DeltasolCoordinator(DataUpdateCoordinator):
     def equivalent_sensor_history_routes(self):
         self._refresh_telemetry_projection()
         return self._equivalent_history_routes
+
+    @property
+    def module_route_presence(self):
+        self._refresh_telemetry_projection()
+        return self._module_route_presence
 
     @property
     def capability_identities(self):

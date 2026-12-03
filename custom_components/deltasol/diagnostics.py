@@ -16,6 +16,7 @@ from .parameters import (
     find_device,
     find_profile,
     http_field_identity,
+    module_source_status,
     telemetry_parameter_candidates,
     temperature_binding,
     temperature_proxy_codec_proven,
@@ -40,14 +41,6 @@ def module_presence(current, historical):
     if not profile or not profile.telemetry_binding:
         return {}
 
-    def matching_owner(devices, address):
-        device = find_device(devices, address)
-        return bool(
-            device
-            and device.channel == controller.channel
-            and device.serial == controller.serial
-        )
-
     addresses = {group.address for group in profile.groups}
     addresses.discard(controller.address)
     for key, endpoint in {**historical, **current}.items():
@@ -55,12 +48,8 @@ def module_presence(current, historical):
         if binding and binding[1].startswith("command/"):
             addresses.add(binding[0])
     return {
-        f"0x{address:04X}": (
-            "source_observed"
-            if matching_owner(inventory, address)
-            else "previously_observed_unavailable"
-            if matching_owner(previous, address)
-            else "not_observed"
+        f"0x{address:04X}": module_source_status(
+            inventory, previous, controller, address
         )
         for address in sorted(addresses)
     }
@@ -381,6 +370,7 @@ def telemetry_field_inventory(telemetry, discovery, capture, catalogue_identity)
             unit = None
         numeric = type(value) is int or (type(value) is float and isfinite(value))
         packet_at, snapshot_at = telemetry.http_packet_times.get(key, (None, None))
+        presence = getattr(telemetry, "module_route_presence", {}).get(key)
         row = {
             "channel": f"{device.channel:02X}",
             "source_address": f"{device.address:04X}",
@@ -391,8 +381,11 @@ def telemetry_field_inventory(telemetry, discovery, capture, catalogue_identity)
             "unit": unit,
             "value": value if unit and numeric else None,
             "quality": (
-                "module_not_observed"
-                if key in getattr(telemetry, "unobserved_module_keys", ())
+                "previously_observed_unavailable"
+                if presence == "previously_observed_unavailable"
+                else "module_not_observed"
+                if presence == "not_observed"
+                or key in getattr(telemetry, "unobserved_module_keys", ())
                 else "vbus_fallback"
                 if fallback
                 else "http_stale"

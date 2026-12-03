@@ -1038,7 +1038,14 @@ class DeltasolSensor(CoordinatorEntity, SensorEntity):
         if stamp is not None:
             attr["Last Updated"] = stamp
         if not available:
-            if self.data_key in getattr(self.coordinator, "unobserved_module_keys", ()):
+            presence = getattr(self.coordinator, "module_route_presence", {}).get(
+                self.data_key
+            )
+            if presence == "previously_observed_unavailable":
+                attr["Measurement status"] = presence
+            elif presence == "not_observed" or self.data_key in getattr(
+                self.coordinator, "unobserved_module_keys", ()
+            ):
                 attr["Measurement status"] = "module_not_observed"
             elif stamp is None and normalized_unit(self._unit) in (
                 UnitOfTemperature.CELSIUS,
