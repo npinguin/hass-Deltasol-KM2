@@ -1842,6 +1842,7 @@ async def qualify_native_browser(
     schedule_control=None,
     readonly_control=None,
     relay_output=None,
+    exercise_relay=False,
     generic=False,
 ):
     """Exercise the installed panel in a real HA frontend, not mocked callWS."""
@@ -2171,6 +2172,135 @@ async def qualify_native_browser(
                             "JSON.stringify([...input.options].map(o=>o.value))"
                             f"===JSON.stringify({expected});"
                         )
+                        if exercise_relay:
+                            entry = hass.config_entries.async_get_entry(entry_id)
+                            relay = entry.runtime_data.relay_coordinator
+                            telemetry = relay.telemetry
+                            api = relay.api
+                            set_relay_mode = api.set_relay_mode
+                            original_packets = (
+                                Peer.packet_timestamp,
+                                Peer.snapshot_timestamp,
+                                Peer.all_packet_timestamps,
+                            )
+                            mutations = (Peer.writes, Peer.saves, Peer.bulk_saves)
+                            assert hass.states.get(relay_output).state == "Auto"
+                            assert Peer.mode == 2
+
+                            def hold_browser_command(*args, **kwargs):
+                                Peer.hold_next_offer = True
+                                return set_relay_mode(*args, **kwargs)
+
+                            apply = json.dumps(f'[data-apply="{relay_output}"]')
+                            restore = json.dumps(f'[data-action="{relay_output}"]')
+                            try:
+                                Peer.all_packet_timestamps = True
+                                Peer.packet_timestamp = int(time.time())
+                                Peer.snapshot_timestamp = Peer.packet_timestamp
+                                await telemetry.async_refresh()
+                                await ready(
+                                    f"return !!p?.shadowRoot.querySelector({selector})"
+                                    " && !p.pending;"
+                                )
+                                Peer.offer_waiting.clear()
+                                Peer.offer_release.clear()
+                                with (
+                                    patch.object(
+                                        api, "set_relay_mode", new=hold_browser_command
+                                    ),
+                                    patch(
+                                        "custom_components.deltasol.parameters."
+                                        "SESSION_GAP_SECONDS",
+                                        1.5,
+                                    ),
+                                ):
+                                    try:
+                                        assert await panel(
+                                            f"const input=p.shadowRoot.querySelector({selector});"
+                                            "input.value='On';"
+                                            f"p.shadowRoot.querySelector({apply}).click();"
+                                            "return true;"
+                                        )
+                                        assert await asyncio.to_thread(
+                                            Peer.offer_waiting.wait, 10
+                                        )
+                                        assert await panel("return p.pending;")
+                                        Peer.snapshot_timestamp += 55
+                                        await asyncio.wait_for(
+                                            telemetry.async_refresh(), timeout=3
+                                        )
+                                        assert telemetry.last_update_success
+                                        assert telemetry.stale_http_keys
+                                        await panel(
+                                            "p.shadowRoot.querySelector("
+                                            "'[data-tab=engineering]').click();"
+                                            "return true;"
+                                        )
+                                        async with asyncio.timeout(7):
+                                            await ready(
+                                                "return p.pending && !!p.report && "
+                                                "p.tab==='engineering' && "
+                                                "p.report.parameter_access.relays.R4"
+                                                ".command_identity_current===false;"
+                                            )
+                                        assert Peer.mode == 2
+                                        assert (
+                                            Peer.writes,
+                                            Peer.saves,
+                                            Peer.bulk_saves,
+                                        ) == mutations
+                                    finally:
+                                        Peer.offer_release.set()
+                                    await ready(
+                                        "return !p.pending && "
+                                        f"p._hass.states[{target}]?.state==='On';"
+                                    )
+                                assert Peer.mode == 4
+                                assert Peer.writes == mutations[0] + 1
+                                await panel(
+                                    "p.shadowRoot.querySelector("
+                                    "'[data-tab=outputs]').click();return true;"
+                                )
+                                await ready(
+                                    f"return !!p?.shadowRoot.querySelector({restore})"
+                                    " && !p.pending;"
+                                )
+                                revision = telemetry.http_revision
+                                assert await panel(
+                                    f"p.shadowRoot.querySelector({restore}).click();"
+                                    "return true;"
+                                )
+                                async with asyncio.timeout(30):
+                                    while telemetry.http_revision <= revision:
+                                        await asyncio.sleep(0.01)
+                                assert Peer.mode == 4
+                                assert Peer.writes == mutations[0] + 1
+                                Peer.packet_timestamp = Peer.snapshot_timestamp + 1
+                                Peer.snapshot_timestamp = Peer.packet_timestamp
+                                await ready(
+                                    "return !p.pending && "
+                                    f"p._hass.states[{target}]?.state==='Auto';"
+                                )
+                                assert Peer.mode == 2
+                                assert (
+                                    Peer.writes,
+                                    Peer.saves,
+                                    Peer.bulk_saves,
+                                ) == (mutations[0] + 2, mutations[1], mutations[2])
+                                print(
+                                    "NATIVE_CONTRACT browser stale-cache "
+                                    "On-to-Auto and concurrent Engineering PASS",
+                                    flush=True,
+                                )
+                            finally:
+                                Peer.hold_next_offer = False
+                                Peer.offer_release.set()
+                                (
+                                    Peer.packet_timestamp,
+                                    Peer.snapshot_timestamp,
+                                    Peer.all_packet_timestamps,
+                                ) = original_packets
+                                await telemetry.async_refresh()
                     else:
                         assert await panel(
                             f"return !p.row({target}).control && "
@@ -4260,9 +4390,17 @@ async def qualify(directory, phase):
                 and "a" in row
                 for row in observations
             ), "Native predecessor history was not retained"
+        assert (Peer.writes, Peer.saves) == before
         await qualify_native_browser(
-            hass, admin, entry.entry_id, history_sensor=sensor, relay_output=select
+            hass,
+            admin,
+            entry.entry_id,
+            history_sensor=sensor,
+            relay_output=select,
+            exercise_relay=True,
         )
+        assert (Peer.writes, Peer.saves) == (before[0] + 2, before[1])
+        before = (Peer.writes, Peer.saves)
         print(
             "ISOLATED_HA actual admin frontend browser and native inspection PASS",
             flush=True,
