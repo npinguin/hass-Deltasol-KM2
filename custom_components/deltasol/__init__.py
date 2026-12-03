@@ -48,7 +48,6 @@ from homeassistant.util.unit_conversion import (
     TemperatureConverter,
     VolumeFlowRateConverter,
 )
-
 from homeassistant.loader import async_get_integration
 
 from .catalog import (
@@ -1810,6 +1809,17 @@ class DeltasolCoordinator(DataUpdateCoordinator):
         self.http_revision = 0
         self.http_packet_times = {}
         self.http_poll_evidence = None
+        self.http_statistics = {
+            "successful_polls": 0,
+            "failed_polls": 0,
+            "last_spacing_seconds": None,
+            "last_duration_seconds": None,
+            "maximum_duration_seconds": None,
+            "total_duration_seconds": 0.0,
+            "last_success_at": None,
+            "last_error": None,
+        }
+        self._http_started = None
         self._normal_http_interval = None
         # Ephemeral evidence only; never restore a pending lower clock epoch.
         self.packet_clock_candidates = {}
@@ -1974,7 +1984,40 @@ class DeltasolCoordinator(DataUpdateCoordinator):
         return self._capability_identities
 
     async def async_update_data(self):
-        """Fetch data from the Resol KM1/KM2, DL2/DL2Plus/DL3, VBus/LAN, VBus/USB."""
+        """Measure completed bulk polls without additional network activity."""
+        started = monotonic()
+        stats = self.http_statistics
+        if self._http_started is not None:
+            stats["last_spacing_seconds"] = round(started - self._http_started, 3)
+        self._http_started = started
+        error = None
+        try:
+            data = await self._async_fetch_snapshot()
+        except TimeoutError:
+            error = "http_timeout"
+            self._update_http_cadence(error)
+            raise
+        except UpdateFailed:
+            error = "http_error"
+            raise
+        else:
+            stats["successful_polls"] += 1
+            stats["last_success_at"] = datetime.now(UTC).isoformat()
+            return data
+        finally:
+            if error is not None:
+                stats["failed_polls"] += 1
+                stats["last_error"] = error
+            if error is not None or stats["last_success_at"] is not None:
+                duration = round(monotonic() - started, 3)
+                stats["last_duration_seconds"] = duration
+                stats["maximum_duration_seconds"] = max(
+                    duration, stats["maximum_duration_seconds"] or 0
+                )
+                stats["total_duration_seconds"] += duration
+
+    async def _async_fetch_snapshot(self):
+        """Fetch data through the existing single HTTP poller."""
         self.http_revision += 1
         started = datetime.now(UTC)
         before = self.api.parameter_transport_health() or {}

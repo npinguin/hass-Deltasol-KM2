@@ -37,7 +37,12 @@ from . import (
 )
 from .const import DOMAIN
 from .deltasolapi import DeltasolEndpoint
-from .diagnostics import ERROR_CODES
+from .diagnostics import (
+    ERROR_CODES,
+    http_communication_summary,
+    performance_summary,
+    vbus_communication_summary,
+)
 from .parameters import (
     device_inventory,
     find_device,
@@ -320,6 +325,15 @@ async def async_setup_entry(
         sw_version=product["version"],
         hw_version=product["build"],
     )
+    diagnostic_kinds = ["http_communication"]
+    if config.runtime_data.relay_coordinator:
+        diagnostic_kinds.extend(("vbus_communication", "vbus_performance"))
+    async_add_entities(
+        [
+            CommunicationDiagnosticSensor(config, gateway_identifier, kind)
+            for kind in diagnostic_kinds
+        ]
+    )
     registered = {}
     discovery_registered = set()
     last_structure = None
@@ -537,6 +551,57 @@ async def async_setup_entry(
     )
     config.async_on_unload(coordinator.async_add_listener(discover_entities))
     discover_entities()
+
+
+class CommunicationDiagnosticSensor(SensorEntity):
+    """One native entity per communication concern, with related attributes."""
+
+    _attr_has_entity_name = True
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+    _attr_should_poll = False
+
+    def __init__(self, entry, gateway_identifier, kind):
+        self.runtime = entry.runtime_data
+        self.kind = kind
+        self._attr_unique_id = f"{entry.entry_id}_{kind}"
+        self._attr_device_info = DeviceInfo(identifiers={gateway_identifier})
+        self._attr_name = {
+            "http_communication": "HTTP Communication",
+            "vbus_communication": "VBus Communication",
+            "vbus_performance": "VBus Performance Test",
+        }[kind]
+        self._attr_icon = "mdi:gauge" if kind == "vbus_performance" else "mdi:network"
+
+    def _summary(self):
+        if self.kind == "http_communication":
+            return http_communication_summary(self.runtime.coordinator)
+        if self.kind == "vbus_communication":
+            return vbus_communication_summary(self.runtime)
+        return performance_summary(self.runtime.performance_test)
+
+    @property
+    def native_value(self):
+        return self._summary()["status"]
+
+    @property
+    def extra_state_attributes(self):
+        return {
+            key: value for key, value in self._summary().items() if key != "status"
+        }
+
+    async def async_added_to_hass(self):
+        await super().async_added_to_hass()
+        self.async_on_remove(
+            self.runtime.coordinator.async_add_listener(self.async_write_ha_state)
+        )
+        relay = self.runtime.relay_coordinator
+        if relay and self.kind != "http_communication":
+            self.async_on_remove(relay.async_add_listener(self.async_write_ha_state))
+        if self.kind == "vbus_performance":
+            self.runtime.capture_listeners.add(self.async_write_ha_state)
+            self.async_on_remove(
+                lambda: self.runtime.capture_listeners.discard(self.async_write_ha_state)
+            )
 
 
 class DiscoverySensor(SensorEntity):
