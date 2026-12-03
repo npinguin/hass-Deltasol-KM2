@@ -751,19 +751,34 @@ async def _async_restore_observations(hass, runtime, *, telemetry_only=False):
                 # Static verified profile contracts remain usable as historical
                 # metadata even when the optional local archive is missing.
                 pass
-        if legacy:
-            # Older checkpoints bound inventory to a validated capture.
-            # Read that format here only; never promote it to live authority.
-            if catalog is None:
-                return
-            ConfigurationCapture.restore(
-                stored["capture"], catalog, controller, changeset
-            )
+        if legacy and catalog is None:
+            return
         if runtime.closing:
             return
-        inventory = RelayDiscovery.restore_inventory(
-            payload, profile, controller, changeset, catalog
+
+        def restore_inventory():
+            # Legacy inventory requires its exact capture contract. Both
+            # validations operate only on persisted evidence and static bindings.
+            if legacy:
+                ConfigurationCapture.restore(
+                    stored["capture"], catalog, controller, changeset
+                )
+            return RelayDiscovery.restore_inventory(
+                payload, profile, controller, changeset, catalog
+            )
+
+        inventory = await hass.async_add_executor_job(restore_inventory)
+        if runtime.closing:
+            return
+        current_inventory = (
+            telemetry.observed_inventory
+            if telemetry.last_update_success
+            else device_inventory(telemetry.historical_data)
         )
+        if find_profile(current_inventory)[1] != controller:
+            # HTTP may have identified another controller during validation.
+            # Do not publish even historical inventory under a new identity.
+            return
         if relay.data is None:
             relay.last_update_success = False
             relay.data = inventory
@@ -909,24 +924,66 @@ async def _async_restore_capture(hass, runtime, *, catalog=None, historical=Fals
             except (CatalogError, OSError, ValueError):
                 runtime.checkpoint_error = "checkpoint_catalogue_unavailable"
                 return False
+        def current_identity():
+            if runtime.closing:
+                return False
+            try:
+                if historical:
+                    telemetry = runtime.coordinator
+                    return (
+                        capture_identity(
+                            telemetry.data
+                            if telemetry.last_update_success
+                            else telemetry.historical_data
+                        )
+                        == controller
+                    )
+                return _catalog_identity(runtime) == (controller, source)
+            except (CatalogError, VBusError):
+                return False
+
+        def wait_for_identity():
+            if not runtime.closing:
+                runtime.checkpoint_error = "checkpoint_waiting_for_controller"
+                runtime.discovery_retry_after = (
+                    monotonic() + DISCOVERY_START_RETRY_SECONDS
+                )
+            return False
+
+        if not current_identity():
+            return wait_for_identity()
+        # Retain the verified static catalogue even if a checkpoint is corrupt.
         catalogue_changed = not historical and _remember_catalogue(
             runtime, controller, source, catalog
         )
-        capture = ConfigurationCapture.restore(
-            stored["capture"], catalog, controller, source.changeset
+
+        def restore_captures():
+            capture = ConfigurationCapture.restore(
+                stored["capture"], catalog, controller, source.changeset
+            )
+            previous = stored.get("previous")
+            baseline = rejected = None
+            if previous:
+                try:
+                    baseline = ConfigurationCapture.restore(
+                        previous, catalog, controller, source.changeset
+                    )
+                except (CatalogError, ValueError, TypeError, KeyError):
+                    # An invalid comparison baseline must not discard a valid
+                    # current capture or overwrite the stored baseline.
+                    rejected = previous
+            return capture, baseline, rejected
+
+        # A complete capture can hold thousands of observations. Its strict
+        # validation is CPU work, not HA state or registry access.
+        capture, baseline, rejected = await hass.async_add_executor_job(
+            restore_captures
         )
-        previous = stored.get("previous")
-        runtime.previous_capture = None
-        if previous:
-            try:
-                runtime.previous_capture = ConfigurationCapture.restore(
-                    previous, catalog, controller, source.changeset
-                )
-            except (CatalogError, ValueError, TypeError, KeyError):
-                # A rejected comparison baseline must not discard the valid
-                # current capture. Preserve the stored baseline until an
-                # explicit new capture is requested.
-                runtime.rejected_previous = previous
+        if not current_identity():
+            return wait_for_identity()
+        runtime.previous_capture = baseline
+        if rejected is not None:
+            runtime.rejected_previous = rejected
         runtime.capture = capture
         runtime.capture_needs_confirmation = historical
         if not historical and not catalogue_changed:
@@ -1124,6 +1181,8 @@ async def _async_toggle_capture_locked(hass, entry, runtime):
     try:
         controller, source = _catalog_identity(runtime)
         catalog = await _async_catalog(hass, source, acquire=True, runtime=runtime)
+        if runtime.closing or _catalog_identity(runtime) != (controller, source):
+            raise HomeAssistantError("Controller catalogue identity not confirmed")
     except (CatalogError, VBusError) as err:
         raise HomeAssistantError(str(err)) from err
     _remember_catalogue(runtime, controller, source, catalog)
@@ -1132,6 +1191,11 @@ async def _async_toggle_capture_locked(hass, entry, runtime):
         runtime.capture_needs_confirmation = False
     if runtime.capture is None:
         await _async_restore_capture(hass, runtime, catalog=catalog)
+    try:
+        if runtime.closing or _catalog_identity(runtime) != (controller, source):
+            raise HomeAssistantError("Controller catalogue identity not confirmed")
+    except (CatalogError, VBusError) as err:
+        raise HomeAssistantError(str(err)) from err
     capture = runtime.capture
     if (
         capture is None
