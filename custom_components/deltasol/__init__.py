@@ -49,6 +49,8 @@ from homeassistant.util.unit_conversion import (
     VolumeFlowRateConverter,
 )
 
+from homeassistant.loader import async_get_integration
+
 from .catalog import (
     Catalog,
     CatalogError,
@@ -251,15 +253,16 @@ async def _async_setup_coordinator(hass, config_entry, coordinator):
             ):
                 raise ConfigEntryError("RESOL gateway already has a parameter owner")
 
-    # Add the coordinator and update listener to config runtime data to make
-    # accessible throughout your integration
+    # Attribute measurements to the actual installed manifest version.
+    integration = await async_get_integration(hass, DOMAIN)
     config_entry.runtime_data = RuntimeData(
         coordinator,
         capture_store=store,
         reload_config=_reload_config(config_entry),
         performance_test=VBusPerformanceTest(
-            periodic=config_entry.options.get(CONF_VBUS_PERFORMANCE, False),
+            periodic=config_entry.options.get(CONF_VBUS_PERFORMANCE, True),
             keep_connected=config_entry.options.get(CONF_KEEP_CONNECTED, True),
+            release_version=str(integration.version) if integration.version else None,
         ),
     )
 
@@ -422,7 +425,7 @@ async def _async_reload_entry(hass, entry):
         return
     # Engineering permission is already resolved from the current entry.
     # A recurrence toggle changes demand, not transport or native readiness.
-    runtime.performance_test.periodic = entry.options.get(CONF_VBUS_PERFORMANCE, False)
+    runtime.performance_test.periodic = entry.options.get(CONF_VBUS_PERFORMANCE, True)
     runtime.notify_capture()
 
 
@@ -696,7 +699,9 @@ async def _async_restore_observations(hass, runtime, *, telemetry_only=False):
                 telemetry.unobserved_module_keys = unobserved_module_routes(live)
                 telemetry._update_http_cadence(
                     http_recovery_reason(
-                        live, telemetry.stale_http_keys, telemetry.unobserved_module_keys
+                        live,
+                        telemetry.stale_http_keys,
+                        telemetry.unobserved_module_keys,
                     )
                 )
                 telemetry.data = live

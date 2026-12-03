@@ -100,7 +100,7 @@ def performance_parameters(snapshot, inventory):
 
 
 def performance_report(
-    started, finished, address, changeset, keep_connected, samples, reason
+    started, finished, address, changeset, keep_connected, samples, reason, version=None
 ):
     """A stage is verified only after every requested repeat passed."""
     passed = Counter(
@@ -119,6 +119,7 @@ def performance_report(
             default=0,
         ),
         "samples": list(samples),
+        **({"release_version": version} if version else {}),
     }
 
 
@@ -184,8 +185,13 @@ def restore_performance_report(row):
                     },
                 }
             )
+        version = row.get("release_version")
+        if not isinstance(version, str) or not re.fullmatch(
+            r"[0-9]{1,5}(\.[0-9]{1,5}){0,4}", version
+        ):
+            version = None
         return performance_report(
-            started, finished, address, changeset, keep_connected, samples, reason
+            started, finished, address, changeset, keep_connected, samples, reason, version
         )
     except (KeyError, TypeError, ValueError, OverflowError):
         return None
@@ -197,6 +203,7 @@ class VBusPerformanceTest:
 
     periodic: bool = False
     keep_connected: bool = True
+    release_version: str | None = None
     requested: bool = False
     started_at: datetime | None = None
     identity: tuple | None = None
@@ -332,6 +339,7 @@ class VBusPerformanceTest:
             self.keep_connected,
             self.samples,
             reason,
+            self.release_version,
         )
         self.started_at = self.identity = None
         self.parameters = ()

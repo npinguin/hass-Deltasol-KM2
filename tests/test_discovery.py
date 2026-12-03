@@ -99,7 +99,7 @@ class VBusPerformanceTests(unittest.TestCase):
         )
 
     def test_manual_stages_and_periodic_checkpoint(self):
-        test = discovery.VBusPerformanceTest()
+        test = discovery.VBusPerformanceTest(release_version="1.3.2")
         self.assertFalse(test.plan(self.snapshot, self.inventory, self.now))
         test.request()
         sizes = []
@@ -110,6 +110,9 @@ class VBusPerformanceTests(unittest.TestCase):
         self.assertEqual(sizes, [1] * 3 + [4] * 3 + [8] * 3 + [16] * 3)
         report = test.latest
         self.assertEqual(report["status"], "complete")
+        self.assertEqual(report["release_version"], "1.3.2")
+        legacy = {key: value for key, value in report.items() if key != "release_version"}
+        self.assertEqual(discovery.restore_performance_report(legacy), legacy)
         self.assertEqual(report["maximum_verified_batch"], 16)
         self.assertEqual(report["samples"][0]["phase_seconds"], {"acquire": 2.0})
         self.assertNotIn("verified_0", json.dumps(report))
