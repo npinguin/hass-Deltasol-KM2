@@ -1718,6 +1718,43 @@ def stale_packet_keys(previous, current, received_at):
     return stale
 
 
+def http_renewal_evidence(previous, current, packet_times, excluded):
+    """Compare sampled packet timestamps, once per physical source route."""
+    advances = {}
+    for key, endpoint in current.items():
+        if key in excluded or key not in previous or key not in packet_times:
+            continue
+        identity = http_field_identity(key, endpoint)
+        if identity is None or identity[1][2] == 0x0200:
+            continue
+        old, old_snapshot = previous[key]
+        new, snapshot = packet_times[key]
+        if (
+            old is None
+            or new is None
+            or snapshot is None
+            or old_snapshot is None
+            or snapshot <= old_snapshot
+            or new < old
+        ):
+            continue
+        route = identity[0], identity[1][:3]
+        advance = (new - old).total_seconds()
+        if route in advances and advances[route] != advance:
+            # Conflicting field timestamps cannot establish packet renewal.
+            advances[route] = None
+        else:
+            advances[route] = advance
+    observed = [value for value in advances.values() if value is not None]
+    renewed = [value for value in observed if value > 0]
+    return {
+        "compared_packets": len(observed),
+        "renewed_packets": len(renewed),
+        "minimum_advance_seconds": min(renewed, default=None),
+        "maximum_advance_seconds": max(renewed, default=None),
+    }
+
+
 def http_recovery_reason(current):
     """Packet age alone is not an HTTP communication failure."""
     return None if current else "empty_snapshot"
@@ -1804,6 +1841,8 @@ class DeltasolCoordinator(DataUpdateCoordinator):
             "total_duration_seconds": 0.0,
             "last_success_at": None,
             "last_error": None,
+            "renewal_evidence": None,
+            "comparable_poll_windows": 0,
         }
         self._http_started = None
         self._normal_http_interval = None
@@ -1996,6 +2035,7 @@ class DeltasolCoordinator(DataUpdateCoordinator):
             if error is not None:
                 stats["failed_polls"] += 1
                 stats["last_error"] = error
+                stats["comparable_poll_windows"] = 0
             if error is not None or completed:
                 duration = round(monotonic() - started, 3)
                 stats["last_duration_seconds"] = duration
@@ -2009,6 +2049,7 @@ class DeltasolCoordinator(DataUpdateCoordinator):
         self.http_revision += 1
         started = datetime.now(UTC)
         before = self.api.parameter_transport_health() or {}
+        previous_packet_times = self.http_packet_times
         self.http_packet_times = {}
         self.http_poll_evidence = None
         async with asyncio.timeout(DEFAULT_TIMEOUT):
@@ -2057,6 +2098,28 @@ class DeltasolCoordinator(DataUpdateCoordinator):
                         self.telemetry_observations, data, received_at
                     )
                     self.unobserved_module_keys = unobserved_module_routes(data)
+                    evidence = http_renewal_evidence(
+                        previous_packet_times,
+                        data,
+                        self.http_packet_times,
+                        self.unobserved_module_keys,
+                    )
+                    stats = self.http_statistics
+                    stats["renewal_evidence"] = evidence
+                    desired = (
+                        self._normal_http_interval or self.update_interval
+                    ).total_seconds()
+                    spacing = stats["last_spacing_seconds"]
+                    if (
+                        not self.http_recovery_reason
+                        and spacing is not None
+                        and 0.8 * desired <= spacing <= 1.5 * desired
+                        and evidence["compared_packets"] > 0
+                        and evidence["renewed_packets"] == evidence["compared_packets"]
+                    ):
+                        stats["comparable_poll_windows"] += 1
+                    else:
+                        stats["comparable_poll_windows"] = 0
                     _, controller = find_profile(device_inventory(data))
                     if self.fallback_keys:
                         self.fallback_keys.intersection_update(
@@ -2087,6 +2150,8 @@ class DeltasolCoordinator(DataUpdateCoordinator):
                     self.fallback_keys.clear()
                     self.stale_http_keys.clear()
                     self.unobserved_module_keys.clear()
+                    self.http_statistics["comparable_poll_windows"] = 0
+                    self.http_statistics["renewal_evidence"] = None
                 self._update_http_cadence(http_recovery_reason(data))
                 return data
 

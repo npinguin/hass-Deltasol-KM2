@@ -122,6 +122,7 @@ def load_sensor_properties():
             "current_telemetry",
             "stale_packet_keys",
             "http_recovery_reason",
+            "http_renewal_evidence",
             "reconcile_telemetry",
         )
     ]
@@ -921,6 +922,35 @@ class TelemetryContinuityTests(unittest.TestCase):
         self.assertEqual(excluded(data), absent)
         generic = {"00_0010_1234_10_0100__000_2_0": data[controller]}
         self.assertFalse(excluded(generic))
+
+    def test_http_renewal_counts_packets_not_fields_or_outbound_commands(self):
+        _, reconcile = load_sensor_properties()
+        renewal = reconcile.__globals__["http_renewal_evidence"]
+        endpoint = SimpleNamespace(
+            product_details={"serial": "gateway"},
+            bus_src="Controller",
+            bus_dest="Broadcast",
+        )
+        keys = (
+            "00_0010_7112_10_0100__000_2_0",
+            "00_0010_7112_10_0100__002_2_0",
+            "00_6652_7112_10_0200__000_1_0",
+        )
+        current = dict.fromkeys(keys, endpoint)
+        previous = dict.fromkeys(keys, (INITIAL_TIME, INITIAL_TIME))
+        now = INITIAL_TIME + timedelta(seconds=60)
+        evidence = renewal(
+            previous, current, dict.fromkeys(keys, (now, now)), {keys[2]}
+        )
+        self.assertEqual(evidence["compared_packets"], 1)
+        self.assertEqual(evidence["renewed_packets"], 1)
+        self.assertEqual(evidence["minimum_advance_seconds"], 60)
+        self.assertEqual(evidence["maximum_advance_seconds"], 60)
+        unchanged = renewal(
+            previous, current, dict.fromkeys(keys, (INITIAL_TIME, now)), {keys[2]}
+        )
+        self.assertEqual(unchanged["compared_packets"], 1)
+        self.assertEqual(unchanged["renewed_packets"], 0)
 
     def test_same_gateway_packet_does_not_renew_observation_or_accept_older(self):
         _, reconcile = load_sensor_properties()

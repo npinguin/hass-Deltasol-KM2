@@ -42,11 +42,30 @@ def http_communication_summary(telemetry):
         and (snapshot := pair[1]) is not None
         and snapshot >= packet
     ]
+    desired = (
+        telemetry._normal_http_interval or telemetry.update_interval
+    ).total_seconds()
+    # Do not infer the physical packet period from sampled timestamp advances.
+    # Three representative healthy windows support retaining the current cadence,
+    # never an unmeasured faster/slower interval or an automatic tuning action.
+    supported = bool(
+        telemetry.last_update_success
+        and not telemetry.http_recovery_reason
+        and stats["comparable_poll_windows"] >= 3
+        and ages
+        and max(ages) <= desired
+        and stats["last_duration_seconds"] is not None
+        and stats["last_duration_seconds"] < desired
+    )
     return {
-        "status": "connected" if telemetry.last_update_success else "connection_error",
-        "desired_poll_interval_seconds": (
-            telemetry._normal_http_interval or telemetry.update_interval
-        ).total_seconds(),
+        "status": (
+            "connection_error"
+            if not telemetry.last_update_success
+            else "empty_snapshot"
+            if not telemetry.data
+            else "connected"
+        ),
+        "desired_poll_interval_seconds": desired,
         "effective_poll_interval_seconds": telemetry.update_interval.total_seconds(),
         "recovery_reason": telemetry.http_recovery_reason,
         **{
@@ -62,8 +81,12 @@ def http_communication_summary(telemetry):
         "relevant_field_count": len(relevant) if telemetry.last_update_success else 0,
         "cached_relevant_field_count": len(relevant & telemetry.stale_http_keys),
         "maximum_reported_packet_age_seconds": max(ages, default=None),
-        "recommended_poll_interval_seconds": None,
-        "recommendation_status": "insufficient_measurement_history",
+        "recommended_poll_interval_seconds": desired if supported else None,
+        "recommendation_status": (
+            "current_interval_supported"
+            if supported
+            else "insufficient_comparable_renewal_evidence"
+        ),
     }
 
 
