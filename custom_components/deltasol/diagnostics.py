@@ -980,6 +980,7 @@ async def async_get_config_entry_diagnostics(hass, entry):
             "reference_profile": profile.name if profile else None,
             "devices": devices,
             "last_error": last_error,
+            "last_relay_action": getattr(relay, "last_relay_action", None),
             "operational_catalogue": (
                 "verified"
                 if relay and relay._configuration_catalog() is not None
