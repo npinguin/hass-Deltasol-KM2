@@ -2,6 +2,7 @@
 
 import re
 from collections import Counter
+from copy import copy
 from hashlib import sha256
 from math import isfinite
 
@@ -15,6 +16,7 @@ from .parameters import (
     find_device,
     find_profile,
     http_field_identity,
+    module_source_status,
     telemetry_parameter_candidates,
     temperature_binding,
     temperature_proxy_codec_proven,
@@ -39,14 +41,6 @@ def module_presence(current, historical):
     if not profile or not profile.telemetry_binding:
         return {}
 
-    def matching_owner(devices, address):
-        device = find_device(devices, address)
-        return bool(
-            device
-            and device.channel == controller.channel
-            and device.serial == controller.serial
-        )
-
     addresses = {group.address for group in profile.groups}
     addresses.discard(controller.address)
     for key, endpoint in {**historical, **current}.items():
@@ -54,12 +48,8 @@ def module_presence(current, historical):
         if binding and binding[1].startswith("command/"):
             addresses.add(binding[0])
     return {
-        f"0x{address:04X}": (
-            "source_observed"
-            if matching_owner(inventory, address)
-            else "previously_observed_unavailable"
-            if matching_owner(previous, address)
-            else "not_observed"
+        f"0x{address:04X}": module_source_status(
+            inventory, previous, controller, address
         )
         for address in sorted(addresses)
     }
@@ -310,6 +300,7 @@ def telemetry_field_inventory(telemetry, discovery, capture, catalogue_identity)
     if catalog is None and matching_capture:
         catalog = capture.catalog
     selected_routes = telemetry.equivalent_sensor_routes
+    module_route_presence = getattr(telemetry, "module_route_presence", {})
     for key in sorted(known.keys() | live.keys()):
         previous, stamp = known.get(key, (None, None))
         endpoint = live.get(key, previous)
@@ -380,6 +371,7 @@ def telemetry_field_inventory(telemetry, discovery, capture, catalogue_identity)
             unit = None
         numeric = type(value) is int or (type(value) is float and isfinite(value))
         packet_at, snapshot_at = telemetry.http_packet_times.get(key, (None, None))
+        presence = module_route_presence.get(key)
         row = {
             "channel": f"{device.channel:02X}",
             "source_address": f"{device.address:04X}",
@@ -390,8 +382,11 @@ def telemetry_field_inventory(telemetry, discovery, capture, catalogue_identity)
             "unit": unit,
             "value": value if unit and numeric else None,
             "quality": (
-                "module_not_observed"
-                if key in getattr(telemetry, "unobserved_module_keys", ())
+                "previously_observed_unavailable"
+                if presence == "previously_observed_unavailable"
+                else "module_not_observed"
+                if presence == "not_observed"
+                or key in getattr(telemetry, "unobserved_module_keys", ())
                 else "vbus_fallback"
                 if fallback
                 else "http_stale"
@@ -584,6 +579,114 @@ def telemetry_registry_inventory(telemetry, rows, devices, entry_id):
     return sorted(records, key=lambda row: (row["registered_route"], row["entity_ref"]))
 
 
+def snapshot_capture(capture):
+    """Copy only mutable capture evidence, not the shared static catalogue."""
+    if capture is None:
+        return None
+    snapshot = copy(capture)
+    snapshot.results = dict(capture.results)
+    snapshot.last_failure = copy(capture.last_failure)
+    return snapshot
+
+
+def configuration_report(
+    capture,
+    previous,
+    capture_current,
+    checkpoint_error,
+    checkpoint_rejection_reason,
+    profile,
+    settings,
+    relays,
+):
+    """Build the complete historical parameter projection without HA access."""
+    configuration = (
+        capture.export(capture_current) if capture else {"status": "not_started"}
+    )
+    configuration["checkpoint_error"] = checkpoint_error
+    configuration["checkpoint_rejection_reason"] = checkpoint_rejection_reason
+    if capture and configuration.get("error"):
+        configuration["error"] = ERROR_CODES.get(
+            configuration["error"], "parameter_error"
+        )
+    if capture and capture_current:
+        configuration["comparison"] = compare_captures(previous, capture)
+    # Do not present historical inventory values as live control readback.
+    # The capture is a snapshot; the existing coordinator owns current controls.
+    relay_contracts = {item["parameter"]: item for item in relays.values()}
+    reference_contracts = {}
+    if profile and capture and capture.changeset == profile.configuration_changeset:
+        bound, rejected = profile.binding_review(capture.changeset, capture.catalog)
+        bound_names = {setting.name for setting in bound}
+        for setting in (*profile.settings_for(capture.changeset), *bound):
+            row = reference_contracts.setdefault(
+                setting.name,
+                {
+                    "kind": setting.kind,
+                    "storage_action": "save" if setting.save else "volatile",
+                    "catalogue_binding": "not_confirmed",
+                },
+            )
+            if setting.name in bound_names:
+                row["catalogue_binding"] = "verified"
+            if setting.name in rejected:
+                row["rejected_variant_reasons"] = list(rejected[setting.name])
+    compatible_capture = (
+        capture
+        and profile
+        and capture.changeset == profile.configuration_changeset
+        and capture.catalog.matches(profile.address, capture.changeset)
+    )
+    coverage = Counter()
+    contract_coverage = Counter()
+    for name, item in configuration.get("parameters", {}).items():
+        control = settings.get(name)
+        relay_control = relay_contracts.get(name)
+        if control and control["status"] == "supported":
+            item["write_access"] = "profile_verified"
+            item["applicability"] = "confirmed"
+            item["configuration_device_address"] = control["device_address"]
+            item["storage_action"] = control["storage_action"]
+            item.pop("write_access_reason", None)
+        elif relay_control and relay_control["status"] == "supported":
+            item["write_access"] = "profile_verified"
+            item["applicability"] = "confirmed"
+            item["configuration_device_address"] = relay_control["device_address"]
+            item["storage_action"] = "volatile"
+            item.pop("write_access_reason", None)
+        elif (
+            name in reference_contracts
+            and reference_contracts[name]["catalogue_binding"] != "verified"
+        ):
+            item["write_access_reason"] = "catalogue_contract_not_confirmed"
+        elif control or relay_control or name in reference_contracts:
+            item["write_access_reason"] = "live_capability_not_confirmed"
+        elif (
+            compatible_capture
+            and profile.weekly_factory is not None
+            and re.fullmatch(
+                r"Wsu0_Schaltuhr_Woche_Tag(?:Mo|Di|Mi|Do|Fr|Sa|So)_Daten", name
+            )
+        ):
+            item["write_access_reason"] = "reserved_native_weekly_slot"
+        elif compatible_capture and profile.menu_review is not None:
+            definition = capture.catalog.by_name.get(name)
+            if reason := menu_parameter_reason(profile, definition):
+                item["write_access_reason"] = reason
+        if name in reference_contracts:
+            item["reference_contract"] = reference_contracts[name]
+            item["contract_status"] = (
+                "live_verified"
+                if item["write_access"] == "profile_verified"
+                else "live_requirements_not_confirmed"
+            )
+            contract_coverage[item["contract_status"]] += 1
+        coverage[item["write_access"]] += 1
+    configuration["write_access_counts"] = dict(coverage)
+    configuration["reference_contract_counts"] = dict(contract_coverage)
+    return configuration
+
+
 async def async_get_config_entry_diagnostics(hass, entry):
     """Return a privacy-safe native diagnostics download for this config entry."""
     from homeassistant.helpers import device_registry as dr
@@ -734,19 +837,13 @@ async def async_get_config_entry_diagnostics(hass, entry):
         and discovery.controller == controller
         and discovery.changeset == capture.changeset
     )
-    configuration = (
-        capture.export(capture_current) if capture else {"status": "not_started"}
-    )
-    configuration["checkpoint_error"] = runtime.checkpoint_error
-    configuration["checkpoint_rejection_reason"] = runtime.checkpoint_rejection_reason
-    if capture and configuration.get("error"):
-        configuration["error"] = ERROR_CODES.get(
-            configuration["error"], "parameter_error"
-        )
-    if capture and capture_current:
-        configuration["comparison"] = compare_captures(
-            runtime.previous_capture, capture
-        )
+    # Snapshot mutable capture observations while on the HA thread. Catalogue
+    # definitions and observation records are read-only; the worker owns its
+    # result dictionary and cannot access HA registries or runtime state.
+    capture_snapshot = snapshot_capture(capture)
+    previous_snapshot = snapshot_capture(runtime.previous_capture)
+    checkpoint_error = runtime.checkpoint_error
+    checkpoint_rejection_reason = runtime.checkpoint_rejection_reason
     settings = {}
     if discovery:
         observations = {
@@ -797,87 +894,10 @@ async def async_get_config_entry_diagnostics(hass, entry):
                     active_references=list(capability.active_owners) if valid else [],
                     reference_coverage="known_live_links_full_check_on_edit",
                 )
-    # Do not present historical inventory values as live control readback.
-    # The capture is a snapshot; the existing coordinator owns current controls.
-    relay_contracts = {item["parameter"]: item for item in relays.values()}
-    reference_contracts = {}
-    if profile and capture and capture.changeset == profile.configuration_changeset:
-        bound, rejected = profile.binding_review(capture.changeset, capture.catalog)
-        bound_names = {setting.name for setting in bound}
-        for setting in (*profile.settings_for(capture.changeset), *bound):
-            row = reference_contracts.setdefault(
-                setting.name,
-                {
-                    "kind": setting.kind,
-                    "storage_action": "save" if setting.save else "volatile",
-                    "catalogue_binding": "not_confirmed",
-                },
-            )
-            if setting.name in bound_names:
-                row["catalogue_binding"] = "verified"
-            if setting.name in rejected:
-                row["rejected_variant_reasons"] = list(rejected[setting.name])
-    coverage = Counter()
-    contract_coverage = Counter()
-    for name, item in configuration.get("parameters", {}).items():
-        control = settings.get(name)
-        relay_control = relay_contracts.get(name)
-        if control and control["status"] == "supported":
-            item["write_access"] = "profile_verified"
-            item["applicability"] = "confirmed"
-            item["configuration_device_address"] = control["device_address"]
-            item["storage_action"] = control["storage_action"]
-            item.pop("write_access_reason", None)
-        elif relay_control and relay_control["status"] == "supported":
-            item["write_access"] = "profile_verified"
-            item["applicability"] = "confirmed"
-            item["configuration_device_address"] = relay_control["device_address"]
-            item["storage_action"] = "volatile"
-            item.pop("write_access_reason", None)
-        elif (
-            name in reference_contracts
-            and reference_contracts[name]["catalogue_binding"] != "verified"
-        ):
-            item["write_access_reason"] = "catalogue_contract_not_confirmed"
-        elif control or relay_control or name in reference_contracts:
-            item["write_access_reason"] = "live_capability_not_confirmed"
-        elif (
-            capture
-            and profile
-            and profile.weekly_factory is not None
-            and capture.catalog.matches(profile.address, capture.changeset)
-            and capture.changeset == profile.configuration_changeset
-            and re.fullmatch(
-                r"Wsu0_Schaltuhr_Woche_Tag(?:Mo|Di|Mi|Do|Fr|Sa|So)_Daten", name
-            )
-        ):
-            item["write_access_reason"] = "reserved_native_weekly_slot"
-        elif (
-            capture
-            and profile
-            and profile.menu_review is not None
-            and capture.changeset == profile.configuration_changeset
-            and capture.catalog.matches(profile.address, capture.changeset)
-        ):
-            definition = capture.catalog.by_name.get(name)
-            if reason := menu_parameter_reason(profile, definition):
-                item["write_access_reason"] = reason
-        if name in reference_contracts:
-            item["reference_contract"] = reference_contracts[name]
-            item["contract_status"] = (
-                "live_verified"
-                if item["write_access"] == "profile_verified"
-                else "live_requirements_not_confirmed"
-            )
-            contract_coverage[item["contract_status"]] += 1
-        coverage[item["write_access"]] += 1
-    configuration["write_access_counts"] = dict(coverage)
-    configuration["reference_contract_counts"] = dict(contract_coverage)
     telemetry_fields = telemetry_field_inventory(
         telemetry, discovery, capture, runtime.catalogue_identity
     )
-    return {
-        "configuration_discovery": configuration,
+    report = {
         "configuration_controls": settings,
         "gateway": {
             "type": api.product
@@ -964,3 +984,15 @@ async def async_get_config_entry_diagnostics(hass, entry):
             else None,
         },
     }
+    report["configuration_discovery"] = await hass.async_add_executor_job(
+        configuration_report,
+        capture_snapshot,
+        previous_snapshot,
+        capture_current,
+        checkpoint_error,
+        checkpoint_rejection_reason,
+        profile,
+        settings,
+        relays,
+    )
+    return report

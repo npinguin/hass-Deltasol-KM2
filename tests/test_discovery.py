@@ -3821,8 +3821,9 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
             ns,
         )
         real_catalog = ns["_async_catalog"]
+        hass = SimpleNamespace(async_add_executor_job=asyncio.to_thread)
         ns["_async_catalog"] = AsyncMock(side_effect=catalog.CatalogError("missing"))
-        await ns["_async_restore_observations"](None, runtime)
+        await ns["_async_restore_observations"](hass, runtime)
         relay = runtime.relay_coordinator
         self.assertFalse(relay.last_update_success)
         self.assertFalse(relay.data.capabilities)
@@ -3839,7 +3840,7 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
         source = catalog.source_for(controller.address, profile.configuration_changeset)
         vendor = catalog.Catalog(source.digest, (), source)
         ns["_async_catalog"] = AsyncMock(return_value=vendor)
-        await ns["_async_restore_observations"](None, runtime)
+        await ns["_async_restore_observations"](hass, runtime)
         self.assertEqual(
             runtime.catalogue_identity, (controller, source.changeset, vendor)
         )
@@ -3852,7 +3853,7 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertIs(await real_catalog(None, source, runtime=runtime), vendor)
         relay.data = None
         stored["native_observations"]["controller"][-1] = "different"
-        await ns["_async_restore_observations"](None, runtime)
+        await ns["_async_restore_observations"](hass, runtime)
         self.assertIsNone(relay.data)
 
     async def test_rejected_checkpoint_keeps_verified_runtime_catalogue(self):
@@ -3901,7 +3902,9 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
             catalogue_identity=None,
             rejected_capture=None,
             checkpoint_error=None,
+            closing=False,
         )
+        hass = SimpleNamespace(async_add_executor_job=asyncio.to_thread)
         ns = {
             "_catalog_identity": lambda _: (controller, source),
             "capture_identity": lambda _: controller,
@@ -3921,7 +3924,7 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
             compile(ast.Module(body=functions, type_ignores=[]), str(path), "exec"),
             ns,
         )
-        self.assertFalse(await ns["_async_restore_capture"](None, runtime))
+        self.assertFalse(await ns["_async_restore_capture"](hass, runtime))
         self.assertEqual(runtime.checkpoint_error, "checkpoint_incompatible")
         self.assertEqual(runtime.checkpoint_rejection_reason, "missing_field")
         self.assertIsNone(runtime.capture)
@@ -3931,7 +3934,7 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
         runtime.capture_store.async_load.return_value = {
             "capture": {"changeset": source.changeset + 1}
         }
-        self.assertFalse(await ns["_async_restore_capture"](None, runtime))
+        self.assertFalse(await ns["_async_restore_capture"](hass, runtime))
         self.assertEqual(runtime.checkpoint_rejection_reason, "changeset")
         self.assertEqual(runtime.rejected_capture, {"changeset": source.changeset + 1})
         runtime.capture_store.async_save.assert_not_called()
@@ -3962,7 +3965,7 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
         runtime.coordinator.last_update_success = True
         runtime.coordinator.data = {}
         self.assertTrue(
-            await ns["_async_restore_capture"](None, runtime, historical=True)
+            await ns["_async_restore_capture"](hass, runtime, historical=True)
         )
         self.assertTrue(runtime.capture_needs_confirmation)
         self.assertEqual(runtime.checkpoint_error, "checkpoint_waiting_for_controller")
@@ -3971,7 +3974,7 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(runtime.capture.started_at, historical.started_at)
         await ns["_async_save_capture"](runtime)
         runtime.capture_store.async_save.assert_not_called()
-        self.assertTrue(await ns["_async_restore_capture"](None, runtime))
+        self.assertTrue(await ns["_async_restore_capture"](hass, runtime))
         self.assertFalse(runtime.capture_needs_confirmation)
         # Catalogue confirmation already requested full revalidation.
         # A completed capture must not replace that request with rotation.
@@ -3982,8 +3985,25 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
         # When the verified catalogue was already restored, the capture
         # itself must still request a complete native inventory refresh.
         invalidate.reset_mock()
-        self.assertTrue(await ns["_async_restore_capture"](None, runtime))
+        self.assertTrue(await ns["_async_restore_capture"](hass, runtime))
         invalidate.assert_called_once_with()
+
+        # An identity change while the real checkpoint validation is running
+        # must not publish the old controller's archive as a new live context.
+        original_capture = runtime.capture
+        changed = SimpleNamespace(address=source.address, serial="other")
+        ns["monotonic"] = lambda: 10
+        ns["DISCOVERY_START_RETRY_SECONDS"] = 60
+
+        async def changed_during_restore(job):
+            result = await asyncio.to_thread(job)
+            ns["_catalog_identity"] = lambda _: (changed, source)
+            return result
+
+        hass.async_add_executor_job = changed_during_restore
+        self.assertFalse(await ns["_async_restore_capture"](hass, runtime))
+        self.assertIs(runtime.capture, original_capture)
+        self.assertEqual(runtime.checkpoint_error, "checkpoint_waiting_for_controller")
 
     def runtime(self, operation):
         definitions = tuple(

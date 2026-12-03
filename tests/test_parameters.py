@@ -5623,28 +5623,65 @@ class ParameterTests(unittest.TestCase):
                     current.last_observation(by_name[sibling.name]),
                     initial.last_observation(by_name[sibling.name]),
                 )
-                # Nonroutine requests keep the original planning grant.
+                # The read contract does not depend on the source of demand.
+                expected_reads = session.read.call_args_list.copy()
+                expected_lookups = session.resolve.call_args_list.copy()
                 grants.reset_mock()
-                explicit = self.api.discover(
-                    telemetry(), previous=initial, scope=replace(scope, routine=False)
-                ).reconcile(initial)
-                self.assertEqual(grants.call_count, 3)
-                self.assertEqual(current.configuration, explicit.configuration)
-                # Independent live schema check fails before reading a
-                # property even though planning uses the prior layout.
                 session.read.reset_mock()
-                indices["Schema"] = profile.schema_index + 1
-                with self.assertRaisesRegex(parameters.VBusError, "layout"):
-                    self.api.discover(telemetry(), previous=initial, scope=scope)
-                self.assertEqual(
-                    [call.args[1] for call in session.read.call_args_list], [0]
-                )
-                indices["Schema"] = profile.schema_index
                 session.resolve.reset_mock()
-                values[0] = changeset + 1
-                with self.assertRaisesRegex(parameters.VBusError, "changeset"):
-                    self.api.discover(telemetry(), previous=initial, scope=scope)
-                session.resolve.assert_not_called()
+                explicit_scope = replace(scope, routine=False)
+                explicit = self.api.discover(
+                    telemetry(), previous=initial, scope=explicit_scope
+                ).reconcile(initial)
+                self.assertEqual(grants.call_count, 2)
+                self.assertEqual(session.read.call_args_list, expected_reads)
+                self.assertEqual(session.resolve.call_args_list, expected_lookups)
+                self.assertEqual(current.configuration, explicit.configuration)
+                self.assertEqual(
+                    explicit.last_observation(by_name[sibling.name]),
+                    initial.last_observation(by_name[sibling.name]),
+                )
+                # An explicit demand with no property grant still verifies
+                # layout once, without observing or renewing another property.
+                grants.reset_mock()
+                session.resolve.reset_mock()
+                empty_scope = replace(explicit_scope, names=frozenset({"Missing"}))
+                empty = self.api.discover(
+                    telemetry(), previous=initial, scope=empty_scope
+                ).reconcile(initial)
+                self.assertEqual(grants.call_count, 1)
+                session.resolve.assert_called_once_with(profile.address, "Schema")
+                self.assertEqual(empty.configuration, initial.configuration)
+                self.assertEqual(empty.observation_times, initial.observation_times)
+                for demand in (scope, explicit_scope, empty_scope):
+                    with self.subTest(demand=demand):
+                        # A wrong live schema must prevent any property read.
+                        session.read.reset_mock()
+                        session.resolve.reset_mock()
+                        indices["Schema"] = profile.schema_index + 1
+                        with self.assertRaisesRegex(parameters.VBusError, "layout"):
+                            self.api.discover(
+                                telemetry(), previous=initial, scope=demand
+                            )
+                        self.assertTrue(session.read.call_args_list)
+                        self.assertTrue(
+                            all(
+                                call.args[1] == 0
+                                for call in session.read.call_args_list
+                            )
+                        )
+                        session.resolve.assert_called_once_with(
+                            profile.address, "Schema"
+                        )
+                        indices["Schema"] = profile.schema_index
+                        session.resolve.reset_mock()
+                        values[0] = changeset + 1
+                        with self.assertRaisesRegex(parameters.VBusError, "changeset"):
+                            self.api.discover(
+                                telemetry(), previous=initial, scope=demand
+                            )
+                        session.resolve.assert_not_called()
+                        values[0] = changeset
             self.session.write_verified.assert_not_called()
 
     def test_property_grants_require_observed_physical_owner_and_recover(self):
@@ -7157,6 +7194,55 @@ class ParameterTests(unittest.TestCase):
         self.assertEqual(changed.retained_settings, updated.retained_settings)
         self.session.write_verified.assert_not_called()
 
+    def test_batch_invalidation_preserves_static_and_observed_dependencies(self):
+        identity = parameters.DeviceIdentity(0, 0x7112, "controller", "gateway")
+        profile = parameters.PROFILES[0]
+        changeset = profile.configuration_changeset
+        setting = parameters.Setting("Dependent", 100, "Dependent", "switch", True)
+        first = replace(
+            setting,
+            dependencies=(parameters_configuration.Dependency("Changed_A", 101, (1,)),),
+        )
+        linked = replace(setting, name="Linked", index=102)
+        unrelated = replace(setting, name="Unrelated", index=103)
+        profile = replace(profile, settings=(first, linked, unrelated))
+        caps = [
+            parameters.ConfigurationCapability(s, identity, identity, changeset, 0)
+            for s in (first, linked, unrelated)
+        ]
+        observed = replace(caps[1], reference_context=(("Changed_B", 1),))
+        snapshot = parameters.RelayDiscovery(
+            profile,
+            {},
+            {},
+            controller=identity,
+            changeset=changeset,
+            configuration={caps[0].unique_id: caps[0], caps[2].unique_id: caps[2]},
+            retained_settings={observed.unique_id: (observed, None)},
+        )
+        first_names, first_objects, first_owners = snapshot.affected_configuration(
+            "Changed_A"
+        )
+        other_names, other_objects, other_owners = snapshot.affected_configuration(
+            "Changed_B"
+        )
+        self.assertEqual(first_names, {"Dependent"})
+        self.assertEqual(other_names, {"Linked"})
+        self.assertEqual(
+            snapshot.affected_configuration("Changed_A", "Changed_B"),
+            (
+                first_names | other_names,
+                first_objects | other_objects,
+                first_owners | other_owners,
+            ),
+        )
+        self.assertEqual(
+            snapshot.affected_configuration("Changed_A", "Dependent")[0], set()
+        )
+        self.assertEqual(
+            snapshot.last_observation(observed.unique_id), (observed, None)
+        )
+
     def test_write_invalidation_retains_evidence_without_refreshing_other_times(self):
         first = self.api.discover(telemetry())
         first = replace(first, configuration={"dependent": SimpleNamespace(value=20)})
@@ -7692,6 +7778,7 @@ class ActionCompletionTests(unittest.IsolatedAsyncioTestCase):
             "async_set_configuration",
             "_async_set_configuration",
             "_async_action_failed",
+            "_publish_verified_action",
             "_parameter_grant_failed",
         }
         methods = [
@@ -7815,6 +7902,88 @@ class ActionCompletionTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(
                     coordinator._prioritize_control_recovery.call_count, streak
                 )
+
+    async def test_relay_readback_uses_same_current_owner_boundary(self):
+        path = (
+            Path(__file__).resolve().parents[1]
+            / "custom_components/deltasol/__init__.py"
+        )
+        names = {"_async_set_mode", "_publish_verified_action"}
+        methods = [
+            node
+            for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+            and node.name in names
+        ]
+        identity = parameters.DeviceIdentity(0, 0x7112, "controller", "gateway")
+        capability = parameters.RelayCapability(
+            parameters.PROFILES[0].groups[0], 4, 2019, 123, identity, identity, False, 2
+        )
+        verified = replace(capability, value=4)
+        uid = capability.unique_id
+        snapshot = parameters.RelayDiscovery(
+            None, {uid: capability}, {}, controller=identity, changeset=123
+        )
+        for fault in (None, "identity", "closing", "layout", "telemetry"):
+            with self.subTest(fault=fault):
+                live = telemetry()
+                owner = SimpleNamespace(
+                    _lock=asyncio.Lock(),
+                    closing=False,
+                    last_update_success=True,
+                    data=snapshot,
+                    runtime=SimpleNamespace(closing=False),
+                    telemetry=SimpleNamespace(
+                        last_update_success=True,
+                        data=live,
+                        async_action_telemetry=AsyncMock(return_value=live),
+                        has_action_identity=Mock(return_value=True),
+                    ),
+                    api=SimpleNamespace(set_relay_mode=Mock()),
+                    hass=object(),
+                    _publish_action=Mock(),
+                    async_set_update_error=Mock(),
+                )
+
+                async def run(*_, fault=fault, owner=owner):
+                    if fault == "identity":
+                        owner.telemetry.has_action_identity.return_value = False
+                    elif fault == "closing":
+                        owner.runtime.closing = True
+                    elif fault == "layout":
+                        owner.data = replace(snapshot, changeset=124)
+                    elif fault == "telemetry":
+                        owner.telemetry.last_update_success = False
+                    return verified
+
+                job = AsyncMock(side_effect=run)
+                namespace = {
+                    "HomeAssistantError": ValueError,
+                    "VBusError": parameters.VBusError,
+                    "run_parameter_job": job,
+                }
+                exec(  # noqa: S102
+                    compile(
+                        ast.Module(body=methods, type_ignores=[]), str(path), "exec"
+                    ),
+                    namespace,
+                )
+                for name in names:
+                    setattr(owner, name, types.MethodType(namespace[name], owner))
+                if fault is None:
+                    await owner._async_set_mode(uid, "On")
+                    owner._publish_action.assert_called_once()
+                    published = owner._publish_action.call_args.args[0]
+                    self.assertEqual(published.capabilities[uid], verified)
+                    owner.async_set_update_error.assert_not_called()
+                else:
+                    with self.assertRaisesRegex(
+                        ValueError, "identity no longer current"
+                    ):
+                        await owner._async_set_mode(uid, "On")
+                    owner._publish_action.assert_not_called()
+                    owner.async_set_update_error.assert_called_once()
+                job.assert_awaited_once()
 
     async def test_verified_mutation_reports_failed_dependency_read(self):
         path = (

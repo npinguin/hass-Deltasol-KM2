@@ -159,6 +159,8 @@ def load_sensor_properties():
                 "equivalent_packet_groups",
                 "telemetry_equivalence_groups",
                 "telemetry_structure_signature",
+                "module_source_status",
+                "module_route_presence",
                 "unobserved_module_routes",
                 "bx_plus_telemetry_binding",
                 "module_temperature_groups",
@@ -968,6 +970,51 @@ class TelemetryContinuityTests(unittest.TestCase):
         self.assertEqual(excluded(data), absent)
         generic = {"00_0010_1234_10_0100__000_2_0": data[controller]}
         self.assertFalse(excluded(generic))
+
+    def test_module_presence_separates_retained_commands_aggregate_and_real_loss(self):
+        _, reconcile = load_sensor_properties()
+        ns = reconcile.__globals__
+        classify = ns["module_route_presence"]
+        excluded = ns["unobserved_module_routes"]
+
+        def endpoint(source, destination, unit):
+            return SimpleNamespace(
+                product_details={"serial": "gateway"},
+                bus_src=source,
+                bus_dest=destination,
+                unit=unit,
+                value=999.9 if unit == "°C" else 0,
+            )
+
+        controller = "00_0010_7112_10_0100__000_2_0"
+        module = "00_7112_6652_10_0100__000_4_0"
+        aggregate = "00_0010_7113_10_0100__012_2_0"
+        command = "00_6652_7112_10_0200__000_1_0"
+        live = {
+            controller: endpoint("Controller", "Broadcast", "°C"),
+            aggregate: endpoint("Aggregate", "Broadcast", "°C"),
+        }
+        historical = {command: endpoint("Controller", "EM2", "%")}
+        self.assertEqual(
+            classify(live, historical),
+            {command: "not_observed", aggregate: "not_observed"},
+        )
+        self.assertEqual(excluded(live), {aggregate})
+        historical[module] = endpoint("EM2", "Controller", "Ω")
+        self.assertEqual(
+            classify(live, historical),
+            {
+                command: "previously_observed_unavailable",
+                aggregate: "previously_observed_unavailable",
+            },
+        )
+        self.assertFalse(classify({}, historical))
+        live[module] = historical[module]
+        self.assertEqual(
+            classify(live, historical),
+            {command: "source_observed", aggregate: "source_observed"},
+        )
+        self.assertFalse(excluded(live))
 
     def test_http_renewal_counts_packets_not_fields_or_outbound_commands(self):
         _, reconcile = load_sensor_properties()

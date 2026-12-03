@@ -98,6 +98,7 @@ from .parameters import (
     find_profile,
     http_field_identity,
     http_route_alias,
+    module_route_presence,
     module_temperature_groups,
     reconcile_http_routes,
     refresh_relay_modes,
@@ -750,19 +751,34 @@ async def _async_restore_observations(hass, runtime, *, telemetry_only=False):
                 # Static verified profile contracts remain usable as historical
                 # metadata even when the optional local archive is missing.
                 pass
-        if legacy:
-            # Older checkpoints bound inventory to a validated capture.
-            # Read that format here only; never promote it to live authority.
-            if catalog is None:
-                return
-            ConfigurationCapture.restore(
-                stored["capture"], catalog, controller, changeset
-            )
+        if legacy and catalog is None:
+            return
         if runtime.closing:
             return
-        inventory = RelayDiscovery.restore_inventory(
-            payload, profile, controller, changeset, catalog
+
+        def restore_inventory():
+            # Legacy inventory requires its exact capture contract. Both
+            # validations operate only on persisted evidence and static bindings.
+            if legacy:
+                ConfigurationCapture.restore(
+                    stored["capture"], catalog, controller, changeset
+                )
+            return RelayDiscovery.restore_inventory(
+                payload, profile, controller, changeset, catalog
+            )
+
+        inventory = await hass.async_add_executor_job(restore_inventory)
+        if runtime.closing:
+            return
+        current_inventory = (
+            telemetry.observed_inventory
+            if telemetry.last_update_success
+            else device_inventory(telemetry.historical_data)
         )
+        if find_profile(current_inventory)[1] != controller:
+            # HTTP may have identified another controller during validation.
+            # Do not publish even historical inventory under a new identity.
+            return
         if relay.data is None:
             relay.last_update_success = False
             relay.data = inventory
@@ -908,24 +924,67 @@ async def _async_restore_capture(hass, runtime, *, catalog=None, historical=Fals
             except (CatalogError, OSError, ValueError):
                 runtime.checkpoint_error = "checkpoint_catalogue_unavailable"
                 return False
+
+        def current_identity():
+            if runtime.closing:
+                return False
+            try:
+                if historical:
+                    telemetry = runtime.coordinator
+                    return (
+                        capture_identity(
+                            telemetry.data
+                            if telemetry.last_update_success
+                            else telemetry.historical_data
+                        )
+                        == controller
+                    )
+                return _catalog_identity(runtime) == (controller, source)
+            except (CatalogError, VBusError):
+                return False
+
+        def wait_for_identity():
+            if not runtime.closing:
+                runtime.checkpoint_error = "checkpoint_waiting_for_controller"
+                runtime.discovery_retry_after = (
+                    monotonic() + DISCOVERY_START_RETRY_SECONDS
+                )
+            return False
+
+        if not current_identity():
+            return wait_for_identity()
+        # Retain the verified static catalogue even if a checkpoint is corrupt.
         catalogue_changed = not historical and _remember_catalogue(
             runtime, controller, source, catalog
         )
-        capture = ConfigurationCapture.restore(
-            stored["capture"], catalog, controller, source.changeset
+
+        def restore_captures():
+            capture = ConfigurationCapture.restore(
+                stored["capture"], catalog, controller, source.changeset
+            )
+            previous = stored.get("previous")
+            baseline = rejected = None
+            if previous:
+                try:
+                    baseline = ConfigurationCapture.restore(
+                        previous, catalog, controller, source.changeset
+                    )
+                except (CatalogError, ValueError, TypeError, KeyError):
+                    # An invalid comparison baseline must not discard a valid
+                    # current capture or overwrite the stored baseline.
+                    rejected = previous
+            return capture, baseline, rejected
+
+        # A complete capture can hold thousands of observations. Its strict
+        # validation is CPU work, not HA state or registry access.
+        capture, baseline, rejected = await hass.async_add_executor_job(
+            restore_captures
         )
-        previous = stored.get("previous")
-        runtime.previous_capture = None
-        if previous:
-            try:
-                runtime.previous_capture = ConfigurationCapture.restore(
-                    previous, catalog, controller, source.changeset
-                )
-            except (CatalogError, ValueError, TypeError, KeyError):
-                # A rejected comparison baseline must not discard the valid
-                # current capture. Preserve the stored baseline until an
-                # explicit new capture is requested.
-                runtime.rejected_previous = previous
+        if not current_identity():
+            return wait_for_identity()
+        runtime.previous_capture = baseline
+        if rejected is not None:
+            runtime.rejected_previous = rejected
         runtime.capture = capture
         runtime.capture_needs_confirmation = historical
         if not historical and not catalogue_changed:
@@ -1123,6 +1182,8 @@ async def _async_toggle_capture_locked(hass, entry, runtime):
     try:
         controller, source = _catalog_identity(runtime)
         catalog = await _async_catalog(hass, source, acquire=True, runtime=runtime)
+        if runtime.closing or _catalog_identity(runtime) != (controller, source):
+            raise HomeAssistantError("Controller catalogue identity not confirmed")
     except (CatalogError, VBusError) as err:
         raise HomeAssistantError(str(err)) from err
     _remember_catalogue(runtime, controller, source, catalog)
@@ -1131,6 +1192,11 @@ async def _async_toggle_capture_locked(hass, entry, runtime):
         runtime.capture_needs_confirmation = False
     if runtime.capture is None:
         await _async_restore_capture(hass, runtime, catalog=catalog)
+    try:
+        if runtime.closing or _catalog_identity(runtime) != (controller, source):
+            raise HomeAssistantError("Controller catalogue identity not confirmed")
+    except (CatalogError, VBusError) as err:
+        raise HomeAssistantError(str(err)) from err
     capture = runtime.capture
     if (
         capture is None
@@ -1813,6 +1879,7 @@ class DeltasolCoordinator(DataUpdateCoordinator):
         self._equivalent_routes = {}
         self._equivalent_history_routes = {}
         self._capability_identities = {}
+        self._module_route_presence = {}
         self._projection_success = None
         self._projection_fallback = frozenset()
         self._projection_stale = frozenset()
@@ -1934,16 +2001,16 @@ class DeltasolCoordinator(DataUpdateCoordinator):
 
     def _refresh_telemetry_projection(self):
         """Derive source selection and identities once per existing snapshot."""
-        fallback = frozenset(self.fallback_keys)
-        stale = frozenset(self.stale_http_keys)
         if (
             self._module_groups_data is self.data
             and self._module_groups_observations is self.telemetry_observations
             and self._projection_success == self.last_update_success
-            and self._projection_fallback == fallback
-            and self._projection_stale == stale
+            and self._projection_fallback == self.fallback_keys
+            and self._projection_stale == self.stale_http_keys
         ):
             return
+        fallback = frozenset(self.fallback_keys)
+        stale = frozenset(self.stale_http_keys)
         current = self.data or {} if self.last_update_success else {}
         historical = self.historical_data
         structure = (
@@ -1959,6 +2026,7 @@ class DeltasolCoordinator(DataUpdateCoordinator):
             self._capability_identities = telemetry_capability_identities(
                 current, historical
             )
+            self._module_route_presence = module_route_presence(current, historical)
             self._projection_structure = structure
             self._structure_revision += 1
         self._equivalent_routes = select_equivalent_sensor_routes(
@@ -1999,6 +2067,11 @@ class DeltasolCoordinator(DataUpdateCoordinator):
     def equivalent_sensor_history_routes(self):
         self._refresh_telemetry_projection()
         return self._equivalent_history_routes
+
+    @property
+    def module_route_presence(self):
+        self._refresh_telemetry_projection()
+        return self._module_route_presence
 
     @property
     def capability_identities(self):
@@ -2253,6 +2326,26 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
         )
         self.async_update_listeners()
 
+    def _publish_verified_action(self, unique_id, verified, dependents, uncertain=None):
+        """Commit a readback only to the still-current native owner."""
+        if (
+            self.closing
+            or self.runtime.closing
+            or not self.last_update_success
+            or not self.telemetry.last_update_success
+            or self.data is None
+            or verified.unique_id != unique_id
+            or verified.controller != self.data.controller
+            or verified.changeset != self.data.changeset
+            or not self.telemetry.has_action_identity(verified, self.telemetry.data)
+        ):
+            error = uncertain or VBusError("Readback confirmed")
+            self.async_set_update_error(error)
+            raise HomeAssistantError(
+                f"{error}; live identity no longer current"
+            ) from error
+        self._publish_action(self.data.after_action(verified, dependents))
+
     def _known_manual_relays(self):
         known = self.data.known_relays if self.data else {}
         return {
@@ -2446,8 +2539,19 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
         return catalog
 
     def _configuration_hints(self):
+        if self.runtime.capture_needs_confirmation:
+            return {}
         profile, controller = find_profile(self.telemetry.observed_inventory)
         if not profile:
+            return {}
+        captures = tuple(
+            capture
+            for capture in (self.runtime.previous_capture, self.runtime.capture)
+            if capture
+            and capture.controller == controller
+            and capture.changeset == profile.configuration_changeset
+        )
+        if not captures:
             return {}
         contracts = profile.settings_for(
             profile.configuration_changeset, self._configuration_catalog()
@@ -2462,19 +2566,12 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
         hints = {}
         # The previous completed capture avoids temporarily losing controls
         # during a new scan. The newer observations replace previous hints.
-        if self.runtime.capture_needs_confirmation:
-            return hints
-        for capture in (self.runtime.previous_capture, self.runtime.capture):
-            if (
-                capture
-                and capture.controller == controller
-                and capture.changeset == profile.configuration_changeset
-            ):
-                hints.update(
-                    (name, capture.results[name])
-                    for name in selectors
-                    if name in capture.results
-                )
+        for capture in captures:
+            hints.update(
+                (name, capture.results[name])
+                for name in selectors
+                if name in capture.results
+            )
         return hints
 
     def _measurement_plans(self, identity, live, catalog, *, http_failed):
@@ -3097,7 +3194,8 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                 if result.controller is None and self.data and self.data.controller:
                     # Missing/ambiguous telemetry is not a new empty installation.
                     raise VBusError("Controller parameter access is unavailable")
-                result = result.reconcile(self.data)
+                if result is not self.data:
+                    result = result.reconcile(self.data)
                 health = self.api.parameter_transport_health() or {}
                 optional = not recovering_controls and not health.get(
                     "consecutive_transport_failures", 0
@@ -3499,27 +3597,9 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                     "Configuration readback confirmed; change record pending"
                 ) from error
             finally:
-                # The same projection gate applies to every confirmed result.
-                # Fresh command identity is checked before each new action;
-                # a verified observation does not renew unrelated authority.
-                if (
-                    self.closing
-                    or self.runtime.closing
-                    or not self.last_update_success
-                    or not self.telemetry.last_update_success
-                    or verified.unique_id != unique_id
-                    or verified.controller != self.data.controller
-                    or verified.changeset != self.data.changeset
-                    or not self.telemetry.has_action_identity(
-                        verified, self.telemetry.data
-                    )
-                ):
-                    error = uncertain or VBusError("Configuration readback confirmed")
-                    self.async_set_update_error(error)
-                    raise HomeAssistantError(
-                        f"{error}; live identity no longer current"
-                    ) from error
-                self._publish_action(self.data.after_action(verified, dependents))
+                self._publish_verified_action(
+                    unique_id, verified, dependents, uncertain
+                )
                 try:
                     await self._async_confirm_action_dependencies(dependents, owners)
                 except HomeAssistantError as error:
@@ -3534,7 +3614,9 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
         try:
             await self._async_set_mode(unique_id, option)
         except VBusError as error:
-            await self._async_action_failed(error)
+            # Report the actual failed/uncertain command now. Recover through
+            # the same HA coordinator; never hold the service open for recovery.
+            self.hass.async_create_task(self._async_action_failed(error))
             raise HomeAssistantError(str(error)) from error
 
     async def _async_set_mode(self, unique_id, option):
@@ -3586,5 +3668,12 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                 if capability != prior
                 else (set(), set(), set())
             )
-            self._publish_action(self.data.after_action(capability, dependents))
-            await self._async_confirm_action_dependencies(dependents, owners)
+            self._publish_verified_action(unique_id, capability, dependents)
+            if dependents or owners:
+                # The relay readback and release are already confirmed. Only
+                # its invalidated dependencies wait for the next scoped grant.
+                # Existing refresh planning gives these demands priority and
+                # preserves them on supersession or transport failure.
+                self._pending_names.update(dependents)
+                self._pending_weekly_owners.update(owners)
+                self.hass.async_create_task(self.async_request_refresh())

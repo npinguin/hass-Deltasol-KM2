@@ -15,7 +15,7 @@ vm.runInNewContext(readFileSync(new URL("../custom_components/deltasol/frontend/
 
 function model(admin=false,engineering=false){
   const panel=Object.create(Panel.prototype);
-  panel.context="one";panel.tab="overview";panel.pending=false;
+  panel.context="one";panel.tab="overview";panel.actions=new Map();
   panel.installations=[{id:"one",settings:admin,engineering,objects:[{id:"device",capabilities:[
     {entity_id:"sensor.temperature",depth:"status",section:"overview",kind:"sensor"},
     {entity_id:"select.heating",depth:"controls",section:"heating",kind:"select",control:true},
@@ -220,6 +220,33 @@ test("native translations and safe action outcomes reuse existing presentation",
   assert.notEqual(p.t("action_rejected"),p.t("action_uncertain"));
 });
 
+test("delayed actions preserve native values and independent installation navigation",async()=>{
+  const p=model(true,true),row=p.row("select.heating"),requests=[];
+  p.render=()=>{};
+  p.installations.push({id:"two",settings:true,objects:[{id:"other",capabilities:[{...row,entity_id:"select.other"}]}]});
+  p._hass.states["select.other"]={state:"Auto",attributes:{}};
+  p._hass.callWS=request=>new Promise(resolve=>requests.push({request,resolve}));
+  const first=p.action(row,"Day");
+  assert.ok(p.pending);assert.equal(p.value(row),p.optionLabel("Auto"));
+  assert.ok(p.feedback().includes(p.t("working")));
+  assert.ok(p.routineControls().some(item=>item.row===row));
+  await p.action(row,"Day");assert.equal(requests.length,1);
+  p.selectTab("heating");assert.equal(p.tab,"heating");
+  p.change({target:{id:"installation",value:"two",dataset:{}}});
+  assert.equal(p.context,"two");assert.ok(!p.pending);
+  const second=p.action(p.row("select.other"),"Off");
+  assert.equal(requests.length,2);
+  requests[0].resolve({outcome:"observed",value:"Day"});await first;
+  assert.ok(p.pending);assert.equal(p.context,"two");
+  assert.ok(p.feedback().includes(p.t("working")));
+  requests[1].resolve({outcome:"observed",value:"Off"});await second;
+  assert.ok(!p.pending);
+  p.change({target:{id:"installation",value:"one",dataset:{}}});
+  assert.ok(p.feedback().includes(p.t("observed")));
+  // Revoked projection must not disclose a retained action label or outcome.
+  p.applyProjection([{id:"one",objects:[],settings:false}]);
+  assert.ok(!p.feedback().includes(p.t("observed")));
+});
 test("weekly programs use native object and program identity, not duplicate schedules",()=>{
   const p=model(true,true);
   const asset=p.current().objects[0];
@@ -444,6 +471,30 @@ test("every supported entity depth is reachable in the shared dashboard navigati
   assert.ok(!p.tabs().includes("engineering"));
 });
 
+test("technical history stays inspectable without becoming operational measurements",()=>{
+  const p=model(true,true),asset=p.current().objects[0];
+  const command={entity_id:"sensor.command",kind:"sensor",depth:"engineering",section:"overview",role:"module_command",availability:"module_not_observed",last_observed_value:0,last_observed_unit:"%",last_observed_at:"2026-01-01T00:00:00Z"};
+  const absent={entity_id:"sensor.absent",kind:"sensor",depth:"status",section:"overview",availability:"module_not_observed"};
+  const fault={entity_id:"sensor.lost",kind:"sensor",depth:"status",section:"overview",availability:"previously_observed_unavailable"};
+  asset.capabilities.push(command,absent,fault);
+  for(const row of [command,absent,fault])p._hass.states[row.entity_id]={state:"unavailable",attributes:{}};
+  assert.ok(!p.visibleRows(asset).includes(command));
+  assert.ok(!p.visibleRows(asset).includes(absent));
+  assert.ok(p.visibleRows(asset).includes(fault));
+  assert.equal(p.value(absent),p.t("module_not_observed"));
+  p.tab="engineering";
+  assert.ok(p.visibleRows(asset).includes(command));
+  assert.ok(p.visibleRows(asset).includes(absent));
+  assert.ok(p.visibleRows(asset).includes(fault));
+  const markup=p.technicalDetails(p.visibleRows(asset),asset);
+  assert.ok(markup.includes(command.entity_id)&&markup.includes(absent.entity_id)&&markup.includes(fault.entity_id));
+  assert.ok(markup.includes(p.t("last_known")));
+  absent.availability="available";
+  p._hass.states[absent.entity_id]={state:"40",attributes:{unit_of_measurement:"°C"}};
+  p.tab="overview";
+  assert.ok(p.visibleRows(asset).includes(absent));
+  assert.ok(p.valid(absent));
+});
 test("unconfirmed inputs stay in details without obscuring real sensor faults",()=>{
   const p=model(true,true),a=p.current().objects[0];
   const unused={entity_id:"sensor.input3",depth:"status",section:"overview",kind:"sensor",availability:"input_unconfirmed"};

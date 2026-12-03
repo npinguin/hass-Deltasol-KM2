@@ -3310,7 +3310,9 @@ async def qualify(directory, phase):
                     observed = hass.states.get(entity).state
                     assert (float(observed) if kind == "number" else observed) == value
                 Peer.extra_values[14075] = 1
-                await refresh_external_inventory(entry.runtime_data.relay_coordinator)
+                await refresh_external_inventory(
+                    entry.runtime_data.relay_coordinator, 14075
+                )
                 await hass.async_block_till_done()
                 for suffix, value in (
                     ("TAussen1", 68),
@@ -3347,7 +3349,7 @@ async def qualify(directory, phase):
                 ):
                     Peer.extra_values[13978] = mode
                     await refresh_external_inventory(
-                        entry.runtime_data.relay_coordinator
+                        entry.runtime_data.relay_coordinator, 14075, 13978
                     )
                     await hass.async_block_till_done()
                     for suffix, kind, value in expected:
@@ -4146,10 +4148,33 @@ async def qualify(directory, phase):
         assert listed["result"][0]["id"] == entry.entry_id
         report_started = monotonic()
         report_cpu = process_time()
-        report = await dashboard_request(
-            admin, "deltasol/dashboard/engineering", entry_id=entry.entry_id
+        report_task = asyncio.create_task(
+            dashboard_request(
+                admin, "deltasol/dashboard/engineering", entry_id=entry.entry_id
+            )
         )
+        # Sample an independent authenticated native HA request while the
+        # complete report is being produced. Record latency, not layout or
+        # an exact executor implementation.
+        independent_latencies = []
+        while not report_task.done():
+            started = monotonic()
+            independent = await dashboard_request(admin, "get_config")
+            assert independent["success"]
+            independent_latencies.append(monotonic() - started)
+            await asyncio.sleep(0.05)
+        report = await report_task
         report_elapsed = monotonic() - report_started
+        assert independent_latencies
+        p95 = sorted(independent_latencies)[
+            (len(independent_latencies) * 95 + 99) // 100 - 1
+        ]
+        print(
+            "NATIVE_CONTRACT independent HA API during engineering report "
+            f"samples={len(independent_latencies)} p95_seconds={p95:.3f} "
+            f"max_seconds={max(independent_latencies):.3f}",
+            flush=True,
+        )
         report_cpu = process_time() - report_cpu
         assert report["success"]
         payload = report["result"]
@@ -4483,10 +4508,10 @@ async def qualify(directory, phase):
         await number(solar_name, 14)
         assert Peer.settings[3579] == 70 and Peer.saves == 22
         Peer.extra_values[3452] = 0
-        await refresh_external_inventory(entry.runtime_data.relay_coordinator)
+        await refresh_external_inventory(entry.runtime_data.relay_coordinator, 3452)
         assert hass.states.get(solar).state == "unavailable"
         Peer.extra_values[3452] = 1
-        await refresh_external_inventory(entry.runtime_data.relay_coordinator)
+        await refresh_external_inventory(entry.runtime_data.relay_coordinator, 3452)
         assert entity(solar_name, "number") == solar
         assert float(await observed_state(solar, 14)) == 14
 
@@ -4705,16 +4730,16 @@ async def qualify(directory, phase):
         assert Peer.saves == before_native + 5
         mixer = entity("Heizung_Heizkreis1_MischerIntervall", "number")
         Peer.extra_values[13780] = 0
-        await refresh_external_inventory(entry.runtime_data.relay_coordinator)
+        await refresh_external_inventory(entry.runtime_data.relay_coordinator, 13780)
         assert hass.states.get(mixer).state == "unavailable"
         Peer.extra_values[13780] = 3
-        await refresh_external_inventory(entry.runtime_data.relay_coordinator)
+        await refresh_external_inventory(entry.runtime_data.relay_coordinator, 13780)
         assert float(await observed_state(mixer, 6)) == 6
 
         before_curve = Peer.saves
         root = "Heizung_Heizkreis1_Heizsystem_"
         Peer.extra_values[13978] = 3
-        await refresh_external_inventory(entry.runtime_data.relay_coordinator)
+        await refresh_external_inventory(entry.runtime_data.relay_coordinator, 13978)
         await hass.async_block_till_done()
         for suffix, value in (
             ("Gerade_TAussen1", 32),
@@ -4725,7 +4750,7 @@ async def qualify(directory, phase):
             await number(root + suffix, value)
         assert Peer.saves == before_curve + 4
         Peer.extra_values[13978] = 4
-        await refresh_external_inventory(entry.runtime_data.relay_coordinator)
+        await refresh_external_inventory(entry.runtime_data.relay_coordinator, 13978)
         await hass.async_block_till_done()
         await number(root + "Raum_TStart", 122)
         aggregation = entity(root + "Raumeinfluss_Abweichung", "select")
@@ -4733,16 +4758,18 @@ async def qualify(directory, phase):
         await set_mode(aggregation, "Maximum")
         assert Peer.saves == before_curve + 6
         Peer.extra_values[13978] = 5
-        await refresh_external_inventory(entry.runtime_data.relay_coordinator)
+        await refresh_external_inventory(entry.runtime_data.relay_coordinator, 13978)
         await hass.async_block_till_done()
         await number(root + "Raumeinfluss_Faktor", 7)
         assert Peer.saves == before_curve + 7
         Peer.extra_values[13834] = 0
-        await refresh_external_inventory(entry.runtime_data.relay_coordinator)
+        await refresh_external_inventory(entry.runtime_data.relay_coordinator, 13834)
         assert hass.states.get(aggregation).state == "unavailable"
         Peer.extra_values[13834] = 4
         Peer.extra_values[13978] = 1
-        await refresh_external_inventory(entry.runtime_data.relay_coordinator)
+        await refresh_external_inventory(
+            entry.runtime_data.relay_coordinator, 13834, 13978
+        )
 
         async def change_request(entity_id, action, token):
             payload = {
@@ -4778,7 +4805,7 @@ async def qualify(directory, phase):
         await number(cooling + "Kuehlsystem_TVorlauf", 50)
         assert Peer.saves == before_cooling + 6
         Peer.extra_values[14075] = 1
-        await refresh_external_inventory(entry.runtime_data.relay_coordinator)
+        await refresh_external_inventory(entry.runtime_data.relay_coordinator, 14075)
         await hass.async_block_till_done()
         for suffix, value in (
             ("TAussen1", 68),
@@ -4792,10 +4819,12 @@ async def qualify(directory, phase):
         assert hass.states.get(constant).state == "unavailable"
         Peer.extra_values[14075] = 0
         Peer.extra_values[18231] = 1
-        await refresh_external_inventory(entry.runtime_data.relay_coordinator)
+        await refresh_external_inventory(
+            entry.runtime_data.relay_coordinator, 14075, 18231
+        )
         assert hass.states.get(logging_method).state == "unavailable"
         Peer.extra_values[18231] = 0
-        await refresh_external_inventory(entry.runtime_data.relay_coordinator)
+        await refresh_external_inventory(entry.runtime_data.relay_coordinator, 18231)
         assert (
             await observed_state(logging_method, "Cyclic (overwrite oldest)")
             == "Cyclic (overwrite oldest)"
@@ -4815,7 +4844,7 @@ async def qualify(directory, phase):
             raise AssertionError("Priority exceeds actual native store count")
         assert Peer.saves == before_priority + 2
         Peer.extra_values[7835] = 0
-        await refresh_external_inventory(entry.runtime_data.relay_coordinator)
+        await refresh_external_inventory(entry.runtime_data.relay_coordinator, 7835)
         assert (
             hass.states.get(
                 entity("Anlage_Wf6_Waermeaustausch_HMinMax", "number")
@@ -4823,7 +4852,7 @@ async def qualify(directory, phase):
             == "unavailable"
         )
         Peer.extra_values[7835] = 2
-        await refresh_external_inventory(entry.runtime_data.relay_coordinator)
+        await refresh_external_inventory(entry.runtime_data.relay_coordinator, 7835)
         assert (
             float(
                 hass.states.get(
@@ -4845,10 +4874,10 @@ async def qualify(directory, phase):
         assert Peer.saves == before_analogue + 4
         interval = entity(root + "Vorlauf_dtIntervall", "number")
         Peer.extra_values[10775] = 0
-        await refresh_external_inventory(entry.runtime_data.relay_coordinator)
+        await refresh_external_inventory(entry.runtime_data.relay_coordinator, 10775)
         assert hass.states.get(interval).state == "unavailable"
         Peer.extra_values[10775] = 2
-        await refresh_external_inventory(entry.runtime_data.relay_coordinator)
+        await refresh_external_inventory(entry.runtime_data.relay_coordinator, 10775)
         assert float(await observed_state(interval, 35)) == 35
 
         matrix_checkpoint("priority/analogue PASS")
@@ -4858,7 +4887,7 @@ async def qualify(directory, phase):
         assert Peer.saves == before_spread + 1
         spread = entity(name, "number")
         Peer.extra_values[3439] = 0
-        await refresh_external_inventory(entry.runtime_data.relay_coordinator)
+        await refresh_external_inventory(entry.runtime_data.relay_coordinator, 3439)
         assert hass.states.get(spread).state == "unavailable"
         # HA may skip a service on an already unavailable entity without
         # raising. Test the service's observable no-op separately from the
@@ -4886,7 +4915,7 @@ async def qualify(directory, phase):
         assert (Peer.writes, Peer.saves, Peer.settings[3425]) == before_rejected
         assert Peer.saves == before_spread + 1
         Peer.extra_values[3439] = 1
-        await refresh_external_inventory(entry.runtime_data.relay_coordinator)
+        await refresh_external_inventory(entry.runtime_data.relay_coordinator, 3439)
         assert float(await observed_state(spread, 70)) == 70
 
         matrix_checkpoint("spread eligibility PASS")
@@ -5095,7 +5124,7 @@ async def qualify(directory, phase):
         await set_mode(heating_mode, "Day")
         assert Peer.saves == before + 6 and Peer.settings[14014] == 1
         Peer.extra_values[14534] = 0
-        await refresh_external_inventory(entry.runtime_data.relay_coordinator)
+        await refresh_external_inventory(entry.runtime_data.relay_coordinator, 14534)
         await hass.async_block_till_done()
         independent = entity("Heizung_Heizkreis2_Betriebsart", "select")
         assert independent
@@ -5150,7 +5179,9 @@ async def qualify(directory, phase):
         # action edits activity, not allocation, sensor or variant preferences.
         for variant in range(5):
             Peer.extra_values[11405] = variant
-            await refresh_external_inventory(entry.runtime_data.relay_coordinator)
+            await refresh_external_inventory(
+                entry.runtime_data.relay_coordinator, 11405
+            )
             await hass.async_block_till_done()
             await set_mode(circulation_activity, "Deactivated")
             before = Peer.saves
@@ -5172,7 +5203,7 @@ async def qualify(directory, phase):
             assert Peer.extra_values[11405] == variant
             assert Peer.extra_values[11346] == 2
         Peer.extra_values[11405] = 0
-        await refresh_external_inventory(entry.runtime_data.relay_coordinator)
+        await refresh_external_inventory(entry.runtime_data.relay_coordinator, 11405)
         await hass.async_block_till_done()
         # Existing dedicated solar functions use the same activity owner.
         for root, index, companion in (
@@ -5236,7 +5267,7 @@ async def qualify(directory, phase):
         await reject_mode(logic, "AND")
         assert Peer.settings[7740] == 2 and Peer.saves == before + 1
         Peer.extra_values[7741] = 257
-        await refresh_external_inventory(entry.runtime_data.relay_coordinator)
+        await refresh_external_inventory(entry.runtime_data.relay_coordinator, 7741)
         await hass.async_block_till_done()
         await set_mode(logic, "OR")
         assert Peer.settings[7740] == 0
@@ -5716,7 +5747,7 @@ async def native_hqm_dependencies(hass, registry, *, restore=False):
 
 
 async def native_pump_dependencies(hass, registry, *, restore=False):
-    """DS-REL-02/03/06/07 and DS-PAR: immediate reciprocal bounds and mode."""
+    """DS-REL-02/03/06/07 and DS-PAR: verified mode and dependent recovery."""
     from homeassistant.exceptions import HomeAssistantError
 
     def entity(name):
@@ -5795,6 +5826,15 @@ async def native_pump_dependencies(hass, registry, *, restore=False):
             assert hass.states.get(minimum).state == "unavailable"
             assert hass.states.get(maximum).state == "unavailable"
         else:
+            # Confirmed relay result no longer waits for the dependent read
+            # grant. Require autonomous recovery of both exact controls.
+            async with asyncio.timeout(30):
+                while any(
+                    hass.states.get(target).state in ("unknown", "unavailable")
+                    for target in (minimum, maximum)
+                ):
+                    unaffected()
+                    await asyncio.sleep(0.1)
             assert float(hass.states.get(minimum).state) == Peer.settings[2170]
             assert float(hass.states.get(maximum).state) == Peer.settings[2171]
         unaffected()
@@ -6616,6 +6656,8 @@ async def representative_refresh(hass, entry, registry, directory, button):
         await native_vbus_performance_test(hass, entry, registry)
         async with asyncio.timeout(90):
             await native_configuration_change_lifecycle(hass, entry, registry)
+        # Reuse the same native transport lifecycle before package qualification.
+        await keep_connected_lifecycle(hass, entry, registry, exercise_overlap=True)
 
 
 async def native_configuration_change_lifecycle(hass, entry, registry, request=None):
@@ -7098,6 +7140,7 @@ async def native_diagnostics_topology(hass, entry, registry):
             "NATIVE_CONTRACT 104 excluded module fields and native diagnostics PASS",
             flush=True,
         )
+        await native_legacy_command_history(hass, entry, registry, excluded)
     finally:
         Peer.unused_module_commands = False
         (
@@ -7107,6 +7150,98 @@ async def native_diagnostics_topology(hass, entry, registry):
         ) = original
         await telemetry.async_refresh()
         await hass.async_block_till_done()
+
+
+async def native_legacy_command_history(hass, entry, registry, excluded):
+    """Model the field upgrade: preserve a real legacy route without live authority."""
+    from datetime import UTC, datetime, timedelta
+
+    from homeassistant.auth.const import GROUP_ID_ADMIN, GROUP_ID_USER
+
+    from custom_components.deltasol.dashboard import dashboard_objects, enabled
+
+    telemetry = entry.runtime_data.coordinator
+    key = next(
+        key for key in sorted(excluded) if key.endswith("6652_7112_0200__000_1_0")
+    )
+    endpoint = telemetry.data[key]
+    stamp = datetime.now(UTC) - timedelta(hours=1)
+    source = registry.async_get_entity_id(
+        "sensor", "deltasol", f"isolated-gateway_{SENSOR_UID}"
+    )
+    assert source
+    registered = registry.async_get_or_create(
+        "sensor",
+        "deltasol",
+        key,
+        config_entry=entry,
+        device_id=registry.async_get(source).device_id,
+        suggested_object_id="historical_module_command",
+    )
+    registry.async_update_entity(registered.entity_id, name="Legacy command")
+    # Seed only the pre-upgrade historical observation. The current endpoint
+    # itself comes from a real peer HTTP packet; no live capability is injected.
+    telemetry.telemetry_observations = {
+        **telemetry.telemetry_observations,
+        key: (endpoint, stamp),
+    }
+    try:
+        await telemetry.async_refresh()
+        await hass.async_block_till_done()
+        assert hass.states.get(registered.entity_id).state == "unavailable"
+        assert telemetry.telemetry_observations[key][1] == stamp
+        assert telemetry.module_route_presence[key] == "not_observed"
+        users = []
+        if enabled(entry) and entry.options.get("show_engineering"):
+            for group in (GROUP_ID_ADMIN, GROUP_ID_USER):
+                users.append(
+                    await hass.auth.async_create_user(
+                        "Legacy source qualification", group_ids=[group]
+                    )
+                )
+
+        def verify_projection():
+            for user in users:
+                rows = [
+                    row
+                    for installation in dashboard_objects(hass, user)
+                    if installation["id"] == entry.entry_id
+                    for asset in installation["objects"]
+                    for row in asset["capabilities"]
+                    if row["entity_id"] == registered.entity_id
+                ]
+                if not user.is_admin:
+                    assert not rows
+                    continue
+                (row,) = rows
+                assert row["availability"] == "module_not_observed"
+                assert row["role"] == "module_command" and not row["control"]
+                assert row["last_observed_at"] == stamp.isoformat()
+                assert row["name"] == "Legacy command"
+
+        verify_projection()
+        # A healthy poll may omit the historical command packet altogether.
+        # Its identity and classification survive, without renewing its value.
+        Peer.unused_module_commands = False
+        await telemetry.async_refresh()
+        await hass.async_block_till_done()
+        assert key not in telemetry.data
+        assert telemetry.module_route_presence[key] == "not_observed"
+        assert telemetry.telemetry_observations[key][1] == stamp
+        assert hass.states.get(registered.entity_id).state == "unavailable"
+        current = registry.async_get(registered.entity_id)
+        assert current.unique_id == key and current.name == "Legacy command"
+        assert current.device_id == registered.device_id
+        assert current.hidden_by is None and current.disabled_by is None
+        verify_projection()
+        print("NATIVE_CONTRACT legacy absent module history PASS", flush=True)
+    finally:
+        registry.async_remove(registered.entity_id)
+        telemetry.telemetry_observations = {
+            field: observation
+            for field, observation in telemetry.telemetry_observations.items()
+            if field != key
+        }
 
 
 async def native_temperature_fallback(hass, entry, registry):
@@ -7658,7 +7793,7 @@ async def native_temperature_fallback(hass, entry, registry):
         Peer.em_present = True
 
 
-async def keep_connected_lifecycle(hass, entry, registry):
+async def keep_connected_lifecycle(hass, entry, registry, *, exercise_overlap=False):
     """Exercise both transport modes on the same installed native controls."""
     relay = entry.runtime_data.relay_coordinator
     controls = dict(relay.data.configuration)
@@ -7687,28 +7822,75 @@ async def keep_connected_lifecycle(hass, entry, registry):
                 assert state.state not in ("unknown", "unavailable"), uid
 
     async def set_connection_mode(enabled):
-        previous = entry.runtime_data.relay_coordinator.data
+        retiring = entry.runtime_data.relay_coordinator
         result = await flow.async_init(entry.entry_id)
         assert "keep_connected" in result["data_schema"].schema
-        result = await flow.async_configure(
-            result["flow_id"], {**options, "keep_connected": enabled}
-        )
-        assert result["type"] == "create_entry"
-        await hass.async_block_till_done()
-        await await_parameter_start(entry)
-        assert bool(entry.options["keep_connected"]) == enabled
-        assert entry.runtime_data.capture.status == "complete"
-        restored = entry.runtime_data.capture
-        assert (restored.started_at, restored.offset) == capture_marker
-        await hass.async_block_till_done()
+        if exercise_overlap and enabled:
+            # Reproduce the qualification race with a real observation while
+            # the Options Flow is open. Do not assign a synthetic timestamp.
+            uid = (
+                "isolated-gateway_7112_"
+                "Heizung_Heizkreis1_Raumthermostat1_Aktiviert_configuration"
+            )
+            assert uid in controls
+            before = retiring.data.last_observation(uid)[1]
+            await refresh_external_inventory(retiring, 13820)
+            after = retiring.data.last_observation(uid)[1]
+            assert before is not None and after is not None and after > before
+            print("DEVELOPER_VBUS observation during Options Flow PASS", flush=True)
+
+        restored_history = None
+        renewed = {}
+        notify = type(retiring).async_update_listeners
+
+        def observe_publication(owner):
+            nonlocal restored_history
+            if owner is not retiring and owner.data is not None:
+                if restored_history is None:
+                    restored_history = owner.data
+                for uid in controls.keys() & owner.data.configuration.keys():
+                    renewed[uid] = owner.data.last_observation(uid)[1]
+            notify(owner)
+
+        # Observe the actual historical publication and subsequent verified
+        # updates, rather than assuming no native poll can run during reload.
+        with patch.object(
+            type(retiring), "async_update_listeners", new=observe_publication
+        ):
+            result = await flow.async_configure(
+                result["flow_id"], {**options, "keep_connected": enabled}
+            )
+            assert result["type"] == "create_entry"
+            await hass.async_block_till_done()
+            await await_parameter_start(entry)
+            assert bool(entry.options["keep_connected"]) == enabled
+            assert entry.runtime_data.capture.status == "complete"
+            restored = entry.runtime_data.capture
+            assert (restored.started_at, restored.offset) == capture_marker
+            await hass.async_block_till_done()
+
         relay = entry.runtime_data.relay_coordinator
-        # Initial live readiness is intentionally bounded. Persisted observations
-        # retain identity and values, not permission to write an unverified control.
+        assert retiring.closing and relay is not retiring
+        # The retiring owner can publish between opening Options Flow and
+        # unload. Its final committed snapshot, not an earlier sample, is
+        # the source of the persisted observations.
+        previous = retiring.data
+        assert restored_history is not None
+        assert not restored_history.configuration and not restored_history.capabilities
+        assert_parity(restored_history, live=False)
+        for uid in controls:
+            actual = restored_history.last_observation(uid)[1]
+            expected = previous.last_observation(uid)[1]
+            assert actual == expected, (uid, expected, actual)
+        # Later reads may legitimately renew a property before another
+        # observation invalidates it. Retained stamps must have published
+        # live evidence or exactly match the restored historical observation.
         assert_parity(relay.data, live=False)
         for uid in controls.keys() - relay.data.configuration.keys():
             assert hass.states.get(entity_ids[uid]).state == "unavailable", uid
-            observed_at = relay.data.last_observation(uid)[1]
-            assert observed_at == previous.last_observation(uid)[1], uid
+            actual = relay.data.last_observation(uid)[1]
+            expected = renewed.get(uid, restored_history.last_observation(uid)[1])
+            assert actual == expected, (uid, expected, actual)
         return relay
 
     # Exercise the explicit reconnect opt-out and the independent write
@@ -7777,10 +7959,25 @@ async def keep_connected_lifecycle(hass, entry, registry):
                 recovered = api.parameter_transport_health()
                 assert recovered["tcp_connections"] > after["tcp_connections"]
                 assert_parity(relay.data, live=True)
+                # Recovery deliberately schedules one more ordinary inventory
+                # refresh at the recovery interval, even when every control is
+                # already live. Complete that real refresh before testing idle
+                # socket expiry; a busy socket must not expire.
+                await relay.async_refresh()
+                await hass.async_block_till_done()
+                assert relay.last_update_success
+                assert not getattr(relay, "_control_recovery", False)
+                assert not relay._pending_relay_recovery
+                assert relay.update_interval == timedelta(seconds=10)
+                assert_parity(relay.data, live=True)
+                idle_before = api.parameter_transport_health()
                 assert api._parameters._connection_session is not None
                 await asyncio.sleep(2.2)
                 idle_health = api.parameter_transport_health()
-                assert idle_health["sessions"] == recovered["sessions"]
+                assert idle_health["sessions"] == idle_before["sessions"], (
+                    idle_before,
+                    idle_health,
+                )
                 assert api._parameters._connection_session is None
                 assert not Peer.owner.locked()
 
@@ -7923,13 +8120,14 @@ async def refresh_external_inventory(relay, *changed_indices):
     before = Peer.sessions
     if changed_indices:
         snapshot = relay.data
-        changed = {
-            name
+        matches = {
+            (name, index)
             for setting in snapshot.profile.settings
             for name, index in setting.expected.items()
             if index in changed_indices
         }
-        assert changed, f"No profile dependencies for {changed_indices}"
+        assert {index for _, index in matches} == set(changed_indices), changed_indices
+        changed = {name for name, _ in matches}
         names = set(changed)
         owners = set()
         for name in changed:
@@ -8058,6 +8256,8 @@ async def native_active_capture_reload(hass, entry, registry, button):
 
 async def native_failed_action_recovery(hass, entry, registry, *, restore=False):
     """Failed command, autonomous full recovery, then two real native actions."""
+    from aiohttp import ClientSession
+    from homeassistant.auth.const import GROUP_ID_ADMIN
     from homeassistant.exceptions import HomeAssistantError
 
     runtime = entry.runtime_data
@@ -8135,13 +8335,76 @@ async def native_failed_action_recovery(hass, entry, registry, *, restore=False)
             raise AssertionError("Failed acquisition reported success")
     assert not Peer.drop_next_offer
     assert (Peer.writes, Peer.saves, Peer.bulk_saves) == mutations
-    assert Peer.mode == 0 and hass.states.get(select).state == "Off"
+    assert Peer.mode == 0
+    assert hass.states.get(select).state in ("Off", "unavailable")
     # A recovered sibling relay is not evidence that static settings are
     # live. Require the exact pre-fault cohort within the original 30s gate.
     # No forced refresh, extra write attempt, or renewed historical authority.
     await require_recovery()
+    assert hass.states.get(select).state == "Off"
     assert (Peer.writes, Peer.saves, Peer.bulk_saves) == mutations
-    await set_mode(select, "Auto")
+
+    # Hold the real command's bus acquisition, not an artificial UI promise.
+    # The independent HTTP coordinator and HA loop must remain available.
+    def hold_action_offer(*args, **kwargs):
+        Peer.hold_next_offer = True
+        return set_relay_mode(*args, **kwargs)
+
+    Peer.offer_waiting.clear()
+    Peer.offer_release.clear()
+    with patch.object(api, "set_relay_mode", new=hold_action_offer):
+        action = asyncio.create_task(set_mode(select, "Auto"))
+        try:
+            assert await asyncio.to_thread(Peer.offer_waiting.wait, 10)
+            assert not action.done()
+            started = time.monotonic()
+            await asyncio.wait_for(relay.telemetry.async_refresh(), timeout=3)
+            independent_seconds = time.monotonic() - started
+            assert relay.telemetry.last_update_success
+            assert not action.done()
+            assert hass.states.get(select).state == "Off"
+            assert (Peer.writes, Peer.saves, Peer.bulk_saves) == mutations
+            print(
+                "NATIVE_CONTRACT telemetry during held relay command "
+                f"seconds={independent_seconds:.3f}",
+                flush=True,
+            )
+            # Exercise an unrelated authenticated HA API request while the
+            # same physical grant is still blocked, not after its release.
+            origin = qualification_origin(hass)
+            user = await hass.auth.async_create_user(
+                "Held action API verifier", group_ids=[GROUP_ID_ADMIN]
+            )
+            token = await hass.auth.async_create_refresh_token(
+                user, client_id=origin + "/"
+            )
+            try:
+                access = hass.auth.async_create_access_token(token)
+                async with ClientSession() as session:
+                    started = time.monotonic()
+                    async with asyncio.timeout(3):
+                        async with session.get(
+                            origin + "/api/config",
+                            headers={"Authorization": f"Bearer {access}"},
+                        ) as response:
+                            assert response.status == 200
+                            config = await response.json()
+                    api_seconds = time.monotonic() - started
+                    assert config["version"]
+                assert not action.done()
+                assert hass.states.get(select).state == "Off"
+                assert (Peer.writes, Peer.saves, Peer.bulk_saves) == mutations
+                print(
+                    "NATIVE_CONTRACT independent HA API during held relay command "
+                    f"seconds={api_seconds:.3f}",
+                    flush=True,
+                )
+            finally:
+                hass.auth.async_remove_refresh_token(token)
+                await hass.auth.async_remove_user(user)
+        finally:
+            Peer.offer_release.set()
+            await action
     await set_mode(display, "°F")
     assert Peer.mode == 2 and Peer.settings[60] == 1
     assert (Peer.writes, Peer.saves, Peer.bulk_saves) == (
@@ -8215,6 +8478,13 @@ async def native_vbus_performance_test(hass, entry, registry):
 
     from custom_components.deltasol import DeltasolRelayCoordinator
 
+    manifest = json.loads(
+        Path(
+            hass.config.path("custom_components", "deltasol", "manifest.json")
+        ).read_text(encoding="utf-8")
+    )
+    release_version = manifest["version"]
+    assert isinstance(release_version, str) and release_version
     runtime = entry.runtime_data
     relay = runtime.relay_coordinator
     test = runtime.performance_test
@@ -8323,14 +8593,14 @@ async def native_vbus_performance_test(hass, entry, registry):
                         await asyncio.sleep(0.1)
                 report = test.latest
                 assert report["status"] == "complete", report
-                assert report["release_version"] == "1.3.2", report
+                assert report["release_version"] == release_version, report
                 assert report["maximum_verified_batch"] == 16, report
                 diagnostic = registry.async_get_entity_id(
                     "sensor", "deltasol", f"{entry.entry_id}_vbus_performance"
                 )
                 assert diagnostic
                 latest = hass.states.get(diagnostic).attributes["latest"]
-                assert latest["release_version"] == "1.3.2"
+                assert latest["release_version"] == release_version
                 assert latest["maximum_verified_batch"] == 16
                 assert [sample["requested"] for sample in report["samples"]] == (
                     [1] * 3 + [4] * 3 + [8] * 3 + [16] * 3
@@ -8417,7 +8687,14 @@ async def native_vbus_performance_test(hass, entry, registry):
             Peer.extra_values[1977] = 1  # R1 Min, selected locally on the peer
             make_relay_observations_due(relay)
             await relay.async_refresh()
-            assert hass.states.get(manual).state == "Min"
+            # A local peer change is observed by ordinary polling. The first
+            # refresh can legitimately reconcile pending action dependencies.
+            # Do not force additional refreshes or accept stale history.
+            async with asyncio.timeout(30):
+                while hass.states.get(manual).state != "Min":
+                    await asyncio.sleep(0.1)
+            assert relay.data.capabilities[MAIN_R1_UID].current_option == "Min"
+            assert (Peer.writes, Peer.saves, Peer.bulk_saves) == mutations
             expected = {
                 uid
                 for uid, cap in relay.data.known_relays.items()
@@ -8475,7 +8752,7 @@ async def native_vbus_performance_test(hass, entry, registry):
                     == diagnostic
                 )
                 attributes = hass.states.get(diagnostic).attributes
-                assert attributes["latest"]["release_version"] == "1.3.2"
+                assert attributes["latest"]["release_version"] == release_version
                 assert attributes["previous"]["finished_at"] == report["finished_at"]
                 assert not attributes["periodic"]
                 assert (
@@ -8649,6 +8926,13 @@ async def native_priority_control_recovery(hass, entry, registry):
         previous_manual = hass.states.get(manual).state
         assert previous_manual != "unavailable"
         await set_mode(manual, "Min")
+        # A confirmed relay action can queue secondary property reads. Finish
+        # that demand before injecting a fault into the next relay observation.
+        # A property-only partial refresh has a different availability contract.
+        await relay.async_refresh()
+        await hass.async_block_till_done()
+        assert relay.last_update_success and not relay._control_recovery
+        assert not relay._pending_names and not relay._pending_weekly_owners
         cohort = operational_ids(relay.data)
         assert {uid, SELECT_UID} <= cohort
         expected = frozenset(
@@ -8670,6 +8954,8 @@ async def native_priority_control_recovery(hass, entry, registry):
             nonlocal armed
             scopes.append(args[4] if len(args) > 4 else None)
             if not armed:
+                scope = scopes[-1]
+                assert scope is None or scope.relays, scope
                 armed = True
                 Peer.drop_next_offer = True
                 if failure_count == 3:
@@ -8702,7 +8988,7 @@ async def native_priority_control_recovery(hass, entry, registry):
                 # The first failure returns control to the scheduler; no
                 # exhausted three-attempt background plan.
                 assert armed and health["failed_sessions"] == before + 1
-                assert not relay.last_update_success
+                assert not relay.last_update_success, (scopes, health)
                 assert hass.states.get(manual).state == "unavailable"
                 assert hass.states.get(sibling).state == "unavailable"
                 assert (

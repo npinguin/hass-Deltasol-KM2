@@ -9,6 +9,7 @@ import re
 import sys
 import types
 import unittest
+from copy import copy
 from math import isclose
 from pathlib import Path
 from types import SimpleNamespace
@@ -55,6 +56,7 @@ class DashboardTests(unittest.TestCase):
             "POLICY_CONTROL": "control",
             "HomeAssistantError": ValueError,
             "isclose": isclose,
+            "copy": copy,
             "re": re,
             "base64": base64,
             "gzip": gzip,
@@ -73,7 +75,34 @@ class DashboardTests(unittest.TestCase):
             if isinstance(node, ast.FunctionDef)
             and node.name in ("is_operating_control", "capability_device_key")
         )
+        diagnostics = ast.parse(
+            PATH.with_name("diagnostics.py").read_text(encoding="utf-8")
+        )
+        tree.body.extend(
+            node
+            for node in diagnostics.body
+            if isinstance(node, ast.FunctionDef) and node.name == "snapshot_capture"
+        )
         exec(compile(tree, str(PATH), "exec"), cls.ns)  # noqa: S102
+
+    def test_diagnostics_snapshot_retains_coherent_capture_without_copying_catalogue(
+        self,
+    ):
+        capture = SimpleNamespace(
+            catalog=object(),
+            results={"Schema": (1, 42)},
+            status="running",
+            last_failure={"phase": "acquire"},
+        )
+        snapshot = self.ns["snapshot_capture"](capture)
+        capture.results["Schema"] = (1, 43)
+        capture.results["New"] = (2, 1)
+        capture.last_failure["phase"] = "release"
+        capture.status = "complete"
+        self.assertEqual(snapshot.results, {"Schema": (1, 42)})
+        self.assertEqual(snapshot.last_failure, {"phase": "acquire"})
+        self.assertEqual(snapshot.status, "running")
+        self.assertIs(snapshot.catalog, capture.catalog)
 
     def test_historical_sensor_projects_only_to_unique_visible_physical_owner(self):
         project = self.ns["canonical_dashboard_device"]
@@ -238,11 +267,16 @@ class DashboardTests(unittest.TestCase):
     def test_action_scope_rejects_other_entry_or_denied_entity(self):
         allowed = {"entity_id": "number.allowed", "control": True}
         denied = {"entity_id": "number.denied", "control": False}
-        self.ns["dashboard_objects"] = lambda *_: [
-            {"id": "one", "objects": [{"capabilities": [allowed, denied]}]}
-        ]
+        calls = []
+
+        def project(*args):
+            calls.append(args[2:])
+            return [{"id": "one", "objects": [{"capabilities": [allowed, denied]}]}]
+
+        self.ns["dashboard_objects"] = project
         scope = self.ns["scoped_control"]
         self.assertIs(scope(None, None, "one", "number.allowed"), allowed)
+        self.assertEqual(calls, [("one", "number.allowed")])
         for entry, entity in (
             ("two", "number.allowed"),
             ("one", "number.denied"),
@@ -384,19 +418,26 @@ class DashboardTests(unittest.TestCase):
         secret = SimpleNamespace(
             name="Password", index=2, type_id="text", storage="persistent", metadata={}
         )
+        alias = SimpleNamespace(
+            name="Alias", index=2, type_id="text", storage="persistent", metadata={}
+        )
+        sensitivity = MagicMock(side_effect=lambda item: item.name == "Password")
         self.ns.update(
-            is_sensitive=lambda item: item.name == "Password",
+            is_sensitive=sensitivity,
             configuration_evidence=lambda *_: {"write_access": "not_verified"},
             menu_parameter_reason=lambda *_: "hardware_or_topology_assignment",
         )
         profile = SimpleNamespace(settings=(), binding_review=lambda *_: ((), {}))
-        catalog = SimpleNamespace(definitions=(public, secret), digest="verified")
+        catalog = SimpleNamespace(
+            definitions=(public, alias, secret), digest="verified"
+        )
         snapshot = SimpleNamespace(profile=profile, changeset=1)
         pack = self.ns["pack_engineering_report"]
         result = pack({"payload": "x" * 150000}, catalog, snapshot)
         self.assertEqual(result["encoding"], "gzip+base64")
         report = json.loads(gzip.decompress(base64.b64decode(result["data"])))
         self.assertEqual(set(report["reference_inventory"]), {"Schema"})
+        self.assertEqual(sensitivity.call_count, 3)
         self.assertEqual(
             report["operational_contracts_source"],
             {"changeset": "00000001", "digest": "verified"},

@@ -267,28 +267,65 @@ def telemetry_device_owner(key, endpoint, inventory, profile, controller):
     return source
 
 
-def unobserved_module_routes(current):
-    """Controller-directed commands are not positive module presence evidence."""
+def module_source_status(inventory, previous, controller, address):
+    """Independent source evidence, never inferred from an addressed command."""
+
+    def matches(devices):
+        owner = find_device(devices, address)
+        return bool(
+            owner
+            and owner.serial == controller.serial
+            and owner.channel == controller.channel
+        )
+
+    if matches(inventory):
+        return "source_observed"
+    if matches(previous):
+        return "previously_observed_unavailable"
+    return "not_observed"
+
+
+def module_route_presence(current, historical):
+    """Classify exact module-dependent routes, including retained registrations.
+
+    Only a positively identified current controller permits absence classification.
+    Aggregate temperatures and outgoing commands do not establish module presence.
+    """
     inventory = device_inventory(current)
     profile, controller = find_profile(inventory)
     if not profile or not profile.telemetry_binding:
-        return set()
-    excluded = set()
-    for key, endpoint in current.items():
+        return {}
+    previous = device_inventory(historical)
+    states = {}
+    owners = {}
+    for key, endpoint in {**historical, **current}.items():
         binding = profile.telemetry_binding(key, endpoint, controller)
         if binding is None:
             continue
         address, capability = binding
-        if not capability.startswith("command/"):
+        route = http_field_identity(key, endpoint)
+        aggregate = (
+            route is not None
+            and route[0].address == 0x7113
+            and capability.endswith("/temperature")
+        )
+        if not (capability.startswith("command/") or aggregate):
             continue
-        owner = find_device(inventory, address)
-        if (
-            owner is None
-            or owner.serial != controller.serial
-            or owner.channel != controller.channel
-        ):
-            excluded.add(key)
-    return excluded
+        if address not in owners:
+            owners[address] = module_source_status(
+                inventory, previous, controller, address
+            )
+        states[key] = owners[address]
+    return states
+
+
+def unobserved_module_routes(current):
+    """Exclude current fields without independent module source evidence."""
+    return {
+        key
+        for key, status in module_route_presence(current, {}).items()
+        if status != "source_observed"
+    }
 
 
 def telemetry_structure_signature(endpoints):
@@ -826,29 +863,30 @@ class RelayDiscovery:
         )
         return names & {setting.name for setting in settings}
 
-    def affected_configuration(self, name, *, timer_owner=None):
-        """Reuse exact profile contracts and positively observed native links."""
-        contracts = (
-            self.profile.dependent_settings(self.changeset, name)
-            if self.profile
-            else ()
-        )
-        owners = (
-            self.profile.affected_weekly_owners(self.changeset, name)
-            if self.profile
-            else set()
-        )
+    def affected_configuration(self, *names, timer_owner=None):
+        """Find affected properties once for a set of changed native names."""
+        changed = set(names)
+        contracts = ()
+        owners = set()
+        if self.profile:
+            contracts = tuple(
+                setting
+                for name in changed
+                for setting in self.profile.dependent_settings(self.changeset, name)
+            )
+            for name in changed:
+                owners.update(self.profile.affected_weekly_owners(self.changeset, name))
         if timer_owner:
             owners.add(timer_owner)
-        dependents = {setting.name for setting in contracts if setting.name != name}
+        dependents = {setting.name for setting in contracts} - changed
         objects = {setting.object_key(self.controller.address) for setting in contracts}
         for cap in self.known_settings.values():
-            if cap.setting.name == name:
+            if cap.setting.name in changed:
                 continue
             if (
                 cap.setting.name in dependents
-                or name in cap.setting.expected
-                or name in dict(cap.reference_context)
+                or changed.intersection(cap.setting.expected)
+                or changed.intersection(dict(cap.reference_context))
                 or owners.intersection(cap.owners)
             ):
                 dependents.add(cap.setting.name)
@@ -2771,18 +2809,21 @@ class RelayParameters:
                     selector_hints.update(fresh_selectors)
             return selector_hints, fresh_selectors, batch, cursor, len(selectors)
 
-        def read_scoped(session):
-            # Named automatic work needs no bus I/O to select contracts.
-            # Its property grants independently verify live layout below.
+        def verify_scoped_layout(session):
             changeset = previous.changeset
-            if session is not None and (
-                session.read(profile.address, 0) != changeset
-                or "Schema"
-                not in _checked_parameters(
-                    session, profile, changeset, {"Schema": profile.schema_index}
-                )
-            ):
+            if session.read(profile.address, 0) != changeset:
                 raise VBusError("Controller changeset changed during discovery")
+            if "Schema" not in _checked_parameters(
+                session, profile, changeset, {"Schema": profile.schema_index}
+            ):
+                raise VBusError("Unrecognized controller parameter layout")
+
+        def read_scoped(session):
+            # Named property selection uses existing structural evidence.
+            # The actual grant, not its scheduling intent, owns live verification.
+            changeset = previous.changeset
+            if session is not None:
+                verify_scoped_layout(session)
             if scope.recovery_relays:
                 # Recover only the affected relay(s) after a channel failure.
                 # Other observations remain historical until revalidated.
@@ -3117,7 +3158,6 @@ class RelayParameters:
             raise VBusError("Controller identity changed during discovery")
         local_plan = (
             scoped
-            and scope.routine
             and scope.names
             and not scope.relays
             and not scope.rotate_inventory
@@ -3166,13 +3206,11 @@ class RelayParameters:
         def checked_read(session, batch, weekly=False):
             if session.read(profile.address, 0) != changeset:
                 raise VBusError("Controller changeset changed during discovery")
-            # Ordinary non-relay settings already verify the exact schema
-            # before reading values in _read_settings. Relay-owned, weekly
-            # and explicit scopes retain their separate precondition checks.
+            # Ordinary properties always verify Schema in _read_settings.
+            # Relay/weekly eligibility can stop before that first property
+            # read, so those grants retain their entry layout check.
             if (
-                weekly
-                or (scoped and not scope.routine)
-                or any(setting.owner_relay is not None for setting in batch)
+                weekly or any(setting.owner_relay is not None for setting in batch)
             ) and "Schema" not in _checked_parameters(
                 session, profile, changeset, {"Schema": profile.schema_index}
             ):
@@ -3218,6 +3256,13 @@ class RelayParameters:
             scope,
         )
 
+        if local_plan and not scope.routine and not grants:
+            # An explicit read demand must establish live layout even when
+            # selection yields no properties. Do not execute the plan again.
+            yield partial(
+                self._read_only_session, profile.address, verify_scoped_layout
+            )
+
         def grant_objects(batch):
             return tuple(
                 dict.fromkeys(setting.object_key(profile.address) for setting in batch)
@@ -3245,24 +3290,25 @@ class RelayParameters:
         )
         invalidated = set()
 
-        def invalidate(name):
-            if prior_live is not None:
-                dependents, _, _ = prior_live.affected_configuration(name)
-                invalidated.update(dependents)
-                invalidated.add(name)
+        def invalidate(changed):
+            if changed:
+                dependents, _, _ = prior_live.affected_configuration(*changed)
+                invalidated.update(dependents | changed)
 
         if prior_live is not None:
+            changed = set()
             for uid in prior_live.capabilities.keys() | snapshot.capabilities.keys():
                 old = prior_live.capabilities.get(uid)
                 current = snapshot.capabilities.get(uid)
                 if old != current:
-                    invalidate((current or old).name)
+                    changed.add((current or old).name)
             for name, row in snapshot.selector_hints.items():
                 prior = prior_live.selector_hints.get(
                     name, (configuration_hints or {}).get(name)
                 )
                 if prior is not None and row != prior:
-                    invalidate(name)
+                    changed.add(name)
+            invalidate(changed)
 
         def checkpoint():
             # Unattempted live observations retain their original stamps.
@@ -3339,10 +3385,14 @@ class RelayParameters:
                 )
             else:
                 if prior_live is not None:
-                    for uid, cap in observed.items():
-                        old = prior_live.configuration.get(uid)
-                        if old is not None and old.raw != cap.raw:
-                            invalidate(cap.setting.name)
+                    invalidate(
+                        {
+                            cap.setting.name
+                            for uid, cap in observed.items()
+                            if uid in prior_live.configuration
+                            and prior_live.configuration[uid].raw != cap.raw
+                        }
+                    )
                 configuration.update(observed)
                 reasons.update(quality)
                 times.update(dict.fromkeys(observed, stamp))
