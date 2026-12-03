@@ -2096,6 +2096,18 @@ async def qualify_native_browser(
                     assert await panel(
                         "return !!p.shadowRoot.querySelector('#inventory');"
                     )
+                    # A real structural refresh must preserve the open native
+                    # disclosure and exact keyboard target, not a stale DOM node.
+                    assert await panel(
+                        "const selector='details[data-disclosure=transport]';"
+                        "const previous=p.shadowRoot.querySelector(selector);"
+                        "previous.open=true;previous.querySelector('summary').focus();"
+                        "const notice=p.notice;p.notice='Structural refresh';p.render();"
+                        "const updated=p.shadowRoot.querySelector(selector);"
+                        "const retained=previous!==updated&&updated.open&&"
+                        "p.shadowRoot.activeElement===updated.querySelector('summary');"
+                        "p.notice=notice;p.render();return retained;"
+                    )
                     # Observe the bytes produced by the real export handler.
                     assert await panel(
                         "const original=URL.createObjectURL;"
@@ -6983,7 +6995,9 @@ async def native_diagnostics_topology(hass, entry, registry):
         assert not excluded & telemetry.telemetry_observations.keys()
         assert not excluded & telemetry.action_telemetry.keys()
         assert all(
-            registry.async_get_entity_id("sensor", "deltasol", f"isolated-gateway_{key}")
+            registry.async_get_entity_id(
+                "sensor", "deltasol", f"isolated-gateway_{key}"
+            )
             is None
             for key in excluded
         )
@@ -6999,9 +7013,10 @@ async def native_diagnostics_topology(hass, entry, registry):
         assert http.attributes["last_duration_seconds"] >= 0
         assert http.attributes["successful_polls"] >= 1
         assert not http.attributes["recovery_reason"]
-        assert hass.states.get(entities["vbus_performance"]).attributes[
-            "periodic"
-        ] == runtime.performance_test.periodic
+        assert (
+            hass.states.get(entities["vbus_performance"]).attributes["periodic"]
+            == runtime.performance_test.periodic
+        )
         before = (Peer.temperature_reads, Peer.module_temperature_reads, Peer.hqm_reads)
         await relay.async_refresh()
         assert before == (
@@ -7483,21 +7498,26 @@ async def native_temperature_fallback(hass, entry, registry):
         http_diagnostic = registry.async_get_entity_id(
             "sensor", "deltasol", f"{entry.entry_id}_http_communication"
         )
-        assert hass.states.get(http_diagnostic).attributes["module_presence"][
-            "0x6651"
-        ] == "previously_observed_unavailable"
+        assert (
+            hass.states.get(http_diagnostic).attributes["module_presence"]["0x6651"]
+            == "previously_observed_unavailable"
+        )
         # Passive rediscovery of a real module must preserve its native entity.
         Peer.em_present = True
         Peer.module_temperature_packets = {"7113": (40.0, "°C")}
         await telemetry.async_refresh()
         await hass.async_block_till_done()
-        assert registry.async_get_entity_id(
-            "sensor", "deltasol", f"isolated-gateway_{direct}"
-        ) == entity
+        assert (
+            registry.async_get_entity_id(
+                "sensor", "deltasol", f"isolated-gateway_{direct}"
+            )
+            == entity
+        )
         assert float(hass.states.get(entity).state) == 40
-        assert hass.states.get(http_diagnostic).attributes["module_presence"][
-            "0x6651"
-        ] == "source_observed"
+        assert (
+            hass.states.get(http_diagnostic).attributes["module_presence"]["0x6651"]
+            == "source_observed"
+        )
         Peer.module_temperature_packets.clear()
         # Capture evidence comes from actual read-only wire observations on
         # the independent peer, not an injected decoded sensor state.

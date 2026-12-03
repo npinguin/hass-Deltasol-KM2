@@ -79,6 +79,46 @@ test("valid measurement changes update text without replacing dashboard structur
   p.render();
   assert.equal(replacements,2);
 });
+
+test("structural replacement restores exact disclosures and unambiguous action focus",()=>{
+  const p=model(true,true);
+  const oldDetail={dataset:{disclosure:"controller-source"},open:true};
+  const oldNested={dataset:{disclosure:"inventory-parameter"},open:true};
+  const active={tagName:"BUTTON",dataset:{action:"select.relay",value:'"Auto"'}};
+  const before={activeElement:active,querySelectorAll:()=>[oldDetail,oldNested]};
+  p.shadowRoot=before;
+  const snapshot=p.captureInteraction(before);
+  const make=key=>({dataset:{disclosure:key},open:false});
+  const retained=make("controller-source"),nested=make("inventory-parameter"),unrelated=make("other");
+  let correct=0,wrong=0;
+  const auto={...active,focus:()=>{correct++;}};
+  const off={tagName:"BUTTON",dataset:{action:"select.relay",value:'"Off"'},focus:()=>{wrong++;}};
+  const after={querySelectorAll:selector=>selector==="[data-disclosure]"?[unrelated,retained,nested]:[off,auto]};
+  p.restoreInteraction(after,snapshot);
+  assert.equal(retained.open,true);
+  assert.equal(nested.open,true);
+  assert.equal(unrelated.open,false);
+  assert.equal(correct,1);
+  assert.equal(wrong,0);
+  p.restoreInteraction({querySelectorAll:selector=>selector==="[data-disclosure]"?[]:[auto,auto]},snapshot);
+  assert.equal(correct,1);
+  auto.disabled=true;
+  p.restoreInteraction(after,snapshot);
+  assert.equal(correct,1);
+  assert.equal(p.captureInteraction(before,false).focus,null);
+  assert.equal(p.captureInteraction(before,false).open.size,0);
+});
+test("Engineering summary is serialized once per received report",()=>{
+  const p=model(true,true);
+  let reads=0;
+  const report={get telemetry(){reads++;return {fields:[{value:42}]};}};
+  const first=p.engineeringSummary(report);
+  assert.equal(p.engineeringSummary(report),first);
+  assert.equal(reads,1);
+  const newer=p.engineeringSummary({telemetry:{fields:[{value:43}]}});
+  assert.notEqual(newer,first);
+});
+
 test("Diagnostics is rightmost and reads native states without Engineering",()=>{
   const p=model(true,false);
   const asset=p.current().objects[0];

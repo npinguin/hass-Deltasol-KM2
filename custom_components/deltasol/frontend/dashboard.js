@@ -307,7 +307,7 @@ class ResolDashboard extends HTMLElement {
     const limits=control&&row.kind==="number"&&Number.isFinite(attrs.min)&&Number.isFinite(attrs.max)?'<small style="display:block">'+escape(this.t("range_limits")+": "+attrs.min+" – "+attrs.max+(attrs.unit_of_measurement?" "+attrs.unit_of_measurement:"")+(Number.isFinite(attrs.step)?" · "+this.t("increment")+" "+attrs.step:""))+'</small>':"";
     const access=control&&["number","select","switch","text"].includes(row.kind)&&!row.control&&this.valid(row)?'<small>'+escape(this.t("not_writable"))+'</small>':"";
     const liveValue=row.kind==="sensor"&&row.depth==="status"&&this.valid(row)?' data-live-value="'+escape(row.entity_id)+'"':"";
-    const evidence=this.tab==="engineering"?'<details><summary>'+escape(this.t("source"))+'</summary><pre>'+escape(JSON.stringify({entity_id:row.entity_id,parameter:row.parameter,index:row.reference_index,source_address:row.source_address,controller_address:row.controller_address,references:row.live_reference_context,telemetry_packet:row.telemetry_packet,telemetry_field:row.telemetry_field,telemetry_source:row.telemetry_source,telemetry_parameter_mapping:row.telemetry_parameter_mapping,availability:row.availability},null,2))+'</pre></details>':"";
+    const evidence=this.tab==="engineering"?'<details data-disclosure="'+escape(JSON.stringify(["source",row.entity_id]))+'"><summary>'+escape(this.t("source"))+'</summary><pre>'+escape(JSON.stringify({entity_id:row.entity_id,parameter:row.parameter,index:row.reference_index,source_address:row.source_address,controller_address:row.controller_address,references:row.live_reference_context,telemetry_packet:row.telemetry_packet,telemetry_field:row.telemetry_field,telemetry_source:row.telemetry_source,telemetry_parameter_mapping:row.telemetry_parameter_mapping,availability:row.availability},null,2))+'</pre></details>':"";
     return '<div class="line"><div class="grow"><button class="inspect" title="'+escape(this.t("inspect"))+'" data-inspect="'+escape(row.entity_id)+'">'+escape(this.capabilityLabel(row))+'</button><div class="value'+(this.valid(row)||["inactive","module_not_observed","input_unconfirmed"].includes(row.availability)?"":" warning")+'"'+liveValue+'>'+escape(this.value(row))+'</div>'+(reason?'<small class="'+(["module_not_observed","input_unconfirmed"].includes(row.availability)?"muted":"warning")+'">'+escape(reason)+'</small>':"")+(historical?'<div class="muted">'+escape(this.t("last_known")+": "+previous)+'</div>':"")+(historical?'<small style="display:block">'+escape(this.t("last_observed"))+': '+escape(new Date(row.last_observed_at).toLocaleString(this._hass?.language))+'</small>':'<small data-observed="'+escape(row.entity_id)+'" hidden></small>')+limits+access+evidence+'</div><div class="actions">'+(control?this.control(row):"")+'</div></div>';
   }
   visibleRows(asset,tab=this.tab){
@@ -450,7 +450,7 @@ class ResolDashboard extends HTMLElement {
       ["status",activity],["preferences",preferences]
     ];
     if(this.tab==="solar")groups.unshift(...groups.splice(1,1));
-    return groups.filter(([,items])=>items.length).map(([key,items])=>key==="preferences"?'<details><summary>'+escape(this.t("preferences"))+'</summary>'+items.map(row=>this.detail(row,false)).join("")+'</details>':'<h3 style="margin-top:18px">'+escape(this.t(key))+'</h3>'+items.map(row=>this.detail(row,key==="controls")).join("")).join("");
+    return groups.filter(([,items])=>items.length).map(([key,items])=>key==="preferences"?'<details data-disclosure="'+escape(JSON.stringify(["preferences",...items.map(row=>row.entity_id)]))+'"><summary>'+escape(this.t("preferences"))+'</summary>'+items.map(row=>this.detail(row,false)).join("")+'</details>':'<h3 style="margin-top:18px">'+escape(this.t(key))+'</h3>'+items.map(row=>this.detail(row,key==="controls")).join("")).join("");
   }
   domainTask(){
     if(this.tab==="outputs")return '<section class="card"><h2>'+escape(this.t("outputs"))+'</h2><p>'+escape(this.t("override_help"))+'</p></section>';
@@ -570,11 +570,34 @@ class ResolDashboard extends HTMLElement {
     // affect this view. Live measurement timestamps do not.
     return JSON.stringify([this.context,this.object,this.query,this.filter,this.page,this.language(),this.pending,this.rows().filter(row=>row.parameter).map(row=>[row.entity_id,row.parameter,row.control,row.availability,this.allowed(row)])]);
   }
+  interactionKey(node){
+    if(!node)return null;
+    if(node.id)return JSON.stringify(["id",node.id]);
+    if(node.tagName==="SUMMARY"&&node.parentElement?.dataset.disclosure)return JSON.stringify(["summary",node.parentElement.dataset.disclosure]);
+    const fields=Object.entries(node.dataset||{}).sort(([a],[b])=>a.localeCompare(b));
+    return fields.length?JSON.stringify([node.tagName,fields]):null;
+  }
+  captureInteraction(root,sameView=true){
+    const focused=this.shadowRoot.activeElement;
+    const inRoot=focused&&(root===this.shadowRoot||root.contains(focused));
+    const navigation=focused?.dataset?.tab!==undefined||["installation","object"].includes(focused?.id);
+    return {
+      open:new Set(sameView?Array.from(root.querySelectorAll("[data-disclosure]")).filter(node=>node.open).map(node=>node.dataset.disclosure):[]),
+      focus:inRoot&&(sameView||navigation)?this.interactionKey(focused):null
+    };
+  }
+  restoreInteraction(root,snapshot){
+    for(const node of root.querySelectorAll("[data-disclosure]")){
+      if(snapshot.open.has(node.dataset.disclosure))node.open=true;
+    }
+    if(!snapshot.focus)return;
+    const matches=Array.from(root.querySelectorAll("button,input,select,textarea,summary")).filter(node=>this.interactionKey(node)===snapshot.focus&&!node.disabled);
+    if(matches.length===1)matches[0].focus({preventScroll:true});
+  }
   render(){
     if(!this.shadowRoot)return;
-    // Keep keyboard focus through live refreshes without preserving stale input values.
-    const focused=this.shadowRoot.activeElement;
-    const focusKey=focused?.id?["id",focused.id]:focused?Object.entries(focused.dataset||{}).find(([key])=>["tab","object","objectSettings","allSources","sourceObject","parameterEntity","apply","inspect","edit","refresh","reportRefresh","export"].includes(key)):null;
+    const view=JSON.stringify([this.context,this.tab,this.object]);
+    const sameView=this.renderedView===view;
     const installation=this.current(), tabs=this.tabs(), assets=this.objectsForTab();
     const count=this.attentionItems().length;
     const options=this.installations.map(item=>'<option value="'+escape(item.id)+'" '+(item.id===this.context?"selected":"")+'>'+escape(item.name)+'</option>').join("");
@@ -583,23 +606,21 @@ class ResolDashboard extends HTMLElement {
     // Only the text of valid native read-only measurements is dynamic.
     // Availability, warnings, controls and permissions stay in the structure.
     const structure=markup.replace(/(<div class="value" data-live-value="[^"]*">)[^<]*(<\/div>)/g,"$1$2");
-    if(this.renderedMarkup===structure){
+    if(this.renderedMarkup===structure&&sameView){
       this.updateObservationLabels();
       if(this.tab==="engineering")this.renderInventory();
       return;
     }
     const oldInventory=this.tab==="engineering"?this.shadowRoot.querySelector("#inventory"):null;
     const retainInventory=oldInventory&&this.inventoryReport===this.report&&this.inventoryRenderContext===this.inventoryContext();
+    const interaction=this.captureInteraction(this.shadowRoot,sameView);
     this.shadowRoot.innerHTML=markup;
     this.renderedMarkup=structure;
+    this.renderedView=view;
     if(retainInventory)this.shadowRoot.querySelector("#inventory")?.replaceWith(oldInventory);
     this.updateObservationLabels();
     if(this.tab==="engineering")this.renderInventory();
-    if(focusKey){
-      const [key,value]=focusKey;
-      const replacement=Array.from(this.shadowRoot.querySelectorAll("button,input,select,textarea")).find(node=>key==="id"?node.id===value:node.dataset[key]===value);
-      replacement?.focus({preventScroll:true});
-    }
+    this.restoreInteraction(this.shadowRoot,interaction);
   }
   async engineering(){
     if(!this.current()?.engineering)return;
@@ -637,14 +658,22 @@ class ResolDashboard extends HTMLElement {
     if(report.configuration_discovery?.parameters)report.configuration_discovery={...report.configuration_discovery,parameters:expand(report.configuration_discovery.parameters)};
     return report;
   }
+  engineeringSummary(report){
+    this.engineeringSummaryCache??=new WeakMap();
+    if(this.engineeringSummaryCache.has(report))return this.engineeringSummaryCache.get(report);
+    const discovery=report.configuration_discovery||{},access=report.parameter_access||{};
+    const summary={gateway:report.gateway,telemetry:report.telemetry,parameter_access:access,configuration_discovery:{status:discovery.status,checkpoint_error:discovery.checkpoint_error,coverage:discovery.coverage,counts:discovery.counts,started_at:discovery.started_at,finished_at:discovery.finished_at,catalogue_source:discovery.catalogue_source},operational_contracts_source:report.operational_contracts_source};
+    const markup=escape(JSON.stringify(summary,null,2));
+    this.engineeringSummaryCache.set(report,markup);
+    return markup;
+  }
   engineeringView(){
     if(!this.report)return '<p>'+escape(this.t("loading"))+'</p>';
     const report=this.report, discovery=report.configuration_discovery||{},access=report.parameter_access||{};
-    const summary={gateway:report.gateway,telemetry:report.telemetry,parameter_access:access,configuration_discovery:{status:discovery.status,checkpoint_error:discovery.checkpoint_error,coverage:discovery.coverage,counts:discovery.counts,started_at:discovery.started_at,finished_at:discovery.finished_at,catalogue_source:discovery.catalogue_source},operational_contracts_source:report.operational_contracts_source};
     const comparison=discovery.comparison||{};
     const changes=Object.keys(comparison.changes||{}).length;
     const object=this.current()?.objects.find(asset=>asset.id===this.object);
-    return '<section class="card"><div class="toolbar"><h2 class="grow">'+escape(this.t("diagnostics"))+'</h2><button data-report-refresh>'+escape(this.t("refresh"))+'</button><button data-export>'+escape(this.t("export"))+'</button></div><div class="grid"><div><h3>'+escape(this.t("live"))+'</h3><p>'+escape(access.status||this.t("unknown"))+'</p><p>'+escape(access.reference_profile||"")+' · '+escape(access.discovery_changeset||"")+'</p></div><div><h3>'+escape(this.t("capture"))+'</h3><p>'+escape(discovery.status||this.t("unknown"))+'</p><p>'+escape(discovery.finished_at||discovery.started_at||"")+'</p></div><div><h3>'+escape(this.t("comparison"))+'</h3><p>'+escape(comparison.status||this.t("not_confirmed"))+' · '+changes+' '+escape(this.t("changes"))+'</p></div></div><details><summary>'+escape(this.t("transport"))+'</summary><pre>'+escape(JSON.stringify(summary,null,2))+'</pre></details><h2>'+escape(this.t("inventory"))+'</h2>'+(object?'<p>'+escape(this.objectTitle(object))+'</p>':"")+'<div class="toolbar"><input id="technical-search" aria-label="'+escape(this.t("search"))+'" placeholder="'+escape(this.t("search"))+'" value="'+escape(this.query)+'"><select id="technical-filter" aria-label="'+escape(this.t("filter"))+'">'+["all","live","readonly","changes","object"].map(key=>'<option value="'+key+'" '+(this.filter===key?"selected":"")+'>'+escape(this.t(key))+'</option>').join("")+'</select></div><div class="technical" id="inventory"></div></section>';
+    return '<section class="card"><div class="toolbar"><h2 class="grow">'+escape(this.t("diagnostics"))+'</h2><button data-report-refresh>'+escape(this.t("refresh"))+'</button><button data-export>'+escape(this.t("export"))+'</button></div><div class="grid"><div><h3>'+escape(this.t("live"))+'</h3><p>'+escape(access.status||this.t("unknown"))+'</p><p>'+escape(access.reference_profile||"")+' · '+escape(access.discovery_changeset||"")+'</p></div><div><h3>'+escape(this.t("capture"))+'</h3><p>'+escape(discovery.status||this.t("unknown"))+'</p><p>'+escape(discovery.finished_at||discovery.started_at||"")+'</p></div><div><h3>'+escape(this.t("comparison"))+'</h3><p>'+escape(comparison.status||this.t("not_confirmed"))+' · '+changes+' '+escape(this.t("changes"))+'</p></div></div><details data-disclosure="transport"><summary>'+escape(this.t("transport"))+'</summary><pre>'+this.engineeringSummary(report)+'</pre></details><h2>'+escape(this.t("inventory"))+'</h2>'+(object?'<p>'+escape(this.objectTitle(object))+'</p>':"")+'<div class="toolbar"><input id="technical-search" aria-label="'+escape(this.t("search"))+'" placeholder="'+escape(this.t("search"))+'" value="'+escape(this.query)+'"><select id="technical-filter" aria-label="'+escape(this.t("filter"))+'">'+["all","live","readonly","changes","object"].map(key=>'<option value="'+key+'" '+(this.filter===key?"selected":"")+'>'+escape(this.t(key))+'</option>').join("")+'</select></div><div class="technical" id="inventory"></div></section>';
   }
   inventoryEntries(){
     const discovery=this.report?.configuration_discovery||{}, live=this.report?.configuration_controls||{}, contracts=this.report?.operational_contracts||{}, reference=this.report?.reference_inventory||{}, history=discovery.parameters||{}, changes=discovery.comparison?.changes||{};
@@ -678,12 +707,12 @@ class ResolDashboard extends HTMLElement {
     const show=value=>value==null?this.t("not_confirmed"):typeof value==="object"?JSON.stringify(value):String(value);
     return '<div><strong>'+escape(this.t("live"))+':</strong> '+escape(show(value))+'</div><small>'+escape(this.t(row.reason))+'</small>'+(historic!=null?'<div class="muted">'+escape(this.t("capture"))+': '+escape(show(historic))+'</div>':"")+(index!=null?'<small>'+escape(this.t("native_index")+": "+index)+'</small>':"");
   }
-  inventoryDetails(row){
+  inventoryDetails(row,key=""){
     const variants=row.contract?.variants||[];
     const link=row.link;
     const safeControl=link&&row.liveVerified&&this.allowed(link.row);
     const navigation=link?'<p><button data-parameter-entity="'+escape(link.row.entity_id)+'">'+escape(this.t("open_native_control"))+'</button> '+escape(this.objectTitle(link.asset))+(safeControl?"":' · '+escape(this.t("not_writable")))+'</p>':row.liveVerified?'<p class="muted">'+escape(this.t("entity_not_exposed"))+'</p>':"";
-    return navigation+variants.map(variant=>'<details><summary>'+escape(variant.kind+' · '+variant.storage_action)+'</summary>'+(variant.limits?'<p>'+escape(this.t("range_limits")+": "+variant.limits[0]+" – "+variant.limits[1]+(variant.unit?" "+variant.unit:"")+" · "+this.t("increment")+" "+variant.limits[2])+'</p>':"")+(variant.options?.length?'<p>'+escape(variant.options.join(", "))+'</p>':"")+(variant.relative_constraints?.length?'<p>'+escape(this.t("relative_conditions"))+'</p><ul>'+variant.relative_constraints.map(rule=>'<li>'+escape(rule.parameter+" · "+rule.operation)+'</li>').join("")+'</ul>':"")+(variant.prerequisites?.length?'<p>'+escape(this.t("prerequisites"))+'</p><ul>'+variant.prerequisites.map(rule=>'<li>'+escape(rule.parameter+" · "+rule.reference_index)+'</li>').join("")+'</ul>':"")+'<p class="muted">'+escape(this.t("live_recheck"))+'</p></details>').join("")+'<details><summary>'+escape(this.t("source"))+'</summary><pre>'+escape(JSON.stringify({...row,reference:this.engineeringRow(row.reference),capture:this.engineeringRow(row.capture),link:link?{object_id:link.asset.id,entity_id:link.row.entity_id}:null},null,2))+'</pre></details>';
+    return navigation+variants.map((variant,index)=>'<details data-disclosure="'+escape(JSON.stringify(["variant",key,index,variant.kind,variant.storage_action]))+'"><summary>'+escape(variant.kind+' · '+variant.storage_action)+'</summary>'+(variant.limits?'<p>'+escape(this.t("range_limits")+": "+variant.limits[0]+" – "+variant.limits[1]+(variant.unit?" "+variant.unit:"")+" · "+this.t("increment")+" "+variant.limits[2])+'</p>':"")+(variant.options?.length?'<p>'+escape(variant.options.join(", "))+'</p>':"")+(variant.relative_constraints?.length?'<p>'+escape(this.t("relative_conditions"))+'</p><ul>'+variant.relative_constraints.map(rule=>'<li>'+escape(rule.parameter+" · "+rule.operation)+'</li>').join("")+'</ul>':"")+(variant.prerequisites?.length?'<p>'+escape(this.t("prerequisites"))+'</p><ul>'+variant.prerequisites.map(rule=>'<li>'+escape(rule.parameter+" · "+rule.reference_index)+'</li>').join("")+'</ul>':"")+'<p class="muted">'+escape(this.t("live_recheck"))+'</p></details>').join("")+'<details data-disclosure="'+escape(JSON.stringify(["inventory_source",key]))+'"><summary>'+escape(this.t("source"))+'</summary><pre>'+escape(JSON.stringify({...row,reference:this.engineeringRow(row.reference),capture:this.engineeringRow(row.capture),link:link?{object_id:link.asset.id,entity_id:link.row.entity_id}:null},null,2))+'</pre></details>';
   }
   renderInventory(){
     const host=this.shadowRoot.querySelector("#inventory");
@@ -694,10 +723,12 @@ class ResolDashboard extends HTMLElement {
     const pages=Math.max(1,Math.ceil(entries.length/size));
     this.page=Math.min(this.page||0,pages-1);
     const visible=entries.slice(this.page*size,(this.page+1)*size);
+    const interaction=this.captureInteraction(host,this.inventoryReport===this.report&&this.inventoryHost===host);
     this.inventoryHost=host;
     this.inventoryReport=this.report;
     this.inventoryRenderContext=this.inventoryContext();
-    host.innerHTML=entries.length?'<div class="toolbar"><span>'+entries.length+' · '+(this.page+1)+' / '+pages+'</span><button data-page="-1" '+(!this.page?"disabled":"")+'>'+escape(this.t("back"))+'</button><button data-page="1" '+(this.page+1>=pages?"disabled":"")+'>'+escape(this.t("next"))+'</button></div><table><thead><tr><th>'+escape(this.t("inventory"))+'</th><th>'+escape(this.t("status"))+'</th><th>'+escape(this.t("details"))+'</th></tr></thead><tbody>'+visible.map(([key,row])=>'<tr><td>'+escape(row.label)+'<br><small>'+escape(key)+'</small></td><td>'+this.inventoryEvidence(row)+'</td><td><details><summary>'+escape(this.t("details"))+'</summary>'+this.inventoryDetails(row)+'</details></td></tr>').join("")+'</tbody></table>':'<p>'+escape(this.t("none"))+'</p>';
+    host.innerHTML=entries.length?'<div class="toolbar"><span>'+entries.length+' · '+(this.page+1)+' / '+pages+'</span><button data-page="-1" '+(!this.page?"disabled":"")+'>'+escape(this.t("back"))+'</button><button data-page="1" '+(this.page+1>=pages?"disabled":"")+'>'+escape(this.t("next"))+'</button></div><table><thead><tr><th>'+escape(this.t("inventory"))+'</th><th>'+escape(this.t("status"))+'</th><th>'+escape(this.t("details"))+'</th></tr></thead><tbody>'+visible.map(([key,row])=>'<tr><td>'+escape(row.label)+'<br><small>'+escape(key)+'</small></td><td>'+this.inventoryEvidence(row)+'</td><td><details data-disclosure="'+escape(JSON.stringify(["inventory",key]))+'"><summary>'+escape(this.t("details"))+'</summary>'+this.inventoryDetails(row,key)+'</details></td></tr>').join("")+'</tbody></table>':'<p>'+escape(this.t("none"))+'</p>';
+    this.restoreInteraction(host,interaction);
   }
   edit(row){
     const observed=this.state(row)?.state;
