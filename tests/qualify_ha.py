@@ -8494,6 +8494,45 @@ async def native_failed_action_recovery(hass, entry, registry, *, restore=False)
             Peer.all_packet_timestamps,
         ) = original_packets
         await telemetry.async_refresh()
+
+    # Real cancellation after dispatch, before the held physical grant has
+    # returned. The executor must drain and release, and recovery must read
+    # the result rather than replay the interrupted command.
+    await await_native_control_recovery(relay, expected)
+    before = (Peer.writes, Peer.saves, Peer.bulk_saves)
+    Peer.offer_waiting.clear()
+    Peer.offer_release.clear()
+    with patch.object(api, "set_relay_mode", new=hold_action_offer):
+        action = asyncio.create_task(relay.async_set_mode(SELECT_UID, "On"))
+        try:
+            assert await asyncio.to_thread(Peer.offer_waiting.wait, 10)
+            action.cancel()
+            await asyncio.sleep(0)
+            assert not action.done() and relay._lock.locked()
+        finally:
+            Peer.offer_release.set()
+            try:
+                await action
+            except asyncio.CancelledError:
+                pass
+            else:
+                raise AssertionError("Dispatched relay cancellation did not propagate")
+    assert Peer.mode == 4 and Peer.writes == before[0] + 1
+    assert relay.last_relay_action["cancelled"]
+    assert relay.last_relay_action["outcome"] == "dispatched_outcome_unconfirmed"
+    await await_native_control_recovery(relay, expected)
+    assert hass.states.get(select).state == "On"
+    assert (Peer.writes, Peer.saves, Peer.bulk_saves) == (
+        before[0] + 1,
+        before[1],
+        before[2],
+    )
+    await set_mode(select, "Auto")
+    assert Peer.mode == 2 and Peer.writes == before[0] + 2
+    print(
+        "NATIVE_CONTRACT cancelled relay dispatch and no-replay recovery PASS",
+        flush=True,
+    )
     if restore:
         await set_mode(display, "°C")
         await set_mode(select, "Off")
