@@ -7201,9 +7201,7 @@ class ParameterTests(unittest.TestCase):
         setting = parameters.Setting("Dependent", 100, "Dependent", "switch", True)
         first = replace(
             setting,
-            dependencies=(
-                parameters_configuration.Dependency("Changed_A", 101, (1,)),
-            ),
+            dependencies=(parameters_configuration.Dependency("Changed_A", 101, (1,)),),
         )
         linked = replace(setting, name="Linked", index=102)
         unrelated = replace(setting, name="Unrelated", index=103)
