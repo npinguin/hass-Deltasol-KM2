@@ -70,6 +70,15 @@ model over additional abstractions, schedulers or state stores.
 <details>
 <summary>Development scope and acceptance contracts</summary>
 
+### Corrective reliability — physical 1.3.3 follow-up (issue #19)
+
+Retain every qualified 1.3.3 feature. Physical diagnostics 21–23 show an Auto→On→Auto observed round trip with interrupted availability, 8/26 subsequent VBus sessions failing, 89/95 relevant cached fields and lost control recovery despite later successful transport. Restore initiator and exact disconnect cause remain unconfirmed.
+
+- **DS-REL-02/03/04/06/07, DS-PAR-03/05:** distinguish temporarily absent or ambiguous observed identity from positively different identity. Keep pending read demand bound to the previously verified controller across transient absence; no historical write authority. Resume targeted revalidation before optional work when the same controller returns. Reject different controller/layout, never transfer pending demands or replay a write. Preserve confirmed readback separately from current command authority; recover exact relay on interrupted, uncertain or rejected identity-dependent command without automatic mutation.
+- **DS-REL-03/04/06:** decouple operational VBus observation cadence from HTTP scan interval. Bound repetitive read workload; give normal source renewal and foreground operations opportunity between optional grants. Reuse existing coordinator, bounded grants, cooldown and exact live schema/layout/registration checks. Measure equivalent physical-paced workload and do not claim a qualified optimal interval without evidence. Preserve static inventory, capture, measurement fallback and external change detection.
+- **DS-UX-01/04/05, HI-UC-C02/C03/E03:** distinguish native observed mode, actual output, freshness, command result and authorization. Keep historical mapping evidence distinct from live eligibility and maintain identities/permissions. Prove independent HA responsiveness during delayed commands and engineering exports.
+- **Proof:** reproduce temporary identity loss and failed acquisition/release followed by successful transport, same-controller recovery vs replacement, actual native and browser Auto→On→Auto with cached HTTP during grants, cancellation/no replay, configuration parity, restart/upgrade/rollback. Existing developer and exact packaged qualification gates; physical acceptance separate. No new scheduler, writer, store or workflow. Full batch is not complete until all these cases work.
+
 ### Corrective 1.3.3 — responsive operation and bounded HA work (issue #19)
 
 Baseline: exact qualified and published 1.3.2 TEST (PR #27, run 47116584098). Field acceptance is open: 109.4s config-entry setup, HTTP 20/20 success at configured 30s cadence but mean 4.816s/max 45.876s, VBus 30/34 success, mean 12.437s/session, 982 reads/793 lookups; owner reports whole HA apparently freezing during relay changes. No correlated event-loop trace yet. Retain all qualified 1.3.2 functionality, identities, capture history, permissions and five languages. No new transport, scheduler, framework or state database.
