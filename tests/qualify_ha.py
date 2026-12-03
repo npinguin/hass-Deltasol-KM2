@@ -8476,6 +8476,16 @@ async def native_failed_action_recovery(hass, entry, registry, *, restore=False)
         )
         assert hass.states.get(select).state == "Auto"
         assert not telemetry.stale_http_keys
+        evidence = relay.last_relay_action
+        assert evidence["relay"] == "R4"
+        assert evidence["requested_mode"] == "Auto"
+        assert evidence["outcome"] == "confirmed"
+        assert not evidence["cancelled"]
+        offsets = evidence["phase_offsets_seconds"]
+        assert set(offsets) == {"admitted", "dispatched", "readback", "published"}
+        assert 0 <= offsets["admitted"] <= offsets["dispatched"]
+        assert offsets["dispatched"] <= offsets["readback"] <= offsets["published"]
+        assert offsets["published"] <= evidence["elapsed_seconds"]
         print("NATIVE_CONTRACT stale cache On-to-Auto renewal PASS", flush=True)
     finally:
         (
