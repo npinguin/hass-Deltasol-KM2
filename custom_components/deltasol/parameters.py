@@ -2808,18 +2808,21 @@ class RelayParameters:
                     selector_hints.update(fresh_selectors)
             return selector_hints, fresh_selectors, batch, cursor, len(selectors)
 
-        def read_scoped(session):
-            # Named automatic work needs no bus I/O to select contracts.
-            # Its property grants independently verify live layout below.
+        def verify_scoped_layout(session):
             changeset = previous.changeset
-            if session is not None and (
-                session.read(profile.address, 0) != changeset
-                or "Schema"
-                not in _checked_parameters(
-                    session, profile, changeset, {"Schema": profile.schema_index}
-                )
-            ):
+            if session.read(profile.address, 0) != changeset:
                 raise VBusError("Controller changeset changed during discovery")
+            if "Schema" not in _checked_parameters(
+                session, profile, changeset, {"Schema": profile.schema_index}
+            ):
+                raise VBusError("Unrecognized controller parameter layout")
+
+        def read_scoped(session):
+            # Named property selection uses existing structural evidence.
+            # The actual grant, not its scheduling intent, owns live verification.
+            changeset = previous.changeset
+            if session is not None:
+                verify_scoped_layout(session)
             if scope.recovery_relays:
                 # Recover only the affected relay(s) after a channel failure.
                 # Other observations remain historical until revalidated.
@@ -3154,7 +3157,6 @@ class RelayParameters:
             raise VBusError("Controller identity changed during discovery")
         local_plan = (
             scoped
-            and scope.routine
             and scope.names
             and not scope.relays
             and not scope.rotate_inventory
@@ -3203,13 +3205,11 @@ class RelayParameters:
         def checked_read(session, batch, weekly=False):
             if session.read(profile.address, 0) != changeset:
                 raise VBusError("Controller changeset changed during discovery")
-            # Ordinary non-relay settings already verify the exact schema
-            # before reading values in _read_settings. Relay-owned, weekly
-            # and explicit scopes retain their separate precondition checks.
+            # Ordinary properties always verify Schema in _read_settings.
+            # Relay/weekly eligibility can stop before that first property
+            # read, so those grants retain their entry layout check.
             if (
-                weekly
-                or (scoped and not scope.routine)
-                or any(setting.owner_relay is not None for setting in batch)
+                weekly or any(setting.owner_relay is not None for setting in batch)
             ) and "Schema" not in _checked_parameters(
                 session, profile, changeset, {"Schema": profile.schema_index}
             ):
@@ -3254,6 +3254,11 @@ class RelayParameters:
             scoped,
             scope,
         )
+
+        if local_plan and not scope.routine and not grants:
+            # An explicit read demand must establish live layout even when
+            # selection yields no properties. Do not execute the plan again.
+            yield partial(self._read_only_session, profile.address, verify_scoped_layout)
 
         def grant_objects(batch):
             return tuple(
