@@ -610,8 +610,7 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
             )
             routes = observations.get(row.unique_id, ())
             presence = {
-                telemetry.module_route_presence.get(key)
-                for key, _, _ in routes
+                telemetry.module_route_presence.get(key) for key, _, _ in routes
             }
             if telemetry_current and presence == {"not_observed"}:
                 availability = "module_not_observed"
@@ -619,7 +618,11 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
                 availability = "previously_observed_unavailable"
             if (
                 availability
-                not in ("available", "module_not_observed", "previously_observed_unavailable")
+                not in (
+                    "available",
+                    "module_not_observed",
+                    "previously_observed_unavailable",
+                )
                 and row.entity_id.startswith("sensor.")
                 and routes
                 and all(endpoint.unit in ("°C", "°F") for _, endpoint, _ in routes)

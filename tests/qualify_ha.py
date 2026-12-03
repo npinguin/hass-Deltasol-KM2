@@ -7130,6 +7130,7 @@ async def native_diagnostics_topology(hass, entry, registry):
             "NATIVE_CONTRACT 104 excluded module fields and native diagnostics PASS",
             flush=True,
         )
+        await native_legacy_command_history(hass, entry, registry, excluded)
     finally:
         Peer.unused_module_commands = False
         (
@@ -7139,6 +7140,98 @@ async def native_diagnostics_topology(hass, entry, registry):
         ) = original
         await telemetry.async_refresh()
         await hass.async_block_till_done()
+
+
+async def native_legacy_command_history(hass, entry, registry, excluded):
+    """Model the field upgrade: preserve a real legacy route without live authority."""
+    from datetime import UTC, datetime, timedelta
+
+    from homeassistant.auth.const import GROUP_ID_ADMIN, GROUP_ID_USER
+
+    from custom_components.deltasol.dashboard import dashboard_objects, enabled
+
+    telemetry = entry.runtime_data.coordinator
+    key = next(
+        key for key in sorted(excluded) if key.endswith("6652_7112_0200__000_1_0")
+    )
+    endpoint = telemetry.data[key]
+    stamp = datetime.now(UTC) - timedelta(hours=1)
+    source = registry.async_get_entity_id(
+        "sensor", "deltasol", f"isolated-gateway_{SENSOR_UID}"
+    )
+    assert source
+    registered = registry.async_get_or_create(
+        "sensor",
+        "deltasol",
+        key,
+        config_entry=entry,
+        device_id=registry.async_get(source).device_id,
+        suggested_object_id="historical_module_command",
+    )
+    registry.async_update_entity(registered.entity_id, name="Legacy command")
+    # Seed only the pre-upgrade historical observation. The current endpoint
+    # itself comes from a real peer HTTP packet; no live capability is injected.
+    telemetry.telemetry_observations = {
+        **telemetry.telemetry_observations,
+        key: (endpoint, stamp),
+    }
+    try:
+        await telemetry.async_refresh()
+        await hass.async_block_till_done()
+        assert hass.states.get(registered.entity_id).state == "unavailable"
+        assert telemetry.telemetry_observations[key][1] == stamp
+        assert telemetry.module_route_presence[key] == "not_observed"
+        users = []
+        if enabled(entry) and entry.options.get("show_engineering"):
+            for group in (GROUP_ID_ADMIN, GROUP_ID_USER):
+                users.append(
+                    await hass.auth.async_create_user(
+                        "Legacy source qualification", group_ids=[group]
+                    )
+                )
+
+        def verify_projection():
+            for user in users:
+                rows = [
+                    row
+                    for installation in dashboard_objects(hass, user)
+                    if installation["id"] == entry.entry_id
+                    for asset in installation["objects"]
+                    for row in asset["capabilities"]
+                    if row["entity_id"] == registered.entity_id
+                ]
+                if not user.is_admin:
+                    assert not rows
+                    continue
+                (row,) = rows
+                assert row["availability"] == "module_not_observed"
+                assert row["role"] == "module_command" and not row["control"]
+                assert row["last_observed_at"] == stamp.isoformat()
+                assert row["name"] == "Legacy command"
+
+        verify_projection()
+        # A healthy poll may omit the historical command packet altogether.
+        # Its identity and classification survive, without renewing its value.
+        Peer.unused_module_commands = False
+        await telemetry.async_refresh()
+        await hass.async_block_till_done()
+        assert key not in telemetry.data
+        assert telemetry.module_route_presence[key] == "not_observed"
+        assert telemetry.telemetry_observations[key][1] == stamp
+        assert hass.states.get(registered.entity_id).state == "unavailable"
+        current = registry.async_get(registered.entity_id)
+        assert current.unique_id == key and current.name == "Legacy command"
+        assert current.device_id == registered.device_id
+        assert current.hidden_by is None and current.disabled_by is None
+        verify_projection()
+        print("NATIVE_CONTRACT legacy absent module history PASS", flush=True)
+    finally:
+        registry.async_remove(registered.entity_id)
+        telemetry.telemetry_observations = {
+            field: observation
+            for field, observation in telemetry.telemetry_observations.items()
+            if field != key
+        }
 
 
 async def native_temperature_fallback(hass, entry, registry):
