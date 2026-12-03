@@ -62,7 +62,7 @@ class VBusPerformanceTests(unittest.TestCase):
     def setUp(self):
         self.now = datetime.now(UTC)
         self.snapshot = SimpleNamespace(
-            controller=SimpleNamespace(address=0x7112),
+            controller=SimpleNamespace(address=0x7112, channel=0),
             changeset=123,
             capabilities={
                 str(index): SimpleNamespace(
@@ -128,6 +128,46 @@ class VBusPerformanceTests(unittest.TestCase):
         restored.finish("entry_unloaded", deadline)
         self.assertEqual(restored.previous, report)
         self.assertTrue(restored.report()["comparable"])
+        self.assertEqual(restored.report()["comparison_status"], "comparable")
+        self.assertEqual(len(report["workload_digest"]), 64)
+
+    def test_comparison_requires_exact_workload_and_keeps_legacy_reports(self):
+        test = discovery.VBusPerformanceTest(release_version="1.3.2")
+
+        def run():
+            test.request()
+            names = test.plan(self.snapshot, self.inventory, self.now)
+            self.observe(test, names)
+            test.finish("entry_unloaded", self.now)
+
+        run()
+        first = test.latest
+        test.release_version = "1.3.3"
+        run()
+        self.assertTrue(test.report()["comparable"])
+        self.assertNotEqual(first["release_version"], test.latest["release_version"])
+        self.snapshot.capabilities["0"].index = 99
+        run()
+        self.assertFalse(test.report()["comparable"])
+        self.assertEqual(test.report()["comparison_status"], "context_changed")
+        run()
+        self.assertTrue(test.report()["comparable"])
+        self.snapshot.controller = SimpleNamespace(address=0x7112, channel=1)
+        run()
+        self.assertFalse(test.report()["comparable"])
+        legacy = {
+            key: value for key, value in test.latest.items() if key != "workload_digest"
+        }
+        restored = discovery.VBusPerformanceTest()
+        restored.restore(
+            {"serial": "gateway", "latest": test.latest, "previous": legacy},
+            "gateway",
+        )
+        self.assertEqual(restored.previous, legacy)
+        self.assertFalse(restored.report()["comparable"])
+        self.assertEqual(
+            restored.report()["comparison_status"], "workload_not_recorded"
+        )
 
     def test_refusal_stops_without_promoting_partial_stage(self):
         test = discovery.VBusPerformanceTest(periodic=True)

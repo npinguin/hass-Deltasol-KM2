@@ -131,8 +131,12 @@ test("Diagnostics is rightmost and reads native states without Engineering",()=>
   assert.equal(p.tabs().at(-1),"diagnostics");
   assert.ok(!p.visibleRows(asset,"overview").some(row=>row.depth==="diagnostics"));
   p.tab="diagnostics";
-  assert.match(p.diagnosticsView(),/Desired polling/);
+  assert.match(p.diagnosticsView(),/Gewenst pollinginterval/);
   assert.match(p.diagnosticsView(),/60 s/);
+  p._hass.language="fr";
+  assert.match(p.diagnosticsView(),/Intervalle souhaité/);
+  p._hass.language="en";
+  assert.match(p.diagnosticsView(),/Desired polling/);
   assert.equal(p.visibleRows(asset).length,1);
 });
 test("weekly preview carries authoritative baseline to native action",async()=>{

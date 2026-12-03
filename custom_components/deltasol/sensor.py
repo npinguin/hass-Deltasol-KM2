@@ -565,11 +565,7 @@ class CommunicationDiagnosticSensor(SensorEntity):
         self.kind = kind
         self._attr_unique_id = f"{entry.entry_id}_{kind}"
         self._attr_device_info = DeviceInfo(identifiers={gateway_identifier})
-        self._attr_name = {
-            "http_communication": "HTTP Communication",
-            "vbus_communication": "VBus Communication",
-            "vbus_performance": "VBus Performance Test",
-        }[kind]
+        self._attr_translation_key = kind
         self._attr_icon = "mdi:gauge" if kind == "vbus_performance" else "mdi:network"
 
     def _summary(self):

@@ -76,6 +76,17 @@
     }
   },
   "entity": {
+    "sensor": {
+      "http_communication": {
+        "name": "Comunicazione HTTP"
+      },
+      "vbus_communication": {
+        "name": "Comunicazione VBus"
+      },
+      "vbus_performance": {
+        "name": "Test prestazioni VBus"
+      }
+    },
     "button": {
       "vbus_performance_test": {
         "name": "Avvia test delle prestazioni VBus"

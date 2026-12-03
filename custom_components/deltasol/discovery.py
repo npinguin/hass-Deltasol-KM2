@@ -100,7 +100,15 @@ def performance_parameters(snapshot, inventory):
 
 
 def performance_report(
-    started, finished, address, changeset, keep_connected, samples, reason, version=None
+    started,
+    finished,
+    address,
+    changeset,
+    keep_connected,
+    samples,
+    reason,
+    version=None,
+    workload_digest=None,
 ):
     """A stage is verified only after every requested repeat passed."""
     passed = Counter(
@@ -120,6 +128,7 @@ def performance_report(
         ),
         "samples": list(samples),
         **({"release_version": version} if version else {}),
+        **({"workload_digest": workload_digest} if workload_digest else {}),
     }
 
 
@@ -190,6 +199,11 @@ def restore_performance_report(row):
             r"[0-9]{1,5}(\.[0-9]{1,5}){0,4}", version
         ):
             version = None
+        workload_digest = row.get("workload_digest")
+        if not isinstance(workload_digest, str) or not re.fullmatch(
+            r"[0-9a-f]{64}", workload_digest
+        ):
+            workload_digest = None
         return performance_report(
             started,
             finished,
@@ -199,6 +213,7 @@ def restore_performance_report(row):
             samples,
             reason,
             version,
+            workload_digest,
         )
     except (KeyError, TypeError, ValueError, OverflowError):
         return None
@@ -337,6 +352,10 @@ class VBusPerformanceTest:
         if not self.active:
             return
         controller, changeset = self.identity
+        workload = json.dumps(
+            [controller.channel, self.parameters], separators=(",", ":")
+        )
+        workload_digest = hashlib.sha256(workload.encode()).hexdigest()
         self.previous = self.latest
         self.latest = performance_report(
             self.started_at,
@@ -347,6 +366,7 @@ class VBusPerformanceTest:
             self.samples,
             reason,
             self.release_version,
+            workload_digest,
         )
         self.started_at = self.identity = None
         self.parameters = ()
@@ -362,14 +382,20 @@ class VBusPerformanceTest:
 
     def report(self):
         due = self.next_due()
-        comparable = bool(
-            self.latest
-            and self.previous
-            and all(
-                self.latest[key] == self.previous[key]
-                for key in ("controller_address", "changeset", "keep_connected")
-            )
+        context_keys = (
+            "controller_address",
+            "changeset",
+            "keep_connected",
+            "workload_digest",
         )
+        if not self.latest or not self.previous:
+            comparison_status = "no_previous_report"
+        elif not all(row.get("workload_digest") for row in (self.latest, self.previous)):
+            comparison_status = "workload_not_recorded"
+        elif all(self.latest[key] == self.previous[key] for key in context_keys):
+            comparison_status = "comparable"
+        else:
+            comparison_status = "context_changed"
         return {
             "periodic": self.periodic,
             "status": self.status,
@@ -378,7 +404,8 @@ class VBusPerformanceTest:
             "active_samples": list(self.samples),
             "latest": self.latest,
             "previous": self.previous,
-            "comparable": comparable,
+            "comparable": comparison_status == "comparable",
+            "comparison_status": comparison_status,
         }
 
 

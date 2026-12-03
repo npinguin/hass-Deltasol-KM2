@@ -221,6 +221,7 @@ def performance_summary(test):
         "latest": compact(report["latest"]),
         "previous": compact(report["previous"]),
         "comparable": report["comparable"],
+        "comparison_status": report["comparison_status"],
     }
 
 
