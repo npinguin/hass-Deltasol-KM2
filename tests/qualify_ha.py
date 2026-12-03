@@ -7136,7 +7136,19 @@ async def native_temperature_fallback(hass, entry, registry):
         assert SENSOR_UID in telemetry.data
         assert SENSOR_UID in telemetry.stale_http_keys
         assert float(hass.states.get(sensor).state) == 42
-        assert hass.states.get(sensor).attributes["freshness"] == "cached"
+        attributes = hass.states.get(sensor).attributes
+        assert attributes["freshness"] == "cached"
+        assert attributes["packet_age_seconds"] == 30
+        first_receipt = attributes["observed_at"]
+        Peer.packet_timestamp += 1
+        await telemetry.async_refresh()
+        attributes = hass.states.get(sensor).attributes
+        assert attributes["packet_age_seconds"] == 29
+        assert attributes["freshness"] == "cached"
+        receipt = attributes["observed_at"]
+        assert receipt > first_receipt
+        await telemetry.async_refresh()
+        assert hass.states.get(sensor).attributes["observed_at"] == receipt
         assert SENSOR_UID not in telemetry.action_telemetry
         assert telemetry.update_interval.total_seconds() == 60
         before = Peer.temperature_reads

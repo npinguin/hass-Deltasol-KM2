@@ -1001,6 +1001,8 @@ class DeltasolSensor(CoordinatorEntity, SensorEntity):
             and not mapping
             and key in getattr(self.coordinator, "stale_http_keys", ())
         )
+        packet = getattr(endpoint, "packet_at", None)
+        snapshot = getattr(endpoint, "snapshot_at", None)
         attr = {
             "source": "vbus" if mapping else "http",
             "source_mapping": mapping
@@ -1011,15 +1013,10 @@ class DeltasolSensor(CoordinatorEntity, SensorEntity):
             ),
             "observed_at": stamp.isoformat() if stamp else None,
             "captured_at": None,
-            "packet_at": (
-                packet_at.isoformat()
-                if (
-                    packet_at := getattr(
-                        endpoint,
-                        "packet_at",
-                        None,
-                    )
-                )
+            "packet_at": packet.isoformat() if packet else None,
+            "packet_age_seconds": (
+                (snapshot - packet).total_seconds()
+                if packet is not None and snapshot is not None and snapshot >= packet
                 else None
             ),
             "freshness": (

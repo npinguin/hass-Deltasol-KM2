@@ -707,8 +707,7 @@ async def _async_restore_observations(hass, runtime, *, telemetry_only=False):
                     {
                         key: endpoint
                         for key, endpoint in live.items()
-                        if key not in telemetry.stale_http_keys
-                        and key not in telemetry.unobserved_module_keys
+                        if key not in telemetry.unobserved_module_keys
                     },
                     telemetry.api.product_details["serial"],
                     stamp,
@@ -1760,7 +1759,9 @@ def reconcile_telemetry(previous, current, serial, observed_at, *, rebased=()):
     """Keep prior observations only within the same verified gateway identity.
 
     This is historical evidence, not a replacement for the live HTTP snapshot.
-    A missing field is not an observation and never refreshes its timestamp.
+    A newly received cached packet can be retained with its actual receipt
+    time. Repeated, rejected or missing packets never renew an observation.
+    Fresh write authority is evaluated separately.
     """
     observations = {
         key: observation
@@ -2134,8 +2135,7 @@ class DeltasolCoordinator(DataUpdateCoordinator):
                         {
                             key: endpoint
                             for key, endpoint in data.items()
-                            if key not in self.stale_http_keys
-                            and key not in self.unobserved_module_keys
+                            if key not in self.unobserved_module_keys
                         },
                         self.api.product_details["serial"],
                         received_at,
