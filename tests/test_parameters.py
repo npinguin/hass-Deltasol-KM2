@@ -8274,7 +8274,9 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                             self.assertEqual(owner._pending_names, {"dependent"})
                             self.assertEqual(owner._pending_weekly_owners, {"weekly"})
                             owner._prioritize_control_recovery.assert_called()
-                            self.assertEqual(owner.update_interval, timedelta(seconds=5))
+                            self.assertEqual(
+                                owner.update_interval, timedelta(seconds=5)
+                            )
                             if phase == "identity_missing":
                                 read.assert_not_awaited()
                             else:
@@ -8677,9 +8679,7 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_background_slot_waits_without_holding_foreground_lock(self):
         lock = asyncio.Lock()
-        api = SimpleNamespace(
-            parameter_cooldown_remaining=Mock(side_effect=(5, 3, 0))
-        )
+        api = SimpleNamespace(parameter_cooldown_remaining=Mock(side_effect=(5, 3, 0)))
         waits = []
 
         async def normal_traffic(delay):
