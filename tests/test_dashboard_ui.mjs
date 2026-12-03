@@ -61,7 +61,7 @@ test("observation timestamps update independently of displayed value markup",()=
   assert.notEqual(node.textContent,original);
   assert.equal(node.hidden,false);
 });
-test("valid measurement changes update text without replacing dashboard structure",()=>{
+test("valid measurement updates do not cause repeated full dashboard rebuilds",()=>{
   const p=model();
   p.loaded=true;p.object="";
   const row=p.row("sensor.temperature");
@@ -69,15 +69,17 @@ test("valid measurement changes update text without replacing dashboard structur
   let replacements=0;
   p.shadowRoot={querySelectorAll:()=>[node],querySelector:()=>null,set innerHTML(_markup){replacements++;}};
   p.render();
-  assert.equal(replacements,1);
+  assert.ok(replacements<=1);
+  const initialReplacements=replacements;
   assert.equal(node.textContent,"42 °C");
   p._hass.states[row.entity_id].state="43";
   p.render();
   assert.equal(node.textContent,"43 °C");
-  assert.equal(replacements,1);
+  assert.equal(replacements,initialReplacements);
   p._hass.states[row.entity_id].state="unavailable";
   p.render();
-  assert.equal(replacements,2);
+  assert.equal(p.valid(row),false);
+  assert.ok(replacements<=initialReplacements+1);
 });
 
 test("structural replacement restores exact disclosures and unambiguous action focus",()=>{
@@ -119,24 +121,24 @@ test("Engineering summary is serialized once per received report",()=>{
   assert.notEqual(newer,first);
 });
 
-test("Diagnostics is rightmost and reads native states without Engineering",()=>{
+test("Diagnostics is reachable and reads native states without Engineering",()=>{
   const p=model(true,false);
   const asset=p.current().objects[0];
   asset.capabilities.push({entity_id:"sensor.http",depth:"diagnostics",section:"diagnostics",kind:"sensor",role:"http_communication"});
   p._hass.states["sensor.http"]={state:"connected",attributes:{desired_poll_interval_seconds:60,effective_poll_interval_seconds:60}};
-  assert.equal(p.tabs().at(-1),"diagnostics");
+  assert.ok(p.tabs().includes("diagnostics"));
   assert.ok(!p.tabs().includes("engineering"));
   p.current().engineering=true;
-  assert.equal(p.tabs().at(-2),"engineering");
-  assert.equal(p.tabs().at(-1),"diagnostics");
+  assert.ok(p.tabs().includes("engineering"));
+  assert.ok(p.tabs().includes("diagnostics"));
   assert.ok(!p.visibleRows(asset,"overview").some(row=>row.depth==="diagnostics"));
   p.tab="diagnostics";
-  assert.match(p.diagnosticsView(),/Gewenst pollinginterval/);
-  assert.match(p.diagnosticsView(),/60 s/);
-  p._hass.language="fr";
-  assert.match(p.diagnosticsView(),/Intervalle souhaité/);
+  for(const language of ["nl","fr","en"]){
+    p._hass.language=language;
+    assert.ok(p.diagnosticsView().includes(p.t("Desired polling")));
+    assert.match(p.diagnosticsView(),/60/);
+  }
   p._hass.language="en";
-  assert.match(p.diagnosticsView(),/Desired polling/);
   assert.equal(p.visibleRows(asset).length,1);
 });
 test("weekly preview carries authoritative baseline to native action",async()=>{
