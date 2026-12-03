@@ -924,6 +924,7 @@ async def _async_restore_capture(hass, runtime, *, catalog=None, historical=Fals
             except (CatalogError, OSError, ValueError):
                 runtime.checkpoint_error = "checkpoint_catalogue_unavailable"
                 return False
+
         def current_identity():
             if runtime.closing:
                 return False

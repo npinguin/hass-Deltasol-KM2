@@ -8370,6 +8370,13 @@ async def native_vbus_performance_test(hass, entry, registry):
 
     from custom_components.deltasol import DeltasolRelayCoordinator
 
+    manifest = json.loads(
+        Path(
+            hass.config.path("custom_components", "deltasol", "manifest.json")
+        ).read_text(encoding="utf-8")
+    )
+    release_version = manifest["version"]
+    assert isinstance(release_version, str) and release_version
     runtime = entry.runtime_data
     relay = runtime.relay_coordinator
     test = runtime.performance_test
@@ -8478,14 +8485,14 @@ async def native_vbus_performance_test(hass, entry, registry):
                         await asyncio.sleep(0.1)
                 report = test.latest
                 assert report["status"] == "complete", report
-                assert report["release_version"] == "1.3.2", report
+                assert report["release_version"] == release_version, report
                 assert report["maximum_verified_batch"] == 16, report
                 diagnostic = registry.async_get_entity_id(
                     "sensor", "deltasol", f"{entry.entry_id}_vbus_performance"
                 )
                 assert diagnostic
                 latest = hass.states.get(diagnostic).attributes["latest"]
-                assert latest["release_version"] == "1.3.2"
+                assert latest["release_version"] == release_version
                 assert latest["maximum_verified_batch"] == 16
                 assert [sample["requested"] for sample in report["samples"]] == (
                     [1] * 3 + [4] * 3 + [8] * 3 + [16] * 3
@@ -8630,7 +8637,7 @@ async def native_vbus_performance_test(hass, entry, registry):
                     == diagnostic
                 )
                 attributes = hass.states.get(diagnostic).attributes
-                assert attributes["latest"]["release_version"] == "1.3.2"
+                assert attributes["latest"]["release_version"] == release_version
                 assert attributes["previous"]["finished_at"] == report["finished_at"]
                 assert not attributes["periodic"]
                 assert (
