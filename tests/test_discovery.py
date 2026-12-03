@@ -236,7 +236,9 @@ class DiscoveryTests(unittest.TestCase):
         self.assertEqual(fields[0]["vbus_candidates"], [])
         self.assertNotIn("private-", json.dumps(fields))
 
-    def test_stale_identity_preserves_mapping_evidence_without_runtime_eligibility(self):
+    def test_stale_identity_preserves_mapping_evidence_without_runtime_eligibility(
+        self,
+    ):
         diagnostics = importlib.import_module(f"{PACKAGE}.diagnostics")
         key = "00_0010_7112_0100__000_2_0"
         endpoint = SimpleNamespace(
@@ -254,8 +256,9 @@ class DiscoveryTests(unittest.TestCase):
         )[0]
         changeset = profile.configuration_changeset
         catalogue = SimpleNamespace(
-            matches=lambda address, layout: (address, layout)
-            == (identity.address, changeset),
+            matches=lambda address, layout: (
+                (address, layout) == (identity.address, changeset)
+            ),
             by_name={
                 "Sensor_Regler_S1_Wert_C": SimpleNamespace(
                     index=225,
