@@ -300,6 +300,7 @@ def telemetry_field_inventory(telemetry, discovery, capture, catalogue_identity)
     if catalog is None and matching_capture:
         catalog = capture.catalog
     selected_routes = telemetry.equivalent_sensor_routes
+    module_route_presence = getattr(telemetry, "module_route_presence", {})
     for key in sorted(known.keys() | live.keys()):
         previous, stamp = known.get(key, (None, None))
         endpoint = live.get(key, previous)
@@ -370,7 +371,7 @@ def telemetry_field_inventory(telemetry, discovery, capture, catalogue_identity)
             unit = None
         numeric = type(value) is int or (type(value) is float and isfinite(value))
         packet_at, snapshot_at = telemetry.http_packet_times.get(key, (None, None))
-        presence = getattr(telemetry, "module_route_presence", {}).get(key)
+        presence = module_route_presence.get(key)
         row = {
             "channel": f"{device.channel:02X}",
             "source_address": f"{device.address:04X}",

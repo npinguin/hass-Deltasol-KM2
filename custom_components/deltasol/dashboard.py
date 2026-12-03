@@ -413,9 +413,17 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
         assignments = {}
         visible_devices = {}
         observations = {}
+        capability_identities = {}
+        module_route_presence = {}
+        equivalent_identity_groups = {}
         # Single-control authorization needs no sensor routing or alias scan.
         # Non-sensor controls use the exact same row/access logic below.
         if target_entity is None:
+            # One synchronous projection uses a single set of native source
+            # maps. Do not revalidate the cached snapshot for each sensor row.
+            capability_identities = telemetry.capability_identities
+            module_route_presence = telemetry.module_route_presence
+            equivalent_identity_groups = telemetry.equivalent_sensor_identity_groups
             for key, (endpoint, timestamp) in telemetry.telemetry_observations.items():
                 serial = endpoint.product_details["serial"]
                 for uid in registered_sensor_ids(registry, entry.entry_id, serial, key):
@@ -468,9 +476,7 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
                 and setting is None
             )
             routes = observations.get(row.unique_id, ())
-            identities = [
-                telemetry.capability_identities.get(key, "") for key, _, _ in routes
-            ]
+            identities = [capability_identities.get(key, "") for key, _, _ in routes]
             command = (
                 row.entity_id.startswith("sensor.")
                 and bool(identities)
@@ -520,7 +526,7 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
                 (row for row, *_ in visible_rows),
                 entry.entry_id,
                 {**telemetry.historical_data, **current},
-                telemetry.equivalent_sensor_identity_groups,
+                equivalent_identity_groups,
             ):
                 primary = canonical_sensor_primary(group)
                 duplicates.update(row.entity_id for row in group if row != primary)
@@ -563,7 +569,7 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
                             in device.identifiers
                         )
                         or (
-                            (logical := telemetry.capability_identities.get(key))
+                            (logical := capability_identities.get(key))
                             and (DOMAIN, f"vbus:{capability_device_key(logical)}")
                             in device.identifiers
                         )
@@ -609,9 +615,7 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
                 parameter_current,
             )
             routes = observations.get(row.unique_id, ())
-            presence = {
-                telemetry.module_route_presence.get(key) for key, _, _ in routes
-            }
+            presence = {module_route_presence.get(key) for key, _, _ in routes}
             if telemetry_current and presence == {"not_observed"}:
                 availability = "module_not_observed"
             elif telemetry_current and presence == {"previously_observed_unavailable"}:
@@ -629,9 +633,7 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
                 and not any(
                     measurement_value(history[0], history[0].unit) is not None
                     for key, _, _ in routes
-                    for alias in telemetry.equivalent_sensor_identity_groups.get(
-                        key, (key,)
-                    )
+                    for alias in equivalent_identity_groups.get(key, (key,))
                     if (history := telemetry.telemetry_observations.get(alias))
                 )
             ):
@@ -653,7 +655,7 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
             )
             role, priority = capability_role(setting, state, depth)
             if routes and all(
-                "/command/" in telemetry.capability_identities.get(key, "")
+                "/command/" in capability_identities.get(key, "")
                 for key, _, _ in routes
             ):
                 role = "module_command"
@@ -661,7 +663,7 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
                 section = "diagnostics"
                 role = row.unique_id.removeprefix(f"{entry.entry_id}_")
             if routes and all(
-                telemetry.capability_identities.get(key, "").endswith("/volume/total")
+                capability_identities.get(key, "").endswith("/volume/total")
                 for key, _, _ in routes
             ):
                 section = "energy"
@@ -673,14 +675,12 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
                 row.entity_id.startswith("sensor.")
                 and routes
                 and all(
-                    telemetry.capability_identities.get(key, "").endswith(
-                        "/actual_speed"
-                    )
+                    capability_identities.get(key, "").endswith("/actual_speed")
                     for key, _, _ in routes
                 )
             ):
                 numbers = {
-                    telemetry.capability_identities[key].split("/")[-2]
+                    capability_identities[key].split("/")[-2]
                     for key, _, _ in routes
                 }
                 if len(numbers) == 1:
@@ -690,7 +690,7 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
                 row,
                 device,
                 observations,
-                telemetry.capability_identities,
+                capability_identities,
                 visible_targets,
             )
             asset = objects.setdefault(

@@ -2001,16 +2001,16 @@ class DeltasolCoordinator(DataUpdateCoordinator):
 
     def _refresh_telemetry_projection(self):
         """Derive source selection and identities once per existing snapshot."""
-        fallback = frozenset(self.fallback_keys)
-        stale = frozenset(self.stale_http_keys)
         if (
             self._module_groups_data is self.data
             and self._module_groups_observations is self.telemetry_observations
             and self._projection_success == self.last_update_success
-            and self._projection_fallback == fallback
-            and self._projection_stale == stale
+            and self._projection_fallback == self.fallback_keys
+            and self._projection_stale == self.stale_http_keys
         ):
             return
+        fallback = frozenset(self.fallback_keys)
+        stale = frozenset(self.stale_http_keys)
         current = self.data or {} if self.last_update_success else {}
         historical = self.historical_data
         structure = (
