@@ -11,7 +11,7 @@ import asyncio
 import struct
 from collections import Counter
 from collections.abc import Callable
-from contextlib import contextmanager, nullcontext
+from contextlib import asynccontextmanager, contextmanager, nullcontext
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from functools import cached_property, partial
@@ -2279,6 +2279,18 @@ async def run_parameter_job(hass, function, *args):
         raise
 
 
+@asynccontextmanager
+async def parameter_read_slot(owner, api, minimum_gap=0):
+    """Wait for normal traffic outside the existing exclusive owner."""
+    while True:
+        async with owner:
+            delay = api.parameter_cooldown_remaining(minimum_gap) if minimum_gap else 0
+            if delay <= 0:
+                yield
+                return
+        await asyncio.sleep(delay)
+
+
 async def refresh_relay_modes(
     telemetry,
     lock=None,
@@ -2291,6 +2303,7 @@ async def refresh_relay_modes(
     scope=None,
     progress=None,
     interrupt_on_failure=False,
+    background_gap=0,
 ):
     """Serialize each read and its observation commit, yielding between grants."""
     owner = lock if lock is not None else nullcontext()
@@ -2300,7 +2313,7 @@ async def refresh_relay_modes(
             (None,) if initial or interrupt_on_failure else (*RELAY_RETRY_DELAYS, None)
         ):
             try:
-                async with owner:
+                async with parameter_read_slot(owner, telemetry.api, background_gap):
                     if guard is not None:
                         guard()
                     if not telemetry.last_update_success:
@@ -2406,8 +2419,11 @@ class RelayParameters:
         """Return an immutable snapshot without blocking the event loop."""
         return self._health
 
-    def cooldown_remaining(self):
-        return max(0, self._next_session - monotonic())
+    def cooldown_remaining(self, minimum_gap=0):
+        if not self._next_session:
+            return 0
+        extra = max(0, minimum_gap - self._cooldown())
+        return max(0, self._next_session + extra - monotonic())
 
     def _cooldown(self):
         if not self._failure_streak:
