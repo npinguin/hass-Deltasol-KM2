@@ -2280,15 +2280,27 @@ async def run_parameter_job(hass, function, *args):
 
 
 @asynccontextmanager
-async def parameter_read_slot(owner, api, minimum_gap=0):
-    """Wait for normal traffic outside the existing exclusive owner."""
+async def parameter_read_slot(owner, api, minimum_gap=0, *, wakeup=None):
+    """Wait for normal traffic outside the owner; allow capture to stop."""
     while True:
+        if wakeup is not None and wakeup.is_set():
+            yield False
+            return
         async with owner:
+            if wakeup is not None and wakeup.is_set():
+                yield False
+                return
             delay = api.parameter_cooldown_remaining(minimum_gap) if minimum_gap else 0
             if delay <= 0:
-                yield
+                yield True
                 return
-        await asyncio.sleep(delay)
+        if wakeup is None:
+            await asyncio.sleep(delay)
+        else:
+            try:
+                await asyncio.wait_for(wakeup.wait(), timeout=delay)
+            except TimeoutError:
+                pass
 
 
 async def refresh_relay_modes(
