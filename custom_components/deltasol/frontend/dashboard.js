@@ -645,7 +645,7 @@ class ResolDashboard extends HTMLElement {
     this.notice = "";
     this.loaded = false;
     this.loading = false;
-    this.pending = false;
+    this.actions = new Map();
     this.report = null;
     this.query = "";
     this.filter = "all";
@@ -712,7 +712,7 @@ class ResolDashboard extends HTMLElement {
     const rows=this.rows();
     // Compatibility fallback for a connection without native subscriptions.
     if(!this.projectionSubscription&&this.installations.some(installation=>installation.objects.some(asset=>asset.capabilities.some(row=>previous?.states?.[row.entity_id]!==hass.states?.[row.entity_id])))){this.load();return;}
-    if(this.editor||this.pending||this.shadowRoot.activeElement?.matches("input,select,textarea"))return;
+    if(this.editor||this.shadowRoot.activeElement?.matches("input,select,textarea")){this.updateObservationLabels();return;}
     if(previous?.language!==hass.language||rows.some(row=>previous?.states?.[row.entity_id]!==hass.states?.[row.entity_id])){
       this.render();
     }
@@ -732,7 +732,7 @@ class ResolDashboard extends HTMLElement {
       if(!this.isConnected||this.brandTheme!==dark)return;
       if(this.brandUrl)URL.revokeObjectURL(this.brandUrl);
       this.brandUrl=URL.createObjectURL(image);
-      if(!this.editor&&!this.pending)this.render();
+      if(!this.editor)this.render();
     }catch{/* RESOL text remains visible when HA brand service is unavailable. */}
   }
   async loadNativeLabels(){
@@ -745,13 +745,28 @@ class ResolDashboard extends HTMLElement {
       const localize=await hass.loadBackendTranslation("entity",["deltasol"]);
       if(this.nativeLabelsLanguage!==language)return;
       this.nativeLocalize=localize;
-      if(this.isConnected&&!this.editor&&!this.pending)this.render();
+      if(this.isConnected&&!this.editor)this.render();
     }catch{/* The registry name remains the fallback. */}
   }
   language(){const code=(this._hass?.language||"en").slice(0,2);return TEXT[code]?code:"en";}
   t(key){return TEXT[this.language()][key]??TEXT.en[key]??key;}
   formatNumber(value){return new Intl.NumberFormat(this.language(),{maximumFractionDigits:6,useGrouping:false}).format(value);}
 
+  get pending(){return Boolean(this.actions?.get(this.context)?.pending);}
+  feedback(){const action=this.actions?.get(this.context);return action?.pending?action.label+": "+this.t("working")+(action.requested? " · "+action.requested:""):this.notice||(action?.message?action.label+": "+action.message:"");}
+  beginAction(row,value=null){
+    if(!this.allowed(row))return null;
+    const context=this.context;
+    const requested=value==null?"":typeof value==="boolean"?this.optionLabel(value?"On":"Off"):typeof value==="number"?this.formatNumber(value):this.optionLabel(value);
+    const action={context,id:row.entity_id,label:this.capabilityLabel(row),requested,pending:true,message:""};
+    this.actions.set(context,action);this.notice="";this.render();
+    return action;
+  }
+  finishAction(action,message){
+    if(this.actions.get(action.context)!==action)return;
+    action.pending=false;action.message=message;
+    if(this.context===action.context){this.notice=message;this.render();}
+  }
   current(){return this.installations.find(item=>item.id===this.context);}
   rows(){return this.current()?.objects.flatMap(asset=>asset.capabilities)||[];}
   row(id){return this.rows().find(row=>row.entity_id===id);}
@@ -785,7 +800,8 @@ class ResolDashboard extends HTMLElement {
       }
     }
     this.loaded=true;
-    if(scopeChanged||reviewChanged||!this.editor&&!this.pending&&!this.shadowRoot?.activeElement?.matches("input,select,textarea"))this.render();
+    if(scopeChanged||reviewChanged||!this.editor&&!this.shadowRoot?.activeElement?.matches("input,select,textarea"))this.render();
+    else this.updateObservationLabels();
     if(this.tab==="engineering"&&current?.engineering&&!this.report&&!this.engineeringRequest)this.engineering();
   }
   tabs(){
@@ -872,7 +888,12 @@ class ResolDashboard extends HTMLElement {
     return (row.kind==="select"||row.kind==="switch"?this.optionLabel(row.kind==="switch"?(state.state==="on"?"On":"Off"):state.state):numeric?this.formatNumber(Number(state.state)):state.state)+(unit?" "+unit:"");
   }
   valid(row){const state=this.state(row);return Boolean(state&&state.state!=="unknown"&&state.state!=="unavailable"&&(!row.availability||row.availability==="available"));}
-  allowed(row){return row.control&&(this.valid(row)||row.kind==="button"&&this.state(row)?.state==="unknown")&&!this.pending;}
+  canControl(row){return Boolean(row?.control&&(this.valid(row)||row.kind==="button"&&this.state(row)?.state==="unknown"));}
+  allowed(row){return this.canControl(row)&&!this.pending;}
+  actionHint(row){
+    const action=this.actions?.get(this.context);
+    return action?.pending&&action.id===row.entity_id?'<small role="status">'+escape(this.t("working")+(action.requested?" · "+action.requested:""))+'</small>':"";
+  }
   control(row){
     const id=escape(row.entity_id), state=this.state(row), attrs=state?.attributes||{},disabled=this.allowed(row)?"":"disabled";
     if(!row.control)return "";
@@ -901,7 +922,7 @@ class ResolDashboard extends HTMLElement {
     const access=control&&["number","select","switch","text"].includes(row.kind)&&!row.control&&this.valid(row)?'<small>'+escape(this.t("not_writable"))+'</small>':"";
     const liveValue=row.kind==="sensor"&&row.depth==="status"&&this.valid(row)?' data-live-value="'+escape(row.entity_id)+'"':"";
     const evidence=this.tab==="engineering"?'<details data-disclosure="'+escape(JSON.stringify(["source",row.entity_id]))+'"><summary>'+escape(this.t("source"))+'</summary><pre>'+escape(JSON.stringify({entity_id:row.entity_id,parameter:row.parameter,index:row.reference_index,source_address:row.source_address,controller_address:row.controller_address,references:row.live_reference_context,telemetry_packet:row.telemetry_packet,telemetry_field:row.telemetry_field,telemetry_source:row.telemetry_source,telemetry_parameter_mapping:row.telemetry_parameter_mapping,availability:row.availability},null,2))+'</pre></details>':"";
-    return '<div class="line"><div class="grow">'+this.entityLink(row,'<span class="value'+(this.valid(row)||["inactive","module_not_observed","input_unconfirmed"].includes(row.availability)?"":" warning")+'"'+liveValue+'>'+escape(this.value(row))+'</span>')+(reason?'<small class="'+(["module_not_observed","input_unconfirmed"].includes(row.availability)?"muted":"warning")+'">'+escape(reason)+'</small>':"")+(historical?'<div class="muted">'+escape(this.t("last_known")+": "+previous)+'</div>':"")+(historical?'<small style="display:block">'+escape(this.t("last_observed"))+': '+escape(new Date(row.last_observed_at).toLocaleString(this._hass?.language))+'</small>':'<small data-observed="'+escape(row.entity_id)+'" hidden></small>')+limits+access+evidence+'</div><div class="actions">'+(control?this.control(row):"")+'</div></div>';
+    return '<div class="line"><div class="grow">'+this.entityLink(row,'<span class="value'+(this.valid(row)||["inactive","module_not_observed","input_unconfirmed"].includes(row.availability)?"":" warning")+'"'+liveValue+'>'+escape(this.value(row))+'</span>')+(reason?'<small class="'+(["module_not_observed","input_unconfirmed"].includes(row.availability)?"muted":"warning")+'">'+escape(reason)+'</small>':"")+(historical?'<div class="muted">'+escape(this.t("last_known")+": "+previous)+'</div>':"")+(historical?'<small style="display:block">'+escape(this.t("last_observed"))+': '+escape(new Date(row.last_observed_at).toLocaleString(this._hass?.language))+'</small>':'<small data-observed="'+escape(row.entity_id)+'" hidden></small>')+limits+access+this.actionHint(row)+evidence+'</div><div class="actions">'+(control?this.control(row):"")+'</div></div>';
   }
   visibleRows(asset,tab=this.tab){
     // Keep unconfirmed, unnamed inputs in object details and Engineering.
@@ -958,7 +979,7 @@ class ResolDashboard extends HTMLElement {
   }
   routineControls(){
     const assets=(this.current()?.objects||[]).filter(asset=>!this.object||asset.id===this.object);
-    const rows=assets.flatMap(asset=>asset.capabilities.filter(row=>row.depth==="controls"&&this.allowed(row)&&(this.tab==="overview"||row.section===this.tab)).map(row=>({asset,row})));
+    const rows=assets.flatMap(asset=>asset.capabilities.filter(row=>row.depth==="controls"&&this.canControl(row)&&(this.tab==="overview"||row.section===this.tab)).map(row=>({asset,row})));
     return rows.sort((a,b)=>(b.row.priority||0)-(a.row.priority||0)||String(a.asset.name).localeCompare(String(b.asset.name)));
   }
   routineView(){
@@ -1080,13 +1101,14 @@ class ResolDashboard extends HTMLElement {
     if(!row?.change||!this.allowed(row)||!row.change.token||!this.current()?.settings)return;
     if(action!=="accept"&&!row.change[action])return;
     if(row.change.status!=="change_confirmed"&&!window.confirm(this.t("change_review")))return;
-    const context=this.context;
-    this.pending=true;this.notice=this.t("working");this.render();
+    const pending=this.beginAction(row);
+    if(!pending)return;
+    let message;
     try{
-      const result=await this._hass.callWS({type:"deltasol/dashboard/action",entry_id:context,entity_id:row.entity_id,value:null,change_action:action,change_token:row.change.token});
-      if(this.context===context)this.notice=this.t(result.outcome);
-    }catch(error){if(this.context===context)this.notice=this.t(error?.code==="action_rejected"?"action_rejected":"action_uncertain");}
-    finally{this.pending=false;await this.load();this.render();}
+      const result=await this._hass.callWS({type:"deltasol/dashboard/action",entry_id:pending.context,entity_id:row.entity_id,value:null,change_action:action,change_token:row.change.token});
+      message=this.t(result.outcome);
+    }catch(error){message=this.t(error?.code==="action_rejected"?"action_rejected":"action_uncertain");}
+    finally{this.finishAction(pending,message);if(this.context===pending.context)await this.load();}
   }
   diagnosticsView(){
     const rows=this.rows().filter(row=>row.depth==="diagnostics");
@@ -1195,7 +1217,7 @@ class ResolDashboard extends HTMLElement {
     const count=this.attentionItems().length;
     const options=this.installations.map(item=>'<option value="'+escape(item.id)+'" '+(item.id===this.context?"selected":"")+'>'+escape(item.name)+'</option>').join("");
     const objects=assets.map(asset=>'<option value="'+escape(asset.id)+'" '+(asset.id===this.object?"selected":"")+'>'+escape(this.objectTitle(asset))+'</option>').join("");
-    const markup='<style>'+style+'</style><main><header>'+(this.brandUrl?'<img class="brand" alt="" src="'+escape(this.brandUrl)+'">':"")+'<h1 class="grow">RESOL</h1><select id="installation" aria-label="'+escape(this.t("installation"))+'">'+options+'</select><button data-refresh>'+escape(this.t("refresh"))+'</button></header><nav aria-label="'+escape(this.t("navigation"))+'">'+tabs.map(tab=>'<button data-tab="'+tab+'" class="'+(this.tab===tab?"active":"")+'" aria-current="'+(this.tab===tab?"page":"false")+'">'+escape(this.t(tab))+'</button>').join("")+'</nav><div role="status" aria-live="polite" class="notice">'+escape(this.notice)+'</div>'+(!this.loaded?'<p>'+escape(this.t("loading"))+'</p>':!installation?'<p>'+escape(this.t("empty"))+'</p>':'<div class="toolbar"><select id="object" aria-label="'+escape(this.t("choose"))+'"><option value="">'+escape(this.t("all"))+'</option>'+objects+'</select>'+(this.tab==="overview"?'<span class="'+(count?"warning":"muted")+'">'+escape(count?this.t("attention")+": "+count:this.t("status"))+'</span>':"")+'</div>'+(this.tab==="settings"?'<section class="card"><h2>'+escape(this.t("configure"))+'</h2><p>'+escape(this.t("configure_help"))+'</p><p class="muted">'+escape(this.t("unsupported"))+'</p><a href="/config/integrations/integration/deltasol">'+escape(this.t("configure"))+'</a></section>':"")+(this.tab==="engineering"?this.summary()+this.engineeringView():"")+(this.tab==="overview"?this.summary()+this.attentionView()+(!this.object?this.routineView():""):"")+this.domainTask()+(this.tab==="settings"?this.changesView():"")+this.cards()+(this.tab==="settings"?this.weekView():this.object&&this.tab!=="engineering"?this.weekView(false):""))+(this.editor?this.editorView():"")+'</main>';
+    const markup='<style>'+style+'</style><main><header>'+(this.brandUrl?'<img class="brand" alt="" src="'+escape(this.brandUrl)+'">':"")+'<h1 class="grow">RESOL</h1><select id="installation" aria-label="'+escape(this.t("installation"))+'">'+options+'</select><button data-refresh>'+escape(this.t("refresh"))+'</button></header><nav aria-label="'+escape(this.t("navigation"))+'">'+tabs.map(tab=>'<button data-tab="'+tab+'" class="'+(this.tab===tab?"active":"")+'" aria-current="'+(this.tab===tab?"page":"false")+'">'+escape(this.t(tab))+'</button>').join("")+'</nav><div role="status" aria-live="polite" class="notice">'+escape(this.feedback())+'</div>'+(!this.loaded?'<p>'+escape(this.t("loading"))+'</p>':!installation?'<p>'+escape(this.t("empty"))+'</p>':'<div class="toolbar"><select id="object" aria-label="'+escape(this.t("choose"))+'"><option value="">'+escape(this.t("all"))+'</option>'+objects+'</select>'+(this.tab==="overview"?'<span class="'+(count?"warning":"muted")+'">'+escape(count?this.t("attention")+": "+count:this.t("status"))+'</span>':"")+'</div>'+(this.tab==="settings"?'<section class="card"><h2>'+escape(this.t("configure"))+'</h2><p>'+escape(this.t("configure_help"))+'</p><p class="muted">'+escape(this.t("unsupported"))+'</p><a href="/config/integrations/integration/deltasol">'+escape(this.t("configure"))+'</a></section>':"")+(this.tab==="engineering"?this.summary()+this.engineeringView():"")+(this.tab==="overview"?this.summary()+this.attentionView()+(!this.object?this.routineView():""):"")+this.domainTask()+(this.tab==="settings"?this.changesView():"")+this.cards()+(this.tab==="settings"?this.weekView():this.object&&this.tab!=="engineering"?this.weekView(false):""))+(this.editor?this.editorView():"")+'</main>';
     // Only the text of valid native read-only measurements is dynamic.
     // Availability, warnings, controls and permissions stay in the structure.
     const structure=markup.replace(/(<span class="value" data-live-value="[^"]*">)[^<]*(<\/span>)/g,"$1$2");
@@ -1336,24 +1358,24 @@ class ResolDashboard extends HTMLElement {
   }
   async action(row,value,preview=false){
     if(!row||!this.allowed(row))return;
-    const editor=this.editor,context=this.context;
-    this.pending=true;
-    this.notice=this.t("working");
-    this.render();
+    const editor=this.editor,review=row.schedule&&!preview?editor?.review:null;
+    const pending=this.beginAction(row,value);
+    if(!pending)return;
+    let message="";
     try{
-      const review=row.schedule&&!preview?this.editor?.review:null;
-      const result=await this._hass.callWS({type:"deltasol/dashboard/action",entry_id:this.context,entity_id:row.entity_id,value,preview,...(review?{expected:review.expected,references:review.references,reference_token:review.reference_token}:{})});
-      if(this.context!==context)return;
+      const result=await this._hass.callWS({type:"deltasol/dashboard/action",entry_id:pending.context,entity_id:row.entity_id,value,preview,...(review?{expected:review.expected,references:review.references,reference_token:review.reference_token}:{})});
+      const sameEditor=this.context===pending.context&&this.editor===editor;
       if(preview){
-        if(this.editor&&this.editor===editor&&this.row(row.entity_id)?.control){this.editor.review=result;this.notice="";}
-      }else{this.notice=this.t(result.outcome)+(result.value==null?"":": "+(typeof result.value==="number"?this.formatNumber(result.value):this.optionLabel(result.value)));this.editor=null;}
-    }catch(error){
-      if(this.context===context){
-        this.notice=this.t(error?.code==="action_rejected"?"action_rejected":"action_uncertain");
-        if(this.editor)this.editor.review=null;
+        if(sameEditor&&editor&&this.row(row.entity_id)?.control&&editor.windows.map(pair=>pair.join("-")).join(", ")===value){editor.review=result;}
+      }else{
+        message=this.t(result.outcome)+(result.value==null?"":": "+(typeof result.value==="number"?this.formatNumber(result.value):this.optionLabel(result.value)));
+        if(sameEditor&&editor?.id===row.entity_id)this.editor=null;
       }
+    }catch(error){
+      message=this.t(error?.code==="action_rejected"?"action_rejected":"action_uncertain");
+      if(this.context===pending.context&&this.editor===editor&&editor)editor.review=null;
     }
-    finally{this.pending=false;this.render();}
+    finally{this.finishAction(pending,message);}
   }
   inspect(row){
     if(!row||!this.row(row.entity_id))return;
@@ -1361,8 +1383,7 @@ class ResolDashboard extends HTMLElement {
   }
   change(event){
     const target=event.target;
-    if(this.pending){this.render();return;}
-    if(target.id==="installation"){this.context=target.value;this.object="";this.editor=null;this.report=null;this.engineeringRequest=null;if(!this.tabs().includes(this.tab))this.tab="overview";this.render();if(this.tab==="engineering")this.engineering();}
+    if(target.id==="installation"){this.context=target.value;this.notice="";this.object="";this.editor=null;this.report=null;this.engineeringRequest=null;if(!this.tabs().includes(this.tab))this.tab="overview";this.render();if(this.tab==="engineering")this.engineering();}
     if(target.id==="object")this.selectObject(target.value);
     if(target.id==="technical-filter"){this.filter=target.value;this.page=0;this.renderInventory();}
     if(target.dataset.window!==undefined&&this.editor){this.editor.windows[Number(target.dataset.window)][Number(target.dataset.edge)]=target.value;this.editor.review=null;this.render();}
@@ -1371,7 +1392,6 @@ class ResolDashboard extends HTMLElement {
     const button=event.target.closest("button");if(!button||button.disabled)return;
     const d=button.dataset;
     if(d.inspect){this.inspect(this.row(d.inspect));return;}
-    if(this.pending)return;
     if(d.refresh!==undefined){this.load();if(this.tab==="engineering")this.engineering();}
     else if(d.tab)this.selectTab(d.tab);
     else if(d.allSources!==undefined){this.object="";this.selectTab("overview");}

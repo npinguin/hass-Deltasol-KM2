@@ -20,12 +20,13 @@ function journey(){
     {entity_id:"number.dhw",name:"Heating function 2 loading on temperature",section:"hot_water",depth:"settings",kind:"number",control:true},
     {entity_id:"sensor.yield",name:"Heat yield",section:"energy",depth:"status",kind:"sensor",role:"energy"}
   ];
-  let admin=true,engineering=true;
+  let admin=true,engineering=true,delayedAction=null;
   const hass={language:"en",themes:{darkMode:getComputedStyle(document.body).getPropertyValue("--primary-text-color").trim()==="white"},states:{"sensor.temp":state("42",{unit_of_measurement:"°C"}),"select.mode":state("Auto",{options:["Auto","Off"]}),"text.week":state("08:00-10:00"),"button.discovery":state("unknown"),"number.solar":state("60",{min:30,max:85,step:1,unit_of_measurement:"°C"}),"number.dhw":state("45",{min:10,max:80,step:1,unit_of_measurement:"°C"}),"sensor.yield":state("1200",{unit_of_measurement:"Wh"})},callWS:async request=>{
     calls.push(request);
     if(request.type==="brands/access_token")return {token:"test-brand"};
     if(request.type.endsWith("/list"))return [{id:"one",name:"System 1",settings:admin,engineering:admin&&engineering,health:{telemetry:true,parameter_access:true,catalogue:true,selector_coverage:{total:16,attempted:16,observed:12,unresolved:3,refused:1,layout_mismatch:0,pending:0},checkpoint:"checkpoint_incompatible"},objects:[{id:"native",name:"RESOL Arrangement function 1",object_kind:"solid_fuel",object_number:1,capabilities:rows.filter(row=>admin||row.depth!=="engineering"&&row.depth!=="settings")}]},{id:"two",name:"System 2",settings:admin,engineering:false,objects:[]}];
     if(request.type.endsWith("/engineering"))return {configuration_discovery:{parameters:{Schema:{status:"read"}}}};
+    if(request.type.endsWith("/action")&&request.entity_id==="select.mode"&&delayedAction)return new Promise(resolve=>{delayedAction.resolve=resolve;});
     if(request.type.endsWith("/action"))return request.preview?{value:request.value,expected:"08:00-10:00",references:["Heating"],reference_token:"known-links"}:{outcome:"observed",value:request.value};
     throw new Error("Unexpected request "+request.type);
   }};
@@ -88,8 +89,27 @@ function journey(){
     const nav=root.querySelector('[data-tab="heating"]');nav.focus();panel.render();
     check(root.activeElement?.dataset.tab==="heating","Lost keyboard focus on rerender");
     check(root.textContent.includes("Heating mode"),"Missing routine control");
+    delayedAction={};
     choose('[data-input="select.mode"]',"Off");
     click('[data-apply="select.mode"]');await tick();
+    check(delayedAction.resolve&&panel.pending,"Missing pending action");
+    check(panel.state(panel.row("select.mode")).state==="Auto","Unconfirmed state changed");
+    const count=calls.filter(x=>x.entity_id==="select.mode").length;
+    click('[data-apply="select.mode"]');await tick();
+    check(calls.filter(x=>x.entity_id==="select.mode").length===count,"Duplicate action");
+    click('[data-tab="overview"]');
+    check(panel.tab==="overview","Pending action blocked navigation");
+    let during;
+    panel.addEventListener("hass-more-info",event=>{during=event.detail.entityId;},{once:true});
+    click('[data-inspect="sensor.temp"]');
+    check(during==="sensor.temp","Pending action blocked native inspection");
+    hass.states["sensor.temp"]=state("43",{unit_of_measurement:"°C"});
+    panel.hass=hass;await tick();
+    check(root.querySelector('[data-live-value="sensor.temp"]')?.textContent.includes("43"),"Pending action blocked telemetry");
+    choose("#installation","two");check(panel.context==="two","Pending action blocked installation navigation");
+    delayedAction.resolve({outcome:"observed",value:"Off"});await tick();delayedAction=null;
+    check(panel.context==="two","Late action changed installation");
+    choose("#installation","one");
     check(calls.some(x=>x.entity_id==="select.mode"&&x.value==="Off"),"Missing native action");
     click('[data-tab="settings"]');click('[data-edit="text.week"]');
     click("[data-preview]");await tick();

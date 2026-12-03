@@ -15,7 +15,7 @@ vm.runInNewContext(readFileSync(new URL("../custom_components/deltasol/frontend/
 
 function model(admin=false,engineering=false){
   const panel=Object.create(Panel.prototype);
-  panel.context="one";panel.tab="overview";panel.pending=false;
+  panel.context="one";panel.tab="overview";panel.actions=new Map();
   panel.installations=[{id:"one",settings:admin,engineering,objects:[{id:"device",capabilities:[
     {entity_id:"sensor.temperature",depth:"status",section:"overview",kind:"sensor"},
     {entity_id:"select.heating",depth:"controls",section:"heating",kind:"select",control:true},
@@ -220,6 +220,30 @@ test("native translations and safe action outcomes reuse existing presentation",
   assert.notEqual(p.t("action_rejected"),p.t("action_uncertain"));
 });
 
+test("delayed actions preserve native values and independent installation navigation",async()=>{
+  const p=model(true,true),row=p.row("select.heating"),requests=[];
+  p.render=()=>{};
+  p.installations.push({id:"two",settings:true,objects:[{id:"other",capabilities:[{...row,entity_id:"select.other"}]}]});
+  p._hass.states["select.other"]={state:"Auto",attributes:{}};
+  p._hass.callWS=request=>new Promise(resolve=>requests.push({request,resolve}));
+  const first=p.action(row,"Day");
+  assert.ok(p.pending);assert.equal(p.value(row),p.optionLabel("Auto"));
+  assert.ok(p.feedback().includes(p.t("working")));
+  assert.ok(p.routineControls().some(item=>item.row===row));
+  await p.action(row,"Day");assert.equal(requests.length,1);
+  p.selectTab("heating");assert.equal(p.tab,"heating");
+  p.change({target:{id:"installation",value:"two",dataset:{}}});
+  assert.equal(p.context,"two");assert.ok(!p.pending);
+  const second=p.action(p.row("select.other"),"Off");
+  assert.equal(requests.length,2);
+  requests[0].resolve({outcome:"observed",value:"Day"});await first;
+  assert.ok(p.pending);assert.equal(p.context,"two");
+  assert.ok(p.feedback().includes(p.t("working")));
+  requests[1].resolve({outcome:"observed",value:"Off"});await second;
+  assert.ok(!p.pending);
+  p.change({target:{id:"installation",value:"one",dataset:{}}});
+  assert.ok(p.feedback().includes(p.t("observed")));
+});
 test("weekly programs use native object and program identity, not duplicate schedules",()=>{
   const p=model(true,true);
   const asset=p.current().objects[0];
