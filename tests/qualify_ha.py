@@ -8192,6 +8192,8 @@ async def native_active_capture_reload(hass, entry, registry, button):
 
 async def native_failed_action_recovery(hass, entry, registry, *, restore=False):
     """Failed command, autonomous full recovery, then two real native actions."""
+    from aiohttp import ClientSession
+    from homeassistant.auth.const import GROUP_ID_ADMIN
     from homeassistant.exceptions import HomeAssistantError
 
     runtime = entry.runtime_data
@@ -8303,6 +8305,39 @@ async def native_failed_action_recovery(hass, entry, registry, *, restore=False)
                 f"seconds={independent_seconds:.3f}",
                 flush=True,
             )
+            # Exercise an unrelated authenticated HA API request while the
+            # same physical grant is still blocked, not after its release.
+            origin = qualification_origin(hass)
+            user = await hass.auth.async_create_user(
+                "Held action API verifier", group_ids=[GROUP_ID_ADMIN]
+            )
+            token = await hass.auth.async_create_refresh_token(
+                user, client_id=origin + "/"
+            )
+            try:
+                access = hass.auth.async_create_access_token(token)
+                async with ClientSession() as session:
+                    started = time.monotonic()
+                    async with asyncio.timeout(3):
+                        async with session.get(
+                            origin + "/api/config",
+                            headers={"Authorization": f"Bearer {access}"},
+                        ) as response:
+                            assert response.status == 200
+                            config = await response.json()
+                    api_seconds = time.monotonic() - started
+                    assert config["version"]
+                assert not action.done()
+                assert hass.states.get(select).state == "Off"
+                assert (Peer.writes, Peer.saves, Peer.bulk_saves) == mutations
+                print(
+                    "NATIVE_CONTRACT independent HA API during held relay command "
+                    f"seconds={api_seconds:.3f}",
+                    flush=True,
+                )
+            finally:
+                hass.auth.async_remove_refresh_token(token)
+                await hass.auth.async_remove_user(user)
         finally:
             Peer.offer_release.set()
             await action
