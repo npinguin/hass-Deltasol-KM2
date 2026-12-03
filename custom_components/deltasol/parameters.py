@@ -2884,7 +2884,8 @@ class RelayParameters:
                             and (
                                 group not in status
                                 or (
-                                    status[group] in ("supported", "no_supported_relays")
+                                    status[group]
+                                    in ("supported", "no_supported_relays")
                                     and module_flags.get(group)
                                     == previous.module_flags.get(group)
                                 )
@@ -2907,7 +2908,8 @@ class RelayParameters:
                     }
                     for uid in capabilities.keys() | configuration.keys():
                         times.setdefault(
-                            uid, previous.observation_times.get(uid, previous.observed_at)
+                            uid,
+                            previous.observation_times.get(uid, previous.observed_at),
                         )
                     module_flags = {
                         **{
