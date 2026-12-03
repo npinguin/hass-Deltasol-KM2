@@ -202,6 +202,52 @@ def load_sensor_properties():
     return namespace["DeltasolSensor"], namespace["reconcile_telemetry"]
 
 
+class CommunicationDiagnosticTests(unittest.TestCase):
+    def test_one_projection_per_push_and_no_redundant_state_write(self):
+        tree = ast.parse(SENSOR_SOURCE.read_text(encoding="utf-8"))
+        entity = next(
+            node
+            for node in tree.body
+            if isinstance(node, ast.ClassDef)
+            and node.name == "CommunicationDiagnosticSensor"
+        )
+        namespace = {
+            "SensorEntity": SimpleNamespace,
+            "EntityCategory": SimpleNamespace(DIAGNOSTIC="diagnostic"),
+            "callback": lambda fn: fn,
+        }
+        exec(  # noqa: S102
+            compile(
+                ast.Module(body=[entity], type_ignores=[]), str(SENSOR_SOURCE), "exec"
+            ),
+            namespace,
+        )
+        cls = namespace["CommunicationDiagnosticSensor"]
+        sensor = cls.__new__(cls)
+        sensor._attr_native_value = None
+        sensor._attr_extra_state_attributes = None
+        sensor._summary = Mock(
+            side_effect=[
+                {"status": "connected", "successful_polls": 1},
+                {"status": "connected", "successful_polls": 1},
+                {"status": "connection_error", "successful_polls": 1},
+                {"status": "connected", "successful_polls": 2},
+            ]
+        )
+        sensor.async_write_ha_state = Mock()
+        self.assertTrue(sensor._refresh_summary())
+        sensor._publish_summary()
+        sensor.async_write_ha_state.assert_not_called()
+        sensor._publish_summary()
+        self.assertEqual(sensor._attr_native_value, "connection_error")
+        self.assertEqual(sensor._attr_extra_state_attributes, {"successful_polls": 1})
+        sensor._publish_summary()
+        self.assertEqual(sensor._attr_native_value, "connected")
+        self.assertEqual(sensor._attr_extra_state_attributes, {"successful_polls": 2})
+        self.assertEqual(sensor._summary.call_count, 4)
+        self.assertEqual(sensor.async_write_ha_state.call_count, 2)
+
+
 class TelemetryContinuityTests(unittest.TestCase):
     def test_unresolved_measurement_retry_is_bounded_and_exact(self):
         _, reconcile = load_sensor_properties()

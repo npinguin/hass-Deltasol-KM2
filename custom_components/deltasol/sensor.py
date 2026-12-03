@@ -567,6 +567,7 @@ class CommunicationDiagnosticSensor(SensorEntity):
         self._attr_device_info = DeviceInfo(identifiers={gateway_identifier})
         self._attr_translation_key = kind
         self._attr_icon = "mdi:gauge" if kind == "vbus_performance" else "mdi:network"
+        self._refresh_summary()
 
     def _summary(self):
         if self.kind == "http_communication":
@@ -575,28 +576,37 @@ class CommunicationDiagnosticSensor(SensorEntity):
             return vbus_communication_summary(self.runtime)
         return performance_summary(self.runtime.performance_test)
 
-    @property
-    def native_value(self):
-        return self._summary()["status"]
+    def _refresh_summary(self):
+        """One coherent native state and attribute projection per notification."""
+        attributes = self._summary()
+        status = attributes.pop("status")
+        if (
+            status == self._attr_native_value
+            and attributes == self._attr_extra_state_attributes
+        ):
+            return False
+        self._attr_native_value = status
+        self._attr_extra_state_attributes = attributes
+        return True
 
-    @property
-    def extra_state_attributes(self):
-        return {key: value for key, value in self._summary().items() if key != "status"}
+    @callback
+    def _publish_summary(self):
+        if self._refresh_summary():
+            self.async_write_ha_state()
 
     async def async_added_to_hass(self):
         await super().async_added_to_hass()
+        self._refresh_summary()
         self.async_on_remove(
-            self.runtime.coordinator.async_add_listener(self.async_write_ha_state)
+            self.runtime.coordinator.async_add_listener(self._publish_summary)
         )
         relay = self.runtime.relay_coordinator
         if relay and self.kind != "http_communication":
-            self.async_on_remove(relay.async_add_listener(self.async_write_ha_state))
+            self.async_on_remove(relay.async_add_listener(self._publish_summary))
         if self.kind == "vbus_performance":
-            self.runtime.capture_listeners.add(self.async_write_ha_state)
+            self.runtime.capture_listeners.add(self._publish_summary)
             self.async_on_remove(
-                lambda: self.runtime.capture_listeners.discard(
-                    self.async_write_ha_state
-                )
+                lambda: self.runtime.capture_listeners.discard(self._publish_summary)
             )
 
 

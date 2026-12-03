@@ -998,6 +998,9 @@ def pack_engineering_report(report, catalog=None, discovery=None):
     value_pool = []
     metadata_ids = {}
     value_ids = {}
+    # Capture and reference rows can share the exact same static metadata.
+    # Retain the object only during this pack; never cache live reports.
+    metadata_objects = {}
 
     def intern(value, ids, pool):
         key = json.dumps(value, sort_keys=True, separators=(",", ":"))
@@ -1013,14 +1016,20 @@ def pack_engineering_report(report, catalog=None, discovery=None):
         for name, row in rows.items():
             if "metadata" not in row:
                 continue
-            scalar = {}
-            references = {}
-            for key, value in row["metadata"].items():
-                if isinstance(value, (dict, list, tuple)):
-                    references[key] = intern(value, value_ids, value_pool)
-                else:
-                    scalar[key] = value
-            ident = intern([scalar, references], metadata_ids, metadata_pool)
+            metadata = row["metadata"]
+            identity = id(metadata)
+            if identity in metadata_objects:
+                ident = metadata_objects[identity][1]
+            else:
+                scalar = {}
+                references = {}
+                for key, value in metadata.items():
+                    if isinstance(value, (dict, list, tuple)):
+                        references[key] = intern(value, value_ids, value_pool)
+                    else:
+                        scalar[key] = value
+                ident = intern([scalar, references], metadata_ids, metadata_pool)
+                metadata_objects[identity] = (metadata, ident)
             rows[name] = {key: value for key, value in row.items() if key != "metadata"}
             rows[name]["metadata_ref"] = ident
     if metadata_pool:

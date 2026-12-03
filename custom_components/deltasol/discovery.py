@@ -390,7 +390,9 @@ class VBusPerformanceTest:
         )
         if not self.latest or not self.previous:
             comparison_status = "no_previous_report"
-        elif not all(row.get("workload_digest") for row in (self.latest, self.previous)):
+        elif not all(
+            row.get("workload_digest") for row in (self.latest, self.previous)
+        ):
             comparison_status = "workload_not_recorded"
         elif all(self.latest[key] == self.previous[key] for key in context_keys):
             comparison_status = "comparable"

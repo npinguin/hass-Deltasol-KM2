@@ -4126,9 +4126,13 @@ async def qualify(directory, phase):
         listed = await dashboard_request(admin, "deltasol/dashboard/list")
         assert listed["success"]
         assert listed["result"][0]["id"] == entry.entry_id
+        report_started = monotonic()
+        report_cpu = process_time()
         report = await dashboard_request(
             admin, "deltasol/dashboard/engineering", entry_id=entry.entry_id
         )
+        report_elapsed = monotonic() - report_started
+        report_cpu = process_time() - report_cpu
         assert report["success"]
         payload = report["result"]
         assert payload["encoding"] == "gzip+base64"
@@ -4142,7 +4146,11 @@ async def qualify(directory, phase):
         assert len(decoded["reference_inventory"]) > 7000
         assert decoded["metadata_pool"] and decoded["metadata_values"]
         report_json = json.dumps(decoded)
-        print(f"ISOLATED_HA Engineering report wire={wire_size} bytes", flush=True)
+        print(
+            f"ISOLATED_HA Engineering report wire={wire_size} bytes "
+            f"wall={report_elapsed:.3f}s cpu={report_cpu:.3f}s",
+            flush=True,
+        )
         assert all(
             secret not in report_json
             for secret in ("local-test", "http-test", "test-auth")
@@ -4151,6 +4159,37 @@ async def qualify(directory, phase):
             resident, "deltasol/dashboard/engineering", entry_id=entry.entry_id
         )
         assert not denied["success"]
+
+        benchmark_button = registry.async_get_entity_id(
+            "button", "deltasol", f"{entry.entry_id}_vbus_performance_test"
+        )
+        assert benchmark_button
+        assert scoped_control(hass, admin, entry.entry_id, benchmark_button)["control"]
+        benchmark = entry.runtime_data.performance_test
+        request_before = benchmark.requested
+        mutations = (Peer.writes, Peer.saves, Peer.bulk_saves)
+        # Native entity ACLs, not the diagnostic entity category, deny this
+        # service. The ordinary resident is also excluded from the RESOL UI.
+        for user in (resident, readonly):
+            response = await dashboard_request(
+                user,
+                "deltasol/dashboard/action",
+                entry_id=entry.entry_id,
+                entity_id=benchmark_button,
+                value=None,
+            )
+            assert not response["success"]
+        response = await dashboard_request(
+            readonly,
+            "call_service",
+            domain="button",
+            service="press",
+            service_data={"entity_id": benchmark_button},
+        )
+        assert not response["success"]
+        assert benchmark.requested == request_before
+        assert (Peer.writes, Peer.saves, Peer.bulk_saves) == mutations
+        print("ISOLATED_HA native benchmark permission scope PASS", flush=True)
         from datetime import UTC, datetime, timedelta
 
         from homeassistant.components.recorder import get_instance
@@ -7013,6 +7052,15 @@ async def native_diagnostics_topology(hass, entry, registry):
         assert http.attributes["last_duration_seconds"] >= 0
         assert http.attributes["successful_polls"] >= 1
         assert not http.attributes["recovery_reason"]
+        from custom_components.deltasol import sensor as sensor_platform
+
+        with patch.object(
+            sensor_platform,
+            "http_communication_summary",
+            wraps=sensor_platform.http_communication_summary,
+        ) as summary:
+            telemetry.async_update_listeners()
+            assert summary.call_count == 1
         assert (
             hass.states.get(entities["vbus_performance"]).attributes["periodic"]
             == runtime.performance_test.periodic

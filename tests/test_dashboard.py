@@ -403,6 +403,42 @@ class DashboardTests(unittest.TestCase):
         )
         self.assertEqual(pack({"status": "not_started"}), {"status": "not_started"})
 
+    def test_pack_reuses_shared_metadata_without_changing_content(self):
+        class CountedMetadata(dict):
+            visits = 0
+
+            def items(self):
+                self.visits += 1
+                return super().items()
+
+        shared = CountedMetadata({"unit": "C", "limits": [0, 100]})
+        equal = CountedMetadata(shared)
+        different = CountedMetadata({"unit": "C", "limits": [0, 90]})
+        report = self.ns["pack_engineering_report"](
+            {
+                "reference_inventory": {
+                    "first": {"metadata": shared},
+                    "equal": {"metadata": equal},
+                    "different": {"metadata": different},
+                },
+                "configuration_discovery": {
+                    "parameters": {"capture": {"metadata": shared}}
+                },
+            }
+        )
+        rows = report["reference_inventory"]
+        capture = report["configuration_discovery"]["parameters"]["capture"]
+        self.assertEqual(shared.visits, 1)
+        self.assertEqual(equal.visits, 1)
+        self.assertEqual(different.visits, 1)
+        self.assertEqual(rows["first"]["metadata_ref"], capture["metadata_ref"])
+        self.assertEqual(rows["first"]["metadata_ref"], rows["equal"]["metadata_ref"])
+        self.assertNotEqual(
+            rows["first"]["metadata_ref"], rows["different"]["metadata_ref"]
+        )
+        self.assertEqual(len(report["metadata_pool"]), 2)
+        self.assertEqual(len(report["metadata_values"]), 2)
+
     def test_native_subscription_coalesces_updates_and_detaches_on_unload(self):
         tree = ast.parse(PATH.read_text(encoding="utf-8"))
         method = next(
