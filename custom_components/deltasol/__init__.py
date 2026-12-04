@@ -2981,20 +2981,13 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                     test.finish("http_not_current", datetime.now(UTC))
                 elif not self.last_update_success:
                     test.finish("parameter_access_error", datetime.now(UTC))
-            if not self.telemetry.last_update_success and (
-                self._control_recovery or self._pending_relay_recovery
-            ):
-                # No stale inventory may authorize a control. Ask the same HTTP
-                # owner for a new observation before optional read-only fallback.
-                await self.telemetry.async_refresh()
             http_failed = not self.telemetry.last_update_success
+            # Control recovery needs a current bulk HTTP identity and cannot
+            # progress during its outage. The independent read-only fallback
+            # re-identifies the gateway and checks the live parameter layout.
+            # Pending control demand neither grants nor blocks that read.
             fallback_identity = (
-                self.data.controller
-                if http_failed
-                and self.data
-                and not self._control_recovery
-                and not self._pending_relay_recovery
-                else None
+                self.data.controller if http_failed and self.data else None
             )
         if http_failed:
             # The independent HTTP owner can recover while waiting for the
@@ -3005,11 +2998,9 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                 )
             async with self._lock:
                 if not self.telemetry.last_update_success:
-                    self.update_interval = (
-                        self._recovery_interval()
-                        if self._control_recovery or self._pending_relay_recovery
-                        else timedelta(seconds=MIN_SCAN_INTERVAL)
-                    )
+                    # Use the existing HTTP outage cadence; do not drive a
+                    # second bulk poll loop while control recovery is blocked.
+                    self.update_interval = timedelta(seconds=MIN_SCAN_INTERVAL)
                     raise UpdateFailed("Controller telemetry is unavailable")
 
         async with self._lock:

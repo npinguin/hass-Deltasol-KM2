@@ -6985,6 +6985,9 @@ async def representative_refresh(hass, entry, registry, directory, button):
                 flush=True,
             )
 
+        # Independent source/recovery journeys must not consume the archive
+        # and cadence deadline, or inherit pending controls from a prior fault.
+        async with asyncio.timeout(180):
             await native_temperature_fallback(hass, entry, registry)
         # A separate bounded stress window does not consume the existing
         # semantic-action budget or replace the comparable 65s fast window.
@@ -7867,6 +7870,7 @@ async def native_temperature_fallback(hass, entry, registry):
         )
         # The bulk service fails while its identity endpoint remains
         # reachable. Only the temperature may recover; no live controls.
+        expected = set(relay.data.capabilities) | set(relay.data.configuration)
         Peer.deny_http_data = True
         await telemetry.async_refresh()
         assert not telemetry.last_update_success
@@ -7904,6 +7908,9 @@ async def native_temperature_fallback(hass, entry, registry):
         await telemetry.async_refresh()
         assert float(hass.states.get(sensor).state) == 42
         assert hass.states.get(sensor).attributes["source"] == "http"
+        # Restore the complete native cohort through ordinary HA polling
+        # before starting the independent module binding cases.
+        await await_native_control_recovery(relay, expected)
         assert (Peer.writes, Peer.saves, Peer.bulk_saves) == mutations
         # Exact module children use the same existing live read owner.
         # A second HTTP route for that input must not cause another entity/read.
@@ -8147,6 +8154,7 @@ async def native_temperature_fallback(hass, entry, registry):
                 await telemetry.async_refresh()
                 assert float(hass.states.get(sensor).state) == 42
                 assert hass.states.get(sensor).attributes["source"] == "http"
+        await await_native_control_recovery(relay)
         assert (Peer.writes, Peer.saves, Peer.bulk_saves) == mutations
         print("NATIVE_CONTRACT DS-REL/PAR temperature fallback PASS", flush=True)
     finally:

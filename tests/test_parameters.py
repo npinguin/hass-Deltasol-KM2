@@ -8219,6 +8219,10 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
             "planning",
             "after_fallback",
             "real_fault",
+            "http_outage_idle",
+            "http_outage_relay",
+            "http_outage_dependencies",
+            "http_outage_no_owner",
             "identity_missing",
             "identity_lost_during_recovery",
             "replacement",
@@ -8259,6 +8263,52 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                 health = owner.api.parameter_transport_health
                 health.return_value = {"consecutive_transport_failures": 1}
                 owner._async_refresh_missing_measurements = AsyncMock()
+                if phase.startswith("http_outage"):
+                    owner.telemetry.last_update_success = False
+                    owner.telemetry.async_refresh = AsyncMock()
+                    if phase in ("http_outage_relay", "http_outage_dependencies"):
+                        owner._control_recovery = True
+                    if phase == "http_outage_relay":
+                        owner._pending_relay_recovery.add("relay")
+                    if phase == "http_outage_dependencies":
+                        owner._pending_names.add("dependent")
+                        owner._pending_weekly_owners.add("weekly")
+                    if phase == "http_outage_no_owner":
+                        owner.data = None
+                    demand = (
+                        owner._control_recovery,
+                        set(owner._pending_relay_recovery),
+                        set(owner._pending_names),
+                        set(owner._pending_weekly_owners),
+                    )
+
+                    async def observe_outage(
+                        _identity, *, http_failed, owner=owner
+                    ):
+                        self.assertTrue(http_failed)
+                        self.assertFalse(owner._lock.locked())
+
+                    fallback = owner._async_refresh_missing_measurements
+                    fallback.side_effect = observe_outage
+                    with self.assertRaisesRegex(RuntimeError, "telemetry"):
+                        await refresh(owner)
+                    if owner.data is None:
+                        fallback.assert_not_awaited()
+                    else:
+                        fallback.assert_awaited_once_with(identity, http_failed=True)
+                    owner.telemetry.async_refresh.assert_not_awaited()
+                    self.assertEqual(
+                        demand,
+                        (
+                            owner._control_recovery,
+                            owner._pending_relay_recovery,
+                            owner._pending_names,
+                            owner._pending_weekly_owners,
+                        ),
+                    )
+                    self.assertEqual(owner.update_interval, timedelta(seconds=5))
+                    owner._prioritize_control_recovery.assert_not_called()
+                    continue
                 if phase in (
                     "identity_missing",
                     "identity_lost_during_recovery",
