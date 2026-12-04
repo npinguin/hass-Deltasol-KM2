@@ -426,8 +426,32 @@ def restore_performance_report(row):
                 or (status == "passed" and verified != requested)
             ):
                 return None
+            timing = sample.get("timing")
+            if timing is not None:
+                if (
+                    not isinstance(timing, dict)
+                    or not isinstance(timing.get("http_context"), str)
+                    or not re.fullmatch(r"[0-9a-f]{64}", timing["http_context"])
+                    or not 0 < number(timing["candidate"]) <= 5
+                    or number(timing["actual_gap"]) < timing["candidate"]
+                    or (
+                        timing.get("renewal_revision") is not None
+                        and (
+                            type(timing["renewal_revision"]) is not int
+                            or timing["renewal_revision"] <= 0
+                        )
+                    )
+                ):
+                    return None
+                timing = {
+                    "candidate": timing["candidate"],
+                    "actual_gap": timing["actual_gap"],
+                    "http_context": timing["http_context"],
+                    "renewal_revision": timing.get("renewal_revision"),
+                }
             samples.append(
                 {
+                    **({"timing": timing} if timing else {}),
                     "requested": requested,
                     "verified": verified,
                     "status": status,
@@ -493,6 +517,9 @@ class VBusPerformanceTest:
     previous: dict | None = None
     wait_reason: str | None = None
     commissioning_status: str = "not_started"
+    rejected_timing: str | None = None
+    last_probe_session: int | None = None
+    last_probe_http_revision: int | None = None
 
     def profile_context(self, controller, changeset):
         """Bind measured settings to the exact installation and transport."""
@@ -572,6 +599,62 @@ class VBusPerformanceTest:
         threshold = max(rates.values()) * 0.9
         return min(size for size, rate in rates.items() if rate >= threshold)
 
+    def measured_transport_profile(self, snapshot, http_context, minimum, idle_limit):
+        """Use only repeated actual grant spacing with coupled source renewal."""
+        report = self.latest
+        if (
+            not self.automatic_timing
+            or not http_context
+            or not self.compatible_measurement(snapshot)
+            or report["finished_at"] == self.rejected_timing
+        ):
+            return None
+        for gap in sorted(
+            {
+                sample["timing"]["candidate"]
+                for sample in report["samples"]
+                if "timing" in sample
+            }
+        ):
+            if not minimum <= gap < min(5, idle_limit):
+                continue
+            verified = [
+                sample
+                for sample in report["samples"]
+                if sample["status"] == "passed"
+                and sample["sessions"] == 1
+                and not sample["failed_sessions"]
+                and not sample["release_failures"]
+                and not sample["read_resync_attempts"]
+                and (timing := sample.get("timing"))
+                and timing["candidate"] == gap
+                and timing["http_context"] == http_context
+                and gap <= timing["actual_gap"] <= gap + max(0.25, gap * 0.15)
+            ]
+            renewals = {
+                sample["timing"]["renewal_revision"]
+                for sample in verified
+                if sample["timing"]["renewal_revision"] is not None
+            }
+            if len(verified) < PERFORMANCE_REPEATS or len(renewals) < 2:
+                continue
+            idle = idle_limit
+            reused = [sample for sample in verified if sample["reused_connections"]]
+            if self.keep_connected and len(reused) >= PERFORMANCE_REPEATS:
+                idle = min(
+                    idle_limit,
+                    max(2, ceil(1.15 * max(s["timing"]["actual_gap"] for s in reused))),
+                )
+            if gap < idle <= 10:
+                return {
+                    "report": report["finished_at"],
+                    "gap": gap,
+                    "idle": idle,
+                    "verified_grants": len(verified),
+                    "renewal_windows": len(renewals),
+                }
+        return None
+
     def capture_batch_limit(self, controller, changeset):
         """Use measured scalar batching only for the matching live layout."""
         return self.measured_capture_batch(controller, changeset) or BATCH_SIZE
@@ -630,6 +713,7 @@ class VBusPerformanceTest:
             self.identity = identity
             self.parameters = current
             self.samples = []
+            self.last_probe_session = self.last_probe_http_revision = None
             self.requested = False
         self.wait_reason = None
         size = self.stages()[len(self.samples) // PERFORMANCE_REPEATS]
@@ -645,6 +729,8 @@ class VBusPerformanceTest:
         http_before,
         http_after,
         reason=None,
+        *,
+        timing=None,
     ):
         """Attribute only the grant performed under the shared transport lock."""
         verified = sum(
@@ -683,6 +769,7 @@ class VBusPerformanceTest:
                 "http_stale_after": http_after[1],
                 **counters,
                 "phase_seconds": phase_seconds,
+                **({"timing": timing} if timing else {}),
             }
         )
         if reason or len(self.samples) == len(self.stages()) * PERFORMANCE_REPEATS:
@@ -715,12 +802,19 @@ class VBusPerformanceTest:
         self.samples = []
 
     def checkpoint(self, serial):
-        return {"serial": serial, "latest": self.latest, "previous": self.previous}
+        return {
+            "serial": serial,
+            "latest": self.latest,
+            "previous": self.previous,
+            "rejected_timing": self.rejected_timing,
+        }
 
     def restore(self, stored, serial):
         if isinstance(stored, dict) and stored.get("serial") == serial:
             self.latest = restore_performance_report(stored.get("latest"))
             self.previous = restore_performance_report(stored.get("previous"))
+            if self.latest and stored.get("rejected_timing") == self.latest["finished_at"]:
+                self.rejected_timing = stored["rejected_timing"]
 
     def report(self):
         due = self.next_due()

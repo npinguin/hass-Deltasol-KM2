@@ -277,6 +277,46 @@ class VBusPerformanceTests(unittest.TestCase):
         restored.latest["status"] = "stopped"
         self.assertIsNone(restored.measured_capture_batch(controller, changeset))
 
+    def test_transport_timing_requires_repeated_coupled_windows(self):
+        test = discovery.VBusPerformanceTest()
+        test.request()
+        while test.due(self.now):
+            self.observe(test, test.plan(self.snapshot, self.inventory, self.now))
+        context = "a" * 64
+        self.assertIsNone(
+            test.measured_transport_profile(self.snapshot, context, 1.5, 10)
+        )
+        for index, sample in enumerate(test.latest["samples"][:3]):
+            sample["timing"] = {
+                "candidate": 1.8,
+                "actual_gap": 1.85,
+                "http_context": context,
+                "renewal_revision": index + 1 if index < 2 else None,
+            }
+            sample["reused_connections"] = 1
+        profile = test.measured_transport_profile(self.snapshot, context, 1.5, 10)
+        self.assertEqual(profile["gap"], 1.8)
+        self.assertEqual(profile["idle"], 3)
+        self.assertEqual(profile["renewal_windows"], 2)
+        restored = discovery.VBusPerformanceTest()
+        restored.restore(test.checkpoint("gateway"), "gateway")
+        self.assertEqual(
+            restored.measured_transport_profile(self.snapshot, context, 1.5, 10),
+            profile,
+        )
+        self.assertIsNone(
+            restored.measured_transport_profile(self.snapshot, "b" * 64, 1.5, 10)
+        )
+        restored.latest["samples"][1]["timing"]["renewal_revision"] = 1
+        self.assertIsNone(
+            restored.measured_transport_profile(self.snapshot, context, 1.5, 10)
+        )
+        test.rejected_timing = profile["report"]
+        restored.restore(test.checkpoint("gateway"), "gateway")
+        self.assertIsNone(
+            restored.measured_transport_profile(self.snapshot, context, 1.5, 10)
+        )
+
     def test_comparison_requires_exact_workload_and_keeps_legacy_reports(self):
         test = discovery.VBusPerformanceTest(release_version="1.3.2")
 

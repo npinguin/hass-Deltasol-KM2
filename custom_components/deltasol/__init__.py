@@ -10,7 +10,7 @@ import logging
 from dataclasses import dataclass
 from dataclasses import field as dataclass_field
 from datetime import UTC, datetime, timedelta
-from math import isfinite
+from math import ceil, isfinite
 from time import monotonic
 
 import voluptuous as vol
@@ -630,6 +630,9 @@ async def _async_save_observations(runtime):
         relay = runtime.relay_coordinator
         snapshot = relay.data if relay else None
         if relay:
+            rejected = telemetry.api.parameter_timing().get("rejected_report")
+            if rejected:
+                runtime.performance_test.rejected_timing = rejected
             changes["vbus_performance"] = runtime.performance_test.checkpoint(
                 product["serial"]
             )
@@ -2050,6 +2053,7 @@ class DeltasolCoordinator(DataUpdateCoordinator):
                     not relay.last_update_success
                     or not relay.data
                     or relay._commissioning
+                    or runtime.performance_test.active
                     or relay._control_recovery
                     or relay._pending_relay_recovery
                     or relay._pending_names
@@ -2506,6 +2510,54 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
         self._last_full_attempt = None
         self._measurement_retries.clear()
 
+    def _coupled_http_context(self, data):
+        context, count, age = self.telemetry.http_timing_evidence(data)
+        if not context or self.telemetry.http_timing.active:
+            return None, count, age
+        interval = (
+            self.telemetry._normal_http_interval or self.telemetry.update_interval
+        ).total_seconds()
+        return (
+            hashlib.sha256(f"{context}:{interval}".encode()).hexdigest(),
+            count,
+            age,
+        )
+
+    def _sync_transport_timing(self, snapshot):
+        """Reconcile one verified profile with current owner and source context."""
+        test = self.runtime.performance_test
+        timing = self.api.parameter_timing()
+        if timing.get("rejected_report"):
+            test.rejected_timing = timing["rejected_report"]
+        test.gateway_revision = tuple(
+            (self.api.product_details or {}).get(key)
+            for key in ("product", "version", "build")
+        )
+        context, _, _ = self._coupled_http_context(self.telemetry.data or {})
+        profile = None
+        if (
+            timing
+            and snapshot
+            and snapshot.controller
+            and self.telemetry.last_update_success
+            and find_profile(self.telemetry.observed_inventory)[1] == snapshot.controller
+            and not self._control_recovery
+            and not self._pending_relay_recovery
+        ):
+            profile = test.measured_transport_profile(
+                snapshot,
+                context,
+                timing["minimum_cooldown_seconds"],
+                timing["default_idle_seconds"],
+            )
+        self.api.configure_parameter_timing(profile)
+
+    def _background_read_gap(self):
+        return (
+            self.api.parameter_timing().get("background_gap_seconds")
+            or DISCOVERY_BATCH_GAP_SECONDS
+        )
+
     def _full_refresh_interval(self):
         return max(self.telemetry.update_interval, timedelta(seconds=60))
 
@@ -2945,7 +2997,7 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
             async with parameter_read_slot(
                 self._lock,
                 self.api,
-                0 if http_failed else DISCOVERY_BATCH_GAP_SECONDS,
+                0 if http_failed else self._background_read_gap(),
             ):
                 self._check_open()
                 if (
@@ -3081,6 +3133,7 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                 test.commissioning_status = "deferred"
                 return
             if test.compatible_measurement(snapshot):
+                self._sync_transport_timing(snapshot)
                 test.commissioning_status = "existing_measurement"
                 return
             if (
@@ -3163,10 +3216,19 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
         if self.telemetry.fallback_keys:
             test.finish("http_not_current", now)
             return
+        context, _, _ = self._coupled_http_context(self.telemetry.data or {})
+        transport = self.api.parameter_timing()
+        # Verify a modest-margin candidate using real spacing, not just the
+        # requested sleep. Keep the existing minimum and fault backoff.
+        candidate = None
+        if test.automatic_timing and context and transport:
+            candidate = ceil(transport["minimum_cooldown_seconds"] * 11.5) / 10
+            if not 0 < candidate < min(5, transport["default_idle_seconds"]):
+                candidate = None
         async with parameter_read_slot(
             self._lock,
             self.api,
-            None if commissioning else DISCOVERY_BATCH_GAP_SECONDS,
+            candidate or (None if commissioning else self._background_read_gap()),
         ):
             if (
                 self.runtime.closing
@@ -3229,6 +3291,49 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                 performance_parameters(snapshot, inventory_after)
             ):
                 reason = reason or "context_changed"
+            # Only adjacent grants from this run can establish a tested
+            # spacing. Count real completed HTTP windows once, not cached values
+            # or an unrelated foreground grant between benchmark samples.
+            current_context, count, age = self._coupled_http_context(live_after)
+            stats = self.telemetry.http_statistics
+            evidence = stats["renewal_evidence"] or {}
+            poll = self.telemetry.http_poll_evidence or {}
+            actual_gap = after.get("last_inter_grant_seconds")
+            revision = self.telemetry.http_revision
+            probe = None
+            if (
+                candidate is not None
+                and context == current_context
+                and actual_gap is not None
+                and actual_gap >= candidate
+                and test.last_probe_session == before.get("sessions")
+                and after.get("sessions", 0) == before.get("sessions", 0) + 1
+            ):
+                interval = self.telemetry.update_interval.total_seconds()
+                renewal = (
+                    revision
+                    if test.last_probe_http_revision is not None
+                    and revision > test.last_probe_http_revision
+                    and count > 0
+                    and evidence.get("compared_packets") == count
+                    and evidence.get("renewed_packets") == count
+                    and poll.get("sessions_before") is not None
+                    and poll["sessions_before"] >= before["sessions"] - 1
+                    and poll.get("sessions_after") is not None
+                    and poll["sessions_after"] <= after["sessions"]
+                    and age is not None
+                    and age <= interval
+                    and not self.telemetry.http_recovery_reason
+                    else None
+                )
+                probe = {
+                    "candidate": candidate,
+                    "actual_gap": actual_gap,
+                    "http_context": context,
+                    "renewal_revision": renewal,
+                }
+            test.last_probe_session = after.get("sessions")
+            test.last_probe_http_revision = revision
             test.record(
                 names,
                 observations,
@@ -3238,7 +3343,10 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                 http_before,
                 (len(live_after), len(self.telemetry.stale_http_keys)),
                 reason,
+                timing=probe,
             )
+            if not test.active and not reason:
+                self._sync_transport_timing(snapshot)
             if _parameter_grant_failed(error) or after.get(
                 "consecutive_transport_failures", 0
             ):
@@ -3340,6 +3448,7 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                 self._prioritize_control_recovery()
                 self.update_interval = timedelta(seconds=MIN_SCAN_INTERVAL)
                 raise UpdateFailed("Controller telemetry is unavailable")
+            self._sync_transport_timing(previous)
             inventory_revision = self._inventory_revision
             names = self._pending_names.copy()
             owners = self._pending_weekly_owners.copy()
@@ -3524,7 +3633,7 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                     previous=previous,
                     scope=scope,
                     background_gap=(
-                        DISCOVERY_BATCH_GAP_SECONDS
+                        self._background_read_gap()
                         if was_current
                         and not self.initial_refresh
                         and not recovering_controls
@@ -3721,7 +3830,7 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
             async with parameter_read_slot(
                 self._lock,
                 self.api,
-                DISCOVERY_BATCH_GAP_SECONDS,
+                self._background_read_gap(),
                 wakeup=self.runtime.capture_wakeup,
             ) as admitted:
                 if not admitted or self.runtime.stop_capture:

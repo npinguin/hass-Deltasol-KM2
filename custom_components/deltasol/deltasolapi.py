@@ -324,6 +324,13 @@ class DeltasolApi:
             self._parameters.cooldown_remaining(minimum_gap) if self._parameters else 0
         )
 
+    def parameter_timing(self):
+        return self._parameters.timing() if self._parameters else {}
+
+    def configure_parameter_timing(self, profile):
+        if self._parameters:
+            self._parameters.configure_timing(profile)
+
     def close_parameter_connection(self):
         if self._parameters:
             self._parameters.close()

@@ -195,6 +195,7 @@ def vbus_communication_summary(runtime):
             is not None
             else "default"
         ),
+        "effective_timing": runtime.coordinator.api.parameter_timing(),
         "phase_timings": timings,
     }
 

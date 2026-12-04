@@ -7633,6 +7633,31 @@ class ParameterTests(unittest.TestCase):
         self.assertEqual(finished["sessions"], before["sessions"] + 1)
         self.assertIsNone(before["active_session_started_at"])
 
+    def test_measured_timing_preserves_existing_cooldown_and_rejects_fault(self):
+        profile = {"gap": 1.8, "idle": 3, "report": "verified"}
+        self.api.configure_timing(profile)
+        self.assertEqual(self.api.timing()["background_gap_seconds"], 1.8)
+        with self.api._session(0x7112):
+            pass
+        self.assertAlmostEqual(self.api.cooldown_remaining(), 1.8)
+        self.api.configure_timing(None)
+        self.assertAlmostEqual(self.api.cooldown_remaining(), 1.8)
+        self.api.configure_timing(profile)
+        self.ctx.__enter__.side_effect = parameters.VBusTransientError(
+            "VBus bus acquisition failed", "acquire"
+        )
+        with self.assertRaises(parameters.VBusTransientError):
+            with self.api._session(0x7112):
+                pass
+        self.assertEqual(self.api.timing()["rejected_report"], "verified")
+        self.assertIsNone(self.api.timing()["background_gap_seconds"])
+        self.assertEqual(self.api.timing()["cooldown_seconds"], 2)
+        self.api.configure_timing(profile)
+        self.assertIsNone(self.api.timing()["background_gap_seconds"])
+        self.api.configure_timing({**profile, "report": "new-verified"})
+        self.assertEqual(self.api.timing()["background_gap_seconds"], 1.8)
+        self.assertEqual(self.api.timing()["cooldown_seconds"], 2)
+
     def test_transport_phase_totals_preserve_previous_snapshot(self):
         self.api._record_session(None, None, 1.25, 0.25, 0.5)
         previous = self.api.transport_health()
@@ -8300,6 +8325,8 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                     _check_open=Mock(),
                     _prioritize_control_recovery=Mock(),
                     _next_refresh_interval=Mock(return_value=timedelta(seconds=5)),
+                    _sync_transport_timing=Mock(),
+                    _background_read_gap=Mock(return_value=5),
                 )
                 health = owner.api.parameter_transport_health
                 health.return_value = {"consecutive_transport_failures": 1}

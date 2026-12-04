@@ -2417,6 +2417,9 @@ class RelayParameters:
         self._idle_deadline = 0.0
         self._idle_timer = None
         self._next_session = 0.0
+        self._last_session_end = None
+        self._timing_profile = None
+        self._rejected_timing = None
         self._failure_streak = 0
         self._health = {
             "sessions": 0,
@@ -2448,15 +2451,57 @@ class RelayParameters:
         """Return an immutable snapshot without blocking the event loop."""
         return self._health
 
+    def timing(self):
+        """Effective timing, without acquiring a transport grant."""
+        profile = self._timing_profile
+        return {
+            "minimum_cooldown_seconds": SESSION_GAP_SECONDS,
+            "default_idle_seconds": SESSION_IDLE_SECONDS,
+            "cooldown_seconds": self._cooldown(),
+            "background_gap_seconds": profile["gap"] if profile else None,
+            "idle_seconds": self._idle_seconds(),
+            "report": profile["report"] if profile else None,
+            "rejected_report": self._rejected_timing,
+        }
+
+    def configure_timing(self, profile):
+        """Apply verified timing only at the existing serialized grant boundary."""
+        if profile and (
+            profile["report"] == self._rejected_timing
+            or not SESSION_GAP_SECONDS <= profile["gap"] <= 5
+            or not profile["gap"] < profile["idle"] <= 10
+        ):
+            profile = None
+        self._timing_profile = dict(profile) if profile else None
+
+    def _idle_seconds(self):
+        profile = self._timing_profile
+        return (
+            profile["idle"]
+            if profile and self.keep_connected
+            else SESSION_IDLE_SECONDS
+        )
+
     def cooldown_remaining(self, minimum_gap=0):
         if not self._next_session:
             return 0
-        extra = max(0, minimum_gap - self._cooldown())
-        return max(0, self._next_session + extra - monotonic())
+        if self._last_session_end is not None:
+            deadline = max(
+                self._next_session,
+                self._last_session_end + max(minimum_gap, self._cooldown()),
+            )
+        else:
+            deadline = self._next_session + max(0, minimum_gap - self._cooldown())
+        return max(0, deadline - monotonic())
 
     def _cooldown(self):
         if not self._failure_streak:
-            return SESSION_GAP_SECONDS
+            profile = self._timing_profile
+            return (
+                max(SESSION_GAP_SECONDS, profile["gap"])
+                if profile
+                else SESSION_GAP_SECONDS
+            )
         return SESSION_FAILURE_GAPS[
             min(self._failure_streak, len(SESSION_FAILURE_GAPS)) - 1
         ]
@@ -2494,9 +2539,10 @@ class RelayParameters:
         self._idle_timer.start()
 
     def _retain_connection(self):
-        self._idle_deadline = monotonic() + SESSION_IDLE_SECONDS
+        idle = self._idle_seconds()
+        self._idle_deadline = monotonic() + idle
         if self._idle_timer is None:
-            self._schedule_idle_close(self._connection_context, SESSION_IDLE_SECONDS)
+            self._schedule_idle_close(self._connection_context, idle)
 
     def _record_session(
         self, session, error, elapsed, connect_seconds, cooldown_wait, *, reused=False
@@ -2586,10 +2632,15 @@ class RelayParameters:
         """Serialize grants; reuse only a positively released read connection."""
         with self._lock:
             waiting = monotonic()
-            delay = self._next_session - waiting
+            delay = self.cooldown_remaining()
             if delay > 0:
                 sleep(delay)
             started = monotonic()
+            inter_grant = (
+                max(0, started - self._last_session_end)
+                if self._last_session_end is not None
+                else None
+            )
             self._health = {
                 **self._health,
                 "active_session_started_at": datetime.now(UTC).isoformat(),
@@ -2631,6 +2682,9 @@ class RelayParameters:
                     or (session is not None and session.release_failed is True)
                 ):
                     self._failure_streak += 1
+                    if self._timing_profile:
+                        self._rejected_timing = self._timing_profile["report"]
+                        self._timing_profile = None
                 raise
             else:
                 self._failure_streak = 0
@@ -2646,8 +2700,9 @@ class RelayParameters:
                     self._retain_connection()
                 else:
                     self._close_connection()
-                elapsed = monotonic() - started
-                self._next_session = monotonic() + self._cooldown()
+                self._last_session_end = monotonic()
+                elapsed = self._last_session_end - started
+                self._next_session = self._last_session_end + self._cooldown()
                 self._record_session(
                     session,
                     failure,
@@ -2656,6 +2711,7 @@ class RelayParameters:
                     started - waiting if delay > 0 else 0.0,
                     reused=reused,
                 )
+                self._health = {**self._health, "last_inter_grant_seconds": inter_grant}
 
     def _read_only_session(self, address, operation):
         """One bounded same-connection resync after a confirmed release."""
