@@ -230,6 +230,7 @@ class StartupCommissioningTests(unittest.IsolatedAsyncioTestCase):
             "datetime": datetime,
             "UTC": UTC,
             "PERFORMANCE_REPEATS": discovery.PERFORMANCE_REPEATS,
+            "UpdateFailed": RuntimeError,
         }
         exec(  # noqa: S102
             compile(ast.Module(body=methods, type_ignores=[]), str(path), "exec"),
@@ -265,7 +266,16 @@ class StartupCommissioningTests(unittest.IsolatedAsyncioTestCase):
                     _pending_weekly_owners=set(),
                 )
 
-                async def step(observed, expected, *, commissioning, owner=owner):
+                async def step(
+                    observed,
+                    expected,
+                    *,
+                    commissioning,
+                    owner=owner,
+                    test=test,
+                    snapshot=snapshot,
+                    fixture=fixture,
+                ):
                     self.assertTrue(commissioning and owner._commissioning)
                     self.assertFalse(owner._lock.locked())
                     self.assertIs(observed, expected)

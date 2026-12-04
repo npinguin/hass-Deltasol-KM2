@@ -79,9 +79,9 @@ from .const import (
 )
 from .deltasolapi import DeltasolApi, DeltasolEndpoint
 from .discovery import (
+    PERFORMANCE_REPEATS,
     CheckpointError,
     ConfigurationCapture,
-    PERFORMANCE_REPEATS,
     VBusPerformanceTest,
     capture_batches,
     capture_identity,
@@ -2906,9 +2906,15 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                 if self.runtime.closing or self.closing:
                     break
                 before = len(test.samples)
-                await self._async_performance_step(
-                    snapshot, snapshot, commissioning=True
-                )
+                try:
+                    await self._async_performance_step(
+                        snapshot, snapshot, commissioning=True
+                    )
+                except UpdateFailed:
+                    # An optional measurement failure must not block native
+                    # startup. The existing recovery path owns actual faults.
+                    test.commissioning_status = "deferred"
+                    return
                 if test.latest is not previous:
                     test.commissioning_status = (
                         "measured" if test.latest["status"] == "complete" else "deferred"
