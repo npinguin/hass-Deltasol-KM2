@@ -276,9 +276,10 @@ jobs:
       startsWith(github.event.head_commit.message, 'release:')))
     needs: [reuse, source-lint, test-and-lint, validate-hassfest, validate-hacs]
     runs-on: ubuntu-latest
-    # Lifecycle phase caps total 54 minutes; four independent comparative
-    # runs have a 6-minute cap each. Retain setup/cleanup margin.
-    timeout-minutes: 90
+    # Lifecycle phase caps total 54 minutes; comparative cold runs retain
+    # six minutes and restored runs include a separate 150s stress window.
+    # Preserve bounded phase limits and allow setup/cleanup margin.
+    timeout-minutes: 100
     env:
       GH_TOKEN: ${{ github.token }}
       HA_IMAGE: ghcr.io/home-assistant/home-assistant:2026.12.0
@@ -338,7 +339,9 @@ jobs:
               jq '.cadence.ids' "$P/baseline/performance-restored.json" > "$P/candidate/performance-cohort.json"
             fi
             for phase in cold restored; do
-              timeout 360 docker run --rm --network host --entrypoint python3 \
+              budget=360
+              if [[ "$phase" == restored ]]; then budget=540; fi
+              timeout "$budget" docker run --rm --network host --entrypoint python3 \
                 -e PYTHONDONTWRITEBYTECODE=1 \
                 -v "$P/$variant:/qualification" \
                 -v "$GITHUB_WORKSPACE/tests/qualify_ha.py:/qualify.py:ro" \
@@ -373,14 +376,31 @@ jobs:
                   comparison["cadence"] = {
                       variant: {
                           "fresh_fraction": metrics["cadence"]["observation_age"]["fresh_fraction"],
+                          "age_at_most_seconds": metrics["cadence"]["observation_age"]["age_at_most_seconds"],
                           "max_gap": metrics["cadence"]["max_gap"],
                           "traffic": metrics["cadence"]["traffic"],
+                          "peer_grant_occupancy": metrics["cadence"]["peer_grant_occupancy"],
                           "unavailable": metrics["cadence"]["unavailable"],
                           "unrenewed": metrics["cadence"]["unrenewed"],
                       }
                       for variant, metrics in (("baseline", old), ("candidate", new))
                   }
+                  assert old["field_paced"]["ids"] == new["field_paced"]["ids"]
+                  assert old["field_paced"]["profile"] == new["field_paced"]["profile"]
+                  comparison["field_paced"] = {
+                      variant: {
+                          key: metrics["field_paced"][key]
+                          for key in ("profile", "traffic", "peer_http", "http_observations",
+                                      "peer_grant_occupancy", "unavailable", "unrenewed",
+                                      "end_unavailable", "max_gap", "observation_age")
+                      }
+                      for variant, metrics in (("baseline", old), ("candidate", new))
+                  }
               print("QUALIFICATION_PAIRED_COMPARISON " + json.dumps(comparison), flush=True)
+              if phase == "restored":
+                  assert not new["field_paced"]["unrenewed"], comparison
+                  assert not new["field_paced"]["end_unavailable"], comparison
+                  assert new["field_paced"]["peer_http"].get("renewed", 0) > 0, comparison
           PY
       - name: Seal qualified candidate checksum and exact PR provenance
         env:
