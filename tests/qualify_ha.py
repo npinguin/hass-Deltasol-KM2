@@ -545,6 +545,11 @@ class Peer:
     packet_timestamp = None
     snapshot_timestamp = None
     all_packet_timestamps = False
+    # Optional independent stress fixture; default peer behavior is unchanged.
+    paced_wire = None
+    paced_acquiring = threading.Event()
+    paced_last_release = 0.0
+    paced_http: ClassVar[Counter] = Counter()
     temperature_reads = 0
     temperature_parent_reads = 0
     temperature_parent_vbus = 430
@@ -820,11 +825,16 @@ class VBusHandler(socketserver.StreamRequestHandler):
                 raise
         finally:
             self._release_grant()
+            if Peer.paced_wire is not None:
+                Peer.paced_acquiring.clear()
 
     def _acquire_grant(self):
         assert not self.granted
         assert Peer.owner.acquire(blocking=False), "overlapping bus owners"
         self.granted = True
+        self.paced_grant = Peer.paced_wire
+        if self.paced_grant is not None:
+            Peer.paced_acquiring.clear()
         Peer.grants += 1
         self.cadence_grant = None
         trace = Peer.cadence_trace
@@ -844,12 +854,17 @@ class VBusHandler(socketserver.StreamRequestHandler):
                 self.cadence_grant["end"] = time.monotonic()
                 self.cadence_grant = None
             self.granted = False
+            if self.paced_grant is not None:
+                Peer.paced_last_release = time.monotonic()
             Peer.owner.release()
 
     def exchange(self):
         relay_changed = False
         bulk_active = False
         resync_pending = False
+        if Peer.paced_wire is not None:
+            Peer.paced_acquiring.set()
+            time.sleep(Peer.paced_wire[0])
         self.wfile.write(datagram(0, ADDRESS, 0x0500))
         while True:
             if self.keep_connected and not self.granted:
@@ -869,6 +884,10 @@ class VBusHandler(socketserver.StreamRequestHandler):
                 x | (((frame[14] >> i) & 1) << 7) for i, x in enumerate(frame[8:14])
             )
             index, value = struct.unpack("<Hi", payload)
+            if self.paced_grant is not None:
+                time.sleep(
+                    self.paced_grant[2] if command == 0x0600 else self.paced_grant[1]
+                )
             if self.cadence_grant is not None:
                 if command == 0x1100:
                     self.cadence_grant["lookup_hashes"].append(
@@ -1480,6 +1499,23 @@ class HttpHandler(BaseHTTPRequestHandler):
         else:
             assert request["method"] == "dataGetCurrentData"
             assert request["params"]["authId"] == "test-auth"
+            if Peer.paced_wire is not None and self.server.server_port == 18080:
+                # Model a possible gateway cache, not established KM2 firmware
+                # behavior. Only an observed normal-traffic opportunity can
+                # advance the peer packet clock; HTTP responses still succeed.
+                now = int(time.time())
+                Peer.snapshot_timestamp = now
+                if (
+                    not Peer.owner.locked()
+                    and not Peer.paced_acquiring.is_set()
+                    and time.monotonic() - Peer.paced_last_release >= 2.5
+                    and now > Peer.packet_timestamp
+                ):
+                    Peer.packet_timestamp = now
+                    Peer.paced_http["renewed"] += 1
+                else:
+                    Peer.paced_http["cached"] += 1
+                Peer.paced_http["polls"] += 1
             result = {
                 "headers": [
                     {
@@ -6392,7 +6428,10 @@ async def scheduled_cadence(relay, ids, seconds):
     age_thresholds = (5, 10, 30, 60)
     age_bands = dict.fromkeys(age_thresholds, 0)
     unavailable_ticks = dict.fromkeys(sorted(ids), 0)
-    http_renewal_start = relay.telemetry.http_revision
+    http_before = {
+        key: relay.telemetry.http_statistics[key]
+        for key in ("successful_polls", "failed_polls", "comparable_poll_windows")
+    }
     active_grant_ticks = 0
     before = (Peer.grants, Peer.sessions, Peer.reads, Peer.lookups)
     mutations = (Peer.writes, Peer.saves, Peer.bulk_saves)
@@ -6524,8 +6563,12 @@ async def scheduled_cadence(relay, ids, seconds):
         "intervals": len(intervals),
         "within_5s": sum(gap <= 5 for gap in intervals),
         "max_gap": max(intervals, default=None),
-        "http_successful_observations": (
-            relay.telemetry.http_revision - http_renewal_start
+        "http_observations": {
+            key: relay.telemetry.http_statistics[key] - value
+            for key, value in http_before.items()
+        },
+        "end_unavailable": sorted(
+            ids - (relay.data.capabilities.keys() | relay.data.configuration.keys())
         ),
         "peer_grant_occupancy": {
             "active_sample_ticks": active_grant_ticks,
@@ -6572,6 +6615,67 @@ async def scheduled_cadence(relay, ids, seconds):
             )
         ),
     }
+
+
+async def field_paced_cadence(relay, ids, normal_read_gap):
+    """Compare the same bounded delayed TCP/HTTP-cache hypothesis on both releases."""
+    from datetime import timedelta
+
+    from custom_components import deltasol
+
+    telemetry = relay.telemetry
+    assert ids and ids <= operational_ids(relay.data)
+    await await_native_control_recovery(relay, ids)
+    original_packets = (
+        Peer.packet_timestamp,
+        Peer.snapshot_timestamp,
+        Peer.all_packet_timestamps,
+    )
+    before = (Peer.writes, Peer.saves, Peer.bulk_saves)
+    assert Peer.paced_wire is None
+    # Field captures motivate slower acquisition/operation/release. These
+    # deliberate peer delays are not a calibrated model of actual firmware.
+    pacing = (3.0, 0.10, 1.0)
+    try:
+        Peer.packet_timestamp = int(time.time())
+        Peer.snapshot_timestamp = Peer.packet_timestamp
+        Peer.all_packet_timestamps = True
+        Peer.paced_last_release = 0.0
+        Peer.paced_http.clear()
+        Peer.paced_acquiring.clear()
+        Peer.paced_wire = pacing
+        with (
+            patch.object(telemetry, "update_interval", timedelta(seconds=5)),
+            patch("custom_components.deltasol.parameters.SESSION_GAP_SECONDS", 1.5),
+            patch.object(deltasol, "DISCOVERY_BATCH_GAP_SECONDS", normal_read_gap),
+        ):
+            await telemetry.async_refresh()
+            assert telemetry.last_update_success
+            metrics = await scheduled_cadence(relay, ids, 150)
+            metrics["peer_http"] = dict(Peer.paced_http)
+            metrics["profile"] = {
+                "offer_delay_seconds": pacing[0],
+                "request_delay_seconds": pacing[1],
+                "release_delay_seconds": pacing[2],
+                "minimum_peer_renewal_gap_seconds": 2.5,
+                "http_interval_seconds": 5,
+                "window_seconds": 150,
+            }
+        assert metrics["traffic"]["grants"] > 0
+        assert metrics["peer_http"]["polls"] >= 2
+        assert metrics["peer_http"].get("renewed", 0) > 0, metrics["peer_http"]
+        assert metrics["peer_http"].get("cached", 0) > 0, metrics["peer_http"]
+        assert (Peer.writes, Peer.saves, Peer.bulk_saves) == before
+        return metrics
+    finally:
+        Peer.paced_wire = None
+        Peer.paced_acquiring.clear()
+        (
+            Peer.packet_timestamp,
+            Peer.snapshot_timestamp,
+            Peer.all_packet_timestamps,
+        ) = original_packets
+        await telemetry.async_refresh()
 
 
 async def representative_refresh(hass, entry, registry, directory, button):
@@ -6853,6 +6957,19 @@ async def representative_refresh(hass, entry, registry, directory, button):
             )
 
             await native_temperature_fallback(hass, entry, registry)
+        # A separate bounded stress window does not consume the existing
+        # semantic-action budget or replace the comparable 65s fast window.
+        async with asyncio.timeout(230):
+            relay = entry.runtime_data.relay_coordinator
+            paced = await field_paced_cadence(
+                relay, operational_ids(relay.data), normal_read_gap
+            )
+            assert not paced["unrenewed"] and not paced["end_unavailable"], paced
+            print(
+                "DEVELOPER_PERFORMANCE field-paced cadence "
+                + json.dumps(paced, sort_keys=True),
+                flush=True,
+            )
         # Keep the existing archive/actions deadline. Independent lifecycle
         # and source-reconciliation journeys have their own bounded budget.
         async with asyncio.timeout(100):
@@ -9814,6 +9931,7 @@ async def paired_performance(
         ):
             metrics["cadence"] = await scheduled_cadence(relay, ids, 65)
         assert not metrics["cadence"]["unrenewed"], metrics["cadence"]
+        metrics["field_paced"] = await field_paced_cadence(relay, ids, normal_read_gap)
         assert Peer.writes == Peer.saves == Peer.bulk_saves == 0
     (directory / f"performance-{phase}.json").write_text(
         json.dumps(metrics, sort_keys=True), encoding="utf-8"
