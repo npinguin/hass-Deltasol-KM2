@@ -876,7 +876,9 @@ class VBusPerformanceTest:
         if candidate is None or self.margin_confirmed(candidate) or not http_context:
             return False
         report = self.latest
-        if not self._compatible_report(snapshot, report):
+        if not self._compatible_report(
+            snapshot.controller, snapshot.changeset, report
+        ):
             return False
         profile = self._verified_transport_profile(
             report, http_context, 0, idle_limit, require_margin=False
@@ -952,10 +954,12 @@ class VBusPerformanceTest:
 
     def compatible_measurement(self, snapshot):
         """A completed measurement is reusable evidence, never authority."""
-        return self._compatible_report(snapshot, self.latest)
+        return self._compatible_report(
+            snapshot.controller, snapshot.changeset, self.latest
+        )
 
-    def _compatible_report(self, snapshot, row):
-        context = self.profile_context(snapshot.controller, snapshot.changeset)
+    def _compatible_report(self, controller, changeset, row):
+        context = self.profile_context(controller, changeset)
         return bool(
             row
             and row["finished_at"] not in self.rejected_reports
@@ -964,21 +968,18 @@ class VBusPerformanceTest:
             and row.get("workload_digest")
             and context
             and row.get("profile_context") == context
-            and row["controller_address"] == snapshot.controller.address
-            and row["changeset"] == snapshot.changeset
+            and row["controller_address"] == controller.address
+            and row["changeset"] == changeset
             and row["keep_connected"] == self.keep_connected
         )
 
     def measured_capture_batch(self, controller, changeset):
         """Prefer shorter grants within ten percent of measured peak rate."""
-        context = self.profile_context(controller, changeset)
-        if not context:
-            return None
         report = next(
             (
                 row
                 for row in self._timing_reports()
-                if row["status"] == "complete" and row.get("profile_context") == context
+                if self._compatible_report(controller, changeset, row)
             ),
             None,
         )
@@ -1009,7 +1010,9 @@ class VBusPerformanceTest:
         if not http_context:
             return None
         for report in self._timing_reports():
-            if not self._compatible_report(snapshot, report):
+            if not self._compatible_report(
+                snapshot.controller, snapshot.changeset, report
+            ):
                 continue
             profile = self._verified_transport_profile(
                 report, http_context, minimum, idle_limit

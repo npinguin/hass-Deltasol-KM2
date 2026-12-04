@@ -622,6 +622,20 @@ class VBusPerformanceTests(unittest.TestCase):
         restored.gateway_revision = ("km2", "1", "3")
         self.assertIsNone(restored.measured_capture_batch(controller, changeset))
         restored.gateway_revision = ("km2", "1", "2")
+        # A matching hash is not sufficient when the report metadata disagrees.
+        for key, invalid in (
+            ("controller_address", controller.address ^ 1),
+            ("changeset", changeset + 1),
+            ("keep_connected", False),
+            ("workload_digest", None),
+            ("maximum_verified_batch", 0),
+        ):
+            original = restored.latest[key]
+            restored.latest[key] = invalid
+            self.assertFalse(restored.compatible_measurement(self.snapshot))
+            self.assertIsNone(restored.measured_capture_batch(controller, changeset))
+            restored.latest[key] = original
+        self.assertEqual(restored.measured_capture_batch(controller, changeset), 8)
         restored.latest["status"] = "stopped"
         self.assertIsNone(restored.measured_capture_batch(controller, changeset))
 
