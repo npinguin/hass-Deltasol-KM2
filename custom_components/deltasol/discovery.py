@@ -336,8 +336,17 @@ class HttpTiming:
                     last_result["status"], str
                 ):
                     self.last_result = last_result
+                    scheduled_from = datetime.fromisoformat(row["last_attempt"])
+                    if scheduled_from.tzinfo is not None and scheduled_from <= finished:
+                        self.last_attempt = scheduled_from
             except (KeyError, TypeError, ValueError):
                 pass
+        elif self.latest:
+            self.last_result = {
+                "finished_at": self.latest["finished_at"],
+                "status": "measured",
+                "context": context,
+            }
 
 
 def performance_parameters(snapshot, inventory):
@@ -628,8 +637,7 @@ class VBusPerformanceTest:
             (
                 row
                 for row in self._timing_reports()
-                if row["status"] == "complete"
-                and row.get("profile_context") == context
+                if row["status"] == "complete" and row.get("profile_context") == context
             ),
             None,
         )

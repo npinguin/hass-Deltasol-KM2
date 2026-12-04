@@ -635,7 +635,14 @@ const CALIBRATION_COPY={
     "Effective cooldown": "Effectieve cooldown",
     "Effective background gap": "Effectieve achtergrondpauze",
     "TCP idle timeout": "TCP-idletimeout",
-    "Verified batch limit": "Geverifieerde batchlimiet"
+    "Effective batch limit": "Effectieve batchlimiet",
+    "Completed attempts": "Afgeronde pogingen",
+    "Recent failures": "Recente fouten",
+    "Recent window start": "Begin recent meetvenster",
+    "Recent window end": "Einde recent meetvenster",
+    "Batch limit source": "Bron batchlimiet",
+    "measured": "Gemeten",
+    "default": "Standaard"
   },
   "fr": {
     "Error rate": "Taux d’erreur",
@@ -650,7 +657,14 @@ const CALIBRATION_COPY={
     "Effective cooldown": "Pause effective",
     "Effective background gap": "Pause de fond effective",
     "TCP idle timeout": "Délai TCP inactif",
-    "Verified batch limit": "Limite de lot vérifiée"
+    "Effective batch limit": "Limite de lot effective",
+    "Completed attempts": "Tentatives terminées",
+    "Recent failures": "Échecs récents",
+    "Recent window start": "Début de la fenêtre récente",
+    "Recent window end": "Fin de la fenêtre récente",
+    "Batch limit source": "Source de la limite de lot",
+    "measured": "Mesuré",
+    "default": "Par défaut"
   },
   "de": {
     "Error rate": "Fehlerrate",
@@ -665,7 +679,14 @@ const CALIBRATION_COPY={
     "Effective cooldown": "Effektive Wartezeit",
     "Effective background gap": "Effektive Hintergrundpause",
     "TCP idle timeout": "TCP-Leerlaufzeit",
-    "Verified batch limit": "Geprüfte Stapelgrenze"
+    "Effective batch limit": "Effektive Stapelgrenze",
+    "Completed attempts": "Abgeschlossene Versuche",
+    "Recent failures": "Letzte Fehler",
+    "Recent window start": "Beginn des aktuellen Messfensters",
+    "Recent window end": "Ende des aktuellen Messfensters",
+    "Batch limit source": "Quelle der Stapelgrenze",
+    "measured": "Gemessen",
+    "default": "Standard"
   },
   "it": {
     "Error rate": "Tasso di errore",
@@ -680,7 +701,14 @@ const CALIBRATION_COPY={
     "Effective cooldown": "Pausa effettiva",
     "Effective background gap": "Pausa in background effettiva",
     "TCP idle timeout": "Timeout TCP inattivo",
-    "Verified batch limit": "Limite batch verificato"
+    "Effective batch limit": "Limite batch effettivo",
+    "Completed attempts": "Tentativi completati",
+    "Recent failures": "Errori recenti",
+    "Recent window start": "Inizio finestra recente",
+    "Recent window end": "Fine finestra recente",
+    "Batch limit source": "Origine del limite batch",
+    "measured": "Misurato",
+    "default": "Predefinito"
   }
 };
 const TEXT_SOURCES=[CALIBRATION_COPY,DIAGNOSTIC_COPY,CHANGE_COPY,OUTPUT_COPY,OBSERVATION_COPY,CONTRACT_COPY,EVIDENCE_COPY,TASK_COPY,RELATION_COPY,LIVE_COPY,OBJECT_COPY,WEEK_COPY,ENGINEERING_COPY,STATUS_COPY,COPY,UX_COPY,PUBLIC_COPY];
@@ -1189,6 +1217,7 @@ class ResolDashboard extends HTMLElement {
     const dateLine=(label,raw)=>line(label,timestamp(raw));
     const details=(row,body)=>'<details data-disclosure="'+escape(JSON.stringify(["diagnostics",row.entity_id]))+'"><summary>'+escape(this.t("details"))+'</summary>'+body+'</details>';
     const rates=a=>metric(a,"Error rate","error_rate_percent"," %")+metric(a,"Recent error rate","recent_error_rate_percent"," %")+metric(a,"Recent attempts","recent_error_rate_attempts");
+    const rateDetails=a=>metric(a,"Completed attempts","error_rate_attempts")+metric(a,"Recent failures","recent_error_rate_failures")+dateLine("Recent window start",a.recent_error_rate_from)+dateLine("Recent window end",a.recent_error_rate_to);
     const stageTable=report=>{
       if(!report)return '<p class="muted">'+escape(this.t("not_confirmed"))+'</p>';
       return line("Release",report.release_version)+line("Finished",report.finished_at)+line("Result",report.status)+line("Stop reason",report.reason)+line("Maximum verified batch",report.maximum_verified_batch)+'<table><thead><tr><th>'+escape(this.t("Batch"))+'</th><th>'+escape(this.t("Passed / samples"))+'</th><th>'+escape(this.t("Mean (s)"))+'</th><th>'+escape(this.t("Failed sessions"))+'</th><th>'+escape(this.t("Release failures"))+'</th></tr></thead><tbody>'+Object.entries(report.stages||{}).map(([size,s])=>'<tr><td>'+escape(size)+'</td><td>'+escape(s.passed+" / "+s.samples)+'</td><td>'+escape(value(s.mean_seconds))+'</td><td>'+escape(s.failed_sessions)+'</td><td>'+escape(s.release_failures)+'</td></tr>').join("")+'</tbody></table>';
@@ -1198,20 +1227,20 @@ class ResolDashboard extends HTMLElement {
       let body=line(this.t("status"),state?.state);
       if(row.role==="http_communication"){
         body+=rates(a)+metric(a,"Effective polling","effective_poll_interval_seconds"," s")+metric(a,"Average response","average_duration_seconds"," s")+metric(a,"Calibration","timing_status")+dateLine("Last recalibration",a.last_recalibration_at)+metric(a,"Calibration result","last_recalibration_result")+dateLine("Last verified profile",a.last_verified_at)+dateLine("Next recalibration",a.next_recalibration_at);
-        let technical=metric(a,"Previous verified polling","previous_verified_interval_seconds"," s")+[["Desired polling","desired_poll_interval_seconds"," s"],["Effective polling","effective_poll_interval_seconds"," s"],["Actual request spacing","last_spacing_seconds"," s"],["Last response","last_duration_seconds"," s"],["Average response","average_duration_seconds"," s"],["Maximum response","maximum_duration_seconds"," s"],["Successful polls","successful_polls"],["Failed polls","failed_polls"],["Last successful poll","last_success_at"],["Last error","last_error"],["Recovery reason","recovery_reason"],["Reported fields","reported_field_count"],["Relevant fields","relevant_field_count"],["Unobserved module fields","unobserved_module_field_count"],["Cached relevant fields","cached_relevant_field_count"],["Maximum reported packet age","maximum_reported_packet_age_seconds"," s"],["Recommended polling","recommended_poll_interval_seconds"," s"],["Recommendation evidence","recommendation_status"],["Comparable normal polling windows","comparable_poll_windows"]].map(([label,key,unit])=>metric(a,label,key,unit)).join("");
+        let technical=metric(a,"Previous verified polling","previous_verified_interval_seconds"," s")+[["Desired polling","desired_poll_interval_seconds"," s"],["Actual request spacing","last_spacing_seconds"," s"],["Last response","last_duration_seconds"," s"],["Maximum response","maximum_duration_seconds"," s"],["Successful polls","successful_polls"],["Failed polls","failed_polls"],["Last successful poll","last_success_at"],["Last error","last_error"],["Recovery reason","recovery_reason"],["Reported fields","reported_field_count"],["Relevant fields","relevant_field_count"],["Unobserved module fields","unobserved_module_field_count"],["Cached relevant fields","cached_relevant_field_count"],["Maximum reported packet age","maximum_reported_packet_age_seconds"," s"],["Recommended polling","recommended_poll_interval_seconds"," s"],["Recommendation evidence","recommendation_status"],["Comparable normal polling windows","comparable_poll_windows"]].map(([label,key,unit])=>metric(a,label,key,unit)).join("");
         if(a.renewal_evidence)technical+=line("Sampled packets",a.renewal_evidence.compared_packets)+line("Renewed packets",a.renewal_evidence.renewed_packets)+line("Minimum sampled timestamp advance",a.renewal_evidence.minimum_advance_seconds," s")+line("Maximum sampled timestamp advance",a.renewal_evidence.maximum_advance_seconds," s");
         if(Object.keys(a.module_presence||{}).length)technical+='<h3>'+escape(this.t("Module presence"))+'</h3>'+Object.entries(a.module_presence).map(([address,status])=>line(address,status)).join("");
-        body+=details(row,technical);
+        body+=details(row,rateDetails(a)+technical);
       }else if(row.role==="vbus_communication"){
         body+=rates(a)+metric(a,"Connection reuse","connection_reuse_percent"," %");
-        let technical=[["Successful sessions","successful_sessions"],["Failed sessions","failed_sessions"],["TCP connections","tcp_connections"],["Reused connections","reused_connections"],["Connection reuse","connection_reuse_percent"," %"],["Reads","read_requests"],["Lookups","lookup_requests"],["Release failures","release_failures"],["Resync attempts","read_resync_attempts"],["Last session","last_session_finished_at"]].map(([label,key,unit])=>metric(a,label,key,unit)).join("");
+        let technical=[["Successful sessions","successful_sessions"],["Failed sessions","failed_sessions"],["TCP connections","tcp_connections"],["Reused connections","reused_connections"],["Reads","read_requests"],["Lookups","lookup_requests"],["Release failures","release_failures"],["Resync attempts","read_resync_attempts"],["Last session","last_session_finished_at"]].map(([label,key,unit])=>metric(a,label,key,unit)).join("");
         if(a.last_failure)technical+=line("Last error",a.last_failure.error)+line("Failure phase",a.last_failure.phase)+line("Failure observed",a.last_failure.observed_at);
         technical+='<h3>'+escape(this.t("Session timings"))+'</h3>'+Object.entries(a.phase_timings||{}).map(([phase,t])=>line(phase,t.average_seconds," s")+ '<small>'+escape(this.t("Maximum"))+': '+escape(value(t.maximum_seconds," s"))+' · '+escape(this.t("Last"))+': '+escape(value(t.last_seconds," s"))+'</small>').join("");
         const timing=a.effective_timing||{};
-        body+=metric(timing,"Effective cooldown","cooldown_seconds"," s")+metric(timing,"Effective background gap","effective_background_gap_seconds"," s")+metric(timing,"TCP idle timeout","idle_seconds"," s")+metric(a,"Verified batch limit","capture_batch_limit")+details(row,technical);
+        body+=metric(timing,"Effective cooldown","cooldown_seconds"," s")+metric(timing,"Effective background gap","effective_background_gap_seconds"," s")+metric(timing,"TCP idle timeout","idle_seconds"," s")+metric(a,"Effective batch limit","capture_batch_limit")+details(row,rateDetails(a)+metric(a,"Batch limit source","capture_batch_source")+technical);
       }else if(row.role==="vbus_performance"){
         body+=dateLine("Last recalibration",a.last_recalibration_at)+metric(a,"Calibration result","last_recalibration_result")+dateLine("Next recalibration",a.next_due);
-        const technical=[["Periodic","periodic"],["Next due","next_due"],["Wait reason","wait_reason"],["Active samples","active_sample_count"],["Comparable context","comparable"],["Comparison evidence","comparison_status"]].map(([label,key])=>metric(a,label,key)).join("");
+        const technical=[["Periodic","periodic"],["Wait reason","wait_reason"],["Active samples","active_sample_count"],["Comparable context","comparable"],["Comparison evidence","comparison_status"]].map(([label,key])=>metric(a,label,key)).join("");
         body+=details(row,technical+'<h3>'+escape(this.t("Latest benchmark"))+'</h3>'+stageTable(a.latest)+'<h3>'+escape(this.t("Previous benchmark"))+'</h3>'+stageTable(a.previous));
         const button=rows.find(item=>item.role==="vbus_performance_test"&&item.kind==="button");
         if(button)body+=this.detail(button,true);

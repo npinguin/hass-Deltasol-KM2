@@ -36,6 +36,7 @@ sys.modules[PACKAGE] = package
 bx_plus = importlib.import_module(f"{PACKAGE}.bx_plus")
 catalog = importlib.import_module(f"{PACKAGE}.catalog")
 discovery = importlib.import_module(f"{PACKAGE}.discovery")
+diagnostics = importlib.import_module(f"{PACKAGE}.diagnostics")
 vbus = importlib.import_module(f"{PACKAGE}.vbus")
 
 
@@ -56,6 +57,28 @@ def menu():
       <value id="UnknownType" index="19"
              idHash="{vbus.parameter_hash("UnknownType")}"/>
     </root>""".encode()
+
+
+class CommunicationDiagnosticsTests(unittest.TestCase):
+    def test_error_rates_require_completed_evidence(self):
+        empty = diagnostics.communication_error_rates(0, 0, ())
+        self.assertIsNone(empty["error_rate_percent"])
+        self.assertIsNone(empty["recent_error_rate_percent"])
+        self.assertIsNone(empty["recent_error_rate_from"])
+
+    def test_recent_window_is_distinct_from_runtime_rate(self):
+        recent = (
+            ("2026-12-04T10:00:00+00:00", False),
+            ("2026-12-04T10:00:10+00:00", True),
+        )
+        result = diagnostics.communication_error_rates(97, 3, recent)
+        self.assertEqual(result["error_rate_percent"], 3)
+        self.assertEqual(result["error_rate_attempts"], 100)
+        self.assertEqual(result["recent_error_rate_percent"], 50)
+        self.assertEqual(result["recent_error_rate_failures"], 1)
+        self.assertEqual(result["recent_error_rate_attempts"], 2)
+        self.assertEqual(result["recent_error_rate_from"], recent[0][0])
+        self.assertEqual(result["recent_error_rate_to"], recent[-1][0])
 
 
 class HttpTimingTests(unittest.TestCase):
@@ -109,6 +132,7 @@ class HttpTimingTests(unittest.TestCase):
         restored.restore(timing.checkpoint(), "gateway")
         self.assertEqual(restored.last_result, timing.last_result)
         self.assertEqual(restored.latest["finished_at"], verified_at)
+        self.assertEqual(restored.next_due(), timing.next_due())
 
     def test_cache_widens_without_fabricating_success(self):
         timing = self.timing
