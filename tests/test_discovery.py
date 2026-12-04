@@ -82,6 +82,75 @@ class CommunicationDiagnosticsTests(unittest.TestCase):
 
 
 class HttpTimingTests(unittest.TestCase):
+    def test_coupled_renewal_has_one_source_owner(self):
+        path = (
+            Path(__file__).resolve().parents[1]
+            / "custom_components/deltasol/__init__.py"
+        )
+        method = next(
+            node
+            for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
+            if isinstance(node, ast.FunctionDef)
+            and node.name == "coupled_http_evidence"
+        )
+        namespace = {"hashlib": hashlib}
+        exec(  # noqa: S102
+            compile(ast.Module(body=[method], type_ignores=[]), str(path), "exec"),
+            namespace,
+        )
+        assess = namespace["coupled_http_evidence"]
+        owner = SimpleNamespace(
+            http_timing_evidence=MagicMock(return_value=("gateway", 2, 1)),
+            http_timing=SimpleNamespace(active=False),
+            http_recovery_reason=None,
+            update_interval=timedelta(seconds=5),
+            _normal_http_interval=None,
+            http_statistics={
+                "renewal_evidence": {"compared_packets": 2, "renewed_packets": 2},
+                "last_spacing_seconds": 5,
+            },
+            http_poll_evidence={"sessions_before": 1, "sessions_after": 1},
+        )
+        context = hashlib.sha256(b"gateway:5.0").hexdigest()
+        self.assertEqual(assess(owner, {}), (context, True, True))
+        # An adjacent-grant sample may renew outside a comparable quiet window.
+        owner.http_statistics["last_spacing_seconds"] = 2
+        self.assertEqual(assess(owner, {}), (context, True, False))
+        owner.http_statistics["last_spacing_seconds"] = 5
+        owner.http_poll_evidence = None
+        self.assertEqual(assess(owner, {}), (context, True, False))
+        owner.http_poll_evidence = {"sessions_before": 1, "sessions_after": 1}
+        for count, age, compared, renewed in (
+            (2, 6, 2, 2),
+            (2, 1, 2, 1),
+            (2, 1, 1, 1),
+            (0, 1, 0, 0),
+            (2, None, 2, 2),
+        ):
+            with self.subTest(count=count, age=age, compared=compared, renewed=renewed):
+                owner.http_timing_evidence.return_value = ("gateway", count, age)
+                owner.http_statistics["renewal_evidence"] = {
+                    "compared_packets": compared,
+                    "renewed_packets": renewed,
+                }
+                self.assertEqual(assess(owner, {}), (context, False, False))
+        owner.http_timing_evidence.return_value = ("gateway", 2, 1)
+        owner.http_statistics["renewal_evidence"] = {
+            "compared_packets": 2,
+            "renewed_packets": 2,
+        }
+        owner.http_timing.active = True
+        self.assertEqual(assess(owner, {}), (None, False, False))
+        owner.http_timing.active = False
+        owner.http_recovery_reason = "source_loss"
+        self.assertEqual(assess(owner, {}), (None, False, False))
+        owner.http_recovery_reason = None
+        owner.update_interval = timedelta(seconds=10)
+        self.assertEqual(
+            assess(owner, {}),
+            (hashlib.sha256(b"gateway:10.0").hexdigest(), True, False),
+        )
+
     def setUp(self):
         self.now = datetime.now(UTC)
         self.timing = discovery.HttpTiming(minimum_interval=0)
@@ -810,8 +879,12 @@ class StartupCommissioningTests(unittest.IsolatedAsyncioTestCase):
 
                 owner = SimpleNamespace(
                     runtime=SimpleNamespace(performance_test=test),
-                    telemetry=SimpleNamespace(data={}),
-                    _coupled_http_context=MagicMock(return_value=(context, 1, 0)),
+                    telemetry=SimpleNamespace(
+                        data={},
+                        coupled_http_evidence=MagicMock(
+                            return_value=(context, True, True)
+                        ),
+                    ),
                     _background_read_gap=MagicMock(return_value=5),
                     _operational_refresh_interval=MagicMock(
                         return_value=timedelta(seconds=30)
@@ -864,7 +937,12 @@ class StartupCommissioningTests(unittest.IsolatedAsyncioTestCase):
                     data=snapshot,
                     last_update_success=condition != "offline",
                     telemetry=SimpleNamespace(
-                        last_update_success=True, fallback_keys=set(), data={}
+                        last_update_success=True,
+                        fallback_keys=set(),
+                        data={},
+                        coupled_http_evidence=MagicMock(
+                            return_value=("http", True, True)
+                        ),
                     ),
                     api=SimpleNamespace(
                         parameter_timing=MagicMock(
@@ -879,7 +957,6 @@ class StartupCommissioningTests(unittest.IsolatedAsyncioTestCase):
                         ),
                     ),
                     _sync_transport_timing=MagicMock(),
-                    _coupled_http_context=MagicMock(return_value=("http", 1, 0)),
                     _control_recovery=False,
                     _pending_relay_recovery=set(),
                     _pending_names={"pending"} if condition == "pending" else set(),

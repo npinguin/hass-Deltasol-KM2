@@ -1970,7 +1970,6 @@ class DeltasolCoordinator(DataUpdateCoordinator):
             ),
             periodic=config.options.get(CONF_VBUS_PERFORMANCE, True),
         )
-        self._http_timing_ready = False
         self._http_commission_deferred = False
         self._http_commissioning = False
         self._http_runtime = None
@@ -2033,6 +2032,36 @@ class DeltasolCoordinator(DataUpdateCoordinator):
         ).hexdigest()
         return context, len(routes), max(ages)
 
+    def coupled_http_evidence(self, data):
+        """Own source renewal evidence for both adjacent grants and quiet windows."""
+        context, count, age = self.http_timing_evidence(data)
+        if not context or self.http_timing.active or self.http_recovery_reason:
+            return None, False, False
+        interval = self.update_interval.total_seconds()
+        context_interval = (self._normal_http_interval or self.update_interval)
+        evidence = self.http_statistics["renewal_evidence"] or {}
+        renewed = (
+            count > 0
+            and evidence.get("compared_packets") == count
+            and evidence.get("renewed_packets") == count
+            and age is not None
+            and age <= interval
+        )
+        spacing = self.http_statistics["last_spacing_seconds"]
+        comparable = bool(
+            renewed
+            and self.http_poll_evidence
+            and spacing is not None
+            and 0.8 * interval <= spacing <= 1.5 * interval
+        )
+        return (
+            hashlib.sha256(
+                f"{context}:{context_interval.total_seconds()}".encode()
+            ).hexdigest(),
+            renewed,
+            comparable,
+        )
+
     def _apply_http_timing(self, context):
         interval = timedelta(seconds=self.http_timing.interval(context))
         if self.http_recovery_reason:
@@ -2071,7 +2100,6 @@ class DeltasolCoordinator(DataUpdateCoordinator):
     async def async_commission_http(self, runtime):
         """Cold-start probes use the same poller before normal subscribers exist."""
         self._http_runtime = runtime
-        self._http_timing_ready = True
         timing = self.http_timing
         now = datetime.now(UTC)
         if not self.last_update_success:
@@ -2129,7 +2157,7 @@ class DeltasolCoordinator(DataUpdateCoordinator):
 
     def _observe_http_timing(self, data):
         """Retune on existing HTTP polls; no additional periodic task."""
-        if not self._http_timing_ready:
+        if self._http_runtime is None:
             return
         timing = self.http_timing
         now = datetime.now(UTC)
@@ -2156,24 +2184,9 @@ class DeltasolCoordinator(DataUpdateCoordinator):
         ):
             # Observe the actual completed HTTP window here, before another
             # ordinary poll can overwrite it. No additional poll or grant.
-            relay = runtime.relay_coordinator
-            coupled, count, age = relay._coupled_http_context(data or {})
-            interval = self.update_interval.total_seconds()
-            poll = self.http_poll_evidence or {}
-            renewed = bool(
-                coupled
-                and count
-                and poll
-                and evidence
-                and spacing is not None
-                and 0.8 * interval <= spacing <= 1.5 * interval
-                and age is not None
-                and age <= interval
-                and evidence.get("compared_packets") == count
-                and evidence.get("renewed_packets") == count
-            )
+            coupled, _, comparable = self.coupled_http_evidence(data or {})
             runtime.performance_test.observe_renewal_opportunity(
-                coupled, self.http_revision, poll, renewed
+                coupled, self.http_revision, self.http_poll_evidence or {}, comparable
             )
         if (
             context
@@ -2567,23 +2580,6 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
         self._last_full_attempt = None
         self._measurement_retries.clear()
 
-    def _coupled_http_context(self, data):
-        context, count, age = self.telemetry.http_timing_evidence(data)
-        if (
-            not context
-            or self.telemetry.http_timing.active
-            or self.telemetry.http_recovery_reason
-        ):
-            return None, count, age
-        interval = (
-            self.telemetry._normal_http_interval or self.telemetry.update_interval
-        ).total_seconds()
-        return (
-            hashlib.sha256(f"{context}:{interval}".encode()).hexdigest(),
-            count,
-            age,
-        )
-
     def _sync_transport_timing(self, snapshot):
         """Reconcile one verified profile with current owner and source context."""
         test = self.runtime.performance_test
@@ -2594,7 +2590,9 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
             (self.api.product_details or {}).get(key)
             for key in ("product", "version", "build")
         )
-        context, _, _ = self._coupled_http_context(self.telemetry.data or {})
+        context, _, _ = self.telemetry.coupled_http_evidence(
+            self.telemetry.data or {}
+        )
         profile = None
         if (
             timing
@@ -3289,7 +3287,9 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                 test.commissioning_status = "deferred"
                 return
             self._sync_transport_timing(snapshot)
-            context, _, _ = self._coupled_http_context(self.telemetry.data or {})
+            context, _, _ = self.telemetry.coupled_http_evidence(
+                self.telemetry.data or {}
+            )
             warm = test.prepare_warm_verification(
                 snapshot, context, self.api.parameter_timing()
             )
@@ -3339,7 +3339,9 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                 # A repeat is not entitled to another grant simply because
                 # a benchmark is running. Preserve the existing observation
                 # deadline and leave the owner available to foreground work.
-                context, _, _ = self._coupled_http_context(self.telemetry.data or {})
+                context, _, _ = self.telemetry.coupled_http_evidence(
+                    self.telemetry.data or {}
+                )
                 if not test.active or not context:
                     break
                 sample = test.samples[-1]
@@ -3390,25 +3392,11 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
         if self.telemetry.fallback_keys:
             test.finish("http_not_current", now)
             return
-        context, count, age = self._coupled_http_context(self.telemetry.data or {})
-        transport = self.api.parameter_timing()
-        stats = self.telemetry.http_statistics
-        evidence = stats["renewal_evidence"] or {}
-        poll = self.telemetry.http_poll_evidence or {}
-        interval = self.telemetry.update_interval.total_seconds()
-        spacing = stats["last_spacing_seconds"]
-        renewed = bool(
-            context
-            and count
-            and poll
-            and spacing is not None
-            and 0.8 * interval <= spacing <= 1.5 * interval
-            and age is not None
-            and age <= interval
-            and evidence.get("compared_packets") == count
-            and evidence.get("renewed_packets") == count
+        context, _, comparable = self.telemetry.coupled_http_evidence(
+            self.telemetry.data or {}
         )
-        if not test.renewal_ready(self.telemetry.http_revision, renewed, now):
+        transport = self.api.parameter_timing()
+        if not test.renewal_ready(self.telemetry.http_revision, comparable, now):
             return
         # Healthy read-only trials start at zero. Failure and write guards
         # are enforced independently at the existing serialized owner.
@@ -3454,7 +3442,7 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
             ):
                 test.finish("http_not_current", now)
                 return
-            admitted_context, _, _ = self._coupled_http_context(live)
+            admitted_context, _, _ = self.telemetry.coupled_http_evidence(live)
             if admitted_context != context:
                 test.finish("context_changed", now)
                 test.clear_probe_retry()
@@ -3508,11 +3496,11 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
             # Only adjacent grants from this run can establish a tested
             # spacing. Count real completed HTTP windows once, not cached values
             # or an unrelated foreground grant between benchmark samples.
-            current_context, count, age = self._coupled_http_context(live_after)
+            current_context, renewed, _ = self.telemetry.coupled_http_evidence(
+                live_after
+            )
             if current_context != context:
                 reason = reason or "context_changed"
-            stats = self.telemetry.http_statistics
-            evidence = stats["renewal_evidence"] or {}
             poll = self.telemetry.http_poll_evidence or {}
             actual_gap = after.get("last_inter_grant_seconds")
             revision = self.telemetry.http_revision
@@ -3525,21 +3513,15 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                 and test.last_probe_session == before.get("sessions")
                 and after.get("sessions", 0) == before.get("sessions", 0) + 1
             ):
-                interval = self.telemetry.update_interval.total_seconds()
                 renewal = (
                     revision
                     if test.last_probe_http_revision is not None
                     and revision > test.last_probe_http_revision
-                    and count > 0
-                    and evidence.get("compared_packets") == count
-                    and evidence.get("renewed_packets") == count
+                    and renewed
                     and poll.get("sessions_before") is not None
                     and poll["sessions_before"] >= before["sessions"] - 1
                     and poll.get("sessions_after") is not None
                     and poll["sessions_after"] <= after["sessions"]
-                    and age is not None
-                    and age <= interval
-                    and not self.telemetry.http_recovery_reason
                     else None
                 )
                 probe = {
