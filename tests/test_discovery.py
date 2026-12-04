@@ -420,6 +420,46 @@ class VBusPerformanceTests(unittest.TestCase):
             restored.measured_transport_profile(self.snapshot, context, 1.5, 10)
         )
 
+    def test_invalid_grants_cannot_support_batch_or_timing_evidence(self):
+        test = discovery.VBusPerformanceTest()
+        test.request()
+        while test.due(self.now):
+            self.observe(test, test.plan(self.snapshot, self.inventory, self.now))
+        context = "a" * 64
+        samples = test.latest["samples"][:3]
+        for index, sample in enumerate(samples):
+            sample["timing"] = {
+                "candidate": 0,
+                "actual_gap": 0.1,
+                "http_context": context,
+                "renewal_revision": index + 1,
+            }
+            sample["reused_connections"] = 1
+        self.assertIsNotNone(
+            test.measured_transport_profile(self.snapshot, context, 0, 10)
+        )
+        for key, invalid in (
+            ("verified", 0),
+            ("sessions", 2),
+            ("failed_sessions", 1),
+            ("release_failures", 1),
+            ("read_resync_attempts", 1),
+            ("elapsed_seconds", 0),
+        ):
+            with self.subTest(key=key):
+                sample = samples[0]
+                original = sample[key]
+                sample[key] = invalid
+                self.assertFalse(discovery.verified_performance_sample(sample))
+                self.assertIsNone(
+                    test.measured_transport_profile(self.snapshot, context, 0, 10)
+                )
+                report = discovery.performance_report(
+                    self.now, self.now, 0x7112, 123, True, samples, None
+                )
+                self.assertEqual(report["maximum_verified_batch"], 0)
+                sample[key] = original
+
     def test_timing_rollback_retains_working_report_after_failed_retunes(self):
         test = discovery.VBusPerformanceTest()
         test.request()

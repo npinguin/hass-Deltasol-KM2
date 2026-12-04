@@ -2059,7 +2059,13 @@ async def qualify_native_browser(
                         "<=p.getBoundingClientRect().width+2;"
                     ), f"Native HA panel overflows at width {width}"
                 if generic:
+                    from homeassistant.helpers import entity_registry as er
+
                     assert history_sensor
+                    recalibrate = er.async_get(hass).async_get_entity_id(
+                        "button", "deltasol", f"{entry_id}_vbus_performance_test"
+                    )
+                    assert recalibrate
                     assert await panel(
                         "return p.tab==='overview' && "
                         "p.current().health.generic_controller && "
@@ -2067,8 +2073,11 @@ async def qualify_native_browser(
                         "!p.attentionItems().length && "
                         "!['solar','heating','hot_water','outputs','energy'].some("
                         "tab=>p.tabs().includes(tab)) && "
-                        "p.rows().every(row=>!row.control);"
-                    ), "Generic controller must show observed-only native capabilities"
+                        "JSON.stringify(p.rows().filter(row=>row.control)"
+                        ".map(row=>row.entity_id))==="
+                        + json.dumps(json.dumps([recalibrate] if user.is_admin else []))
+                        + ";"
+                    ), "Generic controller permits only authorized recalibration"
                 else:
                     assert await panel(
                         "return !!p.shadowRoot.querySelector('[data-tab=energy]');"
@@ -2616,7 +2625,13 @@ async def native_generic_controller(
                 row for asset in generic["objects"] for row in asset["capabilities"]
             ]
             assert any(row["entity_id"] == sensor for row in rows)
-            assert all(not row["control"] for row in rows)
+            recalibrate = registry.async_get_entity_id(
+                "button", "deltasol", f"{second.entry_id}_vbus_performance_test"
+            )
+            assert recalibrate
+            assert {row["entity_id"] for row in rows if row["control"]} == {
+                recalibrate
+            }
             diagnostic = await async_get_config_entry_diagnostics(hass, second)
             assert diagnostic["parameter_access"]["status"] == (
                 "unsupported_gateway" if dlx else "unsupported_or_ambiguous_controller"
@@ -2681,6 +2696,12 @@ async def native_generic_controller(
             )
             assert generic["engineering"] == user.is_admin
             assert not generic["settings"] or user.is_admin
+            assert {
+                row["entity_id"]
+                for asset in generic["objects"]
+                for row in asset["capabilities"]
+                if row["control"]
+            } == ({recalibrate} if user.is_admin else set())
             if exercise_browser:
                 await qualify_native_browser(
                     hass, user, second.entry_id, history_sensor=sensor, generic=True

@@ -469,6 +469,19 @@ def performance_parameters(snapshot, inventory):
     )[:BATCH_SIZE]
 
 
+def verified_performance_sample(sample):
+    """One evidence contract for a complete, fault-free measured read grant."""
+    return (
+        sample["status"] == "passed"
+        and sample["verified"] == sample["requested"]
+        and sample["sessions"] == 1
+        and not sample["failed_sessions"]
+        and not sample["release_failures"]
+        and not sample["read_resync_attempts"]
+        and sample["elapsed_seconds"] > 0
+    )
+
+
 def performance_report(
     started,
     finished,
@@ -483,7 +496,9 @@ def performance_report(
 ):
     """A stage is verified only after every requested repeat passed."""
     passed = Counter(
-        sample["requested"] for sample in samples if sample["status"] == "passed"
+        sample["requested"]
+        for sample in samples
+        if verified_performance_sample(sample)
     )
     return {
         "started_at": started.isoformat(),
@@ -792,7 +807,7 @@ class VBusPerformanceTest:
         sample = self.samples[-1]
         timing = sample.get("timing")
         if (
-            sample["status"] != "passed"
+            not verified_performance_sample(sample)
             or not timing
             or timing["http_context"] != context
             or timing["renewal_revision"] is not None
@@ -979,14 +994,7 @@ class VBusPerformanceTest:
                 sample for sample in report["samples"] if sample["requested"] == size
             ]
             if len(samples) != PERFORMANCE_REPEATS or not all(
-                sample["status"] == "passed"
-                and sample["verified"] == size
-                and sample["sessions"] == 1
-                and not sample["failed_sessions"]
-                and not sample["release_failures"]
-                and not sample["read_resync_attempts"]
-                and sample["elapsed_seconds"] > 0
-                for sample in samples
+                verified_performance_sample(sample) for sample in samples
             ):
                 continue
             if 1 <= size <= BATCH_SIZE:
@@ -1035,11 +1043,7 @@ class VBusPerformanceTest:
             verified = [
                 sample
                 for sample in report["samples"]
-                if sample["status"] == "passed"
-                and sample["sessions"] == 1
-                and not sample["failed_sessions"]
-                and not sample["release_failures"]
-                and not sample["read_resync_attempts"]
+                if verified_performance_sample(sample)
                 and (timing := sample.get("timing"))
                 and timing["candidate"] == gap
                 and timing["http_context"] == http_context
