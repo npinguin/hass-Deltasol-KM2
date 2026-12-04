@@ -3376,8 +3376,12 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
             self.api,
             0 if commissioning else self._background_read_gap(),
             budgeted=True,
+            defer_budget=True,
             **({"probe_gap": candidate} if candidate is not None else {}),
-        ):
+        ) as admitted:
+            if not admitted:
+                test.wait_reason = "communication_load_limit"
+                return
             if (
                 self.runtime.closing
                 or self.data is not expected_snapshot

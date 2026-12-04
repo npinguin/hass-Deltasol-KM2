@@ -2293,7 +2293,14 @@ async def run_parameter_job(hass, function, *args):
 
 @asynccontextmanager
 async def parameter_read_slot(
-    owner, api, minimum_gap=0, *, wakeup=None, probe_gap=None, budgeted=False
+    owner,
+    api,
+    minimum_gap=0,
+    *,
+    wakeup=None,
+    probe_gap=None,
+    budgeted=False,
+    defer_budget=False,
 ):
     """Wait for normal traffic outside the owner; allow capture to stop."""
     while True:
@@ -2315,7 +2322,11 @@ async def parameter_read_slot(
                     api.parameter_cooldown_remaining(minimum_gap) if minimum_gap else 0
                 )
             if budgeted:
-                delay = max(delay, api.parameter_load_wait(probe=probe_gap is not None))
+                budget_delay = api.parameter_load_wait(probe=probe_gap is not None)
+                if defer_budget and budget_delay > 0:
+                    yield False
+                    return
+                delay = max(delay, budget_delay)
             if delay <= 0:
                 yield True
                 return
