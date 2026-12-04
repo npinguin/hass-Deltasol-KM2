@@ -983,9 +983,7 @@ class VBusHandler(socketserver.StreamRequestHandler):
                     Peer.extra_values[index] = value
                 else:
                     assert index == EM_RELAY and Peer.em_present
-                    assert value in (
-                        (0, 1, 2, 3) if peer_scalar(2169) else (0, 2, 4)
-                    )
+                    assert value in ((0, 1, 2, 3) if peer_scalar(2169) else (0, 2, 4))
                     Peer.em_mode = value
                 Peer.writes += 1
                 relay_changed = True
@@ -8656,6 +8654,7 @@ async def native_failed_action_recovery(hass, entry, registry, *, restore=False)
         mutations[1] + 1,
         mutations[2],
     )
+
     # Exercise the same stale-cache command lifecycle for both fixed outputs.
     async def stale_roundtrip(entity_id, peer_mode, logical_key, cohort, feedback=None):
         telemetry = relay.telemetry
