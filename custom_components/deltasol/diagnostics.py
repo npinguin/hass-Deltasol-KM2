@@ -85,7 +85,7 @@ def http_communication_summary(telemetry):
         and (snapshot := pair[1]) is not None
         and snapshot >= packet
     ]
-    desired = telemetry.http_timing.configured
+    minimum = telemetry.http_timing.minimum_interval
     normal = (
         telemetry._normal_http_interval or telemetry.update_interval
     ).total_seconds()
@@ -109,7 +109,7 @@ def http_communication_summary(telemetry):
             if not telemetry.data
             else "connected"
         ),
-        "desired_poll_interval_seconds": desired,
+        "desired_poll_interval_seconds": minimum,
         "effective_poll_interval_seconds": telemetry.update_interval.total_seconds(),
         "recovery_reason": telemetry.http_recovery_reason,
         **{
@@ -135,7 +135,6 @@ def http_communication_summary(telemetry):
         "cached_relevant_field_count": len(relevant & telemetry.stale_http_keys),
         "maximum_reported_packet_age_seconds": max(ages, default=None),
         "recommended_poll_interval_seconds": normal if supported else None,
-        "automatic_timing": telemetry.http_timing.automatic,
         "timing_status": telemetry.http_timing.status,
         "last_recalibration_at": (
             telemetry.http_timing.last_result["finished_at"]
@@ -161,9 +160,9 @@ def http_communication_summary(telemetry):
             else None
         ),
         "timing_samples": (
-            telemetry.http_timing.latest["samples"]
-            if telemetry.http_timing.latest
-            else list(telemetry.http_timing.samples)
+            list(telemetry.http_timing.samples)
+            if telemetry.http_timing.active
+            else (telemetry.http_timing.last_result or {}).get("samples", [])
         ),
         "recommendation_status": (
             "current_interval_supported"

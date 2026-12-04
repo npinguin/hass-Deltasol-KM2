@@ -22,7 +22,7 @@ from .catalog import (
     ordinal_options,
 )
 from .configuration import decode_native_day, encode_native_day, find_device
-from .const import MIN_SCAN_INTERVAL
+from .const import DEFAULT_SCAN_INTERVAL
 from .parameters import device_inventory, find_profile
 from .vbus import ERROR_CODES, ParameterObservation, VBusError, VBusTransientError
 
@@ -77,8 +77,7 @@ PERFORMANCE_STOP_REASONS = frozenset(
 class HttpTiming:
     """Evidence-led HTTP cadence; the existing HTTP coordinator owns every poll."""
 
-    configured: int
-    automatic: bool = True
+    minimum_interval: int
     periodic: bool = True
     latest: dict | None = None
     previous: dict | None = None
@@ -99,40 +98,70 @@ class HttpTiming:
     def active(self):
         return self.candidate is not None
 
+    @property
+    def fallback_interval(self):
+        """Retain the published cadence when there is no verified measurement."""
+        return self.minimum_interval or DEFAULT_SCAN_INTERVAL
+
+    @property
+    def search_limit(self):
+        """Bound optional probing independently of the user's minimum interval."""
+        return max(DEFAULT_SCAN_INTERVAL, self.minimum_interval)
+
     def interval(self, context):
-        if not self.automatic:
-            return self.configured
         if self.active and self.context == context:
             return self.candidate
         if self.latest and self.latest["context"] == context:
-            return self.latest["interval_seconds"]
-        return self.configured
+            return max(self.minimum_interval, self.latest["interval_seconds"])
+        return self.fallback_interval
+
+    @property
+    def startup_pending(self):
+        return bool(
+            self.last_result
+            and self.last_result["status"] == "startup_budget_exhausted"
+        )
 
     def next_due(self):
-        if self.automatic and self.periodic and self.last_attempt and not self.active:
+        if self.active:
+            return None
+        if self.startup_pending:
+            return self.last_attempt
+        if self.periodic and self.last_attempt:
             return self.last_attempt + PERFORMANCE_PERIOD
         return None
 
     def due(self, now):
         deadline = self.next_due()
         return (
-            self.automatic
-            and self.periodic
+            (self.periodic or self.startup_pending)
             and not self.active
             and (deadline is None or now >= deadline)
         )
 
-    def start(self, context, count, now):
-        """Begin a bounded search at the existing minimum HTTP cadence."""
-        if not self.automatic:
-            self.status = "manual"
-            return False
+    def start(self, context, count, now, *, duration=None, revalidate=False):
+        """Start from actual response time or revalidate a matching warm profile."""
+        self.context, self.route_count = context, count
         if not context or not count:
+            self.samples = []
             self.finish(now, "insufficient_timestamp_evidence")
             return False
-        self.context, self.route_count = context, count
-        self.base = self.candidate = min(self.configured, MIN_SCAN_INTERVAL)
-        self.confirming = False
+        # Whole-second HA cadence; no imposed operational five-second floor.
+        initial = max(
+            1,
+            self.minimum_interval,
+            ceil(duration * 1.25) if duration is not None and isfinite(duration) else 1,
+        )
+        self.confirming = bool(
+            revalidate and self.latest and self.latest["context"] == context
+        )
+        if self.confirming:
+            initial = max(initial, self.latest["interval_seconds"])
+        elif self.startup_pending and self.last_result["context"] == context:
+            pending = self.last_result.get("candidate")
+            if type(pending) is int and 0 < pending <= self.search_limit:
+                initial = max(initial, pending)
+        self.base = self.candidate = min(initial, self.search_limit)
         self.consecutive = 0
         self.samples = []
         self.started = now
@@ -145,19 +174,22 @@ class HttpTiming:
             "finished_at": now.isoformat(),
             "status": reason,
             "context": self.context,
+            "candidate": self.candidate,
+            "samples": list(self.samples),
         }
         self.candidate = None
         self.started = None
         self.status = reason
         self.consecutive = 0
 
-    def budget_available(self, now, *, include_next=False):
+    def budget_available(self, now, *, include_next=False, startup=False):
         if not self.active or self.started is None:
             return False
         elapsed = (now - self.started).total_seconds()
+        budget = 45 if startup else max(45, 8 * self.search_limit)
         return (
             len(self.samples) < 8
-            and elapsed + (self.candidate if include_next else 0) <= 45
+            and elapsed + (self.candidate if include_next else 0) <= budget
         )
 
     @staticmethod
@@ -209,13 +241,18 @@ class HttpTiming:
             self.consecutive += 1
             if self.consecutive < 2:
                 return
-            margin = min(self.configured, ceil(self.base * 1.15))
+            margin = min(self.search_limit, ceil(self.base * 1.15))
             if not self.confirming and margin > interval:
                 self.candidate = margin
                 self.confirming = True
                 self.consecutive = 0
                 return
-            self.previous = self.latest
+            if (
+                self.latest
+                and self.latest["context"] == context
+                and self.latest["interval_seconds"] != interval
+            ):
+                self.previous = self.latest
             self.latest = {
                 "context": context,
                 "route_count": count,
@@ -226,9 +263,9 @@ class HttpTiming:
             self.degraded_windows = 0
             self.finish(now, "measured")
             return
-        # A failed candidate is not a transport fault. Widen only within the
-        # user's configured bound and the finite commissioning budget.
-        next_interval = min(self.configured, self.base * 2)
+        # A non-renewed window is not a transport fault. Increase spacing
+        # within the independent probe budget, never below the user's minimum.
+        next_interval = min(self.search_limit, self.base * 2)
         if next_interval <= self.base:
             self.finish(now, "no_supported_interval")
             return
@@ -238,7 +275,7 @@ class HttpTiming:
 
     def check_health(self, context, count, evidence, spacing, duration, age, now):
         """Rollback after repeated comparable degraded windows, not one cached packet."""
-        if not self.automatic or not self.latest or self.active:
+        if not self.latest or self.active:
             return False
         if context != self.latest["context"]:
             self.status = "context_changed"
@@ -302,7 +339,7 @@ class HttpTiming:
                 finished = datetime.fromisoformat(profile["finished_at"])
                 if (
                     type(interval) is not int
-                    or not MIN_SCAN_INTERVAL <= interval <= self.configured
+                    or not max(1, self.minimum_interval) <= interval <= self.search_limit
                     or type(count) is not int
                     or count <= 0
                     or finished.tzinfo is None

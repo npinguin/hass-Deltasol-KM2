@@ -35,20 +35,20 @@
       "options": {
         "description": "Configurazione del dispositivo Resol:",
         "data": {
-          "scan_interval": "Intervallo scansione (secondi)"
+          "scan_interval": "Intervallo HTTP minimo (secondi)"
         },
         "data_description": {
-          "scan_interval": "Definisce la frequenza di aggiornamento. Parametro opzionale in secondi. Default '300' (5 min), valore minimo '5' (5 sec)."
+          "scan_interval": "0 = Automatico. Impostare un intervallo maggiore solo per limitare le normali richieste HTTP."
         }
       },
       "dl23options": {
         "description": "Configurazione del dispositivo Resol DL2/DL3:",
         "data": {
-          "scan_interval": "Intervallo scansione (secondi)",
+          "scan_interval": "Intervallo HTTP minimo (secondi)",
           "api_key": "API key"
         },
         "data_description": {
-          "scan_interval": "Definisce la frequenza di aggiornamento. Parametro opzionale in secondi. Default '300' (5 min), valore minimo '5' (5 sec).",
+          "scan_interval": "0 = Automatico. Impostare un intervallo maggiore solo per limitare le normali richieste HTTP.",
           "api_key": "Applica il filtro configurato su DL2/DL3 usando l'id del filtro già definito sul dispositivo."
         }
       }
@@ -65,7 +65,7 @@
           "keep_connected": "Mantieni aperta la connessione VBus",
           "periodic_vbus_performance_test": "Test delle prestazioni di comunicazione settimanale",
           "automatic_timing": "Temporizzazione automatica delle comunicazioni",
-          "scan_interval": "Limite di polling HTTP (secondi)",
+          "scan_interval": "Intervallo HTTP minimo (secondi)",
           "vbus_minimum_cooldown": "Attesa minima VBus (secondi)",
           "vbus_background_gap": "Intervallo letture in background (secondi)",
           "vbus_idle_timeout": "Timeout inattività TCP VBus (secondi)",
@@ -82,7 +82,7 @@
           "vbus_background_gap": "Usare 0 per la temporizzazione automatica o il valore predefinito. I valori espliciti devono rispettare l'intervallo supportato. 1.5–60 s.",
           "vbus_idle_timeout": "Usare 0 per la temporizzazione automatica o il valore predefinito. I valori espliciti devono rispettare l'intervallo supportato. 2–60 s.",
           "operational_refresh_interval": "Usare 0 per la temporizzazione automatica o il valore predefinito. I valori espliciti devono rispettare l'intervallo supportato. 5–300 s.",
-          "scan_interval": "Limite di polling HTTP (secondi) (≥5 s)."
+          "scan_interval": "0 = Automatico. Impostare un intervallo maggiore solo per limitare le normali richieste HTTP."
         }
       }
     },

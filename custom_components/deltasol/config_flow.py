@@ -28,11 +28,11 @@ from .const import (
     CONF_KEEP_CONNECTED,
     CONF_VBUS_PASSWORD,
     CONF_VBUS_PERFORMANCE,
+    DEFAULT_HTTP_MINIMUM_INTERVAL,
     DEFAULT_PORT,
     DEFAULT_SCAN_INTERVAL,
     DEFAULT_USERNAME,
     DOMAIN,
-    MIN_SCAN_INTERVAL,
     VBUS_TIMING_LIMITS,
     timing_overrides,
 )
@@ -57,8 +57,8 @@ STEP_AUTH_DATA_SCHEMA = vol.Schema(
 
 STEP_OPTIONS_DATA_SCHEMA = vol.Schema(
     {
-        vol.Optional(CONF_SCAN_INTERVAL, default=DEFAULT_SCAN_INTERVAL): vol.All(
-            vol.Coerce(int), vol.Range(min=MIN_SCAN_INTERVAL)
+        vol.Optional(CONF_SCAN_INTERVAL, default=DEFAULT_HTTP_MINIMUM_INTERVAL): vol.All(
+            vol.Coerce(int), vol.Range(min=0)
         ),
     }
 )
@@ -248,9 +248,9 @@ class ResolConfigFlow(ConfigFlow, domain=DOMAIN):
                     vol.Optional(
                         CONF_SCAN_INTERVAL,
                         default=self._reconfigure_entry.data.get(
-                            CONF_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL
+                            CONF_SCAN_INTERVAL, DEFAULT_HTTP_MINIMUM_INTERVAL
                         ),
-                    ): vol.All(vol.Coerce(int), vol.Range(min=MIN_SCAN_INTERVAL)),
+                    ): vol.All(vol.Coerce(int), vol.Range(min=0)),
                 }
             )
             schema = STEP_OPTIONS_DATA_SCHEMA_RECON
@@ -285,9 +285,9 @@ class ResolConfigFlow(ConfigFlow, domain=DOMAIN):
                     vol.Optional(
                         CONF_SCAN_INTERVAL,
                         default=self._reconfigure_entry.data.get(
-                            CONF_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL
+                            CONF_SCAN_INTERVAL, DEFAULT_HTTP_MINIMUM_INTERVAL
                         ),
-                    ): vol.All(vol.Coerce(int), vol.Range(min=MIN_SCAN_INTERVAL)),
+                    ): vol.All(vol.Coerce(int), vol.Range(min=0)),
                     vol.Optional(
                         CONF_API_KEY,
                         default=self._reconfigure_entry.data.get(CONF_API_KEY, ""),
@@ -392,7 +392,7 @@ class ResolOptionsFlow(OptionsFlow):
                         self.config_entry.options.get(
                             CONF_SCAN_INTERVAL,
                             self.config_entry.data.get(
-                                CONF_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL
+                                CONF_SCAN_INTERVAL, DEFAULT_HTTP_MINIMUM_INTERVAL
                             ),
                         ),
                     ),
@@ -447,10 +447,10 @@ class ResolOptionsFlow(OptionsFlow):
                     default=self.config_entry.options.get(
                         CONF_SCAN_INTERVAL,
                         self.config_entry.data.get(
-                            CONF_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL
+                            CONF_SCAN_INTERVAL, DEFAULT_HTTP_MINIMUM_INTERVAL
                         ),
                     ),
-                ): vol.All(vol.Coerce(int), vol.Range(min=MIN_SCAN_INTERVAL)),
+                ): vol.All(vol.Coerce(int), vol.Range(min=0)),
                 **{
                     vol.Optional(key, default=value): selector.NumberSelector(
                         selector.NumberSelectorConfig(

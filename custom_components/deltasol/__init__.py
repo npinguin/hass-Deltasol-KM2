@@ -73,6 +73,7 @@ from .const import (
     CONF_KEEP_CONNECTED,
     CONF_VBUS_PASSWORD,
     CONF_VBUS_PERFORMANCE,
+    DEFAULT_HTTP_MINIMUM_INTERVAL,
     DEFAULT_NAME,
     DEFAULT_SCAN_INTERVAL,
     DEFAULT_TIMEOUT,
@@ -431,7 +432,8 @@ def _reload_config(entry):
     }
     options.update(timing_overrides(options))
     options.setdefault(
-        CONF_SCAN_INTERVAL, entry.data.get(CONF_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL)
+        CONF_SCAN_INTERVAL,
+        entry.data.get(CONF_SCAN_INTERVAL, DEFAULT_HTTP_MINIMUM_INTERVAL),
     )
     options.pop(CONF_VBUS_PERFORMANCE, None)
     options.pop(CONF_ENGINEERING, None)
@@ -1962,14 +1964,13 @@ class DeltasolCoordinator(DataUpdateCoordinator):
         self._http_started = None
         self._normal_http_interval = None
         self.http_timing = HttpTiming(
-            configured=max(
+            minimum_interval=max(
                 config.options.get(
                     CONF_SCAN_INTERVAL,
-                    config.data.get(CONF_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL),
+                    config.data.get(CONF_SCAN_INTERVAL, DEFAULT_HTTP_MINIMUM_INTERVAL),
                 ),
-                MIN_SCAN_INTERVAL,
+                0,
             ),
-            automatic=config.options.get(CONF_AUTOMATIC_TIMING, True),
             periodic=config.options.get(CONF_VBUS_PERFORMANCE, True),
         )
         self._http_timing_ready = False
@@ -1994,15 +1995,7 @@ class DeltasolCoordinator(DataUpdateCoordinator):
             name="deltasol_sensor",
             update_method=self.async_update_data,
             # Polling interval. Will only be polled if there are subscribers.
-            update_interval=timedelta(
-                seconds=max(
-                    config.options.get(
-                        CONF_SCAN_INTERVAL,
-                        config.data.get(CONF_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL),
-                    ),
-                    MIN_SCAN_INTERVAL,
-                )
-            ),
+            update_interval=timedelta(seconds=self.http_timing.fallback_interval),
         )
 
     def http_timing_evidence(self, data):
@@ -2036,7 +2029,7 @@ class DeltasolCoordinator(DataUpdateCoordinator):
                         product.get(key)
                         for key in ("serial", "product", "version", "build")
                     ),
-                    self.http_timing.configured,
+                    self.http_timing.minimum_interval,
                     sorted(routes),
                 )
             ).encode()
@@ -2084,26 +2077,28 @@ class DeltasolCoordinator(DataUpdateCoordinator):
         self._http_timing_ready = True
         timing = self.http_timing
         now = datetime.now(UTC)
-        if not timing.automatic:
-            timing.status = "manual"
-            return
         if not self.last_update_success:
             timing.status = "deferred"
             return
         context, count, _ = self.http_timing_evidence(self.data or {})
-        if timing.latest and timing.latest["context"] == context:
-            self._apply_http_timing(context)
-            return
         if self._http_commission_deferred:
             timing.status = "deferred"
+            self._apply_http_timing(context)
             return
-        if not timing.start(context, count, now):
+        if not timing.start(
+            context,
+            count,
+            now,
+            duration=self.http_statistics["last_duration_seconds"],
+            revalidate=True,
+        ):
+            self._apply_http_timing(context)
             return
         self._http_commissioning = True
         self._apply_http_timing(context)
         try:
             while timing.active and timing.budget_available(
-                datetime.now(UTC), include_next=True
+                datetime.now(UTC), include_next=True, startup=True
             ):
                 # Sleep outside the network owner. Only real completed poll
                 # windows can advance the same timing policy used at runtime.
@@ -2116,13 +2111,13 @@ class DeltasolCoordinator(DataUpdateCoordinator):
         finally:
             self._http_commissioning = False
             if timing.active:
-                timing.finish(datetime.now(UTC), "probe_budget_exhausted")
+                timing.finish(datetime.now(UTC), "startup_budget_exhausted")
             context, _, _ = self.http_timing_evidence(self.data or {})
             self._apply_http_timing(context)
 
     def _observe_http_timing(self, data):
         """Retune on existing HTTP polls; no additional periodic task."""
-        if not self._http_timing_ready or not self.http_timing.automatic:
+        if not self._http_timing_ready:
             return
         timing = self.http_timing
         now = datetime.now(UTC)
@@ -2147,7 +2142,7 @@ class DeltasolCoordinator(DataUpdateCoordinator):
                 timing.due(now)
                 or (timing.status == "deferred" and timing.last_attempt is None)
             )
-            and timing.start(context, count, now)
+            and timing.start(context, count, now, duration=duration)
         ):
             self._apply_http_timing(context)
 

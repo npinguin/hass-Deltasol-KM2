@@ -35,20 +35,20 @@
       "options": {
         "description": "Configuration de votre appareil Resol:",
         "data": {
-          "scan_interval": "Intervalle de balayage (secondes)"
+          "scan_interval": "Intervalle HTTP minimal (secondes)"
         },
         "data_description": {
-          "scan_interval": "Définit la fréquence de mise à jour. Facultatif et en secondes. La valeur par défaut est « 300 » (5 min), la valeur minimale est « 5 » (5 s)."
+          "scan_interval": "0 = Automatique. Augmenter cet intervalle uniquement pour limiter les interrogations HTTP normales."
         }
       },
       "dl23options": {
         "description": "Configuration de votre appareil Resol DL2/DL3:",
         "data": {
-          "scan_interval": "Intervalle de balayage (secondes)",
+          "scan_interval": "Intervalle HTTP minimal (secondes)",
           "api_key": "API key"
         },
         "data_description": {
-          "scan_interval": "Définit la fréquence de mise à jour. Facultatif et en secondes. La valeur par défaut est « 300 » (5 min), la valeur minimale est « 5 » (5 s).",
+          "scan_interval": "0 = Automatique. Augmenter cet intervalle uniquement pour limiter les interrogations HTTP normales.",
           "api_key": "Applique le filtre défini sur DL2/DL3. Utilisez ici l'ID du filtre défini sur Resol DL2/DL3."
         }
       }
@@ -65,7 +65,7 @@
           "keep_connected": "Maintenir la connexion VBus ouverte",
           "periodic_vbus_performance_test": "Test de performance des communications hebdomadaire",
           "automatic_timing": "Temporisation automatique des communications",
-          "scan_interval": "Limite de scrutation HTTP (secondes)",
+          "scan_interval": "Intervalle HTTP minimal (secondes)",
           "vbus_minimum_cooldown": "Délai minimal VBus (secondes)",
           "vbus_background_gap": "Intervalle des lectures en arrière-plan (secondes)",
           "vbus_idle_timeout": "Délai d'inactivité TCP VBus (secondes)",
@@ -82,7 +82,7 @@
           "vbus_background_gap": "Utilisez 0 pour le réglage automatique ou la valeur par défaut. Les valeurs explicites doivent respecter la plage prise en charge. 1.5–60 s.",
           "vbus_idle_timeout": "Utilisez 0 pour le réglage automatique ou la valeur par défaut. Les valeurs explicites doivent respecter la plage prise en charge. 2–60 s.",
           "operational_refresh_interval": "Utilisez 0 pour le réglage automatique ou la valeur par défaut. Les valeurs explicites doivent respecter la plage prise en charge. 5–300 s.",
-          "scan_interval": "Limite de scrutation HTTP (secondes) (≥5 s)."
+          "scan_interval": "0 = Automatique. Augmenter cet intervalle uniquement pour limiter les interrogations HTTP normales."
         }
       }
     },

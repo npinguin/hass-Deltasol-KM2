@@ -35,20 +35,20 @@
       "options": {
         "description": "Configuration of your Resol device:",
         "data": {
-          "scan_interval": "Scan interval (seconds)"
+          "scan_interval": "Minimum HTTP polling interval (seconds)"
         },
         "data_description": {
-          "scan_interval": "Defines update frequency. Optional and in seconds. Defaults to '300' (5 min), minimum value is '5' (5 sec)."
+          "scan_interval": "0 = Automatic. Set a higher interval only to limit ordinary HTTP polling."
         }
       },
       "dl23options": {
         "description": "Configuration of your Resol DL2/DL3 device:",
         "data": {
-          "scan_interval": "Scan interval (seconds)",
+          "scan_interval": "Minimum HTTP polling interval (seconds)",
           "api_key": "API key"
         },
         "data_description": {
-          "scan_interval": "Defines update frequency. Optional and in seconds. Defaults to '300' (5 min), minimum value is '5' (5 sec).",
+          "scan_interval": "0 = Automatic. Set a higher interval only to limit ordinary HTTP polling.",
           "api_key": "Applies the filter defined on the DL2/DL3. Use the ID of the filter defined on the Resol DL2/DL3 here."
         }
       }
@@ -65,7 +65,7 @@
           "keep_connected": "Keep VBus connection open",
           "periodic_vbus_performance_test": "Weekly communication performance test",
           "automatic_timing": "Automatic communication timing",
-          "scan_interval": "HTTP polling limit (seconds)",
+          "scan_interval": "Minimum HTTP polling interval (seconds)",
           "vbus_minimum_cooldown": "Minimum VBus cooldown (seconds)",
           "vbus_background_gap": "Background read gap (seconds)",
           "vbus_idle_timeout": "VBus TCP idle timeout (seconds)",
@@ -82,7 +82,7 @@
           "vbus_background_gap": "Use 0 for automatic timing or the existing default. Explicit values must be within the supported range. 1.5–60 s.",
           "vbus_idle_timeout": "Use 0 for automatic timing or the existing default. Explicit values must be within the supported range. 2–60 s.",
           "operational_refresh_interval": "Use 0 for automatic timing or the existing default. Explicit values must be within the supported range. 5–300 s.",
-          "scan_interval": "HTTP polling limit (seconds) (≥5 s)."
+          "scan_interval": "0 = Automatic. Set a higher interval only to limit ordinary HTTP polling."
         }
       }
     },

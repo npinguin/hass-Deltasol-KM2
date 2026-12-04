@@ -35,20 +35,20 @@
       "options": {
         "description": "Configuratie van uw Resol-apparaat:",
         "data": {
-          "scan_interval": "Verversingsinterval (seconden)"
+          "scan_interval": "Minimaal HTTP-pollinginterval (seconden)"
         },
         "data_description": {
-          "scan_interval": "Bepaalt de updatefrequentie. Optioneel en in seconden. De standaardwaarde is '300' (5 min), de minimumwaarde is '5' (5 sec)."
+          "scan_interval": "0 = Automatisch. Stel alleen een hoger interval in om normale HTTP-polling te beperken."
         }
       },
       "dl23options": {
         "description": "Configuratie van uw Resol DL2/DL3-apparaat:",
         "data": {
-          "scan_interval": "Verversingsinterval (seconden)",
+          "scan_interval": "Minimaal HTTP-pollinginterval (seconden)",
           "api_key": "API sleutel"
         },
         "data_description": {
-          "scan_interval": "Bepaalt de updatefrequentie. Optioneel en in seconden. De standaardwaarde is '300' (5 min), de minimumwaarde is '5' (5 sec).",
+          "scan_interval": "0 = Automatisch. Stel alleen een hoger interval in om normale HTTP-polling te beperken.",
           "api_key": "Past het filter toe dat is gedefinieerd op de DL2/DL3. Gebruik hier de ID van het filter dat is gedefinieerd op de Resol DL2/DL3."
         }
       }
@@ -65,7 +65,7 @@
           "keep_connected": "VBus-verbinding openhouden",
           "periodic_vbus_performance_test": "Wekelijkse communicatieperformancetest",
           "automatic_timing": "Automatische communicatietiming",
-          "scan_interval": "HTTP-pollinglimiet (seconden)",
+          "scan_interval": "Minimaal HTTP-pollinginterval (seconden)",
           "vbus_minimum_cooldown": "Minimale VBus-cooldown (seconden)",
           "vbus_background_gap": "Pauze achtergrondlezingen (seconden)",
           "vbus_idle_timeout": "VBus TCP idle-timeout (seconden)",
@@ -82,7 +82,7 @@
           "vbus_background_gap": "Gebruik 0 voor automatische timing of de bestaande standaardwaarde. Expliciete waarden moeten binnen het ondersteunde bereik liggen. 1.5–60 s.",
           "vbus_idle_timeout": "Gebruik 0 voor automatische timing of de bestaande standaardwaarde. Expliciete waarden moeten binnen het ondersteunde bereik liggen. 2–60 s.",
           "operational_refresh_interval": "Gebruik 0 voor automatische timing of de bestaande standaardwaarde. Expliciete waarden moeten binnen het ondersteunde bereik liggen. 5–300 s.",
-          "scan_interval": "HTTP-pollinglimiet (seconden) (≥5 s)."
+          "scan_interval": "0 = Automatisch. Stel alleen een hoger interval in om normale HTTP-polling te beperken."
         }
       }
     },
