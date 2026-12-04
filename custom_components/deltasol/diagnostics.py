@@ -262,9 +262,11 @@ def vbus_communication_summary(runtime):
     }
 
 
-def performance_summary(test):
-    """Project bounded completed stages, not the complete engineering report."""
+def performance_summary(test, timing=None):
+    """Project bounded completed stages and the actually applied timing profile."""
     report = test.report()
+    timing = timing or {}
+    applied = timing.get("report")
 
     def compact(row):
         if row is None:
@@ -303,6 +305,11 @@ def performance_summary(test):
         "last_recalibration_result": (
             report["latest"]["status"] if report["latest"] else None
         ),
+        "last_verified_at": applied,
+        "last_recalibration_applied": (
+            applied == report["latest"]["finished_at"] if report["latest"] else None
+        ),
+        "rejected_timing_at": timing.get("rejected_report"),
         "retained_verified_timing": report["retained_verified_timing"],
         "active_sample_count": len(report["active_samples"]),
         "latest": compact(report["latest"]),

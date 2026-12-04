@@ -627,6 +627,16 @@ const CALIBRATION_COPY={
     "Recent error rate": "Recent foutpercentage",
     "Recent attempts": "Recente pogingen",
     "Calibration": "Herkalibratie",
+    "Effective communication load": "Effectieve communicatiebelasting",
+    "Operating refresh target": "Doelinterval operationele verversing",
+    "Coordinator refresh interval": "Verversingsinterval coordinator",
+    "Latest attempt applied": "Laatste poging toegepast",
+    "Rejected profile": "Afgewezen profiel",
+    "awaiting_renewal": "Wacht op nieuwe meetgegevens",
+    "profile_verified": "Profiel geverifieerd",
+    "retained_profile": "Eerder profiel behouden",
+    "insufficient_timing_evidence": "Onvoldoende timingbewijs",
+    "deferred": "Uitgesteld",
     "Communication load": "Communicatiebelasting",
     "Maximum communication load": "Maximale communicatiebelasting",
     "Load observation window": "Meetvenster belasting",
@@ -653,6 +663,16 @@ const CALIBRATION_COPY={
     "Recent error rate": "Taux d’erreur récent",
     "Recent attempts": "Tentatives récentes",
     "Calibration": "Étalonnage",
+    "Effective communication load": "Charge de communication effective",
+    "Operating refresh target": "Intervalle cible de rafraîchissement opérationnel",
+    "Coordinator refresh interval": "Intervalle de rafraîchissement du coordinateur",
+    "Latest attempt applied": "Dernière tentative appliquée",
+    "Rejected profile": "Profil rejeté",
+    "awaiting_renewal": "En attente de nouvelles mesures",
+    "profile_verified": "Profil vérifié",
+    "retained_profile": "Profil précédent conservé",
+    "insufficient_timing_evidence": "Mesures de temporisation insuffisantes",
+    "deferred": "Reporté",
     "Communication load": "Charge de communication",
     "Maximum communication load": "Charge de communication maximale",
     "Load observation window": "Fenêtre de mesure",
@@ -679,6 +699,16 @@ const CALIBRATION_COPY={
     "Recent error rate": "Aktuelle Fehlerrate",
     "Recent attempts": "Letzte Versuche",
     "Calibration": "Kalibrierung",
+    "Effective communication load": "Effektive Kommunikationslast",
+    "Operating refresh target": "Zielintervall für Betriebswerte",
+    "Coordinator refresh interval": "Aktualisierungsintervall des Koordinators",
+    "Latest attempt applied": "Letzter Versuch angewendet",
+    "Rejected profile": "Abgelehntes Profil",
+    "awaiting_renewal": "Warten auf neue Messwerte",
+    "profile_verified": "Profil geprüft",
+    "retained_profile": "Vorheriges Profil beibehalten",
+    "insufficient_timing_evidence": "Unzureichende Zeitmessungen",
+    "deferred": "Zurückgestellt",
     "Communication load": "Kommunikationslast",
     "Maximum communication load": "Maximale Kommunikationslast",
     "Load observation window": "Lastmessfenster",
@@ -705,6 +735,16 @@ const CALIBRATION_COPY={
     "Recent error rate": "Tasso di errore recente",
     "Recent attempts": "Tentativi recenti",
     "Calibration": "Calibrazione",
+    "Effective communication load": "Carico di comunicazione effettivo",
+    "Operating refresh target": "Intervallo obiettivo di aggiornamento operativo",
+    "Coordinator refresh interval": "Intervallo di aggiornamento del coordinatore",
+    "Latest attempt applied": "Ultimo tentativo applicato",
+    "Rejected profile": "Profilo rifiutato",
+    "awaiting_renewal": "In attesa di nuove misure",
+    "profile_verified": "Profilo verificato",
+    "retained_profile": "Profilo precedente mantenuto",
+    "insufficient_timing_evidence": "Misure temporali insufficienti",
+    "deferred": "Rinviato",
     "Communication load": "Carico di comunicazione",
     "Maximum communication load": "Carico massimo di comunicazione",
     "Load observation window": "Finestra di misura",
@@ -1255,12 +1295,12 @@ class ResolDashboard extends HTMLElement {
         if(a.last_failure)technical+=line("Last error",a.last_failure.error)+line("Failure phase",a.last_failure.phase)+line("Failure observed",a.last_failure.observed_at);
         technical+='<h3>'+escape(this.t("Session timings"))+'</h3>'+Object.entries(a.phase_timings||{}).map(([phase,t])=>line(phase,t.average_seconds," s")+ '<small>'+escape(this.t("Maximum"))+': '+escape(value(t.maximum_seconds," s"))+' · '+escape(this.t("Last"))+': '+escape(value(t.last_seconds," s"))+'</small>').join("");
         const timing=a.effective_timing||{},load=timing.communication_load||{};
-        body+=metric(load,"Communication load","observed_percent"," %")+metric(load,"Maximum communication load","maximum_percent"," %");
-        technical+=metric(load,"Load observation window","window_seconds"," s")+metric(load,"Own grant time","occupied_seconds"," s");
+        body+=metric(load,"Communication load","observed_percent"," %")+metric(load,"Effective communication load","target_percent"," %");
+        technical+=metric(load,"Maximum communication load","maximum_percent"," %")+metric(load,"Load observation window","window_seconds"," s")+metric(load,"Own grant time","occupied_seconds"," s")+metric(timing,"Operating refresh target","operational_target_seconds"," s")+metric(timing,"Coordinator refresh interval","coordinator_refresh_seconds"," s");
         body+=metric(timing,"Effective cooldown","cooldown_seconds"," s")+metric(timing,"Effective background gap","effective_background_gap_seconds"," s")+metric(timing,"TCP idle timeout","idle_seconds"," s")+metric(a,"Effective batch limit","capture_batch_limit")+details(row,rateDetails(a)+metric(a,"Batch limit source","capture_batch_source")+technical);
       }else if(row.role==="vbus_performance"){
-        body+=dateLine("Last recalibration",a.last_recalibration_at)+metric(a,"Calibration result","last_recalibration_result")+dateLine("Next recalibration",a.next_due);
-        const technical=[["Periodic","periodic"],["Wait reason","wait_reason"],["Active samples","active_sample_count"],["Comparable context","comparable"],["Comparison evidence","comparison_status"]].map(([label,key])=>metric(a,label,key)).join("");
+        body+=metric(a,"Calibration","commissioning_status")+dateLine("Last recalibration",a.last_recalibration_at)+metric(a,"Calibration result","last_recalibration_result")+dateLine("Last verified profile",a.last_verified_at)+dateLine("Next recalibration",a.next_due);
+        const technical=metric(a,"Latest attempt applied","last_recalibration_applied")+dateLine("Rejected profile",a.rejected_timing_at)+[["Periodic","periodic"],["Wait reason","wait_reason"],["Active samples","active_sample_count"],["Comparable context","comparable"],["Comparison evidence","comparison_status"]].map(([label,key])=>metric(a,label,key)).join("");
         body+=details(row,technical+'<h3>'+escape(this.t("Latest benchmark"))+'</h3>'+stageTable(a.latest)+'<h3>'+escape(this.t("Previous benchmark"))+'</h3>'+stageTable(a.previous));
       }
       return '<section class="card"><h2>'+this.entityLink(row)+'</h2>'+body+'</section>';

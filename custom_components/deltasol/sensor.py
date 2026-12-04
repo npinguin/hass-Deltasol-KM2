@@ -574,7 +574,10 @@ class CommunicationDiagnosticSensor(SensorEntity):
             return http_communication_summary(self.runtime.coordinator)
         if self.kind == "vbus_communication":
             return vbus_communication_summary(self.runtime)
-        return performance_summary(self.runtime.performance_test)
+        return performance_summary(
+            self.runtime.performance_test,
+            self.runtime.coordinator.api.parameter_timing(),
+        )
 
     def _refresh_summary(self):
         """One coherent native state and attribute projection per notification."""

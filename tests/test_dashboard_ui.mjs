@@ -145,6 +145,20 @@ test("Diagnostics is reachable and reads native states without Engineering",()=>
   p._hass.language="en";
   assert.equal(p.visibleRows(asset).length,1);
 });
+test("Diagnostics distinguishes completed VBus attempts from applied timing",()=>{
+  const p=model(true,false),asset=p.current().objects[0];
+  asset.capabilities.push({entity_id:"sensor.bus",depth:"diagnostics",section:"diagnostics",kind:"sensor",role:"vbus_communication"},{entity_id:"sensor.calibration",depth:"diagnostics",section:"diagnostics",kind:"sensor",role:"vbus_performance"});
+  p._hass.states["sensor.bus"]={state:"connected",attributes:{effective_timing:{communication_load:{observed_percent:18,target_percent:35,maximum_percent:50},operational_target_seconds:24,coordinator_refresh_seconds:5}}};
+  p._hass.states["sensor.calibration"]={state:"idle",attributes:{commissioning_status:"retained_profile",last_recalibration_result:"stopped",last_recalibration_at:"2026-12-04T15:00:00+00:00",last_verified_at:"2026-12-03T15:00:00+00:00",last_recalibration_applied:false}};
+  p.tab="diagnostics";
+  for(const language of ["nl","fr","en","de","it"]){
+    p._hass.language=language;
+    const rendered=p.diagnosticsView();
+    for(const label of ["Effective communication load","Maximum communication load","Operating refresh target","Coordinator refresh interval","Last verified profile","Latest attempt applied","retained_profile"])assert.ok(rendered.includes(p.t(label)==="retained_profile"?"retained profile":p.t(label)),label);
+    assert.match(rendered,/35/);
+    assert.match(rendered,/24/);
+  }
+});
 test("weekly preview carries authoritative baseline to native action",async()=>{
   const p=model(true,true);
   p.editor={id:"text.week",windows:[["08:00","10:00"]],review:null};

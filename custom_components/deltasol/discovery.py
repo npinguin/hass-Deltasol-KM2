@@ -537,6 +537,11 @@ def restore_performance_report(row):
                     "verified": verified,
                     "status": status,
                     "elapsed_seconds": number(sample["elapsed_seconds"]),
+                    **(
+                        {"occupied_seconds": number(sample["occupied_seconds"])}
+                        if "occupied_seconds" in sample
+                        else {}
+                    ),
                     "http_current_before": number(sample["http_current_before"]),
                     "http_current_after": number(sample["http_current_after"]),
                     "http_stale_before": number(sample["http_stale_before"]),
@@ -892,10 +897,10 @@ class VBusPerformanceTest:
                     max(2, ceil(1.15 * max(s["timing"]["actual_gap"] for s in reused))),
                 )
             if gap < idle <= 10:
+                # Use the same observed grant-occupancy counter as normal
+                # admission. Rounded phase durations are not load evidence.
                 occupied = sum(
-                    sample["phase_seconds"].get("operation", 0)
-                    + sample["phase_seconds"].get("release", 0)
-                    for sample in verified
+                    sample.get("occupied_seconds", 0) for sample in verified
                 )
                 observation = sum(
                     sample["elapsed_seconds"] + sample["timing"]["actual_gap"]
@@ -903,7 +908,9 @@ class VBusPerformanceTest:
                 )
                 load_fraction = (
                     min(1.0, occupied / observation)
-                    if occupied > 0 and observation > 0
+                    if occupied > 0
+                    and observation > 0
+                    and all("occupied_seconds" in sample for sample in verified)
                     else None
                 )
                 return {
@@ -1026,12 +1033,22 @@ class VBusPerformanceTest:
                 phase_seconds[phase] = round(
                     new["total_seconds"] - old.get("total_seconds", 0), 3
                 )
+        occupied = None
+        if (
+            "occupied_grant_seconds" in before
+            and "occupied_grant_seconds" in after
+            and after["occupied_grant_seconds"] >= before["occupied_grant_seconds"]
+        ):
+            occupied = round(
+                after["occupied_grant_seconds"] - before["occupied_grant_seconds"], 6
+            )
         self.samples.append(
             {
                 "requested": len(names),
                 "verified": verified,
                 "status": reason or "passed",
                 "elapsed_seconds": round(elapsed, 3),
+                **({"occupied_seconds": occupied} if occupied is not None else {}),
                 "http_current_before": http_before[0],
                 "http_current_after": http_after[0],
                 "http_stale_before": http_before[1],

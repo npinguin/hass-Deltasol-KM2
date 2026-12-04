@@ -222,10 +222,11 @@ class VBusPerformanceTests(unittest.TestCase):
         test.record(
             names,
             rows,
-            {},
+            {"occupied_grant_seconds": 0.0},
             {
                 "sessions": 1,
                 "read_requests": len(names),
+                "occupied_grant_seconds": 0.8,
                 "phase_timings": {"acquire": {"count": 1, "total_seconds": 2.0}},
             },
             2.5,
@@ -337,6 +338,7 @@ class VBusPerformanceTests(unittest.TestCase):
         self.assertEqual(profile["gap"], 1.8)
         self.assertEqual(profile["idle"], 3)
         self.assertEqual(profile["renewal_windows"], 2)
+        self.assertAlmostEqual(profile["load_fraction"], 0.8 / (2.5 + 1.85))
         restored = discovery.VBusPerformanceTest()
         restored.restore(test.checkpoint("gateway"), "gateway")
         self.assertEqual(
@@ -414,9 +416,7 @@ class VBusPerformanceTests(unittest.TestCase):
             "report": profile["report"],
             "background_gap_seconds": profile["gap"],
         }
-        self.assertTrue(
-            test.prepare_warm_verification(self.snapshot, context, timing)
-        )
+        self.assertTrue(test.prepare_warm_verification(self.snapshot, context, timing))
         self.assertEqual(test.probe_candidate(self.snapshot, context, 0, 10), 0)
         self.assertTrue(test.margin_confirmed(0))
         test.commissioning_status = "running"
@@ -429,6 +429,24 @@ class VBusPerformanceTests(unittest.TestCase):
         test.resolve_commissioning(timing, context)
         self.assertFalse(test.requested)
         self.assertEqual(test.commissioning_status, "retained_profile")
+
+    def test_diagnostics_distinguish_attempt_and_applied_profile(self):
+        diagnostics = importlib.import_module(f"{PACKAGE}.diagnostics")
+        test = discovery.VBusPerformanceTest()
+        test.request()
+        while test.due(self.now):
+            self.observe(test, test.plan(self.snapshot, self.inventory, self.now))
+        first = test.latest["finished_at"]
+        test.request()
+        self.observe(test, test.plan(self.snapshot, self.inventory, self.now))
+        test.finish("transport_fault", self.now + timedelta(seconds=1))
+        summary = diagnostics.performance_summary(test, {"report": first})
+        self.assertEqual(summary["last_verified_at"], first)
+        self.assertEqual(summary["last_recalibration_result"], "stopped")
+        self.assertFalse(summary["last_recalibration_applied"])
+        summary = diagnostics.performance_summary(test, {"rejected_report": first})
+        self.assertIsNone(summary["last_verified_at"])
+        self.assertEqual(summary["rejected_timing_at"], first)
 
     def test_comparison_requires_exact_workload_and_keeps_legacy_reports(self):
         test = discovery.VBusPerformanceTest(release_version="1.3.2")
