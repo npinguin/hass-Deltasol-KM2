@@ -1854,6 +1854,7 @@ async def qualify_native_browser(
     readonly_control=None,
     relay_output=None,
     exercise_relay=False,
+    module_relay=False,
     generic=False,
 ):
     """Exercise the installed panel in a real HA frontend, not mocked callWS."""
@@ -2165,9 +2166,10 @@ async def qualify_native_browser(
                         "return true;"
                     )
                     await ready(f"return !!p?.row({target});")
+                    relay_number = 1 if module_relay else 4
                     assert await panel(
                         f"const row=p.row({target});"
-                        "return row.role==='relay_mode' && row.output_number===4;"
+                        f"return row.role==='relay_mode' && row.output_number==={relay_number};"
                     )
                     if user.is_admin:
                         await ready(
@@ -2195,8 +2197,12 @@ async def qualify_native_browser(
                                 Peer.all_packet_timestamps,
                             )
                             mutations = (Peer.writes, Peer.saves, Peer.bulk_saves)
+                            relay_key = "M1_R1" if module_relay else "R4"
+                            peer_attribute = "em_mode" if module_relay else "mode"
+                            sibling_attribute = "mode" if module_relay else "em_mode"
+                            sibling_mode = getattr(Peer, sibling_attribute)
                             assert hass.states.get(relay_output).state == "Auto"
-                            assert Peer.mode == 2
+                            assert getattr(Peer, peer_attribute) == 2
 
                             def hold_browser_command(*args, **kwargs):
                                 Peer.hold_next_offer = True
@@ -2251,10 +2257,10 @@ async def qualify_native_browser(
                                             await ready(
                                                 "return p.pending && !!p.report && "
                                                 "p.tab==='engineering' && "
-                                                "p.report.parameter_access.relays.R4"
+                                                f"p.report.parameter_access.relays[{json.dumps(relay_key)}]"
                                                 ".command_identity_current===false;"
                                             )
-                                        assert Peer.mode == 2
+                                        assert getattr(Peer, peer_attribute) == 2
                                         assert (
                                             Peer.writes,
                                             Peer.saves,
@@ -2266,7 +2272,7 @@ async def qualify_native_browser(
                                         "return !p.pending && "
                                         f"p._hass.states[{target}]?.state==='On';"
                                     )
-                                assert Peer.mode == 4
+                                assert getattr(Peer, peer_attribute) == 4
                                 assert Peer.writes == mutations[0] + 1
                                 await panel(
                                     "p.shadowRoot.querySelector("
@@ -2284,7 +2290,7 @@ async def qualify_native_browser(
                                 async with asyncio.timeout(30):
                                     while telemetry.http_revision <= revision:
                                         await asyncio.sleep(0.01)
-                                assert Peer.mode == 4
+                                assert getattr(Peer, peer_attribute) == 4
                                 assert Peer.writes == mutations[0] + 1
                                 Peer.packet_timestamp = Peer.snapshot_timestamp + 1
                                 Peer.snapshot_timestamp = Peer.packet_timestamp
@@ -2292,15 +2298,16 @@ async def qualify_native_browser(
                                     "return !p.pending && "
                                     f"p._hass.states[{target}]?.state==='Auto';"
                                 )
-                                assert Peer.mode == 2
+                                assert getattr(Peer, peer_attribute) == 2
                                 assert (
                                     Peer.writes,
                                     Peer.saves,
                                     Peer.bulk_saves,
                                 ) == (mutations[0] + 2, mutations[1], mutations[2])
+                                assert getattr(Peer, sibling_attribute) == sibling_mode
                                 print(
                                     "NATIVE_CONTRACT browser stale-cache "
-                                    "On-to-Auto and concurrent Engineering PASS",
+                                    f"On-to-Auto and concurrent Engineering PASS {relay_key}",
                                     flush=True,
                                 )
                             finally:
@@ -8772,6 +8779,31 @@ async def native_failed_action_recovery(hass, entry, registry, *, restore=False)
 
         await stale_roundtrip(em, lambda: Peer.em_mode, "M1_R1", fixed_cohort, feedback)
         assert Peer.em_mode == 2 and Peer.mode == main_mode
+        assert float(hass.states.get(feedback_entity).state) == 100
+        # The same installed-HA browser contract is used in developer
+        # smoke and full packaged qualification, including a real held
+        # grant and full Engineering report, not a second mock UI.
+        browser_admin = await hass.auth.async_create_user(
+            "Fixed module browser verifier", group_ids=[GROUP_ID_ADMIN]
+        )
+        browser_before = (Peer.writes, Peer.saves, Peer.bulk_saves)
+        try:
+            await qualify_native_browser(
+                hass,
+                browser_admin,
+                entry.entry_id,
+                relay_output=em,
+                exercise_relay=True,
+                module_relay=True,
+            )
+        finally:
+            await hass.auth.async_remove_user(browser_admin)
+        assert Peer.em_mode == 2 and Peer.mode == main_mode
+        assert (Peer.writes, Peer.saves, Peer.bulk_saves) == (
+            browser_before[0] + 2,
+            browser_before[1],
+            browser_before[2],
+        )
         assert float(hass.states.get(feedback_entity).state) == 100
     finally:
         Peer.em_speed_control = original_speed
