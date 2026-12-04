@@ -6536,6 +6536,9 @@ async def representative_refresh(hass, entry, registry, directory, button):
     """Fail early on real archive refresh amplification, before the release gate."""
     from homeassistant.exceptions import HomeAssistantError
 
+    from custom_components import deltasol
+
+    normal_read_gap = deltasol.DISCOVERY_BATCH_GAP_SECONDS
     archive = directory / "deltasol" / "BXPLUS_2.08.zip"
     archive.parent.mkdir(parents=True, exist_ok=True)
     shutil.copyfile("/reference/BXPLUS_2.08.zip", archive)
@@ -6670,8 +6673,6 @@ async def representative_refresh(hass, entry, registry, directory, button):
             # An overdue periodic scan must not replace a local action.
             with patch.object(relay, "_last_full_attempt", 0.0):
                 await select_option(heating, "Day")
-                from custom_components import deltasol
-
                 # A due full scan remains due after a local action. The
                 # candidate's routine floor is intentional; the predecessor
                 # scheduled its next refresh after one second.
@@ -6728,7 +6729,15 @@ async def representative_refresh(hass, entry, registry, directory, button):
 
             await relay.async_refresh()
             await hass.async_block_till_done()
+            expected = set(relay.data.capabilities) | set(relay.data.configuration)
+            await await_native_control_recovery(relay, expected)
+            # Recovery may intentionally leave a normal revalidation due.
+            # Finish it before measuring an ordinary inventory rotation.
+            await relay.async_refresh()
+            await hass.async_block_till_done()
             assert relay.last_update_success
+            assert relay._last_full_attempt is not None
+            assert not relay._control_recovery and not relay._pending_relay_recovery
             assert not relay._pending_names and not relay._pending_weekly_owners
             relay.data = replace(relay.data, inventory_cursor=None)
             # The same coordinator must retain all installed capabilities.
@@ -6736,21 +6745,42 @@ async def representative_refresh(hass, entry, registry, directory, button):
             make_relay_observations_due(relay)
             before_rotation = relay.api.parameter_transport_health()
             started = time.monotonic()
+            scopes = []
+            batches = relay.api.relay_discovery_batches
+
+            def observe_rotation(*args, **kwargs):
+                scopes.append(args[4] if len(args) > 4 else kwargs.get("scope"))
+                return batches(*args, **kwargs)
+
             with (
                 patch.object(relay, "_last_full_attempt", 0.0),
+                patch.object(
+                    relay.api, "relay_discovery_batches", new=observe_rotation
+                ),
                 patch(
                     "custom_components.deltasol.parameters.SESSION_GAP_SECONDS",
                     1.5,
                 ),
+                patch.object(deltasol, "DISCOVERY_BATCH_GAP_SECONDS", normal_read_gap),
             ):
                 await relay.async_refresh()
                 assert relay.last_update_success
             await hass.async_block_till_done()
+            assert any(
+                scope and scope.rotate_inventory and scope.routine for scope in scopes
+            ), scopes
             rotation = relay.api.parameter_transport_health()
             rotation_grants = rotation["sessions"] - before_rotation["sessions"]
             assert 0 < rotation_grants <= 6, rotation_grants
             assert rotation_grants < full_sessions
-            assert relay.data.inventory_cursor is not None
+            assert relay.data.inventory_cursor is not None, {
+                "scopes": scopes,
+                "selector_coverage": relay.data.selector_coverage,
+                "failed_objects": relay.data.failed_objects,
+                "control_recovery": relay._control_recovery,
+                "pending_names": len(relay._pending_names),
+                "rotation_grants": rotation_grants,
+            }
             assert known_controls <= relay.data.configuration.keys(), sorted(
                 known_controls - relay.data.configuration.keys()
             )
@@ -6766,8 +6796,9 @@ async def representative_refresh(hass, entry, registry, directory, button):
             # Report unrenewed/unknown values and peak age, not just good gaps.
             observed_ids = operational_ids(relay.data)
             assert observed_ids and relay.data.capabilities
-            with patch(
-                "custom_components.deltasol.parameters.SESSION_GAP_SECONDS", 1.5
+            with (
+                patch("custom_components.deltasol.parameters.SESSION_GAP_SECONDS", 1.5),
+                patch.object(deltasol, "DISCOVERY_BATCH_GAP_SECONDS", normal_read_gap),
             ):
                 cadence = await scheduled_cadence(relay, observed_ids, 65)
             assert relay.last_update_success
@@ -8315,9 +8346,8 @@ def make_relay_observations_due(relay):
 
 async def await_native_control_recovery(relay, expected=(), *, timeout=90):
     """Observe autonomous HA polling; do not trigger recovery from the test."""
-    # The pinned 1.3.0 predecessor has pending relay recovery but not the
-    # new two-stage recovery flag. Both artifacts must regain the same
-    # positive native capability set before the shared lifecycle continues.
+    # The exact predecessor and candidate must regain the same positive
+    # native capability set before the shared lifecycle continues.
     async with asyncio.timeout(timeout):
         while (
             not relay.last_update_success
@@ -8331,7 +8361,9 @@ async def await_native_control_recovery(relay, expected=(), *, timeout=90):
 
 async def start_held_capture(hass, entry, button):
     """Hold only the actual Discovery grant, never a background poll."""
-    api = entry.runtime_data.relay_coordinator.api
+    runtime = entry.runtime_data
+    relay = runtime.relay_coordinator
+    api = relay.api
     read_batch = api.read_configuration_batch
     armed = False
 
@@ -8351,12 +8383,27 @@ async def start_held_capture(hass, entry, button):
             await hass.services.async_call(
                 "button", "press", {"entity_id": button}, blocking=True
             )
-            assert await hass.async_add_executor_job(Peer.offer_waiting.wait, 10)
-        assert entry.runtime_data.capture.status == "running"
+            assert await hass.async_add_executor_job(Peer.offer_waiting.wait, 10), {
+                "capture_batch_armed": armed,
+                "capture_status": getattr(runtime.capture, "status", None),
+                "capture_offset": getattr(runtime.capture, "offset", None),
+                "capture_error": getattr(runtime.capture, "error", None),
+                "http_current": runtime.coordinator.last_update_success,
+                "parameter_current": relay.last_update_success,
+                "control_recovery": getattr(relay, "_control_recovery", False),
+                "pending_relays": len(relay._pending_relay_recovery),
+                "pending_properties": len(relay._pending_names),
+                "pending_weekly_owners": len(relay._pending_weekly_owners),
+                "owner_locked": relay._lock.locked(),
+                "transport": api.parameter_transport_health(),
+            }
+        assert entry.runtime_data is runtime
+        assert runtime.capture.status == "running"
     except BaseException:
+        Peer.hold_next_offer = False
         Peer.offer_release.set()
         raise
-    return entry.runtime_data.capture
+    return runtime.capture
 
 
 async def native_active_capture_reload(hass, entry, registry, button):
@@ -9559,7 +9606,9 @@ def archive_wire_summary(trace, finished):
     }
 
 
-async def paired_performance(hass, entry, directory, phase, started, before):
+async def paired_performance(
+    hass, entry, directory, phase, started, before, normal_read_gap
+):
     """Same native workload on independent exact predecessor/candidate installs."""
     await await_parameter_start(entry)
     startup = performance_delta(before, started)
@@ -9620,7 +9669,13 @@ async def paired_performance(hass, entry, directory, phase, started, before):
             else operational_ids(relay.data)
         )
         assert ids and ids <= operational_ids(relay.data)
-        with patch("custom_components.deltasol.parameters.SESSION_GAP_SECONDS", 1.5):
+        with (
+            patch("custom_components.deltasol.parameters.SESSION_GAP_SECONDS", 1.5),
+            patch(
+                "custom_components.deltasol.DISCOVERY_BATCH_GAP_SECONDS",
+                normal_read_gap,
+            ),
+        ):
             metrics["cadence"] = await scheduled_cadence(relay, ids, 65)
         assert not metrics["cadence"]["unrenewed"], metrics["cadence"]
         assert Peer.writes == Peer.saves == Peer.bulk_saves == 0
@@ -9703,6 +9758,9 @@ async def developer_smoke(directory, phase):
         if phase == "smoke-archive-stored"
         else nullcontext()
     )
+    from custom_components import deltasol
+
+    normal_read_gap = deltasol.DISCOVERY_BATCH_GAP_SECONDS
     pacing = ExitStack()
     try:
         if performance:
@@ -9772,7 +9830,13 @@ async def developer_smoke(directory, phase):
                 await hass.async_block_till_done()
             assert entry.state == ConfigEntryState.LOADED
             await paired_performance(
-                hass, entry, directory, "cold" if cold else "restored", started, before
+                hass,
+                entry,
+                directory,
+                "cold" if cold else "restored",
+                started,
+                before,
+                normal_read_gap,
             )
             return
 
@@ -10227,6 +10291,7 @@ async def developer_smoke(directory, phase):
                 )
                 # Exercise the recovery listener's full lifecycle: start
                 # offline, recover in place, pause a real capture, then unload.
+                expected = set(relay.data.capabilities) | set(relay.data.configuration)
                 with (
                     patch(
                         "custom_components.deltasol.load_catalog", return_value=fixture
@@ -10247,43 +10312,26 @@ async def developer_smoke(directory, phase):
                         await runtime.coordinator.async_refresh()
                         await runtime.relay_coordinator.async_refresh()
                         await await_parameter_start(entry)
-                        assert runtime.relay_coordinator.last_update_success
+                        # Startup readiness is not the complete pre-fault
+                        # control cohort. Optional capture is intentionally
+                        # deferred while recovery still owns the grant plan.
+                        await await_native_control_recovery(
+                            runtime.relay_coordinator, expected, timeout=30
+                        )
                         assert entry.runtime_data is runtime
-                        Peer.offer_waiting.clear()
-                        Peer.offer_release.clear()
-                        # Arm the peer only inside the actual capture's locked
-                        # executor call. A scheduled operational refresh must
-                        # not consume the hold intended for this read batch.
-                        api = runtime.relay_coordinator.api
-                        read_capture_batch = api.read_configuration_batch
-
-                        def hold_capture_batch(*args, **kwargs):
-                            Peer.hold_next_offer = True
-                            return read_capture_batch(*args, **kwargs)
-
-                        with patch.object(
-                            api, "read_configuration_batch", new=hold_capture_batch
-                        ):
-                            try:
-                                await hass.services.async_call(
-                                    "button",
-                                    "press",
-                                    {"entity_id": button},
-                                    blocking=True,
-                                )
-                                assert await asyncio.to_thread(
-                                    Peer.offer_waiting.wait, 10
-                                )
-                                capture = runtime.capture
-                                await hass.services.async_call(
-                                    "button",
-                                    "press",
-                                    {"entity_id": button},
-                                    blocking=True,
-                                )
-                            finally:
-                                Peer.offer_release.set()
-                            await runtime.capture_task
+                        assert hass.states.get(select).state == "Off"
+                        assert hass.states.get(display).state == "°C"
+                        capture = await start_held_capture(hass, entry, button)
+                        try:
+                            await hass.services.async_call(
+                                "button",
+                                "press",
+                                {"entity_id": button},
+                                blocking=True,
+                            )
+                        finally:
+                            Peer.offer_release.set()
+                        await runtime.capture_task
                         assert capture.status == "paused" and capture.offset == 1, (
                             capture.status,
                             capture.offset,
