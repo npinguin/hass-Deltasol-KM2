@@ -2073,27 +2073,7 @@ class DeltasolCoordinator(DataUpdateCoordinator):
         if self._http_commissioning:
             return True
         relay = runtime.relay_coordinator
-        return not (
-            (runtime.capture_task and not runtime.capture_task.done())
-            or (
-                relay
-                and (
-                    relay._commissioning
-                    or runtime.performance_test.active
-                    or relay._control_recovery
-                    or relay._pending_relay_recovery
-                    or relay._pending_names
-                    or relay._pending_weekly_owners
-                    or (
-                        relay.data
-                        and any(
-                            cap.current_option != "Auto"
-                            for cap in relay.data.known_relays.values()
-                        )
-                    )
-                )
-            )
-        )
+        return relay is None or relay.allows_http_calibration()
 
     async def async_commission_http(self, runtime):
         """Cold-start probes use the same poller before normal subscribers exist."""
@@ -2569,6 +2549,32 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
             _LOGGER,
             name="deltasol_relay_modes",
             update_interval=timedelta(seconds=MIN_SCAN_INTERVAL),
+        )
+
+    def has_priority_control_work(self):
+        """Keep pending control and recovery demand ahead of optional reads."""
+        return bool(
+            self._control_recovery
+            or self._pending_relay_recovery
+            or self._pending_names
+            or self._pending_weekly_owners
+        )
+
+    def allows_http_calibration(self):
+        """Expose only whether optional HTTP measurement can be attributed."""
+        runtime = self.runtime
+        return not (
+            (runtime.capture_task and not runtime.capture_task.done())
+            or self._commissioning
+            or runtime.performance_test.active
+            or self.has_priority_control_work()
+            or (
+                self.data
+                and any(
+                    cap.current_option != "Auto"
+                    for cap in self.data.known_relays.values()
+                )
+            )
         )
 
     def _check_open(self):
@@ -3065,15 +3071,7 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
             or telemetry.last_update_success == http_failed
             or not self.data
             or self.data.controller != identity
-            or (
-                not http_failed
-                and (
-                    self._pending_names
-                    or self._pending_weekly_owners
-                    or self._pending_relay_recovery
-                    or self._control_recovery
-                )
-            )
+            or (not http_failed and self.has_priority_control_work())
         ):
             return
         revision = telemetry.http_revision
@@ -3147,15 +3145,7 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                     or self.data.controller != identity
                     or self.data.changeset != changeset
                     or (http_failed and telemetry.http_revision != revision)
-                    or (
-                        not http_failed
-                        and (
-                            self._pending_names
-                            or self._pending_weekly_owners
-                            or self._pending_relay_recovery
-                            or self._control_recovery
-                        )
-                    )
+                    or (not http_failed and self.has_priority_control_work())
                 ):
                     return
                 if not http_failed:
@@ -3264,10 +3254,7 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                 or not self.telemetry.last_update_success
                 or not snapshot
                 or not snapshot.controller
-                or self._control_recovery
-                or self._pending_relay_recovery
-                or self._pending_names
-                or self._pending_weekly_owners
+                or self.has_priority_control_work()
             ):
                 test.commissioning_status = "deferred"
                 return
@@ -3418,10 +3405,7 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
             if (
                 self.runtime.closing
                 or self.data is not expected_snapshot
-                or self._control_recovery
-                or self._pending_relay_recovery
-                or self._pending_names
-                or self._pending_weekly_owners
+                or self.has_priority_control_work()
             ):
                 return
             # This is read-only and the native VBus batch independently
@@ -3648,10 +3632,7 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                 and self.data
                 and self.data.controller
                 == find_profile(self.telemetry.observed_inventory)[1]
-                and not self._control_recovery
-                and not self._pending_relay_recovery
-                and not self._pending_names
-                and not self._pending_weekly_owners
+                and not self.has_priority_control_work()
             ):
                 # Commissioning owns optional read capacity until the next
                 # grant boundary. No fabricated observation timestamp.

@@ -8260,6 +8260,7 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
         names = {
             "_async_update_data",
             "_parameter_grant_failed",
+            "has_priority_control_work",
             "RefreshSuperseded",
         }
         methods = [
@@ -8304,6 +8305,10 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
             namespace,
         )
         refresh = namespace["_async_update_data"]
+
+        class RelayOwner(SimpleNamespace):
+            has_priority_control_work = namespace["has_priority_control_work"]
+
         for phase in (
             "planning",
             "after_fallback",
@@ -8320,7 +8325,7 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
             "recovered_relay",
         ):
             with self.subTest(phase=phase):
-                owner = SimpleNamespace(
+                owner = RelayOwner(
                     _lock=asyncio.Lock(),
                     closing=False,
                     runtime=SimpleNamespace(

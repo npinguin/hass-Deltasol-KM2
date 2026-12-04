@@ -156,18 +156,29 @@ class HttpTimingTests(unittest.TestCase):
             Path(__file__).resolve().parents[1]
             / "custom_components/deltasol/__init__.py"
         )
-        method = next(
+        methods = [
             node
             for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
-            if isinstance(node, ast.FunctionDef) and node.name == "_http_timing_allowed"
-        )
+            if isinstance(node, ast.FunctionDef)
+            and node.name
+            in (
+                "_http_timing_allowed",
+                "has_priority_control_work",
+                "allows_http_calibration",
+            )
+        ]
         namespace = {}
         exec(  # noqa: S102
-            compile(ast.Module(body=[method], type_ignores=[]), str(path), "exec"),
+            compile(ast.Module(body=methods, type_ignores=[]), str(path), "exec"),
             namespace,
         )
+
+        class RelayOwner(SimpleNamespace):
+            has_priority_control_work = namespace["has_priority_control_work"]
+            allows_http_calibration = namespace["allows_http_calibration"]
+
         allowed = namespace["_http_timing_allowed"]
-        relay = SimpleNamespace(
+        relay = RelayOwner(
             last_update_success=False,
             data=None,
             _commissioning=False,
@@ -182,11 +193,23 @@ class HttpTimingTests(unittest.TestCase):
             relay_coordinator=relay,
             performance_test=SimpleNamespace(active=False),
         )
+        relay.runtime = runtime
         owner = SimpleNamespace(_http_runtime=runtime, _http_commissioning=False)
         self.assertTrue(allowed(owner))
-        relay._pending_relay_recovery.add("R1")
+        self.assertFalse(relay.has_priority_control_work())
+        for demand in (
+            relay._pending_relay_recovery,
+            relay._pending_names,
+            relay._pending_weekly_owners,
+        ):
+            demand.add("pending")
+            self.assertTrue(relay.has_priority_control_work())
+            self.assertFalse(allowed(owner))
+            demand.clear()
+        relay._control_recovery = True
+        self.assertTrue(relay.has_priority_control_work())
         self.assertFalse(allowed(owner))
-        relay._pending_relay_recovery.clear()
+        relay._control_recovery = False
         relay.data = SimpleNamespace(
             known_relays={"R1": SimpleNamespace(current_option="Min")}
         )
@@ -194,6 +217,19 @@ class HttpTimingTests(unittest.TestCase):
         relay.data.known_relays["R1"].current_option = "Auto"
         self.assertTrue(allowed(owner))
         runtime.performance_test.active = True
+        self.assertFalse(allowed(owner))
+        runtime.performance_test.active = False
+        relay._commissioning = True
+        self.assertFalse(allowed(owner))
+        relay._commissioning = False
+        runtime.capture_task = MagicMock()
+        runtime.capture_task.done.return_value = False
+        self.assertFalse(allowed(owner))
+        runtime.capture_task.done.return_value = True
+        self.assertTrue(allowed(owner))
+        runtime.relay_coordinator = None
+        self.assertTrue(allowed(owner))
+        runtime.closing = True
         self.assertFalse(allowed(owner))
 
     def setUp(self):
@@ -1043,8 +1079,8 @@ class StartupCommissioningTests(unittest.IsolatedAsyncioTestCase):
         methods = [
             node
             for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
-            if isinstance(node, ast.AsyncFunctionDef)
-            and node.name == "async_commission"
+            if isinstance(node, (ast.AsyncFunctionDef, ast.FunctionDef))
+            and node.name in ("async_commission", "has_priority_control_work")
         ]
         namespace = {
             "datetime": datetime,
@@ -1057,6 +1093,10 @@ class StartupCommissioningTests(unittest.IsolatedAsyncioTestCase):
             namespace,
         )
         run = namespace["async_commission"]
+
+        class RelayOwner(SimpleNamespace):
+            has_priority_control_work = namespace["has_priority_control_work"]
+
         for condition in ("clean", "warm", "limited", "manual", "pending", "offline"):
             with self.subTest(condition=condition):
                 fixture = VBusPerformanceTests()
@@ -1070,7 +1110,7 @@ class StartupCommissioningTests(unittest.IsolatedAsyncioTestCase):
                     )
                 }
                 test = discovery.VBusPerformanceTest(periodic=False)
-                owner = SimpleNamespace(
+                owner = RelayOwner(
                     _lock=asyncio.Lock(),
                     _commissioning=False,
                     runtime=SimpleNamespace(closing=False, performance_test=test),
