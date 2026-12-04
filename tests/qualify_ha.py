@@ -639,6 +639,8 @@ def peer_scalar(index):
         return Peer.temperature_vbus
     if index == 920:
         return Peer.module_temperature_vbus
+    if index == 2169:
+        return Peer.em_speed_control
     if index in _TEMPERATURE_BY_INDEX:
         parent, delta = _TEMPERATURE_BY_INDEX[index]
         if parent == ROOM_SETPOINT:
@@ -669,7 +671,6 @@ def peer_scalar(index):
         191: 1,
         193: int(Peer.em_present),
         EM_RELAY: Peer.em_mode,
-        2169: Peer.em_speed_control,
     }[index]
 
 
@@ -1002,7 +1003,7 @@ class VBusHandler(socketserver.StreamRequestHandler):
                     Peer.extra_values[index] = value
                 else:
                     assert index == EM_RELAY and Peer.em_present
-                    assert value in ((0, 1, 2, 3) if peer_scalar(2169) else (0, 2, 4))
+                    assert value in ((0, 1, 2, 3) if Peer.em_speed_control else (0, 2, 4))
                     Peer.em_mode = value
                 Peer.writes += 1
                 relay_changed = True
@@ -8858,15 +8859,40 @@ async def native_failed_action_recovery(hass, entry, registry, *, restore=False)
     original_output = Peer.em_actual_speed
     main_mode = Peer.mode
     module_uid = "isolated-gateway_00_0010_7E61_0100__012_1_0"
+
+    async def observe_speed_contract(speed_control):
+        # A foreground command can leave dependency reads ahead of routine
+        # relay work. Drain that real plan, then let normal polling confirm
+        # the externally changed wire value. Do not edit the capability.
+        from datetime import UTC, datetime
+
+        await await_native_control_recovery(relay)
+        changed_at = datetime.now(UTC)
+        make_relay_observations_due(relay)
+        await relay.async_refresh()
+        async with asyncio.timeout(90):
+            while True:
+                cap = relay.data.capabilities.get(EM_UID)
+                stamp = relay.data.last_observation(EM_UID)[1]
+                if (
+                    relay.last_update_success
+                    and cap is not None
+                    and cap.speed_control is speed_control
+                    and stamp is not None
+                    and stamp >= changed_at
+                ):
+                    break
+                await asyncio.sleep(0.1)
+        await hass.async_block_till_done()
+        assert registry.async_get_entity_id("select", "deltasol", EM_UID) == em
+        assert hass.states.get(em).attributes["speed_control"] is speed_control
+
     try:
         Peer.em_speed_control = 0
         Peer.module_temperature_packets = {**original_packets, "7E61": (30.0, "°C")}
         Peer.em_actual_speed = 0
         await relay.telemetry.async_refresh()
-        make_relay_observations_due(relay)
-        await relay.async_refresh()
-        await hass.async_block_till_done()
-        assert registry.async_get_entity_id("select", "deltasol", EM_UID) == em
+        await observe_speed_contract(False)
         assert hass.states.get(em).attributes["options"] == ["Auto", "Off", "On"]
         feedback_entity = registry.async_get_entity_id("sensor", "deltasol", module_uid)
         assert feedback_entity
@@ -8929,8 +8955,7 @@ async def native_failed_action_recovery(hass, entry, registry, *, restore=False)
         Peer.module_temperature_packets = original_packets
         Peer.em_actual_speed = original_output
         await relay.telemetry.async_refresh()
-        make_relay_observations_due(relay)
-        await relay.async_refresh()
+        await observe_speed_contract(bool(original_speed))
     await await_native_control_recovery(relay, expected)
     assert registry.async_get_entity_id("select", "deltasol", EM_UID) == em
     assert hass.states.get(em).attributes["options"] == ["Auto", "Off", "Min", "Max"]
