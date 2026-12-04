@@ -2300,7 +2300,14 @@ async def parameter_read_slot(owner, api, minimum_gap=0, *, wakeup=None):
             if wakeup is not None and wakeup.is_set():
                 yield False
                 return
-            delay = api.parameter_cooldown_remaining(minimum_gap) if minimum_gap else 0
+            if minimum_gap is None:
+                # A prioritized read still waits for the transport's base
+                # cooldown/backoff, without the optional background gap.
+                delay = api.parameter_cooldown_remaining()
+            else:
+                delay = (
+                    api.parameter_cooldown_remaining(minimum_gap) if minimum_gap else 0
+                )
             if delay <= 0:
                 yield True
                 return

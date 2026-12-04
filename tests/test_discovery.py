@@ -131,6 +131,25 @@ class VBusPerformanceTests(unittest.TestCase):
         self.assertEqual(restored.report()["comparison_status"], "comparable")
         self.assertEqual(len(report["workload_digest"]), 64)
 
+    def test_commissioning_reuses_only_complete_matching_measurement(self):
+        test = discovery.VBusPerformanceTest()
+        self.assertFalse(test.compatible_measurement(self.snapshot))
+        test.request()
+        while test.due(self.now):
+            self.observe(test, test.plan(self.snapshot, self.inventory, self.now))
+        self.assertTrue(test.compatible_measurement(self.snapshot))
+        restored = discovery.VBusPerformanceTest()
+        restored.restore(test.checkpoint("gateway"), "gateway")
+        self.assertTrue(restored.compatible_measurement(self.snapshot))
+        restored.keep_connected = False
+        self.assertFalse(restored.compatible_measurement(self.snapshot))
+        restored.keep_connected = True
+        self.snapshot.changeset += 1
+        self.assertFalse(restored.compatible_measurement(self.snapshot))
+        self.snapshot.changeset -= 1
+        restored.latest = {**restored.latest, "status": "stopped"}
+        self.assertFalse(restored.compatible_measurement(self.snapshot))
+
     def test_comparison_requires_exact_workload_and_keeps_legacy_reports(self):
         test = discovery.VBusPerformanceTest(release_version="1.3.2")
 
@@ -193,6 +212,76 @@ class VBusPerformanceTests(unittest.TestCase):
         restored = discovery.VBusPerformanceTest()
         restored.restore(test.checkpoint("foreign"), "gateway")
         self.assertIsNone(restored.latest)
+
+
+class StartupCommissioningTests(unittest.IsolatedAsyncioTestCase):
+    async def test_real_startup_path_prioritizes_existing_probe(self):
+        path = (
+            Path(__file__).resolve().parents[1]
+            / "custom_components/deltasol/__init__.py"
+        )
+        methods = [
+            node
+            for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
+            if isinstance(node, ast.AsyncFunctionDef)
+            and node.name == "async_commission"
+        ]
+        namespace = {
+            "datetime": datetime,
+            "UTC": UTC,
+            "PERFORMANCE_REPEATS": discovery.PERFORMANCE_REPEATS,
+        }
+        exec(  # noqa: S102
+            compile(ast.Module(body=methods, type_ignores=[]), str(path), "exec"),
+            namespace,
+        )
+        run = namespace["async_commission"]
+        for condition in ("clean", "manual", "pending", "offline"):
+            with self.subTest(condition=condition):
+                fixture = VBusPerformanceTests()
+                fixture.setUp()
+                snapshot = fixture.snapshot
+                snapshot.incomplete = False
+                snapshot.failed_objects = ()
+                snapshot.known_relays = {
+                    "relay": SimpleNamespace(
+                        current_option="Min" if condition == "manual" else "Auto"
+                    )
+                }
+                test = discovery.VBusPerformanceTest(periodic=False)
+                owner = SimpleNamespace(
+                    _lock=asyncio.Lock(),
+                    _commissioning=False,
+                    runtime=SimpleNamespace(closing=False, performance_test=test),
+                    closing=False,
+                    data=snapshot,
+                    last_update_success=condition != "offline",
+                    telemetry=SimpleNamespace(
+                        last_update_success=True, fallback_keys=set()
+                    ),
+                    _control_recovery=False,
+                    _pending_relay_recovery=set(),
+                    _pending_names={"pending"} if condition == "pending" else set(),
+                    _pending_weekly_owners=set(),
+                )
+
+                async def step(observed, expected, *, commissioning, owner=owner):
+                    self.assertTrue(commissioning and owner._commissioning)
+                    self.assertFalse(owner._lock.locked())
+                    self.assertIs(observed, expected)
+                    names = test.plan(snapshot, fixture.inventory, fixture.now)
+                    fixture.observe(test, names)
+
+                owner._async_performance_step = AsyncMock(side_effect=step)
+                await run(owner)
+                self.assertFalse(owner._commissioning)
+                if condition == "clean":
+                    self.assertEqual(test.commissioning_status, "measured")
+                    self.assertEqual(owner._async_performance_step.await_count, 12)
+                    self.assertEqual(test.latest["maximum_verified_batch"], 16)
+                else:
+                    self.assertEqual(test.commissioning_status, "deferred")
+                    owner._async_performance_step.assert_not_awaited()
 
 
 class DiscoveryTests(unittest.TestCase):

@@ -234,6 +234,21 @@ class VBusPerformanceTest:
     latest: dict | None = None
     previous: dict | None = None
     wait_reason: str | None = None
+    commissioning_status: str = "not_started"
+
+    def compatible_measurement(self, snapshot):
+        """A completed measurement is reusable evidence, never authority."""
+        row = self.latest
+        return bool(
+            row
+            and row["status"] == "complete"
+            and row["maximum_verified_batch"] > 0
+            and row.get("workload_digest")
+            and snapshot.controller
+            and row["controller_address"] == snapshot.controller.address
+            and row["changeset"] == snapshot.changeset
+            and row["keep_connected"] == self.keep_connected
+        )
 
     @property
     def active(self):
@@ -400,6 +415,7 @@ class VBusPerformanceTest:
             comparison_status = "context_changed"
         return {
             "periodic": self.periodic,
+            "commissioning_status": self.commissioning_status,
             "status": self.status,
             "wait_reason": self.wait_reason,
             "next_due": due.isoformat() if due else None,

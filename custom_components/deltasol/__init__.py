@@ -81,6 +81,7 @@ from .deltasolapi import DeltasolApi, DeltasolEndpoint
 from .discovery import (
     CheckpointError,
     ConfigurationCapture,
+    PERFORMANCE_REPEATS,
     VBusPerformanceTest,
     capture_batches,
     capture_identity,
@@ -1031,6 +1032,13 @@ async def _async_restore_capture(hass, runtime, *, catalog=None, historical=Fals
 async def _async_restore_and_resume(hass, entry, runtime):
     """Restore once or schedule initial Discovery after confirmed access."""
     async with runtime.capture_lock:
+        if runtime.closing:
+            return
+        # The verified native bootstrap already established live identity and
+        # scalar seed controls. Prefer real commissioning before optional
+        # catalogue acquisition/resume, including first recovery from offline.
+        if runtime.capture is None:
+            await runtime.relay_coordinator.async_commission()
         if runtime.closing:
             return
         runtime.discovery_retry_after = None
@@ -2278,6 +2286,7 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
         self._last_full_attempt = None
         self._inventory_revision = 0
         self._measurement_retries = {}
+        self._commissioning = False
         self.last_relay_action = None
         super().__init__(
             hass,
@@ -2849,8 +2858,78 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
         self.runtime.performance_test.request()
         await self.async_request_refresh()
 
-    async def _async_performance_step(self, snapshot, expected_snapshot):
-        """At most one optional grant, after normal telemetry and control work."""
+    async def async_commission(self):
+        """Prioritize the existing bounded read-only benchmark before capture."""
+        test = self.runtime.performance_test
+        if test.commissioning_status != "not_started":
+            return
+        async with self._lock:
+            snapshot = self.data
+            if (
+                self.runtime.closing
+                or self.closing
+                or not self.last_update_success
+                or not self.telemetry.last_update_success
+                or not snapshot
+                or not snapshot.controller
+                or self._control_recovery
+                or self._pending_relay_recovery
+                or self._pending_names
+                or self._pending_weekly_owners
+            ):
+                test.commissioning_status = "deferred"
+                return
+            if test.compatible_measurement(snapshot):
+                test.commissioning_status = "existing_measurement"
+                return
+            if (
+                snapshot.incomplete
+                or snapshot.failed_objects
+                or any(
+                    cap.current_option != "Auto"
+                    for cap in snapshot.known_relays.values()
+                )
+                or self.telemetry.fallback_keys
+            ):
+                test.commissioning_status = "deferred"
+                return
+            self._commissioning = True
+            test.commissioning_status = "running"
+            test.request()
+            previous = test.latest
+
+        try:
+            # One existing benchmark, at most four stages of three real
+            # grants. Each grant releases the owner before the next one.
+            # A foreground action or an unresolved fault can interrupt it.
+            for _ in range(4 * PERFORMANCE_REPEATS):
+                if self.runtime.closing or self.closing:
+                    break
+                before = len(test.samples)
+                await self._async_performance_step(
+                    snapshot, snapshot, commissioning=True
+                )
+                if test.latest is not previous:
+                    test.commissioning_status = (
+                        "measured" if test.latest["status"] == "complete" else "deferred"
+                    )
+                    return
+                if len(test.samples) <= before:
+                    break
+        finally:
+            self._commissioning = False
+            if test.commissioning_status == "running":
+                if test.active:
+                    test.finish(
+                        "entry_unloaded" if self.runtime.closing else "context_changed",
+                        datetime.now(UTC),
+                    )
+                test.commissioning_status = "deferred"
+
+    async def _async_performance_step(
+        self, snapshot, expected_snapshot, *, commissioning=False
+    ):
+        """One bounded benchmark grant through the existing parameter owner."""
         test = self.runtime.performance_test
         now = datetime.now(UTC)
         if not test.due(now):
@@ -2876,7 +2955,9 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
             test.finish("http_not_current", now)
             return
         async with parameter_read_slot(
-            self._lock, self.api, DISCOVERY_BATCH_GAP_SECONDS
+            self._lock,
+            self.api,
+            None if commissioning else DISCOVERY_BATCH_GAP_SECONDS,
         ):
             if (
                 self.runtime.closing
@@ -3008,6 +3089,20 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                 raise UpdateFailed("Parameter owner is unloading")
             if not self.telemetry.last_update_success:
                 raise UpdateFailed("Controller telemetry is unavailable")
+            if (
+                self._commissioning
+                and self.last_update_success
+                and self.data
+                and self.data.controller
+                == find_profile(self.telemetry.observed_inventory)[1]
+                and not self._control_recovery
+                and not self._pending_relay_recovery
+                and not self._pending_names
+                and not self._pending_weekly_owners
+            ):
+                # Commissioning owns optional read capacity until the next
+                # grant boundary. No fabricated observation timestamp.
+                return self.data
             # A replaced controller or temporarily missing local archive can
             # recover on normal polling. No additional VBus session is opened.
             if (

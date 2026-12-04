@@ -204,6 +204,7 @@ def performance_summary(test):
 
     return {
         "status": report["status"],
+        "commissioning_status": report["commissioning_status"],
         "periodic": report["periodic"],
         "wait_reason": report["wait_reason"],
         "next_due": report["next_due"],

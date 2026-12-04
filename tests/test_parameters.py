@@ -508,8 +508,7 @@ class ParameterTests(unittest.TestCase):
     def test_recovery_inventory_demand_excludes_live_and_inactive_settings(self):
         names = ("Missing", "Live", "Disabled", "Inactive", "Refused")
         caps = {
-            name: SimpleNamespace(setting=SimpleNamespace(name=name))
-            for name in names
+            name: SimpleNamespace(setting=SimpleNamespace(name=name)) for name in names
         }
         snapshot = parameters.RelayDiscovery(
             None,
@@ -8287,6 +8286,7 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                     last_update_success=True,
                     last_exception=None,
                     initial_refresh=False,
+                    _commissioning=False,
                     _inventory_revision=0,
                     _last_full_attempt=99,
                     _pending_names=set(),
