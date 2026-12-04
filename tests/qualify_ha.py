@@ -3089,9 +3089,7 @@ async def qualify(directory, phase):
         try:
             async with (
                 ClientSession() as session,
-                session.ws_connect(
-                    qualification_origin(hass) + "/api/websocket"
-                ) as ws,
+                session.ws_connect(qualification_origin(hass) + "/api/websocket") as ws,
             ):
                 assert (await ws.receive_json())["type"] == "auth_required"
                 await ws.send_json({"type": "auth", "access_token": access_token})
@@ -3102,7 +3100,6 @@ async def qualify(directory, phase):
                 return response
         finally:
             hass.auth.async_remove_refresh_token(token)
-
 
     async def native_matrix():
         # The previous lifecycle, contention, retry and release tests use
@@ -4819,9 +4816,9 @@ async def qualify(directory, phase):
         print("ISOLATED_HA native semantic matrix PASS", flush=True)
         return admin.id
 
-
     async def final_recovery(admin):
         nonlocal stopped
+
         async def undo_schedule(entity_id, token):
             return await dashboard_request(
                 admin,
@@ -4900,7 +4897,9 @@ async def qualify(directory, phase):
             "next_phase": next_phase,
             "entry_id": entry.entry_id,
             "started_at": phase_started,
-            "cohort": sorted(relay.data.capabilities.keys() | relay.data.configuration.keys()),
+            "cohort": sorted(
+                relay.data.capabilities.keys() | relay.data.configuration.keys()
+            ),
             "capture_started_at": runtime.capture.started_at,
             "capture_offset": runtime.capture.offset,
             "admin_id": admin_id,
@@ -4921,7 +4920,13 @@ async def qualify(directory, phase):
             await hass.async_start()
             await hass.async_block_till_done()
             await qualify_http_ready(hass, initial_boot=phase == "baseline")
-            if phase in ("upgrade", "upgrade-native", "upgrade-recovery", "restart", "rollback"):
+            if phase in (
+                "upgrade",
+                "upgrade-native",
+                "upgrade-recovery",
+                "restart",
+                "rollback",
+            ):
                 # The exact predecessor also starts parameters asynchronously.
                 # Rollback must observe completed live startup, not LOADED
                 # with historical/unavailable controls. Never force a read or
@@ -4972,7 +4977,10 @@ async def qualify(directory, phase):
                 "isolated-gateway_7112_AutoSommerWinterzeit_configuration",
             )
             assert (sensor, select, display, daylight) == (
-                original["sensor"], original["select"], original["display"], original["daylight"]
+                original["sensor"],
+                original["select"],
+                original["display"],
+                original["daylight"],
             )
             button = registry.async_get_entity_id(
                 "button", "deltasol", f"{entry.entry_id}_configuration_discovery"
@@ -11177,16 +11185,20 @@ def qualification_peer_state():
     assert not Peer.deny and not Peer.deny_http and not Peer.deny_http_data
     assert not Peer.failed_release_sessions and not Peer.silent_offers
     assert not Peer.hold_next_offer and not Peer.drop_next_offer
+    assert not Peer.drop_discovery_response and not Peer.drop_relay_response
+    assert not Peer.silence_relay_response and not Peer.release_silence
+    assert not Peer.release_other_first and not Peer.release_offer_after_write
+    assert Peer.fail_bulk_subindex is None and Peer.refuse_after_save is None
     assert not Peer.temperature_missing and not Peer.temperature_refused
     assert not Peer.keep_connected
+    assert not Peer.all_packet_timestamps and not Peer.unused_module_commands
+    assert Peer.packet_timestamp is None and Peer.snapshot_timestamp is None
     return {name: getattr(Peer, name) for name in QUALIFICATION_PEER_FIELDS}
 
 
 def restore_qualification_peer(directory, phase):
     row = json.loads(
-        (directory / "qualification-upgrade-boundary.json").read_text(
-            encoding="utf-8"
-        )
+        (directory / "qualification-upgrade-boundary.json").read_text(encoding="utf-8")
     )
     assert row["next_phase"] == phase
     state = row["peer"]

@@ -77,6 +77,28 @@ if [[ -n "$package" ]]; then
   mkdir -p "$config"
   unzip -q "$package" -d "$config"
 fi
+# A continuation must execute the exact assembled candidate, not files
+# left over from another stage. The ZIP remains the sole source of truth.
+if [[ -z "$package" ]]; then
+  package="$Q/deltasol.zip"
+fi
+python - "$package" "$config" <<'PY'
+import sys
+from pathlib import Path
+from zipfile import ZipFile
+
+package, installed = map(Path, sys.argv[1:])
+with ZipFile(package) as archive:
+    expected = {row.filename for row in archive.infolist() if not row.is_dir()}
+    actual = {
+        str(path.relative_to(installed))
+        for path in installed.rglob("*")
+        if path.is_file()
+    }
+    assert actual == expected, (actual - expected, expected - actual)
+    for name in expected:
+        assert (installed / name).read_bytes() == archive.read(name), name
+PY
 container="deltasol-qualification-$phase"
 trap 'docker rm -f "$container" >/dev/null 2>&1 || true' EXIT
 started=$SECONDS
