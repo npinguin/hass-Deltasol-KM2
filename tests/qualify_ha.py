@@ -6420,6 +6420,7 @@ async def scheduled_cadence(relay, ids, seconds):
     gaps = {uid: [] for uid in sorted(ids)}
     peak_ages = {}
     unavailable = set()
+    end_unavailable = set()
     sample_interval = 0.25
     expected_ticks = ceil(seconds / sample_interval)
     sampled_ticks = 0
@@ -6451,6 +6452,7 @@ async def scheduled_cadence(relay, ids, seconds):
             sampled_ticks += 1
             active_grant_ticks += int(Peer.owner.locked())
         renewed = []
+        end_unavailable.clear()
         for uid in ids:
             stamp = snapshot.last_observation(uid)[1]
             old = stamps[uid]
@@ -6469,6 +6471,7 @@ async def scheduled_cadence(relay, ids, seconds):
             )
             if not available:
                 unavailable.add(uid)
+                end_unavailable.add(uid)
             age = (now - stamp).total_seconds() if stamp is not None else None
             if age is not None:
                 peak_ages[uid] = max(age, peak_ages.get(uid, 0))
@@ -6567,9 +6570,7 @@ async def scheduled_cadence(relay, ids, seconds):
             key: relay.telemetry.http_statistics[key] - value
             for key, value in http_before.items()
         },
-        "end_unavailable": sorted(
-            ids - (relay.data.capabilities.keys() | relay.data.configuration.keys())
-        ),
+        "end_unavailable": sorted(end_unavailable),
         "peer_grant_occupancy": {
             "active_sample_ticks": active_grant_ticks,
             "observed_sample_ticks": sampled_ticks,
@@ -6663,8 +6664,9 @@ async def field_paced_cadence(relay, ids, normal_read_gap):
             }
         assert metrics["traffic"]["grants"] > 0
         assert metrics["peer_http"]["polls"] >= 2
-        assert metrics["peer_http"].get("renewed", 0) > 0, metrics["peer_http"]
         assert metrics["peer_http"].get("cached", 0) > 0, metrics["peer_http"]
+        # The predecessor may have no renewal opportunity; that is a
+        # comparative result, not a reason to discard the observation.
         assert (Peer.writes, Peer.saves, Peer.bulk_saves) == before
         return metrics
     finally:
@@ -6965,6 +6967,7 @@ async def representative_refresh(hass, entry, registry, directory, button):
                 relay, operational_ids(relay.data), normal_read_gap
             )
             assert not paced["unrenewed"] and not paced["end_unavailable"], paced
+            assert paced["peer_http"].get("renewed", 0) > 0, paced["peer_http"]
             print(
                 "DEVELOPER_PERFORMANCE field-paced cadence "
                 + json.dumps(paced, sort_keys=True),
