@@ -332,8 +332,8 @@ class DeltasolApi:
             else 0
         )
 
-    def parameter_load_wait(self):
-        return self._parameters.load_wait() if self._parameters else 0
+    def parameter_load_wait(self, *, probe=False):
+        return self._parameters.load_wait(probe=probe) if self._parameters else 0
 
     def parameter_timing(self):
         return self._parameters.timing() if self._parameters else {}

@@ -855,7 +855,22 @@ class VBusPerformanceTest:
                     max(2, ceil(1.15 * max(s["timing"]["actual_gap"] for s in reused))),
                 )
             if gap < idle <= 10:
+                occupied = sum(
+                    sample["phase_seconds"].get("operation", 0)
+                    + sample["phase_seconds"].get("release", 0)
+                    for sample in verified
+                )
+                observation = sum(
+                    sample["elapsed_seconds"] + sample["timing"]["actual_gap"]
+                    for sample in verified
+                )
+                load_fraction = (
+                    min(1.0, occupied / observation)
+                    if occupied > 0 and observation > 0
+                    else None
+                )
                 return {
+                    "load_fraction": load_fraction,
                     "report": report["finished_at"],
                     "gap": gap,
                     "idle": idle,

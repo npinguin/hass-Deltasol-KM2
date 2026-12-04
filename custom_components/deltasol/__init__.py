@@ -10,7 +10,7 @@ import logging
 from dataclasses import dataclass
 from dataclasses import field as dataclass_field
 from datetime import UTC, datetime, timedelta
-from math import isfinite
+from math import ceil, isfinite
 from time import monotonic
 
 import voluptuous as vol
@@ -2512,6 +2512,11 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
         self._last_full_attempt = None
         self._inventory_revision = 0
         self._measurement_retries = {}
+        self._operating_timing_context = None
+        self._operating_timing_pending = set()
+        self._operating_timing_elapsed = 0.0
+        self._operating_timing_occupied = 0.0
+        self._operating_timing_cycles = []
         self._commissioning = False
         self.last_relay_action = None
         super().__init__(
@@ -2573,12 +2578,80 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                 timing["default_idle_seconds"],
             )
         self.api.configure_parameter_timing(profile)
+        if not profile:
+            self._reset_operating_timing()
 
     def _background_read_gap(self):
         gap = self.api.parameter_timing().get("background_gap_seconds")
         return DISCOVERY_BATCH_GAP_SECONDS if gap is None else gap
 
+    def _reset_operating_timing(self):
+        self._operating_timing_context = None
+        self._operating_timing_pending.clear()
+        self._operating_timing_elapsed = self._operating_timing_occupied = 0.0
+        self._operating_timing_cycles.clear()
+
+    @staticmethod
+    def _operating_ids(snapshot):
+        return set(snapshot.capabilities) | {
+            uid for uid, cap in snapshot.configuration.items()
+            if is_operating_control(cap.setting)
+        }
+
+    def _observe_operating_timing(self, previous, result, scope, before, after, elapsed):
+        """Measure actual complete operating cohorts, not scalar batch estimates."""
+        timing = self.api.parameter_timing()
+        load = timing.get("communication_load", {}).get("target_percent")
+        report = timing.get("report")
+        if not report or not load or not previous or not result.controller:
+            self._reset_operating_timing()
+            return
+        ids = self._operating_ids(result)
+        context = (result.controller, result.changeset, report, frozenset(ids))
+        if self._operating_timing_context != context:
+            self._reset_operating_timing()
+            self._operating_timing_context = context
+            self._operating_timing_pending = set(ids)
+        if (
+            not ids or not scope or not scope.routine or scope.rotate_inventory
+            or scope.objects or result.incomplete or result.failed_objects
+            or before.get("failed_sessions") != after.get("failed_sessions")
+            or before.get("read_resync_attempts") != after.get("read_resync_attempts")
+        ):
+            return
+        renewed = {
+            uid for uid in ids
+            if (stamp := result.observation_times.get(uid)) is not None
+            and stamp != previous.observation_times.get(uid)
+        }
+        if not renewed:
+            return
+        occupied = after.get("occupied_grant_seconds", 0) - before.get(
+            "occupied_grant_seconds", 0
+        )
+        if occupied <= 0 or elapsed <= 0:
+            return
+        self._operating_timing_pending.difference_update(renewed)
+        self._operating_timing_elapsed += elapsed
+        self._operating_timing_occupied += occupied
+        if self._operating_timing_pending:
+            return
+        # The measured budget includes all necessary grants, not just the
+        # scalar benchmark. Keep headroom for scheduling and other bus users.
+        duration = max(
+            self._operating_timing_elapsed,
+            self._operating_timing_occupied * 100 / load,
+        )
+        self._operating_timing_cycles = [
+            *self._operating_timing_cycles[-1:],
+            max(1, ceil(duration * 1.15)),
+        ]
+        self._operating_timing_pending = set(ids)
+        self._operating_timing_elapsed = self._operating_timing_occupied = 0.0
+
     def _operational_refresh_interval(self):
+        if len(self._operating_timing_cycles) == 2:
+            return timedelta(seconds=max(self._operating_timing_cycles))
         return OPERATIONAL_REFRESH_INTERVAL
 
     def _full_refresh_interval(self):
@@ -2606,7 +2679,8 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                 monotonic() - self._last_full_attempt
             )
             interval = min(interval, remaining)
-        return timedelta(seconds=max(MIN_SCAN_INTERVAL, interval))
+        minimum = 1 if len(self._operating_timing_cycles) == 2 else MIN_SCAN_INTERVAL
+        return timedelta(seconds=max(minimum, interval))
 
     def _publish_action(self, snapshot):
         # The verified action updates the existing snapshot, not the polling
@@ -3179,7 +3253,7 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
             for _ in range(4 * PERFORMANCE_REPEATS):
                 if self.runtime.closing or self.closing:
                     break
-                if self.api.parameter_load_wait() > 0:
+                if self.api.parameter_load_wait(probe=True) > 0:
                     test.finish("communication_load_limit", datetime.now(UTC))
                     test.request()
                     test.commissioning_status = "deferred"
@@ -3702,6 +3776,8 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                             "Controller parameter access is unavailable",
                             "availability",
                         )
+            operating_before = self.api.parameter_transport_health() or {}
+            operating_started = monotonic()
             if skip_discovery:
                 result = self.data
             else:
@@ -3740,6 +3816,10 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                 if result is not self.data:
                     result = result.reconcile(self.data)
                 health = self.api.parameter_transport_health() or {}
+                self._observe_operating_timing(
+                    previous, result, scope, operating_before, health,
+                    monotonic() - operating_started,
+                )
                 optional = not recovering_controls and not health.get(
                     "consecutive_transport_failures", 0
                 )

@@ -2315,7 +2315,9 @@ async def parameter_read_slot(
                     api.parameter_cooldown_remaining(minimum_gap) if minimum_gap else 0
                 )
             if budgeted:
-                delay = max(delay, api.parameter_load_wait())
+                delay = max(
+                    delay, api.parameter_load_wait(probe=probe_gap is not None)
+                )
             if delay <= 0:
                 yield True
                 return
@@ -2453,6 +2455,7 @@ class RelayParameters:
             "failed_sessions": 0,
             "release_attempts": 0,
             "release_failures": 0,
+            "occupied_grant_seconds": 0.0,
             "read_resync_attempts": 0,
             "read_resync_successes": 0,
             "other_live_packets": 0,
@@ -2510,13 +2513,28 @@ class RelayParameters:
             for start, end in intervals
         )
 
+    def _load_target(self, *, probe=False):
+        user_limit = self.maximum_load / 100 if self.maximum_load else None
+        measured = (
+            self._timing_profile.get("load_fraction")
+            if self._timing_profile and not probe
+            else None
+        )
+        limits = [
+            limit for limit in (user_limit, measured)
+            if type(limit) in (int, float) and 0 < limit <= 1
+        ]
+        return min(limits, default=None)
+
     def communication_load(self):
         intervals, _ = self._load_observation
         now = monotonic()
         window = min(LOAD_WINDOW_SECONDS, max(0, now - self._load_started))
         occupied = self._occupied_seconds(intervals, now)
+        target = self._load_target()
         return {
             "maximum_percent": self.maximum_load or None,
+            "target_percent": round(target * 100, 2) if target is not None else None,
             "window_seconds": round(window, 3),
             "occupied_seconds": round(occupied, 3),
             "observed_percent": (
@@ -2527,17 +2545,18 @@ class RelayParameters:
             "basis": "own_grants_including_release_verification",
         }
 
-    def load_wait(self):
+    def load_wait(self, *, probe=False):
         """Admit ordinary work when a measured grant fits the rolling budget.
 
         Necessary control and recovery bypass admission. An individual grant
         may exceed the target; allow it once the previous budget has drained.
         """
         intervals, last_cost = self._load_observation
-        if not self.maximum_load or not intervals:
+        target = self._load_target(probe=probe)
+        if target is None or not intervals:
             return 0
         now = monotonic()
-        budget = LOAD_WINDOW_SECONDS * self.maximum_load / 100
+        budget = LOAD_WINDOW_SECONDS * target
         available = max(0, budget - min(last_cost, budget))
         if self._occupied_seconds(intervals, now) <= available:
             return 0
@@ -2633,6 +2652,7 @@ class RelayParameters:
             "cooldown_wait": cooldown_wait,
         }
         real_session = session is not None and isinstance(session.phase_seconds, dict)
+        occupied = 0.0
         if real_session:
             phases.update(session.phase_seconds)
             grants = tuple(getattr(session, "grant_intervals", ()))
@@ -2644,7 +2664,8 @@ class RelayParameters:
                 if end > now - LOAD_WINDOW_SECONDS
             )
             if grants:
-                last_cost = sum(end - start for start, end in grants)
+                occupied = sum(end - start for start, end in grants)
+                last_cost = occupied
             self._load_observation = intervals, last_cost
         timings = dict(previous["phase_timings"])
         for phase, seconds in phases.items():
@@ -2696,6 +2717,7 @@ class RelayParameters:
             "tcp_connections": previous["tcp_connections"]
             + int(session is not None and not reused),
             "reused_connections": previous["reused_connections"] + int(reused),
+            "occupied_grant_seconds": previous["occupied_grant_seconds"] + occupied,
             "successful_sessions": previous["successful_sessions"] + (error is None),
             "failed_sessions": previous["failed_sessions"] + (error is not None),
             "release_attempts": previous["release_attempts"]
