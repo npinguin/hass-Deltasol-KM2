@@ -3011,6 +3011,9 @@ async def qualify(directory, phase):
     # isolated HA config directory, before entry setup can start Discovery.
     sys.path.insert(0, str(directory))
     from custom_components.deltasol.catalog import Catalog, CatalogError, Definition
+    from custom_components.deltasol.diagnostics import (
+        async_get_config_entry_diagnostics,
+    )
 
     # Restrict only the independent peer's long discovery workload. The
     # candidate still loads the complete, checksum-verified vendor archive
@@ -3044,7 +3047,7 @@ async def qualify(directory, phase):
 
     candidate_filter = (
         qualification_capture_filter()
-        if phase in ("upgrade", "restart")
+        if phase in ("upgrade", "upgrade-native", "upgrade-recovery", "restart")
         else nullcontext()
     )
     candidate_filter.__enter__()
@@ -3061,7 +3064,7 @@ async def qualify(directory, phase):
         )
 
     fixture = small_capture_catalog()
-    if phase == "upgrade":
+    if phase in ("upgrade", "upgrade-native"):
         initial_catalog = patch(
             "custom_components.deltasol.load_catalog", return_value=fixture
         )
@@ -3075,1115 +3078,33 @@ async def qualify(directory, phase):
     else:
         initial_catalog = nullcontext()
     stopped = False
-    try:
-        with initial_catalog:
-            assert await bootstrap.async_from_config_dict(config, hass) is hass
-            await hass.async_start()
-            await hass.async_block_till_done()
-            await qualify_http_ready(hass, initial_boot=phase == "baseline")
-            if phase in ("upgrade", "restart", "rollback"):
-                # The exact predecessor also starts parameters asynchronously.
-                # Rollback must observe completed live startup, not LOADED
-                # with historical/unavailable controls. Never force a read or
-                # write to make the rollback assertion pass.
-                (initial_entry,) = [
-                    item
-                    for item in hass.config_entries.async_entries("deltasol")
-                    if int(item.data["port"]) == 18080
-                ]
-                await await_parameter_start(initial_entry)
-            if phase == "upgrade":
-                initial = initial_entry.runtime_data
-                if initial.auto_start_task:
-                    await initial.auto_start_task
-                if initial.capture_task:
-                    await initial.capture_task
-                assert initial.capture.status == "complete"
-                assert initial.capture.offset == 3 and Peer.writes == 0
-        if phase == "baseline":
-            flow = hass.config_entries.flow
-            result = await flow.async_init(
-                "deltasol",
-                context={"source": "user"},
-                data={"host": "127.0.0.1", "port": 18080},
-            )
-            assert result["step_id"] == "auth", result
-            result = await flow.async_configure(
-                result["flow_id"], {"username": "admin", "password": "http-test"}
-            )
-            assert result["step_id"] == "options", result
-            result = await flow.async_configure(
-                result["flow_id"], {"scan_interval": 60}
-            )
-            assert result["type"] == "create_entry", result
-        await hass.async_block_till_done()
-        (entry,) = [
-            item
-            for item in hass.config_entries.async_entries("deltasol")
-            if int(item.data["port"]) == 18080
-        ]
-        if phase != "baseline":
-            await persisted_generic_lifecycle(hass, directory, phase, phase_started)
-        assert entry.state == ConfigEntryState.LOADED, entry
-        registry = er.async_get(hass)
-        sensor = registry.async_get_entity_id(
-            "sensor", "deltasol", f"isolated-gateway_{SENSOR_UID}"
-        )
-        assert sensor and float(hass.states.get(sensor).state) == 42
-        baseline = directory / "qualification-baseline.json"
-        identity = {"entry": entry.entry_id, "sensor": sensor, "data": dict(entry.data)}
-        if phase == "baseline":
-            options = hass.config_entries.options
-            result = await options.async_init(entry.entry_id)
-            assert result["step_id"] == "init", result
-            with patch("custom_components.deltasol.load_catalog", return_value=fixture):
-                result = await options.async_configure(
-                    result["flow_id"],
-                    {"vbus_password": "local-test", "keep_connected": False},
-                )
-                assert result["type"] == "create_entry", result
-                await hass.async_block_till_done()
-                await await_parameter_start(entry)
-                initial = entry.runtime_data
-                if initial.auto_start_task:
-                    await initial.auto_start_task
-                if initial.capture_task:
-                    await initial.capture_task
-                assert initial.capture.status == "complete"
-                assert initial.capture.offset == 3
-        assert entry.options["vbus_password"] == "local-test"
-        assert entry.state == ConfigEntryState.LOADED
-        select = registry.async_get_entity_id("select", "deltasol", SELECT_UID)
-        assert select
-        identity["select"] = select
-        em_sensor = registry.async_get_entity_id(
-            "sensor", "deltasol", f"isolated-gateway_{EM_SENSOR_UID}"
-        )
-        assert em_sensor and float(hass.states.get(em_sensor).state) == 30
-        identity["em_sensor"] = em_sensor
-        hqm_sensor = registry.async_get_entity_id(
-            "sensor", "deltasol", f"isolated-gateway_{HQM_SENSOR_UID}"
-        )
-        assert hqm_sensor and float(hass.states.get(hqm_sensor).state) == 1000
-        identity["hqm_sensor"] = hqm_sensor
-        em = registry.async_get_entity_id("select", "deltasol", EM_UID)
-        em_state = hass.states.get(em) if em else None
-        assert em_state and em_state.state == "Auto", (phase, em, em_state)
-        identity["em_select"] = em
-        identity["display"] = registry.async_get_entity_id(
-            "select",
-            "deltasol",
-            "isolated-gateway_7112_TemperatureHysteresisSelector_configuration",
-        )
-        identity["daylight"] = registry.async_get_entity_id(
-            "switch",
-            "deltasol",
-            "isolated-gateway_7112_AutoSommerWinterzeit_configuration",
-        )
-        assert identity["display"] and identity["daylight"]
-        # Real owner settings must survive exact-artifact upgrade and rollback.
-        # The existing ID comparison includes this same native entity/device.
-        from homeassistant.helpers import device_registry as naming_devices
 
-        naming_registry = naming_devices.async_get(hass)
-        named_device = registry.async_get(hqm_sensor).device_id
-        if phase == "baseline":
-            registry.async_update_entity(hqm_sensor, name="Owner heat output")
-            naming_registry.async_update_device(
-                named_device, name_by_user="Owner heat meter"
-            )
-        assert registry.async_get(hqm_sensor).name == "Owner heat output"
-        assert (
-            naming_registry.async_get(named_device).name_by_user == "Owner heat meter"
-        )
-        identity["hqm_device"] = named_device
-        if phase in ("baseline", "upgrade"):
-            # Same native no-op under concurrent normal refresh on the same
-            # independent peer and production pacing in both artifacts.
-            before = (Peer.sessions, Peer.reads, Peer.lookups)
-            Peer.offer_waiting.clear()
-            Peer.offer_release.clear()
-            Peer.hold_next_offer = True
-            relay = entry.runtime_data.relay_coordinator
-            started = time.monotonic()
-            refresh = asyncio.create_task(relay.async_refresh())
-            try:
-                assert await asyncio.to_thread(Peer.offer_waiting.wait, 10)
-                action_started = time.monotonic()
-                action = asyncio.create_task(
-                    hass.services.async_call(
-                        "select",
-                        "select_option",
-                        {"entity_id": select, "option": "On"},
-                        blocking=True,
-                    )
-                )
-                await asyncio.sleep(0)
-            finally:
-                Peer.offer_release.set()
-            await action
-            action_seconds = time.monotonic() - action_started
-            await refresh
-            await hass.async_block_till_done()
-            assert relay.last_update_success
-            assert hass.states.get(select).state == "On"
-            assert Peer.writes == 0 and Peer.saves == 0
-            metrics = {
-                "action_seconds": action_seconds,
-                "total_seconds": time.monotonic() - started,
-                "sessions": Peer.sessions - before[0],
-                "reads": Peer.reads - before[1],
-                "lookups": Peer.lookups - before[2],
-                "relays": sorted(relay.data.capabilities),
-                "settings": sorted(relay.data.configuration),
-            }
-            print(
-                f"QUALIFICATION_PERFORMANCE {phase} {json.dumps(metrics)}", flush=True
-            )
-            metrics_path = directory / "qualification-performance.json"
-            if phase == "baseline":
-                comparison_ids = operational_ids(relay.data)
-                assert comparison_ids
-            else:
-                prior = json.loads(metrics_path.read_text(encoding="utf-8"))
-                assert metrics["relays"] == prior["relays"]
-                comparison_ids = set(prior["cadence"]["ids"])
-                assert comparison_ids <= operational_ids(relay.data)
-            # Same initial fixture, same native property IDs, same window,
-            # real production cooldown and normal HA scheduling on both.
-            metrics["cadence"] = await scheduled_cadence(relay, comparison_ids, 65)
-            print(
-                f"QUALIFICATION_PERFORMANCE {phase} cadence "
-                + json.dumps(metrics["cadence"], sort_keys=True),
-                flush=True,
-            )
-            metrics["control_recovery"] = await paired_control_recovery(
-                hass, entry, registry, comparison_ids
-            )
-            print(
-                f"QUALIFICATION_RECOVERY {phase} "
-                + json.dumps(metrics["control_recovery"], sort_keys=True),
-                flush=True,
-            )
-            if phase == "baseline":
-                metrics_path.write_text(json.dumps(metrics), encoding="utf-8")
-            else:
-                assert not metrics["cadence"]["unrenewed"], metrics["cadence"]
-                recovery = metrics["control_recovery"]
-                assert recovery["failed_sessions"] == 3, recovery
-                assert recovery["first_verified_seconds"] is not None, recovery
-                assert recovery["cohort_verified_seconds"] is not None, recovery
-                print(
-                    "QUALIFICATION_PERFORMANCE comparison "
-                    + json.dumps(
-                        {
-                            "baseline": prior,
-                            "candidate": metrics,
-                        }
-                    ),
-                    flush=True,
-                )
-        if phase == "baseline":
-            baseline.write_text(json.dumps(identity), encoding="utf-8")
-            await persisted_generic_lifecycle(
-                hass, directory, phase, phase_started, create=True
-            )
-            assert Peer.writes == 0
-            return
-        assert json.loads(baseline.read_text(encoding="utf-8")) == identity
-        if phase == "rollback":
-            assert hass.states.get(em).attributes["options"] == [
-                "Auto",
-                "Off",
-                "Min",
-                "Max",
-            ]
-            assert Peer.writes == 0
-            return
+    async def dashboard_request(user, command, **payload):
+        from aiohttp import ClientSession
 
-        assert hass.states.get(select).state == "On"
-        assert hass.states.get(select).attributes["options"] == ["Auto", "Off", "On"]
-        em = registry.async_get_entity_id("select", "deltasol", EM_UID)
-        assert em and hass.states.get(em).state == "Auto"
-        assert hass.states.get(em).attributes["options"] == [
-            "Auto",
-            "Off",
-            "Min",
-            "Max",
-        ]
-        assert (
-            registry.async_get(em).device_id == registry.async_get(em_sensor).device_id
+        token = await hass.auth.async_create_refresh_token(
+            user, client_id=qualification_origin(hass) + "/"
         )
-        from homeassistant.helpers import device_registry as hardware_devices
-
-        hardware = hardware_devices.async_get(hass)
-        controller_device = hardware.async_get(registry.async_get(sensor).device_id)
-        module_device = hardware.async_get(registry.async_get(em_sensor).device_id)
-        (gateway,) = [
-            device
-            for device in hardware_devices.async_entries_for_config_entry(
-                hardware, entry.entry_id
-            )
-            if ("deltasol", "gateway:isolated-gateway") in device.identifiers
-        ]
-        assert gateway and controller_device.via_device_id == gateway.id
-        assert module_device.via_device_id == controller_device.id
-        assert (
-            "deltasol",
-            "vbus:isolated-gateway/00/7112",
-        ) in controller_device.identifiers
-        assert (
-            "deltasol",
-            "vbus:isolated-gateway/00/6651",
-        ) in module_device.identifiers
-        assert Peer.writes == 0
-        from custom_components.deltasol.diagnostics import (
-            async_get_config_entry_diagnostics,
-        )
-
-        if phase == "upgrade":
-            duplicate = ConfigEntry(
-                version=1,
-                minor_version=1,
-                domain="deltasol",
-                title="Duplicate gateway",
-                data={**entry.data, "host": "localhost"},
-                source="user",
-                unique_id="duplicate-isolated-gateway",
-                options=dict(entry.options),
-                discovery_keys=MappingProxyType({}),
-                subentries_data=None,
-            )
-            sessions_before = Peer.sessions
-            await hass.config_entries.async_add(duplicate)
-            await hass.async_block_till_done()
-            assert duplicate.state == ConfigEntryState.SETUP_ERROR
-            assert Peer.sessions == sessions_before
-            assert await hass.config_entries.async_remove(duplicate.entry_id)
-            assert entry.state == ConfigEntryState.LOADED
-        diagnostic = await async_get_config_entry_diagnostics(hass, entry)
-        encoded = json.dumps(diagnostic)
-        for secret in ("local-test", "http-test", "127.0.0.1", "isolated-gateway"):
-            assert secret not in encoded
-        assert diagnostic["telemetry"]["available"]
-        access = diagnostic["parameter_access"]
-        assert access["status"] == "supported"
-        assert access["relays"]["R4"]["mode"] == "On"
-        assert access["relays"]["R4"]["mode_value"] == 4
-        assert access["relays"]["R1"]["writable_options"] == [
-            "Auto",
-            "Off",
-            "Min",
-            "Max",
-        ]
-        assert (
-            sum(relay["status"] == "supported" for relay in access["relays"].values())
-            == 10
-        )
-        assert access["relays"]["M1_R1"]["writable_options"] == [
-            "Auto",
-            "Off",
-            "Min",
-            "Max",
-        ]
-        assert access["relays"]["M2_R1"]["writable_options"] == []
-        assert any(d["source_address"] == "0x6651" for d in access["devices"])
-        flags = access["module_flags"]["M1"]
-        assert flags["Modul1_Aktiviert"]["raw_value"] == 1
-        assert flags["Modul1_Vorhanden"]["status"] == "read"
-        assert Peer.writes == 0
-        display = registry.async_get_entity_id(
-            "select",
-            "deltasol",
-            "isolated-gateway_7112_TemperatureHysteresisSelector_configuration",
-        )
-        daylight = registry.async_get_entity_id(
-            "switch",
-            "deltasol",
-            "isolated-gateway_7112_AutoSommerWinterzeit_configuration",
-        )
-        assert display and daylight
-        assert (
-            registry.async_get(display).device_id
-            == registry.async_get(sensor).device_id
-        )
-        assert registry.async_get(display).entity_category == "config"
-        for entity_id, index, expected in (
-            (display, 60, "°F" if phase == "restart" else "°C"),
-            (daylight, 56, "off" if phase == "restart" else "on"),
-        ):
-            state = hass.states.get(entity_id)
-            owner = entry.runtime_data.relay_coordinator
-            uid = registry.async_get(entity_id).unique_id
-            assert state is not None and state.state == expected, {
-                "phase": phase,
-                "entity": entity_id,
-                "expected": expected,
-                "actual": state.state if state else None,
-                "peer_raw": Peer.settings[index],
-                "live": uid in owner.data.configuration,
-                "quality": owner.data.property_quality(uid),
-                "control_recovery": getattr(owner, "_control_recovery", False),
-                "transport": owner.api.parameter_transport_health(),
-            }
-        assert (
-            diagnostic["configuration_controls"]["TemperatureHysteresisSelector"][
-                "write_access"
-            ]
-            == "profile_verified"
-        )
-        assert Peer.saves == 0
-
-        expected_config_count = len(qualification_names)
-        button = registry.async_get_entity_id(
-            "button", "deltasol", f"{entry.entry_id}_configuration_discovery"
-        )
-        assert button
-        progress = registry.async_get_entity_id(
-            "sensor", "deltasol", f"{entry.entry_id}_configuration_discovery_status"
-        )
-        expected_status = "complete" if phase == "upgrade" else "not_started"
-        assert progress and hass.states.get(progress).state == expected_status
-        percent = registry.async_get_entity_id(
-            "sensor", "deltasol", f"{entry.entry_id}_configuration_discovery_progress"
-        )
-        assert percent and float(hass.states.get(percent).state) == (
-            100 if phase == "upgrade" else 0
-        )
-        assert hass.states.get(percent).attributes["unit_of_measurement"] == "%"
-        assert (
-            registry.async_get(percent).device_id
-            == registry.async_get(progress).device_id
-        )
-        for entity_id in (button, progress, percent):
-            assert registry.async_get(entity_id).entity_category == "diagnostic"
-        assert diagnostic["configuration_discovery"]["status"] == expected_status
-        if phase == "restart":
-            assert (
-                diagnostic["configuration_discovery"]["checkpoint_error"]
-                == "checkpoint_catalogue_unavailable"
-            )
-        with (
-            nullcontext()
-            if phase == "restart"
-            else patch("custom_components.deltasol.load_catalog", return_value=fixture)
-        ):
-            if phase == "restart":
-                # Restore through the real local archive loader, not a mock.
-                assert await reload_entry()
-                await await_parameter_start(entry)
-                resumed = entry.runtime_data.capture
-                marker = json.loads(
-                    (directory / "qualification-active.json").read_text(
-                        encoding="utf-8"
-                    )
-                )
-                assert resumed.started_at == marker["started_at"]
-                assert resumed.offset >= marker["offset"]
-                if entry.runtime_data.capture_task:
-                    await entry.runtime_data.capture_task
-                assert resumed.status == "complete"
-                assert resumed.offset == expected_config_count
-                assert resumed.catalog.matches(ADDRESS, CHANGESET)
-                assert {d.name for d in resumed.candidates} == qualification_names
-                assert_weekly_evidence(
-                    await async_get_config_entry_diagnostics(hass, entry)
-                )
-                assert float(hass.states.get(percent).state) == 100
-                assert Peer.writes == 0
-                assert Peer.saves == 0
-                assert Peer.settings[60] == 1 and Peer.settings[56] == 0
-                # Startup/resume above used production pacing; these checks
-                # exercise persisted values and alternative semantic variants.
-                accelerate_semantics()
-                await observed(
-                    "restart native refresh",
-                    refresh_external_inventory(entry.runtime_data.relay_coordinator),
-                )
-                await hass.async_block_till_done()
-                for name, kind, value in (
-                    ("Anlage_Wf1_Mischer_dtIntervall", "number", 5),
-                    ("Heizung_Heizkreis1_Heizkurve", "number", 1.5),
-                    ("Heizung_Heizkreis1_MischerIntervall", "number", 6),
-                    ("Anlage_Wf1_Mischer_TZiel", "number", 158),
-                    ("Display_Invertiert", "switch", "on"),
-                    ("SDKarte_Logging_Intervall", "number", 120),
-                    ("SDKarte_Logging_Methode", "select", "Cyclic (overwrite oldest)"),
-                    ("Heizung_Heizkreis1_Kuehlung_Aussen_TAussen", "number", 86),
-                    ("Heizung_Heizkreis1_Kuehlung_Kuehlsystem_TVorlauf", "number", 50),
-                    ("Heizung_Heizkreis1_Mischer_dTEin", "number", 4),
-                    ("Heizung_Heizkreis1_Mischer_dTAus", "number", 2.4),
-                    ("Heizung_RelaisAnforderung1_Mindestlaufzeit_tMin", "number", 15),
-                    ("Heizung_RelaisAnforderung1_Ausgang_dTSollVorlauf", "number", 14),
-                    (
-                        "Heizung_RelaisAnforderung1_Ausgang_Vorlauf_dTHysterese",
-                        "number",
-                        3,
-                    ),
-                    (
-                        "Heizung_RelaisAnforderung1_Ausgang_Vorlauf_dVKorrektur",
-                        "number",
-                        0.2,
-                    ),
-                    (
-                        "Heizung_RelaisAnforderung1_Ausgang_Vorlauf_dtIntervall",
-                        "number",
-                        35,
-                    ),
-                    ("Anlage_Wf5_Funktionsblock_dtMindestausschaltzeit", "number", 75),
-                    ("Heizung_Heizkreis1_Betriebsart", "select", "Day"),
-                    ("Heizung_Heizkreis1_Nachheizung_dTEin", "number", -9),
-                    ("Heizung_Heizkreis1_Nachheizung_dTAus", "number", 12),
-                    ("Heizung_Heizkreis1_Nachheizung_tFruehstart", "number", 90),
-                    ("Heizung_Heizkreis1_Nachheizung_tBlockierung", "number", 45),
-                    ("Heizung_Heizkreis1_Kuehlung_Timer_tEin", "number", 555),
-                    ("Heizung_Heizkreis1_Kuehlung_Timer_tAus", "number", 1215),
-                    ("Anlage_WTUmwaelzpumpe_SollDrehzahl", "number", 50),
-                    ("Anlage_WTUmwaelzpumpe_Nachlaufzeit", "number", 30),
-                    ("Anlage_WTUmwaelzpumpe_RuhemodusDauer", "number", 12.5),
-                    ("Heizung_RelaisPumpe1_Anlauf_dtAnlauf", "number", 75),
-                    ("Heizung_RelaisPumpe1_Nachlauf_TNachlauf", "number", 140),
-                    ("Heizung_Heizkreis1_TSommerTag", "number", 86),
-                    ("Heizung_Heizkreis1_TSommerNacht", "number", 50),
-                    ("Heizung_Heizkreis1_tSommerTagEin", "number", 555),
-                    ("Heizung_Heizkreis1_tSommerTagAus", "number", 1275),
-                    ("Heizung_Heizkreis1_Raumthermostat1_dTAbsenkung", "number", 12),
-                    ("Urlaubsfunktion_Tage", "number", 0),
-                    ("Wmz1_OAlternativAnzeige", "switch", "on"),
-                    ("Wmz1_AlternativAnzeigeEinheit", "select", "Gas"),
-                    ("Wmz1_AlternativAnzeigeFaktor", "number", 0.5000001),
-                    ("Relais_Modul1_R1_MinDrehzahl", "number", 40),
-                    ("Relais_Modul1_R1_MaxDrehzahl", "number", 70),
-                    ("Anlage_Wf2_Feststoffkessel_dTEin", "number", 14),
-                    ("Relais_Regler_R1_MinDrehzahl", "number", 40),
-                    ("Relais_Regler_R1_MaxDrehzahl", "number", 70),
-                    ("Anlage_Wf2_Feststoffkessel_TMin", "number", 158),
-                    ("Anlage_Wf2_Feststoffkessel_TMax", "number", 194),
-                    ("Solar_Sp1_dTein", "number", 14),
-                    ("Solar_Sp1_Vorrang", "number", 2),
-                    ("Solar_Spreizladung_dTDifferenz", "number", 70),
-                    ("Anlage_Wf6_Waermeaustausch_HMinMax", "number", 5),
-                    ("Heizung_Wf1_Zirkulation_TEin", "number", 122),
-                    ("Solar_Pendelpause", "number", 3),
-                    ("Solar_Umwaelzzeit", "number", 20),
-                    ("Solar_Pausendrehzahl", "number", 40),
-                    ("Solar_Pumpenverzoegerung", "number", 25),
-                    ("Solar_OPausendrehzahl", "switch", "on"),
-                    ("Solar_OPumpenverzoegerung", "switch", "on"),
-                    ("Solar_OSpreizladung", "switch", "on"),
-                    ("Anlage_Wf8_OSchaltuhr", "switch", "on"),
-                    ("Anlage_Wf5_Funktionsblock_OThermostat1", "switch", "on"),
-                    ("Anlage_Wf5_Funktionsblock_OThermostat2", "switch", "on"),
-                    ("Anlage_Wf5_Funktionsblock_ODifferenz", "switch", "on"),
-                    ("Anlage_Wf2_Feststoffkessel_OZieltemperatur", "switch", "on"),
-                    ("Heizung_Wf3_BwVorerwaermung_ODifferenz", "switch", "on"),
-                    ("Anlage_Wf7_Ruecklaufanhebung_OSommerAus", "switch", "on"),
-                    ("Heizung_Heizkreis1_OHeizgrenze", "switch", "on"),
-                    ("Heizung_Heizkreis1_Heizgrenze", "select", "Day/Night"),
-                    ("Heizung_Heizkreis1_OEnergiesparbetrieb", "switch", "on"),
-                    ("Heizung_Heizkreis1_OUrlaub", "switch", "on"),
-                    ("Solar_Wf1_ExtWT_OZieltemperatur", "switch", "on"),
-                    ("Anlage_WTUmwaelzpumpe_ONachlauf", "switch", "on"),
-                    ("Anlage_WTUmwaelzpumpe_ORuhemodus", "switch", "on"),
-                    ("Heizung_Wf2_ThBwErwaermung_ONachlaufzeit", "switch", "on"),
-                    ("Heizung_Wf2_ThBwErwaermung_Nachlaufzeit", "number", 4),
-                    ("Anlage_Wf3_RLBeimischung_dTEin", "number", 11),
-                    ("Anlage_Wf3_RLBeimischung_dTSoll", "number", -20),
-                    ("Anlage_Wf3_RLBeimischung_Mischerlaufzeit", "number", 120),
-                    ("Anlage_Wf3_RLBeimischung_Mischerstellzeit", "number", 5),
-                    ("Solar_Wf1_Bypass_dTein", "number", 14),
-                    ("Solar_Wf1_CsBypass_Einstrahlung", "number", 250),
-                    ("Solar_Wf1_CsBypass_Verzoegerung", "number", 150),
-                    ("Solar_Wf1_Zieltemperatur_Zieltemperatur", "number", 158),
-                    ("Solar_Wf1_Zieltemperatur_Anstieg", "number", 6),
-                    ("Solar_Wf1_Roehrenkollektor_tBeginn", "number", 390),
-                    ("Solar_Wf1_Roehrenkollektor_tEnde", "number", 450),
-                    ("Solar_Wf1_Roehrenkollektor_Laufzeit", "number", 40),
-                    ("Solar_Wf1_Roehrenkollektor_Pausezeit", "number", 12),
-                    ("Solar_Wf1_ExtWT_Nachlaufzeit", "number", 4),
-                    ("Solar_Wf1_ExtWT_Mindestlaufzeit", "number", 5),
-                    ("Solar_Wf1_ExtWT_dTein", "number", 14),
-                    ("Solar_Wf1_ExtWT_dTaus", "number", 10),
-                    ("Solar_Wf1_ExtWT_ZieltemperaturSekundaer", "number", 140),
-                    ("Solar_Wf1_ExtWT_dTAnstieg", "number", 6),
-                    (
-                        "Wsu1_Schaltuhr_Woche_TagMo_Daten",
-                        "text",
-                        "08:30-10:00, 18:00-20:00",
-                    ),
-                ):
-                    entity = registry.async_get_entity_id(
-                        kind, "deltasol", f"isolated-gateway_7112_{name}_configuration"
-                    )
-                    assert entity
-                    observed = hass.states.get(entity).state
-                    assert (float(observed) if kind == "number" else observed) == value
-                Peer.extra_values[14075] = 1
-                await refresh_external_inventory(
-                    entry.runtime_data.relay_coordinator, 14075
-                )
-                await hass.async_block_till_done()
-                for suffix, value in (
-                    ("TAussen1", 68),
-                    ("TVorlauf1", 50),
-                    ("TAussen2", 86),
-                    ("TVorlauf2", 68),
-                ):
-                    name = "Heizung_Heizkreis1_Kuehlung_Kuehlsystem_" + suffix
-                    target = registry.async_get_entity_id(
-                        "number",
-                        "deltasol",
-                        f"isolated-gateway_7112_{name}_configuration",
-                    )
-                    assert target and float(hass.states.get(target).state) == value
-                Peer.extra_values[14075] = 0
-                for mode, expected in (
-                    (
-                        3,
-                        (
-                            ("Gerade_TAussen1", "number", 32),
-                            ("Gerade_TAussen2", "number", 32),
-                            ("Gerade_TVorlauf1", "number", 122),
-                            ("Gerade_TVorlauf2", "number", 158),
-                        ),
-                    ),
-                    (
-                        4,
-                        (
-                            ("Raum_TStart", "number", 122),
-                            ("Raumeinfluss_Abweichung", "select", "Maximum"),
-                        ),
-                    ),
-                    (5, (("Raumeinfluss_Faktor", "number", 7),)),
-                ):
-                    Peer.extra_values[13978] = mode
-                    await refresh_external_inventory(
-                        entry.runtime_data.relay_coordinator, 14075, 13978
-                    )
-                    await hass.async_block_till_done()
-                    for suffix, kind, value in expected:
-                        name = "Heizung_Heizkreis1_Heizsystem_" + suffix
-                        entity = registry.async_get_entity_id(
-                            kind,
-                            "deltasol",
-                            f"isolated-gateway_7112_{name}_configuration",
-                        )
-                        assert entity
-                        observed = hass.states.get(entity).state
-                        assert (
-                            float(observed) if kind == "number" else observed
-                        ) == value
-                Peer.extra_values[13978] = 1
-                assert Peer.saves == 0
-                assert hass.states.get(display).state == "°F"
-                assert hass.states.get(daylight).state == "off"
-                assert em == json.loads(
-                    (directory / "qualification-select.json").read_text(
-                        encoding="utf-8"
-                    )
-                )
-                return
-            # Start with verified identity, then reject credentials inside
-            # the actual capture grant, not a racing background refresh.
-            relay = entry.runtime_data.relay_coordinator
-            api = relay.api
-            read_capture_batch = api.read_configuration_batch
-
-            def deny_capture_batch(*args, **kwargs):
-                Peer.deny = True
-                return read_capture_batch(*args, **kwargs)
-
-            try:
-                with patch.object(
-                    api, "read_configuration_batch", new=deny_capture_batch
-                ):
-                    await hass.services.async_call(
-                        "button", "press", {"entity_id": button}, blocking=True
-                    )
-                    await entry.runtime_data.capture_task
-                # Prove both lifecycle and stale data semantics after a real
-                # failed operational refresh. Never restore write authority.
-                make_relay_observations_due(relay)
-                await relay.async_refresh()
-                assert not relay.last_update_success
-                diagnostic = await async_get_config_entry_diagnostics(hass, entry)
-                capture = diagnostic["configuration_discovery"]
-                assert capture["status"] == "stale", capture
-                assert capture["capture_status"] == "incomplete", capture
-                assert capture["error"] == "authentication"
-                assert capture["retry_count"] == 0
-                assert diagnostic["parameter_access"]["status"] == "unavailable"
-                assert hass.states.get(progress).state == "incomplete"
-                assert capture["scanned_count"] == 0
-                assert float(hass.states.get(percent).state) == 0
-                assert hass.states.get(select).state == "unavailable"
-                assert Peer.writes == 0
-                runtime = entry.runtime_data
-                blocked_capture = runtime.capture
-                assert runtime.resume_on_load
-                assert blocked_capture.authentication_blocked
-            finally:
-                Peer.deny = False
-            # Recovery of access is independently verified by the normal
-            # coordinator; Discovery never replays rejected credentials.
-            Peer.drop_discovery_response = True
-            await relay.async_refresh()
-            assert relay.last_update_success
-            assert hass.states.get(select).state == "On"
-            async with asyncio.timeout(60):
-                while blocked_capture.status != "complete":
-                    await asyncio.sleep(0.1)
-                await runtime.capture_task
-            assert runtime.capture is blocked_capture
-            assert not runtime.resume_on_load
-            # Baseline and rollback have already returned above.
-            resilient = hasattr(runtime.capture, "retry_count")
-            assert resilient, "Candidate must implement automatic Discovery recovery"
-            print("ISOLATED_HA authentication auto-recovery PASS", flush=True)
-            capture = (await async_get_config_entry_diagnostics(hass, entry))[
-                "configuration_discovery"
-            ]
-            assert capture["status"] == "complete", capture
-            assert capture["scanned_count"] == 3
-            if resilient:
-                assert capture["retry_count"] == 1
-                assert capture["consecutive_failures"] == 0
-                assert capture["last_failure"]["phase"] == "response"
-                assert capture["last_failure"]["reference_index"] == 123
-                assert not Peer.drop_discovery_response
-            assert capture["parameters"]["Schema"]["decoded_value"] == 1
-            assert capture["parameters"]["Missing"]["status"] == "not_resolved"
-            assert "Password" not in capture["parameters"]
-            assert "Bedienercode" not in capture["parameters"]
-            assert "metadata" not in capture["parameters"]["Missing"]
-            assert hass.states.get(progress).state == "complete"
-            assert hass.states.get(progress).attributes["progress_percent"] == 100
-            assert float(hass.states.get(percent).state) == 100
-            attrs = hass.states.get(progress).attributes
-            assert attrs["read_count"] == 2
-            assert attrs["not_resolved_count"] == 1
-            assert attrs["remaining_count"] == 0
-            assert attrs["last_error"] is None
-            assert attrs["started_at"] and attrs["finished_at"]
-            assert capture["summary"]["progress_percent"] == 100
-            assert Peer.writes == 0
-            # Sustained retry-cap recovery is exercised by the exact-head
-            # developer gate. Here retain the packaged capture/readback and
-            # restart lifecycle rather than repeating that fault-injection test.
-            Peer.mode = 2
-            await hass.services.async_call(
-                "button", "press", {"entity_id": button}, blocking=True
-            )
-            await entry.runtime_data.capture_task
-            capture = (await async_get_config_entry_diagnostics(hass, entry))[
-                "configuration_discovery"
-            ]
-            change = capture["comparison"]["changes"]["Relais_Regler_R4_Handbetrieb"]
-            assert change["after_raw"] == 2
-            assert Peer.writes == 0
-            Peer.mode = 4
-            # Native storage must preserve the completed inventory and comparison
-            # across a real config-entry unload/reload, without another scan.
-            assert await reload_entry()
-            await observed(
-                "completed capture parameter startup", await_parameter_start(entry)
-            )
-            await observed(
-                "completed capture HA task drain", hass.async_block_till_done()
-            )
-            assert entry.runtime_data.capture.status == "complete"
-            assert entry.runtime_data.capture_task is None
-            restored = (
-                await observed(
-                    "completed capture diagnostics",
-                    async_get_config_entry_diagnostics(hass, entry),
-                )
-            )["configuration_discovery"]
-            assert restored["scanned_count"] == 3
-            assert restored["summary"]["progress_percent"] == 100
-            assert (
-                restored["comparison"]["changes"]["Relais_Regler_R4_Handbetrieb"][
-                    "after_raw"
-                ]
-                == 2
-            )
-            assert (
-                registry.async_get_entity_id(
-                    "sensor",
-                    "deltasol",
-                    f"{entry.entry_id}_configuration_discovery_progress",
-                )
-                == percent
-            )
-            assert float(hass.states.get(percent).state) == 100
-            assert Peer.writes == 0
-        if resilient:
-            health = entry.runtime_data.coordinator.api.parameter_transport_health()
-            before = health["read_resync_successes"]
-            sessions = Peer.sessions
-            make_relay_observations_due(entry.runtime_data.relay_coordinator)
-            Peer.silence_relay_response = True
-            await observed(
-                "same connection response recovery",
-                entry.runtime_data.relay_coordinator.async_refresh(),
-            )
-            assert not Peer.silence_relay_response
-            assert entry.runtime_data.relay_coordinator.last_update_success
-            assert Peer.sessions >= sessions + 1
-            health = entry.runtime_data.coordinator.api.parameter_transport_health()
-            assert health["read_resync_successes"] == before + 1
-            assert Peer.writes == 0
-            relay = entry.runtime_data.relay_coordinator
-            expected = operational_ids(relay.data)
-            make_relay_observations_due(relay)
-            Peer.drop_relay_response = True
-            await observed("reconnect response recovery", relay.async_refresh())
-            await await_native_control_recovery(relay, expected)
-            assert not Peer.drop_relay_response
-            assert entry.runtime_data.relay_coordinator.last_update_success
-            assert hass.states.get(select).state == "On"
-            assert hass.states.get(em).state == "Auto"
-            assert Peer.writes == 0
-        select_file = directory / "qualification-select.json"
-        if phase == "restart":
-            assert em == json.loads(select_file.read_text(encoding="utf-8"))
-            return
-        select_file.write_text(json.dumps(em), encoding="utf-8")
-        # This block proves native values and readback, not idle pacing.
-        # Restore production pacing before the held-offer lifecycle test.
-        accelerate_semantics()
-        Peer.presence_lookup = False
-        await observed(
-            "module presence fallback",
-            refresh_external_inventory(entry.runtime_data.relay_coordinator),
-        )
-        assert hass.states.get(em).state == "Auto"
-        assert (
-            hass.states.get(em).attributes["registration_source"]
-            == "activation_and_observed_module"
-        )
-
-        async def set_mode(entity_id, option):
-            assert entity_id, option
-            await observed(
-                f"native select {entity_id}",
-                hass.services.async_call(
-                    "select",
-                    "select_option",
-                    {"entity_id": entity_id, "option": option},
-                    blocking=True,
-                ),
-            )
-            assert hass.states.get(entity_id).state == option
-
-        # Both actions use the independent peer's 0x0400 persistence path.
-        await set_mode(display, "°F")
-        assert Peer.saves == 1 and Peer.settings[60] == 1
-        assert hass.states.get(display).state == "°F"
-        await set_mode(display, "°F")
-        assert Peer.saves == 1
-        await observed(
-            "native daylight setting",
-            hass.services.async_call(
-                "switch", "turn_off", {"entity_id": daylight}, blocking=True
-            ),
-        )
-        assert Peer.saves == 2 and Peer.settings[56] == 0
-        assert hass.states.get(daylight).state == "off"
-        assert Peer.writes == 0
-        Peer.release_offer_after_write = True
+        access_token = hass.auth.async_create_access_token(token)
         try:
-            for option, expected in (("Off", 0), ("On", 4), ("Auto", 2)):
-                await set_mode(select, option)
-                assert Peer.mode == expected
-                assert hass.states.get(select).state == option
-                assert hass.states.get(em).state == "Auto"
-            for option, expected in (("Min", 1), ("Max", 3), ("Off", 0), ("Auto", 2)):
-                await set_mode(em, option)
-                assert Peer.em_mode == expected
-                assert Peer.mode == 2
-                assert hass.states.get(em).state == option
-                assert hass.states.get(select).state == "Auto"
-            assert Peer.release_offer_count == 7
-            assert Peer.redundant_release_commands == 0
+            async with (
+                ClientSession() as session,
+                session.ws_connect(
+                    qualification_origin(hass) + "/api/websocket"
+                ) as ws,
+            ):
+                assert (await ws.receive_json())["type"] == "auth_required"
+                await ws.send_json({"type": "auth", "access_token": access_token})
+                assert (await ws.receive_json())["type"] == "auth_ok"
+                await ws.send_json({"id": 1, "type": command, **payload})
+                response = await ws.receive_json(timeout=15)
+                assert response["id"] == 1
+                return response
         finally:
-            Peer.release_offer_after_write = False
-        assert Peer.writes == 7
-        try:
-            await set_mode(em, "On")
-        except (HomeAssistantError, ValueError):
-            pass
-        else:
-            raise AssertionError("Unsupported mode accepted")
-        assert Peer.writes == 7
+            hass.auth.async_remove_refresh_token(token)
 
-        telemetry = entry.runtime_data.coordinator
-        initial_inventory = telemetry.observed_inventory
-        assert telemetry.observed_inventory is initial_inventory
-        assert any(device.address == 0x6651 for device in initial_inventory)
-        Peer.em_present = False
-        try:
-            await set_mode(em, "Off")
-        except HomeAssistantError:
-            pass
-        else:
-            raise AssertionError("Missing EM accepted")
-        assert Peer.writes == 7
-        assert hass.states.get(em).state == "unavailable"
-        assert telemetry.observed_inventory is not initial_inventory
-        assert all(device.address != 0x6651 for device in telemetry.observed_inventory)
-        Peer.em_present = True
-        semantic_pacing.close()
-        phase_checkpoint("native relay and setting semantics PASS")
-        with patch("custom_components.deltasol.load_catalog", return_value=fixture):
-            await native_reload_while_startup_waits(hass, entry, sensor, reload_entry)
-            assert float(hass.states.get(sensor).state) == 42
-            assert Peer.writes == 7
-        await hass.async_block_till_done()
-        assert registry.async_get_entity_id("select", "deltasol", EM_UID) == em
-        assert hass.states.get(em).state == "Auto"
 
-        await rejected_authentication_action(hass, entry, select, sensor)
-        assert Peer.writes == 7
-        with patch("custom_components.deltasol.load_catalog", return_value=fixture):
-            assert await reload_entry()
-            await await_parameter_start(entry)
-        await hass.async_block_till_done()
-        assert entry.state == ConfigEntryState.LOADED
-        assert registry.async_get_entity_id("select", "deltasol", SELECT_UID) == select
-        assert hass.states.get(select).state == "unavailable"
-        assert float(hass.states.get(sensor).state) == 42
-        snapshot = entry.runtime_data.relay_coordinator.data
-        assert not snapshot.capabilities and not snapshot.configuration
-        assert SELECT_UID in snapshot.known_relays
-        assert Peer.writes == 7
-        Peer.deny = False
-        with patch("custom_components.deltasol.load_catalog", return_value=fixture):
-            assert await reload_entry()
-            await await_parameter_start(entry)
-        await hass.async_block_till_done()
-        assert registry.async_get_entity_id("select", "deltasol", SELECT_UID) == select
-        assert hass.states.get(select).state == "Auto"
-        assert float(hass.states.get(sensor).state) == 42
-        assert Peer.writes == 7
-        assert Peer.saves == 2
-
-        # Restart while both channels are unavailable. Restore known
-        # entities, never live authority; recovery needs no reload.
-        Peer.deny_http = Peer.deny = True
-        sessions = Peer.sessions
-        try:
-            with patch("custom_components.deltasol.load_catalog", return_value=fixture):
-                assert await reload_entry()
-                await await_parameter_start(entry)
-            await hass.async_block_till_done()
-            assert entry.state == ConfigEntryState.LOADED
-            assert (
-                registry.async_get_entity_id("select", "deltasol", SELECT_UID) == select
-            )
-            assert hass.states.get(sensor).state == "unavailable"
-            assert hass.states.get(select).state == "unavailable"
-            assert Peer.sessions == sessions
-            assert Peer.writes == 7
-        finally:
-            Peer.deny_http = Peer.deny = False
-        runtime = entry.runtime_data
-        # Replacement at the same endpoint cannot inherit the prior identity.
-        Peer.gateway_serial = "replacement-gateway"
-        try:
-            await runtime.coordinator.async_refresh()
-            assert not runtime.coordinator.last_update_success
-            assert hass.states.get(sensor).state == "unavailable"
-            assert hass.states.get(select).state == "unavailable"
-        finally:
-            Peer.gateway_serial = "isolated-gateway"
-        with patch("custom_components.deltasol.load_catalog", return_value=fixture):
-            await runtime.coordinator.async_refresh()
-            await runtime.relay_coordinator.async_refresh()
-            await hass.async_block_till_done()
-        assert entry.runtime_data is runtime
-        assert hass.states.get(select).state == "Auto"
-        assert float(hass.states.get(sensor).state) == 42
-        assert Peer.writes == 7 and Peer.saves == 2
-
-        phase_checkpoint("offline restart and identity recovery PASS")
-        # Exercise real 16-item batches across 200+ independent TCP sessions.
-        # Accelerate only pacing here; earlier and later lifecycle tests use
-        # production delays and real socket timeout behavior.
-        soak_definitions = tuple(
-            Definition(f"Soak{n}", 30000 + n, "volatile", None, {}) for n in range(3200)
-        )
-        soak_lookups = {semantic_hash(f"Soak{n}"): 30000 + n for n in range(0, 3200, 2)}
-        soak_values = {30000 + n: n for n in range(0, 3200, 2)}
-        # A discovery stress fixture must not overwrite native BX Plus
-        # settings, function selectors or timer references. Restore the peer
-        # dictionaries after the soak, even when an assertion fails.
-        assert not soak_lookups.keys() & Peer.extra_lookups.keys()
-        assert not soak_values.keys() & (
-            Peer.extra_values.keys() | Peer.settings.keys() | Peer.weekly_words.keys()
-        )
-        native_lookups = dict(Peer.extra_lookups)
-        native_values = dict(Peer.extra_values)
-        soak = Catalog("isolated-soak", soak_definitions)
-        sessions_before = Peer.sessions
-        with (
-            patch.dict(Peer.extra_lookups, soak_lookups),
-            patch.dict(Peer.extra_values, soak_values),
-            patch("custom_components.deltasol.load_catalog", return_value=soak),
-            patch("custom_components.deltasol.DISCOVERY_BATCH_GAP_SECONDS", 0.02),
-            patch("custom_components.deltasol.parameters.SESSION_GAP_SECONDS", 0.05),
-        ):
-            api = entry.runtime_data.relay_coordinator.api
-            read_batch = api.read_configuration_batch
-            armed = False
-
-            def hold_soak_batch(*args, **kwargs):
-                nonlocal armed
-                if not armed:
-                    armed = True
-                    Peer.hold_next_offer = True
-                    Peer.failed_release_sessions = 1
-                return read_batch(*args, **kwargs)
-
-            Peer.offer_waiting.clear()
-            Peer.offer_release.clear()
-            with patch.object(api, "read_configuration_batch", new=hold_soak_batch):
-                await hass.services.async_call(
-                    "button", "press", {"entity_id": button}, blocking=True
-                )
-                assert await hass.async_add_executor_job(Peer.offer_waiting.wait, 10)
-            action = asyncio.create_task(set_mode(select, "Auto"))
-            try:
-                await asyncio.sleep(0.1)
-                assert not action.done()
-            finally:
-                Peer.offer_release.set()
-            await asyncio.wait_for(action, timeout=15)
-            capture = entry.runtime_data.capture
-            assert capture.offset < 3200
-            await entry.runtime_data.capture_task
-            assert capture.status == "complete" and capture.offset == 3200
-            assert capture.summary()["read_count"] == 1600
-            assert capture.summary()["not_resolved_count"] == 1600
-            assert Peer.sessions - sessions_before >= 201
-            assert capture.retry_count >= 1
-            assert capture.last_failure["phase"] == "release"
-            assert Peer.writes == 7 and Peer.saves == 2
-            assert hass.states.get(select).state == "Auto"
-            assert float(hass.states.get(sensor).state) == 42
-
-        phase_checkpoint("3200-parameter discovery soak PASS")
-        assert Peer.extra_lookups == native_lookups
-        assert Peer.extra_values == native_values
-        assert Peer.extra_values[11266] == 4  # native circulation function
-        assert Peer.extra_values[11346] == 2  # allocated timer reference
-
-        # Release loss, late unrelated traffic and repeated acquisition
-        # failures are exercised through the actual coordinator, not mocks.
-        relay = entry.runtime_data.relay_coordinator
-        await native_transport_fault_recovery(relay)
-        assert relay.last_update_success
-        health = (await async_get_config_entry_diagnostics(hass, entry))[
-            "parameter_access"
-        ]["transport"]
-        assert health["release_failures"] >= 1
-        assert health["other_live_packets"] >= 1
-        assert health["failure_counts"]["bus_acquisition"] >= 1
-        assert health["consecutive_transport_failures"] == 0
-        assert Peer.writes == 7 and Peer.saves == 2
-        assert float(hass.states.get(sensor).state) == 42
-
-        phase_checkpoint("transport fault recovery PASS")
-
-        # A real native action must take its turn before the next Discovery
-        # batch. Hold the independent peer's first offer, queue two actions,
-        # then allow that batch to finish. No second bus or optimistic state.
-        with (
-            patch("custom_components.deltasol.load_catalog", return_value=fixture),
-            patch("custom_components.deltasol.discovery.BATCH_SIZE", 1),
-        ):
-            Peer.events.clear()
-            active = await start_held_capture(hass, entry, button)
-            try:
-                assert SELECT_UID in relay.data.capabilities, sorted(
-                    relay.data.capabilities
-                )
-                assert registry.async_get(display).unique_id in relay.data.configuration
-                assert relay.last_update_success
-                assert relay.telemetry.last_update_success
-            except AssertionError:
-                Peer.offer_release.set()
-                raise
-            relay_action = asyncio.create_task(
-                hass.services.async_call(
-                    "select",
-                    "select_option",
-                    {"entity_id": select, "option": "Off"},
-                    blocking=True,
-                )
-            )
-            config_action = asyncio.create_task(
-                hass.services.async_call(
-                    "select",
-                    "select_option",
-                    {"entity_id": display, "option": "°C"},
-                    blocking=True,
-                )
-            )
-            try:
-                await asyncio.sleep(0.1)
-                assert not relay_action.done() and not config_action.done()
-            finally:
-                Peer.offer_release.set()
-            await observed(
-                "foreground concurrent actions",
-                asyncio.gather(relay_action, config_action),
-            )
-            await observed(
-                "foreground capture completion", entry.runtime_data.capture_task
-            )
-            assert active.status == "complete" and active.offset == 3
-            assert Peer.events.index("relay_write") < Peer.events.index("missing")
-            assert Peer.events.index("save") < Peer.events.index("missing")
-            assert hass.states.get(select).state == "Off"
-            assert hass.states.get(display).state == "°C"
-            assert Peer.mode == 0 and Peer.settings[60] == 0
-
-            phase_checkpoint("foreground contention PASS")
-            # An intentional pause must survive a reload without auto-start.
-            active = await start_held_capture(hass, entry, button)
-            started_at = active.started_at
-            try:
-                await hass.services.async_call(
-                    "button", "press", {"entity_id": button}, blocking=True
-                )
-            finally:
-                Peer.offer_release.set()
-            await observed("capture pause", entry.runtime_data.capture_task)
-            assert active.status == "paused" and 0 < active.offset < 3
-            assert await observed("paused capture reload", reload_entry())
-            await observed("paused capture startup", await_parameter_start(entry))
-            paused = entry.runtime_data.capture
-            assert paused.started_at == started_at and paused.offset == active.offset
-            assert paused.status == "paused"
-            assert entry.runtime_data.capture_task is None
-            assert entry.runtime_data.auto_start_task is None
-            await hass.services.async_call(
-                "button", "press", {"entity_id": button}, blocking=True
-            )
-            await observed("paused capture resume", entry.runtime_data.capture_task)
-            assert paused.status == "complete" and paused.offset == 3
-
-            phase_checkpoint("paused capture reload PASS")
-            await native_active_capture_reload(hass, entry, registry, button)
-
-        # The migrated owner's dashboard is still disabled here. Keep the
-        # complete native recovery journey independent of optional panel setup.
-        await native_failed_action_recovery(hass, entry, registry)
-        assert Peer.mode == 2 and Peer.settings[60] == 1
-        assert Peer.saves == 4
-
-        phase_checkpoint("capture lifecycle PASS")
+    async def native_matrix():
         # The previous lifecycle, contention, retry and release tests use
         # production pacing. For the extensive native semantic matrix below,
         # accelerate only idle gaps on the independent loopback peer. Every
@@ -4375,28 +3296,6 @@ async def qualify(directory, phase):
             else:
                 raise AssertionError("Engineering or foreign entry control leaked")
         from aiohttp import ClientSession
-
-        async def dashboard_request(user, command, **payload):
-            token = await hass.auth.async_create_refresh_token(
-                user, client_id=qualification_origin(hass) + "/"
-            )
-            access_token = hass.auth.async_create_access_token(token)
-            try:
-                async with (
-                    ClientSession() as session,
-                    session.ws_connect(
-                        qualification_origin(hass) + "/api/websocket"
-                    ) as ws,
-                ):
-                    assert (await ws.receive_json())["type"] == "auth_required"
-                    await ws.send_json({"type": "auth", "access_token": access_token})
-                    assert (await ws.receive_json())["type"] == "auth_ok"
-                    await ws.send_json({"id": 1, "type": command, **payload})
-                    response = await ws.receive_json(timeout=15)
-                    assert response["id"] == 1
-                    return response
-            finally:
-                hass.auth.async_remove_refresh_token(token)
 
         # A resident subscription receives real native observations. Normal
         # parameter inventory continues independently; the global bus-session
@@ -5918,7 +4817,11 @@ async def qualify(directory, phase):
         # active capture shutdown/restart lifecycle cases.
         semantic_pacing.close()
         print("ISOLATED_HA native semantic matrix PASS", flush=True)
+        return admin.id
 
+
+    async def final_recovery(admin):
+        nonlocal stopped
         async def undo_schedule(entity_id, token):
             return await dashboard_request(
                 admin,
@@ -5930,8 +4833,9 @@ async def qualify(directory, phase):
                 change_token=token,
             )
 
+        bulk_before = Peer.bulk_saves
         await native_partial_weekly_write(hass, entry, registry, request=undo_schedule)
-        assert Peer.bulk_saves == bulk_before + 3
+        assert Peer.bulk_saves == bulk_before + 1
 
         await native_partial_dependency_readback(hass, registry)
 
@@ -5985,6 +4889,1198 @@ async def qualify(directory, phase):
         assert checkpoint["resume"] is True
         assert checkpoint["capture"]["started_at"] == marker["started_at"]
         assert 1 <= checkpoint["capture"]["offset"] < expected_config_count
+
+    async def save_upgrade_boundary(next_phase, *, admin_id=None):
+        nonlocal stopped
+        runtime = entry.runtime_data
+        relay = runtime.relay_coordinator
+        assert relay.last_update_success and runtime.capture.status == "complete"
+        assert not runtime.capture_task or runtime.capture_task.done()
+        boundary = {
+            "next_phase": next_phase,
+            "entry_id": entry.entry_id,
+            "started_at": phase_started,
+            "cohort": sorted(relay.data.capabilities.keys() | relay.data.configuration.keys()),
+            "capture_started_at": runtime.capture.started_at,
+            "capture_offset": runtime.capture.offset,
+            "admin_id": admin_id,
+        }
+        await hass.async_stop(force=True)
+        stopped = True
+        assert not Peer.owner.locked()
+        boundary["peer"] = qualification_peer_state()
+        path = directory / "qualification-upgrade-boundary.json"
+        temporary = path.with_suffix(".tmp")
+        temporary.write_text(json.dumps(boundary, sort_keys=True), encoding="utf-8")
+        temporary.replace(path)
+        phase_checkpoint(f"persisted boundary {next_phase} PASS")
+
+    try:
+        with initial_catalog:
+            assert await bootstrap.async_from_config_dict(config, hass) is hass
+            await hass.async_start()
+            await hass.async_block_till_done()
+            await qualify_http_ready(hass, initial_boot=phase == "baseline")
+            if phase in ("upgrade", "upgrade-native", "upgrade-recovery", "restart", "rollback"):
+                # The exact predecessor also starts parameters asynchronously.
+                # Rollback must observe completed live startup, not LOADED
+                # with historical/unavailable controls. Never force a read or
+                # write to make the rollback assertion pass.
+                (initial_entry,) = [
+                    item
+                    for item in hass.config_entries.async_entries("deltasol")
+                    if int(item.data["port"]) == 18080
+                ]
+                await await_parameter_start(initial_entry)
+            if phase == "upgrade":
+                initial = initial_entry.runtime_data
+                if initial.auto_start_task:
+                    await initial.auto_start_task
+                if initial.capture_task:
+                    await initial.capture_task
+                assert initial.capture.status == "complete"
+                assert initial.capture.offset == 3 and Peer.writes == 0
+        if phase in ("upgrade-native", "upgrade-recovery"):
+            # Read genuine committed state, not manufactured HA storage.
+            boundary = json.loads(
+                (directory / "qualification-upgrade-boundary.json").read_text(
+                    encoding="utf-8"
+                )
+            )
+            assert boundary["next_phase"] == phase
+            phase_started = boundary["started_at"]
+            entry = initial_entry
+            assert entry.entry_id == boundary["entry_id"]
+            assert entry.state == ConfigEntryState.LOADED
+            registry = er.async_get(hass)
+            original = json.loads(
+                (directory / "qualification-baseline.json").read_text(encoding="utf-8")
+            )
+            assert original["entry"] == entry.entry_id
+            sensor = registry.async_get_entity_id(
+                "sensor", "deltasol", f"isolated-gateway_{SENSOR_UID}"
+            )
+            select = registry.async_get_entity_id("select", "deltasol", SELECT_UID)
+            display = registry.async_get_entity_id(
+                "select",
+                "deltasol",
+                "isolated-gateway_7112_TemperatureHysteresisSelector_configuration",
+            )
+            daylight = registry.async_get_entity_id(
+                "switch",
+                "deltasol",
+                "isolated-gateway_7112_AutoSommerWinterzeit_configuration",
+            )
+            assert (sensor, select, display, daylight) == (
+                original["sensor"], original["select"], original["display"], original["daylight"]
+            )
+            button = registry.async_get_entity_id(
+                "button", "deltasol", f"{entry.entry_id}_configuration_discovery"
+            )
+            assert button
+            expected_config_count = len(qualification_names)
+            runtime = entry.runtime_data
+            await await_native_control_recovery(
+                runtime.relay_coordinator, boundary["cohort"]
+            )
+            if runtime.auto_start_task:
+                await runtime.auto_start_task
+            if runtime.capture_task:
+                await runtime.capture_task
+            assert runtime.capture.status == "complete"
+            assert runtime.capture.started_at == boundary["capture_started_at"]
+            assert runtime.capture.offset == boundary["capture_offset"]
+            if phase == "upgrade-native":
+                admin_id = await native_matrix()
+                await save_upgrade_boundary("upgrade-recovery", admin_id=admin_id)
+            else:
+                admin = await hass.auth.async_get_user(boundary["admin_id"])
+                assert admin and admin.is_admin
+                await final_recovery(admin)
+            return
+        if phase == "baseline":
+            flow = hass.config_entries.flow
+            result = await flow.async_init(
+                "deltasol",
+                context={"source": "user"},
+                data={"host": "127.0.0.1", "port": 18080},
+            )
+            assert result["step_id"] == "auth", result
+            result = await flow.async_configure(
+                result["flow_id"], {"username": "admin", "password": "http-test"}
+            )
+            assert result["step_id"] == "options", result
+            result = await flow.async_configure(
+                result["flow_id"], {"scan_interval": 60}
+            )
+            assert result["type"] == "create_entry", result
+        await hass.async_block_till_done()
+        (entry,) = [
+            item
+            for item in hass.config_entries.async_entries("deltasol")
+            if int(item.data["port"]) == 18080
+        ]
+        if phase != "baseline":
+            await persisted_generic_lifecycle(hass, directory, phase, phase_started)
+        assert entry.state == ConfigEntryState.LOADED, entry
+        registry = er.async_get(hass)
+        sensor = registry.async_get_entity_id(
+            "sensor", "deltasol", f"isolated-gateway_{SENSOR_UID}"
+        )
+        assert sensor and float(hass.states.get(sensor).state) == 42
+        baseline = directory / "qualification-baseline.json"
+        identity = {"entry": entry.entry_id, "sensor": sensor, "data": dict(entry.data)}
+        if phase == "baseline":
+            options = hass.config_entries.options
+            result = await options.async_init(entry.entry_id)
+            assert result["step_id"] == "init", result
+            with patch("custom_components.deltasol.load_catalog", return_value=fixture):
+                result = await options.async_configure(
+                    result["flow_id"],
+                    {"vbus_password": "local-test", "keep_connected": False},
+                )
+                assert result["type"] == "create_entry", result
+                await hass.async_block_till_done()
+                await await_parameter_start(entry)
+                initial = entry.runtime_data
+                if initial.auto_start_task:
+                    await initial.auto_start_task
+                if initial.capture_task:
+                    await initial.capture_task
+                assert initial.capture.status == "complete"
+                assert initial.capture.offset == 3
+        assert entry.options["vbus_password"] == "local-test"
+        assert entry.state == ConfigEntryState.LOADED
+        select = registry.async_get_entity_id("select", "deltasol", SELECT_UID)
+        assert select
+        identity["select"] = select
+        em_sensor = registry.async_get_entity_id(
+            "sensor", "deltasol", f"isolated-gateway_{EM_SENSOR_UID}"
+        )
+        assert em_sensor and float(hass.states.get(em_sensor).state) == 30
+        identity["em_sensor"] = em_sensor
+        hqm_sensor = registry.async_get_entity_id(
+            "sensor", "deltasol", f"isolated-gateway_{HQM_SENSOR_UID}"
+        )
+        assert hqm_sensor and float(hass.states.get(hqm_sensor).state) == 1000
+        identity["hqm_sensor"] = hqm_sensor
+        em = registry.async_get_entity_id("select", "deltasol", EM_UID)
+        em_state = hass.states.get(em) if em else None
+        assert em_state and em_state.state == "Auto", (phase, em, em_state)
+        identity["em_select"] = em
+        identity["display"] = registry.async_get_entity_id(
+            "select",
+            "deltasol",
+            "isolated-gateway_7112_TemperatureHysteresisSelector_configuration",
+        )
+        identity["daylight"] = registry.async_get_entity_id(
+            "switch",
+            "deltasol",
+            "isolated-gateway_7112_AutoSommerWinterzeit_configuration",
+        )
+        assert identity["display"] and identity["daylight"]
+        # Real owner settings must survive exact-artifact upgrade and rollback.
+        # The existing ID comparison includes this same native entity/device.
+        from homeassistant.helpers import device_registry as naming_devices
+
+        naming_registry = naming_devices.async_get(hass)
+        named_device = registry.async_get(hqm_sensor).device_id
+        if phase == "baseline":
+            registry.async_update_entity(hqm_sensor, name="Owner heat output")
+            naming_registry.async_update_device(
+                named_device, name_by_user="Owner heat meter"
+            )
+        assert registry.async_get(hqm_sensor).name == "Owner heat output"
+        assert (
+            naming_registry.async_get(named_device).name_by_user == "Owner heat meter"
+        )
+        identity["hqm_device"] = named_device
+        if phase in ("baseline", "upgrade"):
+            # Same native no-op under concurrent normal refresh on the same
+            # independent peer and production pacing in both artifacts.
+            before = (Peer.sessions, Peer.reads, Peer.lookups)
+            Peer.offer_waiting.clear()
+            Peer.offer_release.clear()
+            Peer.hold_next_offer = True
+            relay = entry.runtime_data.relay_coordinator
+            started = time.monotonic()
+            refresh = asyncio.create_task(relay.async_refresh())
+            try:
+                assert await asyncio.to_thread(Peer.offer_waiting.wait, 10)
+                action_started = time.monotonic()
+                action = asyncio.create_task(
+                    hass.services.async_call(
+                        "select",
+                        "select_option",
+                        {"entity_id": select, "option": "On"},
+                        blocking=True,
+                    )
+                )
+                await asyncio.sleep(0)
+            finally:
+                Peer.offer_release.set()
+            await action
+            action_seconds = time.monotonic() - action_started
+            await refresh
+            await hass.async_block_till_done()
+            assert relay.last_update_success
+            assert hass.states.get(select).state == "On"
+            assert Peer.writes == 0 and Peer.saves == 0
+            metrics = {
+                "action_seconds": action_seconds,
+                "total_seconds": time.monotonic() - started,
+                "sessions": Peer.sessions - before[0],
+                "reads": Peer.reads - before[1],
+                "lookups": Peer.lookups - before[2],
+                "relays": sorted(relay.data.capabilities),
+                "settings": sorted(relay.data.configuration),
+            }
+            print(
+                f"QUALIFICATION_PERFORMANCE {phase} {json.dumps(metrics)}", flush=True
+            )
+            metrics_path = directory / "qualification-performance.json"
+            if phase == "baseline":
+                comparison_ids = operational_ids(relay.data)
+                assert comparison_ids
+            else:
+                prior = json.loads(metrics_path.read_text(encoding="utf-8"))
+                assert metrics["relays"] == prior["relays"]
+                comparison_ids = set(prior["cadence"]["ids"])
+                assert comparison_ids <= operational_ids(relay.data)
+            # Same initial fixture, same native property IDs, same window,
+            # real production cooldown and normal HA scheduling on both.
+            metrics["cadence"] = await scheduled_cadence(relay, comparison_ids, 65)
+            print(
+                f"QUALIFICATION_PERFORMANCE {phase} cadence "
+                + json.dumps(metrics["cadence"], sort_keys=True),
+                flush=True,
+            )
+            metrics["control_recovery"] = await paired_control_recovery(
+                hass, entry, registry, comparison_ids
+            )
+            print(
+                f"QUALIFICATION_RECOVERY {phase} "
+                + json.dumps(metrics["control_recovery"], sort_keys=True),
+                flush=True,
+            )
+            if phase == "baseline":
+                metrics_path.write_text(json.dumps(metrics), encoding="utf-8")
+            else:
+                assert not metrics["cadence"]["unrenewed"], metrics["cadence"]
+                recovery = metrics["control_recovery"]
+                assert recovery["failed_sessions"] == 3, recovery
+                assert recovery["first_verified_seconds"] is not None, recovery
+                assert recovery["cohort_verified_seconds"] is not None, recovery
+                print(
+                    "QUALIFICATION_PERFORMANCE comparison "
+                    + json.dumps(
+                        {
+                            "baseline": prior,
+                            "candidate": metrics,
+                        }
+                    ),
+                    flush=True,
+                )
+        if phase == "baseline":
+            baseline.write_text(json.dumps(identity), encoding="utf-8")
+            await persisted_generic_lifecycle(
+                hass, directory, phase, phase_started, create=True
+            )
+            assert Peer.writes == 0
+            return
+        assert json.loads(baseline.read_text(encoding="utf-8")) == identity
+        if phase == "rollback":
+            assert hass.states.get(em).attributes["options"] == [
+                "Auto",
+                "Off",
+                "Min",
+                "Max",
+            ]
+            assert Peer.writes == 0
+            return
+
+        assert hass.states.get(select).state == "On"
+        assert hass.states.get(select).attributes["options"] == ["Auto", "Off", "On"]
+        em = registry.async_get_entity_id("select", "deltasol", EM_UID)
+        assert em and hass.states.get(em).state == "Auto"
+        assert hass.states.get(em).attributes["options"] == [
+            "Auto",
+            "Off",
+            "Min",
+            "Max",
+        ]
+        assert (
+            registry.async_get(em).device_id == registry.async_get(em_sensor).device_id
+        )
+        from homeassistant.helpers import device_registry as hardware_devices
+
+        hardware = hardware_devices.async_get(hass)
+        controller_device = hardware.async_get(registry.async_get(sensor).device_id)
+        module_device = hardware.async_get(registry.async_get(em_sensor).device_id)
+        (gateway,) = [
+            device
+            for device in hardware_devices.async_entries_for_config_entry(
+                hardware, entry.entry_id
+            )
+            if ("deltasol", "gateway:isolated-gateway") in device.identifiers
+        ]
+        assert gateway and controller_device.via_device_id == gateway.id
+        assert module_device.via_device_id == controller_device.id
+        assert (
+            "deltasol",
+            "vbus:isolated-gateway/00/7112",
+        ) in controller_device.identifiers
+        assert (
+            "deltasol",
+            "vbus:isolated-gateway/00/6651",
+        ) in module_device.identifiers
+        assert Peer.writes == 0
+        if phase == "upgrade":
+            duplicate = ConfigEntry(
+                version=1,
+                minor_version=1,
+                domain="deltasol",
+                title="Duplicate gateway",
+                data={**entry.data, "host": "localhost"},
+                source="user",
+                unique_id="duplicate-isolated-gateway",
+                options=dict(entry.options),
+                discovery_keys=MappingProxyType({}),
+                subentries_data=None,
+            )
+            sessions_before = Peer.sessions
+            await hass.config_entries.async_add(duplicate)
+            await hass.async_block_till_done()
+            assert duplicate.state == ConfigEntryState.SETUP_ERROR
+            assert Peer.sessions == sessions_before
+            assert await hass.config_entries.async_remove(duplicate.entry_id)
+            assert entry.state == ConfigEntryState.LOADED
+        diagnostic = await async_get_config_entry_diagnostics(hass, entry)
+        encoded = json.dumps(diagnostic)
+        for secret in ("local-test", "http-test", "127.0.0.1", "isolated-gateway"):
+            assert secret not in encoded
+        assert diagnostic["telemetry"]["available"]
+        access = diagnostic["parameter_access"]
+        assert access["status"] == "supported"
+        assert access["relays"]["R4"]["mode"] == "On"
+        assert access["relays"]["R4"]["mode_value"] == 4
+        assert access["relays"]["R1"]["writable_options"] == [
+            "Auto",
+            "Off",
+            "Min",
+            "Max",
+        ]
+        assert (
+            sum(relay["status"] == "supported" for relay in access["relays"].values())
+            == 10
+        )
+        assert access["relays"]["M1_R1"]["writable_options"] == [
+            "Auto",
+            "Off",
+            "Min",
+            "Max",
+        ]
+        assert access["relays"]["M2_R1"]["writable_options"] == []
+        assert any(d["source_address"] == "0x6651" for d in access["devices"])
+        flags = access["module_flags"]["M1"]
+        assert flags["Modul1_Aktiviert"]["raw_value"] == 1
+        assert flags["Modul1_Vorhanden"]["status"] == "read"
+        assert Peer.writes == 0
+        display = registry.async_get_entity_id(
+            "select",
+            "deltasol",
+            "isolated-gateway_7112_TemperatureHysteresisSelector_configuration",
+        )
+        daylight = registry.async_get_entity_id(
+            "switch",
+            "deltasol",
+            "isolated-gateway_7112_AutoSommerWinterzeit_configuration",
+        )
+        assert display and daylight
+        assert (
+            registry.async_get(display).device_id
+            == registry.async_get(sensor).device_id
+        )
+        assert registry.async_get(display).entity_category == "config"
+        for entity_id, index, expected in (
+            (display, 60, "°F" if phase == "restart" else "°C"),
+            (daylight, 56, "off" if phase == "restart" else "on"),
+        ):
+            state = hass.states.get(entity_id)
+            owner = entry.runtime_data.relay_coordinator
+            uid = registry.async_get(entity_id).unique_id
+            assert state is not None and state.state == expected, {
+                "phase": phase,
+                "entity": entity_id,
+                "expected": expected,
+                "actual": state.state if state else None,
+                "peer_raw": Peer.settings[index],
+                "live": uid in owner.data.configuration,
+                "quality": owner.data.property_quality(uid),
+                "control_recovery": getattr(owner, "_control_recovery", False),
+                "transport": owner.api.parameter_transport_health(),
+            }
+        assert (
+            diagnostic["configuration_controls"]["TemperatureHysteresisSelector"][
+                "write_access"
+            ]
+            == "profile_verified"
+        )
+        assert Peer.saves == 0
+
+        expected_config_count = len(qualification_names)
+        button = registry.async_get_entity_id(
+            "button", "deltasol", f"{entry.entry_id}_configuration_discovery"
+        )
+        assert button
+        progress = registry.async_get_entity_id(
+            "sensor", "deltasol", f"{entry.entry_id}_configuration_discovery_status"
+        )
+        expected_status = "complete" if phase == "upgrade" else "not_started"
+        assert progress and hass.states.get(progress).state == expected_status
+        percent = registry.async_get_entity_id(
+            "sensor", "deltasol", f"{entry.entry_id}_configuration_discovery_progress"
+        )
+        assert percent and float(hass.states.get(percent).state) == (
+            100 if phase == "upgrade" else 0
+        )
+        assert hass.states.get(percent).attributes["unit_of_measurement"] == "%"
+        assert (
+            registry.async_get(percent).device_id
+            == registry.async_get(progress).device_id
+        )
+        for entity_id in (button, progress, percent):
+            assert registry.async_get(entity_id).entity_category == "diagnostic"
+        assert diagnostic["configuration_discovery"]["status"] == expected_status
+        if phase == "restart":
+            assert (
+                diagnostic["configuration_discovery"]["checkpoint_error"]
+                == "checkpoint_catalogue_unavailable"
+            )
+        with (
+            nullcontext()
+            if phase == "restart"
+            else patch("custom_components.deltasol.load_catalog", return_value=fixture)
+        ):
+            if phase == "restart":
+                # Restore through the real local archive loader, not a mock.
+                assert await reload_entry()
+                await await_parameter_start(entry)
+                resumed = entry.runtime_data.capture
+                marker = json.loads(
+                    (directory / "qualification-active.json").read_text(
+                        encoding="utf-8"
+                    )
+                )
+                assert resumed.started_at == marker["started_at"]
+                assert resumed.offset >= marker["offset"]
+                if entry.runtime_data.capture_task:
+                    await entry.runtime_data.capture_task
+                assert resumed.status == "complete"
+                assert resumed.offset == expected_config_count
+                assert resumed.catalog.matches(ADDRESS, CHANGESET)
+                assert {d.name for d in resumed.candidates} == qualification_names
+                assert_weekly_evidence(
+                    await async_get_config_entry_diagnostics(hass, entry)
+                )
+                assert float(hass.states.get(percent).state) == 100
+                assert Peer.writes == 0
+                assert Peer.saves == 0
+                assert Peer.settings[60] == 1 and Peer.settings[56] == 0
+                # Startup/resume above used production pacing; these checks
+                # exercise persisted values and alternative semantic variants.
+                accelerate_semantics()
+                await observed(
+                    "restart native refresh",
+                    refresh_external_inventory(entry.runtime_data.relay_coordinator),
+                )
+                await hass.async_block_till_done()
+                for name, kind, value in (
+                    ("Anlage_Wf1_Mischer_dtIntervall", "number", 5),
+                    ("Heizung_Heizkreis1_Heizkurve", "number", 1.5),
+                    ("Heizung_Heizkreis1_MischerIntervall", "number", 6),
+                    ("Anlage_Wf1_Mischer_TZiel", "number", 158),
+                    ("Display_Invertiert", "switch", "on"),
+                    ("SDKarte_Logging_Intervall", "number", 120),
+                    ("SDKarte_Logging_Methode", "select", "Cyclic (overwrite oldest)"),
+                    ("Heizung_Heizkreis1_Kuehlung_Aussen_TAussen", "number", 86),
+                    ("Heizung_Heizkreis1_Kuehlung_Kuehlsystem_TVorlauf", "number", 50),
+                    ("Heizung_Heizkreis1_Mischer_dTEin", "number", 4),
+                    ("Heizung_Heizkreis1_Mischer_dTAus", "number", 2.4),
+                    ("Heizung_RelaisAnforderung1_Mindestlaufzeit_tMin", "number", 15),
+                    ("Heizung_RelaisAnforderung1_Ausgang_dTSollVorlauf", "number", 14),
+                    (
+                        "Heizung_RelaisAnforderung1_Ausgang_Vorlauf_dTHysterese",
+                        "number",
+                        3,
+                    ),
+                    (
+                        "Heizung_RelaisAnforderung1_Ausgang_Vorlauf_dVKorrektur",
+                        "number",
+                        0.2,
+                    ),
+                    (
+                        "Heizung_RelaisAnforderung1_Ausgang_Vorlauf_dtIntervall",
+                        "number",
+                        35,
+                    ),
+                    ("Anlage_Wf5_Funktionsblock_dtMindestausschaltzeit", "number", 75),
+                    ("Heizung_Heizkreis1_Betriebsart", "select", "Day"),
+                    ("Heizung_Heizkreis1_Nachheizung_dTEin", "number", -9),
+                    ("Heizung_Heizkreis1_Nachheizung_dTAus", "number", 12),
+                    ("Heizung_Heizkreis1_Nachheizung_tFruehstart", "number", 90),
+                    ("Heizung_Heizkreis1_Nachheizung_tBlockierung", "number", 45),
+                    ("Heizung_Heizkreis1_Kuehlung_Timer_tEin", "number", 555),
+                    ("Heizung_Heizkreis1_Kuehlung_Timer_tAus", "number", 1215),
+                    ("Anlage_WTUmwaelzpumpe_SollDrehzahl", "number", 50),
+                    ("Anlage_WTUmwaelzpumpe_Nachlaufzeit", "number", 30),
+                    ("Anlage_WTUmwaelzpumpe_RuhemodusDauer", "number", 12.5),
+                    ("Heizung_RelaisPumpe1_Anlauf_dtAnlauf", "number", 75),
+                    ("Heizung_RelaisPumpe1_Nachlauf_TNachlauf", "number", 140),
+                    ("Heizung_Heizkreis1_TSommerTag", "number", 86),
+                    ("Heizung_Heizkreis1_TSommerNacht", "number", 50),
+                    ("Heizung_Heizkreis1_tSommerTagEin", "number", 555),
+                    ("Heizung_Heizkreis1_tSommerTagAus", "number", 1275),
+                    ("Heizung_Heizkreis1_Raumthermostat1_dTAbsenkung", "number", 12),
+                    ("Urlaubsfunktion_Tage", "number", 0),
+                    ("Wmz1_OAlternativAnzeige", "switch", "on"),
+                    ("Wmz1_AlternativAnzeigeEinheit", "select", "Gas"),
+                    ("Wmz1_AlternativAnzeigeFaktor", "number", 0.5000001),
+                    ("Relais_Modul1_R1_MinDrehzahl", "number", 40),
+                    ("Relais_Modul1_R1_MaxDrehzahl", "number", 70),
+                    ("Anlage_Wf2_Feststoffkessel_dTEin", "number", 14),
+                    ("Relais_Regler_R1_MinDrehzahl", "number", 40),
+                    ("Relais_Regler_R1_MaxDrehzahl", "number", 70),
+                    ("Anlage_Wf2_Feststoffkessel_TMin", "number", 158),
+                    ("Anlage_Wf2_Feststoffkessel_TMax", "number", 194),
+                    ("Solar_Sp1_dTein", "number", 14),
+                    ("Solar_Sp1_Vorrang", "number", 2),
+                    ("Solar_Spreizladung_dTDifferenz", "number", 70),
+                    ("Anlage_Wf6_Waermeaustausch_HMinMax", "number", 5),
+                    ("Heizung_Wf1_Zirkulation_TEin", "number", 122),
+                    ("Solar_Pendelpause", "number", 3),
+                    ("Solar_Umwaelzzeit", "number", 20),
+                    ("Solar_Pausendrehzahl", "number", 40),
+                    ("Solar_Pumpenverzoegerung", "number", 25),
+                    ("Solar_OPausendrehzahl", "switch", "on"),
+                    ("Solar_OPumpenverzoegerung", "switch", "on"),
+                    ("Solar_OSpreizladung", "switch", "on"),
+                    ("Anlage_Wf8_OSchaltuhr", "switch", "on"),
+                    ("Anlage_Wf5_Funktionsblock_OThermostat1", "switch", "on"),
+                    ("Anlage_Wf5_Funktionsblock_OThermostat2", "switch", "on"),
+                    ("Anlage_Wf5_Funktionsblock_ODifferenz", "switch", "on"),
+                    ("Anlage_Wf2_Feststoffkessel_OZieltemperatur", "switch", "on"),
+                    ("Heizung_Wf3_BwVorerwaermung_ODifferenz", "switch", "on"),
+                    ("Anlage_Wf7_Ruecklaufanhebung_OSommerAus", "switch", "on"),
+                    ("Heizung_Heizkreis1_OHeizgrenze", "switch", "on"),
+                    ("Heizung_Heizkreis1_Heizgrenze", "select", "Day/Night"),
+                    ("Heizung_Heizkreis1_OEnergiesparbetrieb", "switch", "on"),
+                    ("Heizung_Heizkreis1_OUrlaub", "switch", "on"),
+                    ("Solar_Wf1_ExtWT_OZieltemperatur", "switch", "on"),
+                    ("Anlage_WTUmwaelzpumpe_ONachlauf", "switch", "on"),
+                    ("Anlage_WTUmwaelzpumpe_ORuhemodus", "switch", "on"),
+                    ("Heizung_Wf2_ThBwErwaermung_ONachlaufzeit", "switch", "on"),
+                    ("Heizung_Wf2_ThBwErwaermung_Nachlaufzeit", "number", 4),
+                    ("Anlage_Wf3_RLBeimischung_dTEin", "number", 11),
+                    ("Anlage_Wf3_RLBeimischung_dTSoll", "number", -20),
+                    ("Anlage_Wf3_RLBeimischung_Mischerlaufzeit", "number", 120),
+                    ("Anlage_Wf3_RLBeimischung_Mischerstellzeit", "number", 5),
+                    ("Solar_Wf1_Bypass_dTein", "number", 14),
+                    ("Solar_Wf1_CsBypass_Einstrahlung", "number", 250),
+                    ("Solar_Wf1_CsBypass_Verzoegerung", "number", 150),
+                    ("Solar_Wf1_Zieltemperatur_Zieltemperatur", "number", 158),
+                    ("Solar_Wf1_Zieltemperatur_Anstieg", "number", 6),
+                    ("Solar_Wf1_Roehrenkollektor_tBeginn", "number", 390),
+                    ("Solar_Wf1_Roehrenkollektor_tEnde", "number", 450),
+                    ("Solar_Wf1_Roehrenkollektor_Laufzeit", "number", 40),
+                    ("Solar_Wf1_Roehrenkollektor_Pausezeit", "number", 12),
+                    ("Solar_Wf1_ExtWT_Nachlaufzeit", "number", 4),
+                    ("Solar_Wf1_ExtWT_Mindestlaufzeit", "number", 5),
+                    ("Solar_Wf1_ExtWT_dTein", "number", 14),
+                    ("Solar_Wf1_ExtWT_dTaus", "number", 10),
+                    ("Solar_Wf1_ExtWT_ZieltemperaturSekundaer", "number", 140),
+                    ("Solar_Wf1_ExtWT_dTAnstieg", "number", 6),
+                    (
+                        "Wsu1_Schaltuhr_Woche_TagMo_Daten",
+                        "text",
+                        "08:30-10:00, 18:00-20:00",
+                    ),
+                ):
+                    entity = registry.async_get_entity_id(
+                        kind, "deltasol", f"isolated-gateway_7112_{name}_configuration"
+                    )
+                    assert entity
+                    observed = hass.states.get(entity).state
+                    assert (float(observed) if kind == "number" else observed) == value
+                Peer.extra_values[14075] = 1
+                await refresh_external_inventory(
+                    entry.runtime_data.relay_coordinator, 14075
+                )
+                await hass.async_block_till_done()
+                for suffix, value in (
+                    ("TAussen1", 68),
+                    ("TVorlauf1", 50),
+                    ("TAussen2", 86),
+                    ("TVorlauf2", 68),
+                ):
+                    name = "Heizung_Heizkreis1_Kuehlung_Kuehlsystem_" + suffix
+                    target = registry.async_get_entity_id(
+                        "number",
+                        "deltasol",
+                        f"isolated-gateway_7112_{name}_configuration",
+                    )
+                    assert target and float(hass.states.get(target).state) == value
+                Peer.extra_values[14075] = 0
+                for mode, expected in (
+                    (
+                        3,
+                        (
+                            ("Gerade_TAussen1", "number", 32),
+                            ("Gerade_TAussen2", "number", 32),
+                            ("Gerade_TVorlauf1", "number", 122),
+                            ("Gerade_TVorlauf2", "number", 158),
+                        ),
+                    ),
+                    (
+                        4,
+                        (
+                            ("Raum_TStart", "number", 122),
+                            ("Raumeinfluss_Abweichung", "select", "Maximum"),
+                        ),
+                    ),
+                    (5, (("Raumeinfluss_Faktor", "number", 7),)),
+                ):
+                    Peer.extra_values[13978] = mode
+                    await refresh_external_inventory(
+                        entry.runtime_data.relay_coordinator, 14075, 13978
+                    )
+                    await hass.async_block_till_done()
+                    for suffix, kind, value in expected:
+                        name = "Heizung_Heizkreis1_Heizsystem_" + suffix
+                        entity = registry.async_get_entity_id(
+                            kind,
+                            "deltasol",
+                            f"isolated-gateway_7112_{name}_configuration",
+                        )
+                        assert entity
+                        observed = hass.states.get(entity).state
+                        assert (
+                            float(observed) if kind == "number" else observed
+                        ) == value
+                Peer.extra_values[13978] = 1
+                assert Peer.saves == 0
+                assert hass.states.get(display).state == "°F"
+                assert hass.states.get(daylight).state == "off"
+                assert em == json.loads(
+                    (directory / "qualification-select.json").read_text(
+                        encoding="utf-8"
+                    )
+                )
+                return
+            # Start with verified identity, then reject credentials inside
+            # the actual capture grant, not a racing background refresh.
+            relay = entry.runtime_data.relay_coordinator
+            api = relay.api
+            read_capture_batch = api.read_configuration_batch
+
+            def deny_capture_batch(*args, **kwargs):
+                Peer.deny = True
+                return read_capture_batch(*args, **kwargs)
+
+            try:
+                with patch.object(
+                    api, "read_configuration_batch", new=deny_capture_batch
+                ):
+                    await hass.services.async_call(
+                        "button", "press", {"entity_id": button}, blocking=True
+                    )
+                    await entry.runtime_data.capture_task
+                # Prove both lifecycle and stale data semantics after a real
+                # failed operational refresh. Never restore write authority.
+                make_relay_observations_due(relay)
+                await relay.async_refresh()
+                assert not relay.last_update_success
+                diagnostic = await async_get_config_entry_diagnostics(hass, entry)
+                capture = diagnostic["configuration_discovery"]
+                assert capture["status"] == "stale", capture
+                assert capture["capture_status"] == "incomplete", capture
+                assert capture["error"] == "authentication"
+                assert capture["retry_count"] == 0
+                assert diagnostic["parameter_access"]["status"] == "unavailable"
+                assert hass.states.get(progress).state == "incomplete"
+                assert capture["scanned_count"] == 0
+                assert float(hass.states.get(percent).state) == 0
+                assert hass.states.get(select).state == "unavailable"
+                assert Peer.writes == 0
+                runtime = entry.runtime_data
+                blocked_capture = runtime.capture
+                assert runtime.resume_on_load
+                assert blocked_capture.authentication_blocked
+            finally:
+                Peer.deny = False
+            # Recovery of access is independently verified by the normal
+            # coordinator; Discovery never replays rejected credentials.
+            Peer.drop_discovery_response = True
+            await relay.async_refresh()
+            assert relay.last_update_success
+            assert hass.states.get(select).state == "On"
+            async with asyncio.timeout(60):
+                while blocked_capture.status != "complete":
+                    await asyncio.sleep(0.1)
+                await runtime.capture_task
+            assert runtime.capture is blocked_capture
+            assert not runtime.resume_on_load
+            # Baseline and rollback have already returned above.
+            resilient = hasattr(runtime.capture, "retry_count")
+            assert resilient, "Candidate must implement automatic Discovery recovery"
+            print("ISOLATED_HA authentication auto-recovery PASS", flush=True)
+            capture = (await async_get_config_entry_diagnostics(hass, entry))[
+                "configuration_discovery"
+            ]
+            assert capture["status"] == "complete", capture
+            assert capture["scanned_count"] == 3
+            if resilient:
+                assert capture["retry_count"] == 1
+                assert capture["consecutive_failures"] == 0
+                assert capture["last_failure"]["phase"] == "response"
+                assert capture["last_failure"]["reference_index"] == 123
+                assert not Peer.drop_discovery_response
+            assert capture["parameters"]["Schema"]["decoded_value"] == 1
+            assert capture["parameters"]["Missing"]["status"] == "not_resolved"
+            assert "Password" not in capture["parameters"]
+            assert "Bedienercode" not in capture["parameters"]
+            assert "metadata" not in capture["parameters"]["Missing"]
+            assert hass.states.get(progress).state == "complete"
+            assert hass.states.get(progress).attributes["progress_percent"] == 100
+            assert float(hass.states.get(percent).state) == 100
+            attrs = hass.states.get(progress).attributes
+            assert attrs["read_count"] == 2
+            assert attrs["not_resolved_count"] == 1
+            assert attrs["remaining_count"] == 0
+            assert attrs["last_error"] is None
+            assert attrs["started_at"] and attrs["finished_at"]
+            assert capture["summary"]["progress_percent"] == 100
+            assert Peer.writes == 0
+            # Sustained retry-cap recovery is exercised by the exact-head
+            # developer gate. Here retain the packaged capture/readback and
+            # restart lifecycle rather than repeating that fault-injection test.
+            Peer.mode = 2
+            await hass.services.async_call(
+                "button", "press", {"entity_id": button}, blocking=True
+            )
+            await entry.runtime_data.capture_task
+            capture = (await async_get_config_entry_diagnostics(hass, entry))[
+                "configuration_discovery"
+            ]
+            change = capture["comparison"]["changes"]["Relais_Regler_R4_Handbetrieb"]
+            assert change["after_raw"] == 2
+            assert Peer.writes == 0
+            Peer.mode = 4
+            # Native storage must preserve the completed inventory and comparison
+            # across a real config-entry unload/reload, without another scan.
+            assert await reload_entry()
+            await observed(
+                "completed capture parameter startup", await_parameter_start(entry)
+            )
+            await observed(
+                "completed capture HA task drain", hass.async_block_till_done()
+            )
+            assert entry.runtime_data.capture.status == "complete"
+            assert entry.runtime_data.capture_task is None
+            restored = (
+                await observed(
+                    "completed capture diagnostics",
+                    async_get_config_entry_diagnostics(hass, entry),
+                )
+            )["configuration_discovery"]
+            assert restored["scanned_count"] == 3
+            assert restored["summary"]["progress_percent"] == 100
+            assert (
+                restored["comparison"]["changes"]["Relais_Regler_R4_Handbetrieb"][
+                    "after_raw"
+                ]
+                == 2
+            )
+            assert (
+                registry.async_get_entity_id(
+                    "sensor",
+                    "deltasol",
+                    f"{entry.entry_id}_configuration_discovery_progress",
+                )
+                == percent
+            )
+            assert float(hass.states.get(percent).state) == 100
+            assert Peer.writes == 0
+        if resilient:
+            health = entry.runtime_data.coordinator.api.parameter_transport_health()
+            before = health["read_resync_successes"]
+            sessions = Peer.sessions
+            make_relay_observations_due(entry.runtime_data.relay_coordinator)
+            Peer.silence_relay_response = True
+            await observed(
+                "same connection response recovery",
+                entry.runtime_data.relay_coordinator.async_refresh(),
+            )
+            assert not Peer.silence_relay_response
+            assert entry.runtime_data.relay_coordinator.last_update_success
+            assert Peer.sessions >= sessions + 1
+            health = entry.runtime_data.coordinator.api.parameter_transport_health()
+            assert health["read_resync_successes"] == before + 1
+            assert Peer.writes == 0
+            relay = entry.runtime_data.relay_coordinator
+            expected = operational_ids(relay.data)
+            make_relay_observations_due(relay)
+            Peer.drop_relay_response = True
+            await observed("reconnect response recovery", relay.async_refresh())
+            await await_native_control_recovery(relay, expected)
+            assert not Peer.drop_relay_response
+            assert entry.runtime_data.relay_coordinator.last_update_success
+            assert hass.states.get(select).state == "On"
+            assert hass.states.get(em).state == "Auto"
+            assert Peer.writes == 0
+        select_file = directory / "qualification-select.json"
+        if phase == "restart":
+            assert em == json.loads(select_file.read_text(encoding="utf-8"))
+            return
+        select_file.write_text(json.dumps(em), encoding="utf-8")
+        # This block proves native values and readback, not idle pacing.
+        # Restore production pacing before the held-offer lifecycle test.
+        accelerate_semantics()
+        Peer.presence_lookup = False
+        await observed(
+            "module presence fallback",
+            refresh_external_inventory(entry.runtime_data.relay_coordinator),
+        )
+        assert hass.states.get(em).state == "Auto"
+        assert (
+            hass.states.get(em).attributes["registration_source"]
+            == "activation_and_observed_module"
+        )
+
+        async def set_mode(entity_id, option):
+            assert entity_id, option
+            await observed(
+                f"native select {entity_id}",
+                hass.services.async_call(
+                    "select",
+                    "select_option",
+                    {"entity_id": entity_id, "option": option},
+                    blocking=True,
+                ),
+            )
+            assert hass.states.get(entity_id).state == option
+
+        # Both actions use the independent peer's 0x0400 persistence path.
+        await set_mode(display, "°F")
+        assert Peer.saves == 1 and Peer.settings[60] == 1
+        assert hass.states.get(display).state == "°F"
+        await set_mode(display, "°F")
+        assert Peer.saves == 1
+        await observed(
+            "native daylight setting",
+            hass.services.async_call(
+                "switch", "turn_off", {"entity_id": daylight}, blocking=True
+            ),
+        )
+        assert Peer.saves == 2 and Peer.settings[56] == 0
+        assert hass.states.get(daylight).state == "off"
+        assert Peer.writes == 0
+        Peer.release_offer_after_write = True
+        try:
+            for option, expected in (("Off", 0), ("On", 4), ("Auto", 2)):
+                await set_mode(select, option)
+                assert Peer.mode == expected
+                assert hass.states.get(select).state == option
+                assert hass.states.get(em).state == "Auto"
+            for option, expected in (("Min", 1), ("Max", 3), ("Off", 0), ("Auto", 2)):
+                await set_mode(em, option)
+                assert Peer.em_mode == expected
+                assert Peer.mode == 2
+                assert hass.states.get(em).state == option
+                assert hass.states.get(select).state == "Auto"
+            assert Peer.release_offer_count == 7
+            assert Peer.redundant_release_commands == 0
+        finally:
+            Peer.release_offer_after_write = False
+        assert Peer.writes == 7
+        try:
+            await set_mode(em, "On")
+        except (HomeAssistantError, ValueError):
+            pass
+        else:
+            raise AssertionError("Unsupported mode accepted")
+        assert Peer.writes == 7
+
+        telemetry = entry.runtime_data.coordinator
+        initial_inventory = telemetry.observed_inventory
+        assert telemetry.observed_inventory is initial_inventory
+        assert any(device.address == 0x6651 for device in initial_inventory)
+        Peer.em_present = False
+        try:
+            await set_mode(em, "Off")
+        except HomeAssistantError:
+            pass
+        else:
+            raise AssertionError("Missing EM accepted")
+        assert Peer.writes == 7
+        assert hass.states.get(em).state == "unavailable"
+        assert telemetry.observed_inventory is not initial_inventory
+        assert all(device.address != 0x6651 for device in telemetry.observed_inventory)
+        Peer.em_present = True
+        semantic_pacing.close()
+        phase_checkpoint("native relay and setting semantics PASS")
+        with patch("custom_components.deltasol.load_catalog", return_value=fixture):
+            await native_reload_while_startup_waits(hass, entry, sensor, reload_entry)
+            assert float(hass.states.get(sensor).state) == 42
+            assert Peer.writes == 7
+        await hass.async_block_till_done()
+        assert registry.async_get_entity_id("select", "deltasol", EM_UID) == em
+        assert hass.states.get(em).state == "Auto"
+
+        await rejected_authentication_action(hass, entry, select, sensor)
+        assert Peer.writes == 7
+        with patch("custom_components.deltasol.load_catalog", return_value=fixture):
+            assert await reload_entry()
+            await await_parameter_start(entry)
+        await hass.async_block_till_done()
+        assert entry.state == ConfigEntryState.LOADED
+        assert registry.async_get_entity_id("select", "deltasol", SELECT_UID) == select
+        assert hass.states.get(select).state == "unavailable"
+        assert float(hass.states.get(sensor).state) == 42
+        snapshot = entry.runtime_data.relay_coordinator.data
+        assert not snapshot.capabilities and not snapshot.configuration
+        assert SELECT_UID in snapshot.known_relays
+        assert Peer.writes == 7
+        Peer.deny = False
+        with patch("custom_components.deltasol.load_catalog", return_value=fixture):
+            assert await reload_entry()
+            await await_parameter_start(entry)
+        await hass.async_block_till_done()
+        assert registry.async_get_entity_id("select", "deltasol", SELECT_UID) == select
+        assert hass.states.get(select).state == "Auto"
+        assert float(hass.states.get(sensor).state) == 42
+        assert Peer.writes == 7
+        assert Peer.saves == 2
+
+        # Restart while both channels are unavailable. Restore known
+        # entities, never live authority; recovery needs no reload.
+        Peer.deny_http = Peer.deny = True
+        sessions = Peer.sessions
+        try:
+            with patch("custom_components.deltasol.load_catalog", return_value=fixture):
+                assert await reload_entry()
+                await await_parameter_start(entry)
+            await hass.async_block_till_done()
+            assert entry.state == ConfigEntryState.LOADED
+            assert (
+                registry.async_get_entity_id("select", "deltasol", SELECT_UID) == select
+            )
+            assert hass.states.get(sensor).state == "unavailable"
+            assert hass.states.get(select).state == "unavailable"
+            assert Peer.sessions == sessions
+            assert Peer.writes == 7
+        finally:
+            Peer.deny_http = Peer.deny = False
+        runtime = entry.runtime_data
+        # Replacement at the same endpoint cannot inherit the prior identity.
+        Peer.gateway_serial = "replacement-gateway"
+        try:
+            await runtime.coordinator.async_refresh()
+            assert not runtime.coordinator.last_update_success
+            assert hass.states.get(sensor).state == "unavailable"
+            assert hass.states.get(select).state == "unavailable"
+        finally:
+            Peer.gateway_serial = "isolated-gateway"
+        with patch("custom_components.deltasol.load_catalog", return_value=fixture):
+            await runtime.coordinator.async_refresh()
+            await runtime.relay_coordinator.async_refresh()
+            await hass.async_block_till_done()
+        assert entry.runtime_data is runtime
+        assert hass.states.get(select).state == "Auto"
+        assert float(hass.states.get(sensor).state) == 42
+        assert Peer.writes == 7 and Peer.saves == 2
+
+        phase_checkpoint("offline restart and identity recovery PASS")
+        # Exercise real 16-item batches across 200+ independent TCP sessions.
+        # Accelerate only pacing here; earlier and later lifecycle tests use
+        # production delays and real socket timeout behavior.
+        soak_definitions = tuple(
+            Definition(f"Soak{n}", 30000 + n, "volatile", None, {}) for n in range(3200)
+        )
+        soak_lookups = {semantic_hash(f"Soak{n}"): 30000 + n for n in range(0, 3200, 2)}
+        soak_values = {30000 + n: n for n in range(0, 3200, 2)}
+        # A discovery stress fixture must not overwrite native BX Plus
+        # settings, function selectors or timer references. Restore the peer
+        # dictionaries after the soak, even when an assertion fails.
+        assert not soak_lookups.keys() & Peer.extra_lookups.keys()
+        assert not soak_values.keys() & (
+            Peer.extra_values.keys() | Peer.settings.keys() | Peer.weekly_words.keys()
+        )
+        native_lookups = dict(Peer.extra_lookups)
+        native_values = dict(Peer.extra_values)
+        soak = Catalog("isolated-soak", soak_definitions)
+        sessions_before = Peer.sessions
+        with (
+            patch.dict(Peer.extra_lookups, soak_lookups),
+            patch.dict(Peer.extra_values, soak_values),
+            patch("custom_components.deltasol.load_catalog", return_value=soak),
+            patch("custom_components.deltasol.DISCOVERY_BATCH_GAP_SECONDS", 0.02),
+            patch("custom_components.deltasol.parameters.SESSION_GAP_SECONDS", 0.05),
+        ):
+            api = entry.runtime_data.relay_coordinator.api
+            read_batch = api.read_configuration_batch
+            armed = False
+
+            def hold_soak_batch(*args, **kwargs):
+                nonlocal armed
+                if not armed:
+                    armed = True
+                    Peer.hold_next_offer = True
+                    Peer.failed_release_sessions = 1
+                return read_batch(*args, **kwargs)
+
+            Peer.offer_waiting.clear()
+            Peer.offer_release.clear()
+            with patch.object(api, "read_configuration_batch", new=hold_soak_batch):
+                await hass.services.async_call(
+                    "button", "press", {"entity_id": button}, blocking=True
+                )
+                assert await hass.async_add_executor_job(Peer.offer_waiting.wait, 10)
+            action = asyncio.create_task(set_mode(select, "Auto"))
+            try:
+                await asyncio.sleep(0.1)
+                assert not action.done()
+            finally:
+                Peer.offer_release.set()
+            await asyncio.wait_for(action, timeout=15)
+            capture = entry.runtime_data.capture
+            assert capture.offset < 3200
+            await entry.runtime_data.capture_task
+            assert capture.status == "complete" and capture.offset == 3200
+            assert capture.summary()["read_count"] == 1600
+            assert capture.summary()["not_resolved_count"] == 1600
+            assert Peer.sessions - sessions_before >= 201
+            assert capture.retry_count >= 1
+            assert capture.last_failure["phase"] == "release"
+            assert Peer.writes == 7 and Peer.saves == 2
+            assert hass.states.get(select).state == "Auto"
+            assert float(hass.states.get(sensor).state) == 42
+
+        phase_checkpoint("3200-parameter discovery soak PASS")
+        assert Peer.extra_lookups == native_lookups
+        assert Peer.extra_values == native_values
+        assert Peer.extra_values[11266] == 4  # native circulation function
+        assert Peer.extra_values[11346] == 2  # allocated timer reference
+
+        # Release loss, late unrelated traffic and repeated acquisition
+        # failures are exercised through the actual coordinator, not mocks.
+        relay = entry.runtime_data.relay_coordinator
+        await native_transport_fault_recovery(relay)
+        assert relay.last_update_success
+        health = (await async_get_config_entry_diagnostics(hass, entry))[
+            "parameter_access"
+        ]["transport"]
+        assert health["release_failures"] >= 1
+        assert health["other_live_packets"] >= 1
+        assert health["failure_counts"]["bus_acquisition"] >= 1
+        assert health["consecutive_transport_failures"] == 0
+        assert Peer.writes == 7 and Peer.saves == 2
+        assert float(hass.states.get(sensor).state) == 42
+
+        phase_checkpoint("transport fault recovery PASS")
+
+        # A real native action must take its turn before the next Discovery
+        # batch. Hold the independent peer's first offer, queue two actions,
+        # then allow that batch to finish. No second bus or optimistic state.
+        with (
+            patch("custom_components.deltasol.load_catalog", return_value=fixture),
+            patch("custom_components.deltasol.discovery.BATCH_SIZE", 1),
+        ):
+            Peer.events.clear()
+            active = await start_held_capture(hass, entry, button)
+            try:
+                assert SELECT_UID in relay.data.capabilities, sorted(
+                    relay.data.capabilities
+                )
+                assert registry.async_get(display).unique_id in relay.data.configuration
+                assert relay.last_update_success
+                assert relay.telemetry.last_update_success
+            except AssertionError:
+                Peer.offer_release.set()
+                raise
+            relay_action = asyncio.create_task(
+                hass.services.async_call(
+                    "select",
+                    "select_option",
+                    {"entity_id": select, "option": "Off"},
+                    blocking=True,
+                )
+            )
+            config_action = asyncio.create_task(
+                hass.services.async_call(
+                    "select",
+                    "select_option",
+                    {"entity_id": display, "option": "°C"},
+                    blocking=True,
+                )
+            )
+            try:
+                await asyncio.sleep(0.1)
+                assert not relay_action.done() and not config_action.done()
+            finally:
+                Peer.offer_release.set()
+            await observed(
+                "foreground concurrent actions",
+                asyncio.gather(relay_action, config_action),
+            )
+            await observed(
+                "foreground capture completion", entry.runtime_data.capture_task
+            )
+            assert active.status == "complete" and active.offset == 3
+            assert Peer.events.index("relay_write") < Peer.events.index("missing")
+            assert Peer.events.index("save") < Peer.events.index("missing")
+            assert hass.states.get(select).state == "Off"
+            assert hass.states.get(display).state == "°C"
+            assert Peer.mode == 0 and Peer.settings[60] == 0
+
+            phase_checkpoint("foreground contention PASS")
+            # An intentional pause must survive a reload without auto-start.
+            active = await start_held_capture(hass, entry, button)
+            started_at = active.started_at
+            try:
+                await hass.services.async_call(
+                    "button", "press", {"entity_id": button}, blocking=True
+                )
+            finally:
+                Peer.offer_release.set()
+            await observed("capture pause", entry.runtime_data.capture_task)
+            assert active.status == "paused" and 0 < active.offset < 3
+            assert await observed("paused capture reload", reload_entry())
+            await observed("paused capture startup", await_parameter_start(entry))
+            paused = entry.runtime_data.capture
+            assert paused.started_at == started_at and paused.offset == active.offset
+            assert paused.status == "paused"
+            assert entry.runtime_data.capture_task is None
+            assert entry.runtime_data.auto_start_task is None
+            await hass.services.async_call(
+                "button", "press", {"entity_id": button}, blocking=True
+            )
+            await observed("paused capture resume", entry.runtime_data.capture_task)
+            assert paused.status == "complete" and paused.offset == 3
+
+            phase_checkpoint("paused capture reload PASS")
+            await native_active_capture_reload(hass, entry, registry, button)
+
+        # The migrated owner's dashboard is still disabled here. Keep the
+        # complete native recovery journey independent of optional panel setup.
+        await native_failed_action_recovery(hass, entry, registry)
+        assert Peer.mode == 2 and Peer.settings[60] == 1
+        assert Peer.saves == 4
+
+        phase_checkpoint("capture lifecycle PASS")
+        # Commit genuine HA and independent peer state before the next
+        # bounded process. Never replay the startup and capture journeys.
+        await save_upgrade_boundary("upgrade-native")
     finally:
         semantic_pacing.close()
         try:
@@ -11035,6 +11131,77 @@ async def developer_smoke(directory, phase):
             pacing.close()
 
 
+# Only actual independent peer data and cumulative observations cross the
+# bounded upgrade processes. Thread locks, sockets and fault injections do
+# not. HA state is persisted exclusively by HA itself.
+QUALIFICATION_PEER_FIELDS = (
+    "temperature",
+    "temperature_parent_vbus",
+    "temperature_vbus",
+    "module_temperature_packets",
+    "module_temperature_vbus",
+    "thermal_power",
+    "hqm_fields",
+    "hqm_power_missing",
+    "mode",
+    "em_mode",
+    "em_speed_control",
+    "em_actual_speed",
+    "em_present",
+    "presence_lookup",
+    "gateway_serial",
+    "settings",
+    "weekly_words",
+    "extra_values",
+    "extra_lookups",
+    "writes",
+    "saves",
+    "bulk_saves",
+    "sessions",
+    "grants",
+    "reads",
+    "lookups",
+    "release_offer_count",
+    "redundant_release_commands",
+    "temperature_reads",
+    "temperature_parent_reads",
+    "module_temperature_reads",
+    "hqm_reads",
+    "hqm_power_lookups",
+    "authentication_denials",
+)
+
+
+def qualification_peer_state():
+    assert not Peer.owner.locked() and Peer.paced_wire is None
+    assert not Peer.deny and not Peer.deny_http and not Peer.deny_http_data
+    assert not Peer.failed_release_sessions and not Peer.silent_offers
+    assert not Peer.hold_next_offer and not Peer.drop_next_offer
+    assert not Peer.temperature_missing and not Peer.temperature_refused
+    assert not Peer.keep_connected
+    return {name: getattr(Peer, name) for name in QUALIFICATION_PEER_FIELDS}
+
+
+def restore_qualification_peer(directory, phase):
+    row = json.loads(
+        (directory / "qualification-upgrade-boundary.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    assert row["next_phase"] == phase
+    state = row["peer"]
+    assert set(state) == set(QUALIFICATION_PEER_FIELDS)
+    for name in QUALIFICATION_PEER_FIELDS:
+        value = state[name]
+        if name in ("settings", "weekly_words", "extra_values", "extra_lookups"):
+            value = {int(index): data for index, data in value.items()}
+        elif name in ("temperature", "thermal_power"):
+            value = tuple(value)
+        elif name in ("module_temperature_packets", "hqm_fields"):
+            value = {key: tuple(data) for key, data in value.items()}
+        setattr(Peer, name, value)
+
+
 def main():
     directory = Path(sys.argv[1])
     phase = sys.argv[2]
@@ -11065,6 +11232,8 @@ def main():
                 Peer.persistent_file.read_text(encoding="utf-8")
             ).items()
         }
+    if phase in ("upgrade-native", "upgrade-recovery"):
+        restore_qualification_peer(directory, phase)
     with (
         ThreadingHTTPServer(("127.0.0.1", 18080), HttpHandler) as http,
         ThreadingHTTPServer(("127.0.0.1", 18081), HttpHandler) as secondary,

@@ -410,9 +410,15 @@ jobs:
       - name: Baseline — published predecessor
         shell: bash
         run: bash tests/qualify_phase.sh baseline
-      - name: Upgrade — candidate lifecycle and native functionality
+      - name: Upgrade — startup, identity, transport and capture lifecycle
         shell: bash
         run: bash tests/qualify_phase.sh upgrade
+      - name: Upgrade — native semantic and browser contracts
+        shell: bash
+        run: bash tests/qualify_phase.sh upgrade-native
+      - name: Upgrade — recovery and active capture shutdown
+        shell: bash
+        run: bash tests/qualify_phase.sh upgrade-recovery
       - name: Restart — persisted candidate state
         shell: bash
         run: bash tests/qualify_phase.sh restart
@@ -425,7 +431,7 @@ jobs:
         run: |
           Q="$RUNNER_TEMP/deltasol-qualification"
           bash tests/qualify_phase.sh browser-stop "$Q"
-          for phase in baseline upgrade restart rollback; do
+          for phase in baseline upgrade upgrade-native upgrade-recovery restart rollback; do
             docker rm -f "deltasol-qualification-$phase" >/dev/null 2>&1 || true
           done
 
