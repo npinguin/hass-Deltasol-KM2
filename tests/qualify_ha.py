@@ -6960,7 +6960,9 @@ async def field_paced_cadence(relay, ids, normal_read_gap):
                 controlled.enter_context(
                     patch.object(telemetry, "http_startup_trial", False)
                 )
-                controlled.enter_context(patch.object(fixed, "interval", return_value=5))
+                controlled.enter_context(
+                    patch.object(fixed, "interval", return_value=5)
+                )
             await telemetry.async_refresh()
             assert telemetry.last_update_success
             assert telemetry.update_interval == timedelta(seconds=5)
