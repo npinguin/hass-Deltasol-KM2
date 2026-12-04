@@ -916,7 +916,8 @@ class StartupCommissioningTests(unittest.IsolatedAsyncioTestCase):
             await asyncio.wait_for(vbus_requested.wait(), timeout=1)
             self.assertFalse(task.done())
             owner.http_timing.request.assert_called_once_with()
-            owner._http_runtime.performance_test.request_recalibration.assert_called_once_with()
+            performance_test = owner._http_runtime.performance_test
+            performance_test.request_recalibration.assert_called_once_with()
         finally:
             http_release.set()
             await task
