@@ -2174,11 +2174,14 @@ class DeltasolCoordinator(DataUpdateCoordinator):
             and count
             and self._http_timing_allowed()
             and not self.http_recovery_reason
-            and (
-                timing.due(now)
-                or (timing.status == "deferred" and timing.last_attempt is None)
+            and timing.due(now)
+            and timing.start(
+                context,
+                count,
+                now,
+                duration=duration,
+                revalidate=timing.status == "deferred",
             )
-            and timing.start(context, count, now, duration=duration)
         ):
             self._apply_http_timing(context)
 

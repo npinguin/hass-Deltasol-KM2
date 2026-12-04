@@ -328,6 +328,36 @@ class HttpTimingTests(unittest.TestCase):
             interrupted.http_timing.last_result["status"], "control_or_source_recovery"
         )
 
+        # A retained profile still needs startup verification after control
+        # recovery, even when the user opted out of periodic recalibration.
+        warm = owner()
+        warm.http_timing.restore(cold.http_timing.checkpoint(), "gateway")
+        warm._http_timing_allowed.return_value = False
+        warm.prepare_http_timing(runtime)
+        self.assertEqual(warm.http_timing.status, "deferred")
+        self.assertIsNotNone(warm.http_timing.last_attempt)
+        self.assertEqual(warm.update_interval, timedelta(seconds=6))
+        warm._observe_http_timing({})
+        self.assertFalse(warm.http_timing.active)
+        warm._http_timing_allowed.return_value = True
+        warm._observe_http_timing({})
+        self.assertTrue(warm.http_timing.active)
+        self.assertTrue(warm.http_timing.confirming)
+        self.assertEqual(warm.http_timing.candidate, 6)
+        self.assertFalse(warm.http_startup_trial)
+        for _ in range(2):
+            clock.now.return_value += timedelta(seconds=6)
+            warm.http_statistics.update(
+                last_spacing_seconds=6,
+                last_duration_seconds=0.1,
+                renewal_evidence={"compared_packets": 2, "renewed_packets": 2},
+            )
+            warm._observe_http_timing({})
+        self.assertFalse(warm.http_timing.active)
+        self.assertEqual(warm.http_timing.status, "measured")
+        self.assertIsNone(warm.http_timing.next_due())
+        warm.async_refresh.assert_not_awaited()
+
         failed = owner()
         failed.prepare_http_timing(runtime)
         failed._stop_http_timing_on_failure()

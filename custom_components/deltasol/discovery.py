@@ -127,7 +127,7 @@ class HttpTiming:
         )
 
     def next_due(self):
-        if self.active or self.requested:
+        if self.active or self.requested or self.status == "deferred":
             return None
         if self.recovery_at is not None:
             return self.recovery_at
@@ -141,6 +141,7 @@ class HttpTiming:
         deadline = self.next_due()
         return not self.active and (
             self.requested
+            or self.status == "deferred"
             or (
                 (self.periodic or self.startup_pending or self.recovery_at is not None)
                 and (deadline is None or now >= deadline)
@@ -876,9 +877,7 @@ class VBusPerformanceTest:
         if candidate is None or self.margin_confirmed(candidate) or not http_context:
             return False
         report = self.latest
-        if not self._compatible_report(
-            snapshot.controller, snapshot.changeset, report
-        ):
+        if not self._compatible_report(snapshot.controller, snapshot.changeset, report):
             return False
         profile = self._verified_transport_profile(
             report, http_context, 0, idle_limit, require_margin=False
