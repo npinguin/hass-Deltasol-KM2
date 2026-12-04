@@ -125,7 +125,7 @@ test("Diagnostics is reachable and reads native states without Engineering",()=>
   const p=model(true,false);
   const asset=p.current().objects[0];
   asset.capabilities.push({entity_id:"sensor.http",depth:"diagnostics",section:"diagnostics",kind:"sensor",role:"http_communication"});
-  p._hass.states["sensor.http"]={state:"connected",attributes:{desired_poll_interval_seconds:60,effective_poll_interval_seconds:60,error_rate_percent:1.07,recent_error_rate_percent:0,recent_error_rate_attempts:100,last_recalibration_at:"2026-12-03T14:56:00+00:00",last_recalibration_result:"measured"}};
+  p._hass.states["sensor.http"]={state:"connected",attributes:{desired_poll_interval_seconds:0,effective_poll_interval_seconds:6,error_rate_percent:1.07,recent_error_rate_percent:0,recent_error_rate_attempts:100,last_recalibration_at:"2026-12-03T14:56:00+00:00",last_recalibration_result:"measured"}};
   assert.ok(p.tabs().includes("diagnostics"));
   assert.ok(!p.tabs().includes("engineering"));
   p.current().engineering=true;
