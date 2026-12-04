@@ -8282,9 +8282,7 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                         set(owner._pending_weekly_owners),
                     )
 
-                    async def observe_outage(
-                        _identity, *, http_failed, owner=owner
-                    ):
+                    async def observe_outage(_identity, *, http_failed, owner=owner):
                         self.assertTrue(http_failed)
                         self.assertFalse(owner._lock.locked())
 
