@@ -14,10 +14,13 @@ permissions:
   pull-requests: read
 
 concurrency:
-  # A Draft transition performs no validation and must not interrupt a real run.
-  # Serialize substantive runs; the publisher rechecks live PR head/base/title.
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}-${{ github.event.action == 'converted_to_draft' && 'transition' || 'validation' }}
-  cancel-in-progress: false
+  # Superseded Draft checks must not consume the release lane. Ready/push
+  # qualification is never canceled by this policy; publication checks live PR.
+  group: >-
+    ${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}-${{ github.event.action == 'converted_to_draft' && 'transition' || (github.event_name == 'pull_request' && github.event.pull_request.draft) && 'draft' || 'validation' }}
+  cancel-in-progress: >-
+    ${{ github.event_name == 'pull_request' && github.event.pull_request.draft &&
+        github.event.action != 'converted_to_draft' }}
 
 jobs:
   reuse:
@@ -26,12 +29,13 @@ jobs:
     outputs:
       verified: ${{ steps.proof.outputs.verified }}
       source_verified: ${{ steps.source-proof.outputs.verified }}
+      native_verified: ${{ steps.native-proof.outputs.verified }}
     steps:
       - name: Explain Draft transition
         if: github.event.action == 'converted_to_draft'
         run: echo 'Draft transition only — no validation performed.' >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/checkout@v7.0.1
-        if: github.event_name == 'push' || (github.event_name == 'pull_request' && !github.event.pull_request.draft)
+        if: github.event.action != 'converted_to_draft'
         with:
           fetch-depth: 0
       - name: Reuse qualified bytes only for the exact merged tree
@@ -70,6 +74,53 @@ jobs:
             echo "verified=false" >> "$GITHUB_OUTPUT"
             echo "::notice::Exact full PR proof unavailable; run existing complete validation."
           fi
+      - name: Reuse native developer evidence only for identical execution inputs
+        id: native-proof
+        if: github.event_name == 'pull_request' && github.event.action != 'converted_to_draft'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_BRANCH: ${{ github.event.pull_request.head.ref }}
+        shell: bash
+        run: |
+          set -uo pipefail
+          verify_native() {
+            local tree inputs runs run id attempt head jobs proof
+            tree=$(git rev-parse HEAD^{tree}) || return 1
+            test "$tree" = "$(git merge-tree --write-tree "$PR_BASE" "$PR_HEAD")" || return 1
+            inputs=$(bash tests/qualify_phase.sh native-inputs "$tree") || return 1
+            [[ "$inputs" =~ ^[0-9a-f]{64}$ ]] || return 1
+            runs=$(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/workflows/publish-validated.yml/runs" -f event=pull_request -f branch="$PR_BRANCH" -f per_page=30 | jq -c --argjson current "$GITHUB_RUN_ID" '[.workflow_runs[] | select(.event == "pull_request" and .id < $current and .status == "completed")] | sort_by(.id) | reverse[]') || return 1
+            proof="$RUNNER_TEMP/native-source-proof"
+            mkdir -p "$proof" || return 1
+            while IFS= read -r run; do
+              [[ -n "$run" ]] || continue
+              id=$(jq -er .id <<<"$run") || return 1
+              attempt=$(jq -er .run_attempt <<<"$run") || return 1
+              head=$(jq -er .head_sha <<<"$run") || return 1
+              rm -f "$proof/source.json" || return 1
+              gh run download "$id" --repo "$GITHUB_REPOSITORY" --name "developer-tree-$attempt" --dir "$proof" || continue
+              jq -e --arg repo "$GITHUB_REPOSITORY" --arg head "$head" --arg inputs "$inputs" --argjson pr "$PR_NUMBER" --argjson id "$id" --argjson attempt "$attempt" '.kind == "developer_source_only" and .repository == $repo and .head == $head and .native_inputs == $inputs and .pr == $pr and .run_id == $id and .attempt == $attempt' "$proof/source.json" >/dev/null || continue
+              jobs=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$id/attempts/$attempt/jobs?per_page=100") || return 1
+              jobs=$(jq -ce '[.jobs[] | select(.name == "Regression and native HA (Python 3.13)" or .name == "Regression and native HA (Python 3.14)")]' <<<"$jobs") || return 1
+              # Never hide a newer matching failure behind an older green run.
+              if jq -e 'any(.[]; .conclusion == "failure" or .conclusion == "timed_out")' <<<"$jobs" >/dev/null; then
+                return 1
+              fi
+              jq -e 'length == 2 and all(.[]; .conclusion == "success")' <<<"$jobs" >/dev/null || continue
+              echo "PASS: both native developer jobs reused from run $id attempt $attempt; identical execution inputs $inputs." >> "$GITHUB_STEP_SUMMARY"
+              return 0
+            done <<<"$runs"
+            return 1
+          }
+          if verify_native; then
+            echo "verified=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "verified=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::No matching native execution proof; run both native developer jobs."
+          fi
       - name: Reuse exact developer checks on the same Ready candidate
         id: source-proof
         if: github.event_name == 'pull_request' && !github.event.pull_request.draft
@@ -78,6 +129,7 @@ jobs:
           PR_HEAD: ${{ github.event.pull_request.head.sha }}
           PR_BASE: ${{ github.event.pull_request.base.sha }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
+          NATIVE_REUSED: ${{ steps.native-proof.outputs.verified }}
         shell: bash
         run: |
           set -uo pipefail
@@ -95,7 +147,13 @@ jobs:
               if jq -e 'any(.[]; .conclusion == "failure" or .conclusion == "timed_out")' <<<"$jobs" >/dev/null; then
                 return 1
               fi
-              jq -e 'length == 5 and all(.[]; .conclusion == "success")' <<<"$jobs" >/dev/null || continue
+              # Cheap checks remain bound to the exact Ready merge tree.
+              # Native jobs may be skipped only with separately verified,
+              # identical execution inputs and two actual successful jobs.
+              if ! jq -e 'length == 5 and all(.[]; .conclusion == "success")' <<<"$jobs" >/dev/null; then
+                [[ "$NATIVE_REUSED" == true ]] || continue
+                jq -e '[.[] | select(.name == "Source lint and frontend contracts" or .name == "Hassfest" or .name == "HACS")] | length == 3 and all(.[]; .conclusion == "success")' <<<"$jobs" >/dev/null || continue
+              fi
               mkdir -p "$RUNNER_TEMP/source-proof" || return 1
               rm -f "$RUNNER_TEMP/source-proof/source.json" || return 1
               gh run download "$id" --repo "$GITHUB_REPOSITORY" --name "developer-tree-$attempt" --dir "$RUNNER_TEMP/source-proof" || continue
@@ -151,7 +209,9 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/developer-tree"
-          jq -n --arg repository "$GITHUB_REPOSITORY" --arg head "$PR_HEAD" --arg base "$PR_BASE" --arg tree "$(git rev-parse HEAD^{tree})" --argjson pr "$PR_NUMBER" --argjson run_id "$GITHUB_RUN_ID" --argjson attempt "$GITHUB_RUN_ATTEMPT" '{kind:"developer_source_only",repository:$repository,head:$head,base:$base,tree:$tree,pr:$pr,run_id:$run_id,attempt:$attempt}' > "$RUNNER_TEMP/developer-tree/source.json"
+          native_inputs=$(bash tests/qualify_phase.sh native-inputs)
+          [[ "$native_inputs" =~ ^[0-9a-f]{64}$ ]]
+          jq -n --arg repository "$GITHUB_REPOSITORY" --arg head "$PR_HEAD" --arg base "$PR_BASE" --arg tree "$(git rev-parse HEAD^{tree})" --arg native_inputs "$native_inputs" --argjson pr "$PR_NUMBER" --argjson run_id "$GITHUB_RUN_ID" --argjson attempt "$GITHUB_RUN_ATTEMPT" '{kind:"developer_source_only",repository:$repository,head:$head,base:$base,tree:$tree,native_inputs:$native_inputs,pr:$pr,run_id:$run_id,attempt:$attempt}' > "$RUNNER_TEMP/developer-tree/source.json"
       - uses: actions/upload-artifact@v4
         if: github.event_name == 'pull_request'
         with:
@@ -167,6 +227,7 @@ jobs:
       needs.source-lint.result == 'success' &&
       needs.reuse.outputs.verified != 'true' &&
       needs.reuse.outputs.source_verified != 'true' &&
+      needs.reuse.outputs.native_verified != 'true' &&
       github.event.action != 'converted_to_draft'
     runs-on: ubuntu-latest
     strategy:
@@ -269,7 +330,8 @@ jobs:
       !cancelled() && needs.reuse.result == 'success' &&
       needs.reuse.outputs.verified != 'true' &&
       (needs.reuse.outputs.source_verified == 'true' ||
-      (needs.source-lint.result == 'success' && needs.test-and-lint.result == 'success' &&
+      (needs.source-lint.result == 'success' &&
+      (needs.test-and-lint.result == 'success' || needs.reuse.outputs.native_verified == 'true') &&
       needs.validate-hassfest.result == 'success' && needs.validate-hacs.result == 'success')) &&
       ((github.event_name == 'pull_request' && !github.event.pull_request.draft) ||
       (github.event_name == 'push' && github.ref == 'refs/heads/dev' &&

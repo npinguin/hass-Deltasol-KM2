@@ -4,6 +4,14 @@
 set -euo pipefail
 
 phase="${1:?qualification phase required}"
+if [[ "$phase" == native-inputs ]]; then
+  # Only the two inspected non-executable documentation files are excluded.
+  # All runtime, tests, dependencies, workflows and metadata remain inputs.
+  git ls-tree -r --full-tree "${2:-HEAD}" | \
+    awk -F '\t' '$2 != "README.md" && $2 != "docs/RESOL_BX_PLUS_RESEARCH.md"' | \
+    sha256sum | cut -d' ' -f1
+  exit 0
+fi
 if [[ "$phase" == browser-start || "$phase" == browser-stop ]]; then
   Q="${2:?isolated browser directory required}"
   if [[ "$phase" == browser-stop ]]; then
