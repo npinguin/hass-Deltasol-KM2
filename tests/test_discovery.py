@@ -414,8 +414,16 @@ class VBusPerformanceTests(unittest.TestCase):
         self.assertIsNone(
             restored.measured_transport_profile(self.snapshot, context, 1.5, 10)
         )
-        test.rejected_timing = profile["report"]
-        restored.restore(test.checkpoint("gateway"), "gateway")
+        legacy = test.checkpoint("gateway")
+        legacy["rejected_timing"] = profile["report"]
+        restored.restore(legacy, "gateway")
+        self.assertIsNone(
+            restored.measured_transport_profile(self.snapshot, context, 1.5, 10)
+        )
+        checkpoint = restored.checkpoint("gateway")
+        self.assertNotIn("rejected_timing", checkpoint)
+        self.assertIn(profile["report"], checkpoint["rejected_reports"])
+        restored.restore(checkpoint, "gateway")
         self.assertIsNone(
             restored.measured_transport_profile(self.snapshot, context, 1.5, 10)
         )

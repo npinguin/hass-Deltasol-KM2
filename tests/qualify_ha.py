@@ -2629,9 +2629,7 @@ async def native_generic_controller(
                 "button", "deltasol", f"{second.entry_id}_vbus_performance_test"
             )
             assert recalibrate
-            assert {row["entity_id"] for row in rows if row["control"]} == {
-                recalibrate
-            }
+            assert {row["entity_id"] for row in rows if row["control"]} == {recalibrate}
             diagnostic = await async_get_config_entry_diagnostics(hass, second)
             assert diagnostic["parameter_access"]["status"] == (
                 "unsupported_gateway" if dlx else "unsupported_or_ambiguous_controller"

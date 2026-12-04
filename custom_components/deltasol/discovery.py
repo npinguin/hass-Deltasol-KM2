@@ -496,9 +496,7 @@ def performance_report(
 ):
     """A stage is verified only after every requested repeat passed."""
     passed = Counter(
-        sample["requested"]
-        for sample in samples
-        if verified_performance_sample(sample)
+        sample["requested"] for sample in samples if verified_performance_sample(sample)
     )
     return {
         "started_at": started.isoformat(),
@@ -681,7 +679,6 @@ class VBusPerformanceTest:
     active_http_context: str | None = None
     renewal_after_revision: int | None = None
     renewal_deadline: datetime | None = None
-    rejected_timing: str | None = None
     rejected_reports: set = field(default_factory=set)
     verified_reports: list = field(default_factory=list)
     last_probe_session: int | None = None
@@ -928,13 +925,17 @@ class VBusPerformanceTest:
             if (
                 row
                 and row["finished_at"] not in seen
-                and row["finished_at"] != self.rejected_timing
                 and row["finished_at"] not in self.rejected_reports
             ):
                 seen.add(row["finished_at"])
                 yield row
 
     def _prune_rejections(self):
+        self.verified_reports = [
+            row
+            for row in self.verified_reports
+            if row["finished_at"] not in self.rejected_reports
+        ]
         retained = {
             row["finished_at"]
             for row in (self.latest, self.previous, *self.verified_reports)
@@ -946,11 +947,7 @@ class VBusPerformanceTest:
         """Reject a failed measured profile without losing its working predecessor."""
         if not isinstance(report, str):
             return
-        self.rejected_timing = report
         self.rejected_reports.add(report)
-        self.verified_reports = [
-            row for row in self.verified_reports if row["finished_at"] != report
-        ]
         self._prune_rejections()
 
     def compatible_measurement(self, snapshot):
@@ -961,7 +958,6 @@ class VBusPerformanceTest:
         context = self.profile_context(snapshot.controller, snapshot.changeset)
         return bool(
             row
-            and row["finished_at"] != self.rejected_timing
             and row["finished_at"] not in self.rejected_reports
             and row["status"] == "complete"
             and row["maximum_verified_batch"] > 0
@@ -1294,7 +1290,6 @@ class VBusPerformanceTest:
             "serial": serial,
             "latest": self.latest,
             "previous": self.previous,
-            "rejected_timing": self.rejected_timing,
             "rejected_reports": sorted(self.rejected_reports),
             "verified_reports": list(self.verified_reports),
         }
@@ -1315,12 +1310,10 @@ class VBusPerformanceTest:
                 self.rejected_reports = {
                     value for value in rejected[:4] if isinstance(value, str)
                 }
-            self.reject_timing(stored.get("rejected_timing"))
-            self.verified_reports = [
-                row
-                for row in self.verified_reports
-                if row["finished_at"] not in self.rejected_reports
-            ]
+            # Read the earlier draft checkpoint without retaining two owners.
+            legacy_rejection = stored.get("rejected_timing")
+            if isinstance(legacy_rejection, str):
+                self.rejected_reports.add(legacy_rejection)
             self._prune_rejections()
 
     def report(self):
