@@ -8697,7 +8697,6 @@ async def native_failed_action_recovery(hass, entry, registry, *, restore=False)
             ) = original_packets
             await telemetry.async_refresh()
 
-
     await stale_roundtrip(select, lambda: Peer.mode, "R4", expected)
 
     # Field-equivalent EM1 R1: fixed mode, separate exact module feedback
