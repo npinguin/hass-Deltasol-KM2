@@ -6384,7 +6384,11 @@ async def scheduled_cadence(relay, ids, seconds):
     sampled_ticks = 0
     fresh = dict.fromkeys(sorted(ids), 0)
     stale = dict.fromkeys(sorted(ids), 0)
+    age_thresholds = (5, 10, 30, 60)
+    age_bands = dict.fromkeys(age_thresholds, 0)
     unavailable_ticks = dict.fromkeys(sorted(ids), 0)
+    http_renewal_start = relay.telemetry.http_revision
+    active_grant_ticks = 0
     before = (Peer.grants, Peer.sessions, Peer.reads, Peer.lookups)
     mutations = (Peer.writes, Peer.saves, Peer.bulk_saves)
     trace = []
@@ -6393,7 +6397,7 @@ async def scheduled_cadence(relay, ids, seconds):
     initial_grant_active = Peer.owner.locked()
 
     def sample(*, count_age=False):
-        nonlocal sampled_ticks
+        nonlocal sampled_ticks, active_grant_ticks
         snapshot = relay.data
         live = {**snapshot.capabilities, **snapshot.configuration}
         telemetry = relay.telemetry
@@ -6401,6 +6405,7 @@ async def scheduled_cadence(relay, ids, seconds):
         now = datetime.now(UTC)
         if count_age:
             sampled_ticks += 1
+            active_grant_ticks += int(Peer.owner.locked())
         renewed = []
         for uid in ids:
             stamp = snapshot.last_observation(uid)[1]
@@ -6424,6 +6429,9 @@ async def scheduled_cadence(relay, ids, seconds):
             if age is not None:
                 peak_ages[uid] = max(age, peak_ages.get(uid, 0))
             if count_age:
+                if available and age >= 0:
+                    for threshold in age_thresholds:
+                        age_bands[threshold] += int(age <= threshold)
                 if not available:
                     unavailable_ticks[uid] += 1
                 elif 0 <= age <= 5:
@@ -6491,6 +6499,8 @@ async def scheduled_cadence(relay, ids, seconds):
     )
     missed_ticks = expected_ticks - sampled_ticks
     total_samples = expected_ticks * len(ids)
+    assert age_bands[5] == sum(fresh.values())
+    assert list(age_bands.values()) == sorted(age_bands.values())
     intervals = [gap for values in gaps.values() for gap in values]
     after = (Peer.grants, Peer.sessions, Peer.reads, Peer.lookups)
     now = datetime.now(UTC)
@@ -6509,6 +6519,15 @@ async def scheduled_cadence(relay, ids, seconds):
         "intervals": len(intervals),
         "within_5s": sum(gap <= 5 for gap in intervals),
         "max_gap": max(intervals, default=None),
+        "http_successful_observations": (
+            relay.telemetry.http_revision - http_renewal_start
+        ),
+        "peer_grant_occupancy": {
+            "active_sample_ticks": active_grant_ticks,
+            "observed_sample_ticks": sampled_ticks,
+            "observed_fraction": active_grant_ticks / sampled_ticks,
+            "missed_ticks": missed_ticks,
+        },
         "observation_age": {
             "threshold_seconds": 5,
             "sample_interval_seconds": sample_interval,
@@ -6521,6 +6540,13 @@ async def scheduled_cadence(relay, ids, seconds):
             "unavailable_samples": sum(unavailable_ticks.values()),
             "missed_property_samples": missed_ticks * len(ids),
             "fresh_fraction": sum(fresh.values()) / total_samples,
+            "age_at_most_seconds": {
+                str(threshold): {
+                    "samples": count,
+                    "fraction": count / total_samples,
+                }
+                for threshold, count in age_bands.items()
+            },
             "fresh_by_uid": fresh,
             "stale_by_uid": stale,
             "unavailable_by_uid": unavailable_ticks,
