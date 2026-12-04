@@ -440,6 +440,7 @@ def _reload_config(entry):
         **entry.options,
     }
     options = communication_options(options)
+    options.setdefault(CONF_VBUS_MAX_LOAD, 0)
     options.setdefault(
         CONF_SCAN_INTERVAL,
         entry.data.get(CONF_SCAN_INTERVAL, DEFAULT_HTTP_MINIMUM_INTERVAL),

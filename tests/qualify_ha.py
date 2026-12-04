@@ -2834,6 +2834,7 @@ async def persisted_generic_lifecycle(
             assert result["type"] == "create_entry", result["type"]
             entry = result["result"]
             await hass.async_block_till_done()
+            assert not entry.options, "Startup must not persist implicit options"
             result = await hass.config_entries.options.async_init(entry.entry_id)
             result = await hass.config_entries.options.async_configure(
                 result["flow_id"],
@@ -2888,7 +2889,17 @@ async def persisted_generic_lifecycle(
     if create:
         checkpoint.write_text(json.dumps(identities), encoding="utf-8")
     else:
-        assert identities == previous, "Generic installation identity/options changed"
+        # Report only changed field names, never saved credential values.
+        assert identities == previous, {
+            port: sorted(
+                key
+                for key in identities.get(port, {}).keys()
+                | previous.get(port, {}).keys()
+                if identities.get(port, {}).get(key) != previous.get(port, {}).get(key)
+            )
+            for port in identities.keys() | previous.keys()
+            if identities.get(port) != previous.get(port)
+        }
     await hass.async_block_till_done()
     await get_instance(hass).async_block_till_done()
     # Read actual native history, not the integration's observation checkpoint.

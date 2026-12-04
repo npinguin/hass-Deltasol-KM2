@@ -8728,6 +8728,7 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
         namespace = {
             "CONF_VBUS_PASSWORD": "vbus_password",
             "CONF_KEEP_CONNECTED": "keep_connected",
+            "CONF_VBUS_MAX_LOAD": "vbus_maximum_load",
             "CONF_SCAN_INTERVAL": "scan_interval",
             "DEFAULT_HTTP_MINIMUM_INTERVAL": 0,
             "communication_options": importlib.import_module(
@@ -8744,7 +8745,31 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
             namespace,
         )
         reload_config = namespace["_reload_config"]
+        normalize = namespace["communication_options"]
         listener = namespace["_async_reload_entry"]
+        # Published 1.3.3 options must survive startup without new keys.
+        legacy = {
+            "vbus_password": "local-test",
+            "keep_connected": True,
+            "enable_dashboard": False,
+            "show_engineering": False,
+            "periodic_vbus_performance_test": False,
+        }
+        self.assertEqual(normalize(legacy), legacy)
+        self.assertEqual(normalize({}), {})
+        explicit = {**legacy, "vbus_maximum_load": 20}
+        self.assertEqual(normalize(explicit), explicit)
+        self.assertEqual(
+            normalize({**legacy, "vbus_maximum_load": 99}),
+            {**legacy, "vbus_maximum_load": 0},
+        )
+        self.assertEqual(normalize({**legacy, "automatic_timing": True}), legacy)
+        # Missing and explicit automatic load are the same effective config.
+        base = SimpleNamespace(data={"scan_interval": 60}, options=legacy)
+        automatic = SimpleNamespace(
+            data=base.data, options={**legacy, "vbus_maximum_load": 0}
+        )
+        self.assertEqual(reload_config(base), reload_config(automatic))
         reload_entry = AsyncMock()
         hass = SimpleNamespace(
             config_entries=SimpleNamespace(async_reload=reload_entry)

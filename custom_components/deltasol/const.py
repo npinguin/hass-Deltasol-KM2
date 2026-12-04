@@ -34,14 +34,14 @@ _OBSOLETE_TIMING_OPTIONS = frozenset(
 
 
 def communication_options(options):
-    """Remove unpublished experimental timing preferences once on migration."""
+    """Normalize stored preferences without materializing absent defaults."""
     result = {
         key: value
         for key, value in options.items()
         if key not in _OBSOLETE_TIMING_OPTIONS
     }
-    limit = result.get(CONF_VBUS_MAX_LOAD, 0)
-    result[CONF_VBUS_MAX_LOAD] = (
-        limit if type(limit) is int and limit in VBUS_LOAD_LIMITS else 0
-    )
+    if CONF_VBUS_MAX_LOAD in result:
+        limit = result[CONF_VBUS_MAX_LOAD]
+        if type(limit) is not int or limit not in VBUS_LOAD_LIMITS:
+            result[CONF_VBUS_MAX_LOAD] = 0
     return result

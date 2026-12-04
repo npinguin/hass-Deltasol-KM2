@@ -616,19 +616,24 @@ jobs:
 
   qualify-ha:
     name: Seal complete exact-artifact qualification
-    needs: [qualify-package, qualify-lifecycle, qualify-predecessor-performance, qualify-performance]
+    needs: [reuse, qualify-package, qualify-lifecycle, qualify-predecessor-performance, qualify-performance]
     if: >-
-      !cancelled() && needs.qualify-package.result == 'success'
+      !cancelled() && needs.reuse.outputs.verified != 'true' &&
+      ((github.event_name == 'pull_request' && !github.event.pull_request.draft) ||
+      (github.event_name == 'push' && github.ref == 'refs/heads/dev' &&
+      startsWith(github.event.head_commit.message, 'release:')))
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - name: Require every exact qualification gate to pass
         env:
+          PACKAGE: ${{ needs.qualify-package.result }}
           LIFECYCLE: ${{ needs.qualify-lifecycle.result }}
           PREDECESSOR: ${{ needs.qualify-predecessor-performance.result }}
           CANDIDATE: ${{ needs.qualify-performance.result }}
         run: |
           set -euo pipefail
+          test "$PACKAGE" = success
           test "$LIFECYCLE" = success
           test "$PREDECESSOR" = success
           test "$CANDIDATE" = success

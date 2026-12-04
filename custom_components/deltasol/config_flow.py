@@ -383,7 +383,7 @@ class ResolOptionsFlow(OptionsFlow):
                 data={
                     **options,
                     CONF_VBUS_MAX_LOAD: user_input.get(
-                        CONF_VBUS_MAX_LOAD, options[CONF_VBUS_MAX_LOAD]
+                        CONF_VBUS_MAX_LOAD, options.get(CONF_VBUS_MAX_LOAD, 0)
                     ),
                     CONF_SCAN_INTERVAL: user_input.get(
                         CONF_SCAN_INTERVAL,
@@ -443,7 +443,7 @@ class ResolOptionsFlow(OptionsFlow):
                 ): vol.All(vol.Coerce(int), vol.Range(min=0)),
                 vol.Optional(
                     CONF_VBUS_MAX_LOAD,
-                    default=options[CONF_VBUS_MAX_LOAD],
+                    default=options.get(CONF_VBUS_MAX_LOAD, 0),
                 ): vol.All(vol.Coerce(int), vol.In(VBUS_LOAD_LIMITS)),
             }
         )
