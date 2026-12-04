@@ -3016,6 +3016,7 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                 self._lock,
                 self.api,
                 0 if http_failed else self._background_read_gap(),
+                budgeted=not http_failed,
             ):
                 self._check_open()
                 if (
@@ -3177,6 +3178,11 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
             for _ in range(4 * PERFORMANCE_REPEATS):
                 if self.runtime.closing or self.closing:
                     break
+                if self.api.parameter_load_wait() > 0:
+                    test.finish("communication_load_limit", datetime.now(UTC))
+                    test.request()
+                    test.commissioning_status = "deferred"
+                    return
                 before = len(test.samples)
                 try:
                     await self._async_performance_step(
@@ -3279,6 +3285,7 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
             self._lock,
             self.api,
             0 if commissioning else self._background_read_gap(),
+            budgeted=True,
             **({"probe_gap": candidate} if candidate is not None else {}),
         ):
             if (
@@ -3703,7 +3710,7 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                         and not recovering_controls
                         and not names
                         and not owners
-                        else 0
+                        else None
                     ),
                     progress=(
                         publish_progress
@@ -3896,6 +3903,7 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                 self.api,
                 self._background_read_gap(),
                 wakeup=self.runtime.capture_wakeup,
+                budgeted=True,
             ) as admitted:
                 if not admitted or self.runtime.stop_capture:
                     return None

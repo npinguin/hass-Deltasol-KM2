@@ -54,6 +54,7 @@ from .vbus import (
 # Initial conservative reconnect guard; tune against physical KM2 evidence.
 SESSION_GAP_SECONDS = 1.5
 SESSION_IDLE_SECONDS = 10
+LOAD_WINDOW_SECONDS = 60
 RELAY_RETRY_DELAYS = (2, 5)
 SESSION_FAILURE_GAPS = (2, 5, 10, 20, 30)
 NO_REFRESH_LEAD = timedelta(0)
@@ -2291,7 +2292,9 @@ async def run_parameter_job(hass, function, *args):
 
 
 @asynccontextmanager
-async def parameter_read_slot(owner, api, minimum_gap=0, *, wakeup=None, probe_gap=None):
+async def parameter_read_slot(
+    owner, api, minimum_gap=0, *, wakeup=None, probe_gap=None, budgeted=False
+):
     """Wait for normal traffic outside the owner; allow capture to stop."""
     while True:
         if wakeup is not None and wakeup.is_set():
@@ -2311,6 +2314,8 @@ async def parameter_read_slot(owner, api, minimum_gap=0, *, wakeup=None, probe_g
                 delay = (
                     api.parameter_cooldown_remaining(minimum_gap) if minimum_gap else 0
                 )
+            if budgeted:
+                delay = max(delay, api.parameter_load_wait())
             if delay <= 0:
                 yield True
                 return
@@ -2335,7 +2340,7 @@ async def refresh_relay_modes(
     scope=None,
     progress=None,
     interrupt_on_failure=False,
-    background_gap=0,
+    background_gap=None,
 ):
     """Serialize each read and its observation commit, yielding between grants."""
     owner = lock if lock is not None else nullcontext()
@@ -2345,7 +2350,12 @@ async def refresh_relay_modes(
             (None,) if initial or interrupt_on_failure else (*RELAY_RETRY_DELAYS, None)
         ):
             try:
-                async with parameter_read_slot(owner, telemetry.api, background_gap):
+                async with parameter_read_slot(
+                    owner,
+                    telemetry.api,
+                    background_gap,
+                    budgeted=background_gap is not None,
+                ):
                     if guard is not None:
                         guard()
                     if not telemetry.last_update_success:
@@ -2424,6 +2434,10 @@ class RelayParameters:
         self._last_read_released = False
         self._timing_profile = None
         self._timing_overrides = timing_overrides(timing_options or {})
+        limit = (timing_options or {}).get("vbus_maximum_load", 0)
+        self.maximum_load = limit if type(limit) is int and limit in (10, 20, 30, 50) else 0
+        self._load_started = monotonic()
+        self._load_observation = ((), 0.0)
         self._rejected_timing = None
         self._failure_streak = 0
         self._health = {
@@ -2461,6 +2475,7 @@ class RelayParameters:
         profile = self._timing_profile
         return {
             "configured_overrides": dict(self._timing_overrides),
+            "communication_load": self.communication_load(),
             "minimum_cooldown_seconds": self._minimum_cooldown(),
             "default_idle_seconds": self._default_idle(),
             "cooldown_seconds": self._cooldown(),
@@ -2505,6 +2520,55 @@ class RelayParameters:
             and not self._timing_overrides["vbus_idle_timeout"]
             else self._default_idle()
         )
+
+    @staticmethod
+    def _occupied_seconds(intervals, now):
+        """Own grant time including release verification, not total bus traffic."""
+        return sum(
+            max(0, min(end, now) - max(start, now - LOAD_WINDOW_SECONDS))
+            for start, end in intervals
+        )
+
+    def communication_load(self):
+        intervals, _ = self._load_observation
+        now = monotonic()
+        window = min(LOAD_WINDOW_SECONDS, max(0, now - self._load_started))
+        occupied = self._occupied_seconds(intervals, now)
+        return {
+            "maximum_percent": self.maximum_load or None,
+            "window_seconds": round(window, 3),
+            "occupied_seconds": round(occupied, 3),
+            "observed_percent": (
+                round(100 * occupied / window, 2)
+                if self._health["sessions"] and window > 0
+                else None
+            ),
+            "basis": "own_grants_including_release_verification",
+        }
+
+    def load_wait(self):
+        """Admit ordinary work when a measured grant fits the rolling budget.
+
+        Necessary control and recovery bypass admission. An individual grant
+        may exceed the target; allow it once the previous budget has drained.
+        """
+        intervals, last_cost = self._load_observation
+        if not self.maximum_load or not intervals:
+            return 0
+        now = monotonic()
+        budget = LOAD_WINDOW_SECONDS * self.maximum_load / 100
+        available = max(0, budget - min(last_cost, budget))
+        if self._occupied_seconds(intervals, now) <= available:
+            return 0
+        low, high = now, now + LOAD_WINDOW_SECONDS
+        # The completed intervals only lose occupancy as time advances.
+        for _ in range(24):
+            middle = (low + high) / 2
+            if self._occupied_seconds(intervals, middle) > available:
+                low = middle
+            else:
+                high = middle
+        return max(0.01, high - now)
 
     def cooldown_remaining(self, minimum_gap=0, *, probe_gap=None):
         # Only a successful, positively released read may bypass its
@@ -2595,6 +2659,17 @@ class RelayParameters:
         real_session = session is not None and isinstance(session.phase_seconds, dict)
         if real_session:
             phases.update(session.phase_seconds)
+            grants = tuple(getattr(session, "grant_intervals", ()))
+            intervals, last_cost = self._load_observation
+            now = monotonic()
+            intervals = tuple(
+                (start, end)
+                for start, end in (*intervals, *grants)
+                if end > now - LOAD_WINDOW_SECONDS
+            )
+            if grants:
+                last_cost = sum(end - start for start, end in grants)
+            self._load_observation = intervals, last_cost
         timings = dict(previous["phase_timings"])
         for phase, seconds in phases.items():
             old = timings.get(phase, {})

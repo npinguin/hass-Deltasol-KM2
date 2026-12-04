@@ -69,6 +69,7 @@ PERFORMANCE_STOP_REASONS = frozenset(
         "context_changed",
         "parameter_access_error",
         "entry_unloaded",
+        "communication_load_limit",
     }
 )
 
