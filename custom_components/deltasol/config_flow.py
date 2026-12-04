@@ -22,10 +22,10 @@ from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import selector
 
 from .const import (
-    CONF_AUTOMATIC_TIMING,
     CONF_DASHBOARD,
     CONF_ENGINEERING,
     CONF_KEEP_CONNECTED,
+    CONF_VBUS_MAX_LOAD,
     CONF_VBUS_PASSWORD,
     CONF_VBUS_PERFORMANCE,
     DEFAULT_HTTP_MINIMUM_INTERVAL,
@@ -33,8 +33,8 @@ from .const import (
     DEFAULT_SCAN_INTERVAL,
     DEFAULT_USERNAME,
     DOMAIN,
-    VBUS_TIMING_LIMITS,
-    timing_overrides,
+    VBUS_LOAD_LIMITS,
+    communication_options,
 )
 from .deltasolapi import DeltasolApi
 
@@ -376,17 +376,15 @@ class ResolOptionsFlow(OptionsFlow):
 
     async def async_step_init(self, user_input=None):
         errors = {}
+        options = communication_options(self.config_entry.options)
         if user_input is not None:
-            values = timing_overrides({**self.config_entry.options, **user_input})
-            for key, value in values.items():
-                if key in user_input and user_input[key] != value:
-                    errors[key] = "invalid_timing"
-        if user_input is not None and not errors:
             return self.async_create_entry(
                 title="",
                 data={
-                    **self.config_entry.options,
-                    **values,
+                    **options,
+                    CONF_VBUS_MAX_LOAD: user_input.get(
+                        CONF_VBUS_MAX_LOAD, options[CONF_VBUS_MAX_LOAD]
+                    ),
                     CONF_SCAN_INTERVAL: user_input.get(
                         CONF_SCAN_INTERVAL,
                         self.config_entry.options.get(
@@ -403,10 +401,6 @@ class ResolOptionsFlow(OptionsFlow):
                     ),
                     CONF_DASHBOARD: user_input.get(CONF_DASHBOARD, False),
                     CONF_ENGINEERING: user_input.get(CONF_ENGINEERING, False),
-                    CONF_AUTOMATIC_TIMING: user_input.get(
-                        CONF_AUTOMATIC_TIMING,
-                        self.config_entry.options.get(CONF_AUTOMATIC_TIMING, True),
-                    ),
                     **(
                         {CONF_VBUS_PERFORMANCE: user_input[CONF_VBUS_PERFORMANCE]}
                         if CONF_VBUS_PERFORMANCE in user_input
@@ -439,10 +433,6 @@ class ResolOptionsFlow(OptionsFlow):
                     default=self.config_entry.options.get(CONF_VBUS_PERFORMANCE, True),
                 ): bool,
                 vol.Optional(
-                    CONF_AUTOMATIC_TIMING,
-                    default=self.config_entry.options.get(CONF_AUTOMATIC_TIMING, True),
-                ): bool,
-                vol.Optional(
                     CONF_SCAN_INTERVAL,
                     default=self.config_entry.options.get(
                         CONF_SCAN_INTERVAL,
@@ -451,19 +441,10 @@ class ResolOptionsFlow(OptionsFlow):
                         ),
                     ),
                 ): vol.All(vol.Coerce(int), vol.Range(min=0)),
-                **{
-                    vol.Optional(key, default=value): selector.NumberSelector(
-                        selector.NumberSelectorConfig(
-                            min=0,
-                            max=VBUS_TIMING_LIMITS[key][1],
-                            step=0.1,
-                            mode=selector.NumberSelectorMode.BOX,
-                        )
-                    )
-                    for key, value in timing_overrides(
-                        self.config_entry.options
-                    ).items()
-                },
+                vol.Optional(
+                    CONF_VBUS_MAX_LOAD,
+                    default=options[CONF_VBUS_MAX_LOAD],
+                ): vol.All(vol.Coerce(int), vol.In(VBUS_LOAD_LIMITS)),
             }
         )
         return self.async_show_form(step_id="init", data_schema=schema, errors=errors)

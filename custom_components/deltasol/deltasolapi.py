@@ -45,7 +45,7 @@ class DeltasolApi:
         api_key=None,
         vbus_password=None,
         keep_connected=False,
-        timing_options=None,
+        maximum_load=0,
     ) -> None:
         """Initialise api."""
         self.data = None
@@ -64,7 +64,7 @@ class DeltasolApi:
                 host,
                 vbus_password,
                 keep_connected=keep_connected,
-                timing_options=timing_options,
+                maximum_load=maximum_load,
             )
             if vbus_password
             else None

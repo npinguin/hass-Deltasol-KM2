@@ -572,7 +572,7 @@ class VBusPerformanceTest:
 
     periodic: bool = False
     keep_connected: bool = True
-    automatic_timing: bool = True
+    maximum_load: int = 0
     release_version: str | None = None
     gateway_revision: tuple = ()
     requested: bool = False
@@ -626,6 +626,7 @@ class VBusPerformanceTest:
                 controller.source,
                 changeset,
                 self.keep_connected,
+                self.maximum_load,
                 self.gateway_revision,
             ),
             separators=(",", ":"),
@@ -687,7 +688,7 @@ class VBusPerformanceTest:
     def measured_capture_batch(self, controller, changeset):
         """Prefer shorter grants within ten percent of measured peak rate."""
         context = self.profile_context(controller, changeset)
-        if not self.automatic_timing or not context:
+        if not context:
             return None
         report = next(
             (
@@ -728,7 +729,7 @@ class VBusPerformanceTest:
 
     def measured_transport_profile(self, snapshot, http_context, minimum, idle_limit):
         """Use only repeated actual grant spacing with coupled source renewal."""
-        if not self.automatic_timing or not http_context:
+        if not http_context:
             return None
         for report in self._timing_reports():
             if not self._compatible_report(snapshot, report):
@@ -1002,7 +1003,6 @@ class VBusPerformanceTest:
         return {
             "periodic": self.periodic,
             "commissioning_status": self.commissioning_status,
-            "automatic_timing": self.automatic_timing,
             "status": self.status,
             "wait_reason": self.wait_reason,
             "next_due": due.isoformat() if due else None,

@@ -14,24 +14,34 @@ DEFAULT_USERNAME = "admin"
 CONF_VBUS_PASSWORD = "vbus_password"
 CONF_KEEP_CONNECTED = "keep_connected"
 CONF_VBUS_PERFORMANCE = "periodic_vbus_performance_test"
-CONF_AUTOMATIC_TIMING = "automatic_timing"
+CONF_VBUS_MAX_LOAD = "vbus_maximum_load"
 
 CONF_DASHBOARD = "enable_dashboard"
 CONF_ENGINEERING = "show_engineering"
 
-# Zero selects the measured policy (or its existing conservative default).
-VBUS_TIMING_LIMITS = {
-    "vbus_minimum_cooldown": (1.5, 5),
-    "vbus_background_gap": (1.5, 60),
-    "vbus_idle_timeout": (2, 60),
-    "operational_refresh_interval": (5, 300),
-}
-
-
-def timing_overrides(options):
-    """Normalize legacy or invalid stored options without weakening safety."""
-    return {
-        key: value if type(value) in (int, float) and low <= value <= high else 0
-        for key, (low, high) in VBUS_TIMING_LIMITS.items()
-        for value in (options.get(key, 0),)
+# Zero selects automatic load management. Explicit limits only restrict
+# ordinary/background work, never necessary control verification or recovery.
+VBUS_LOAD_LIMITS = (0, 10, 20, 30, 50)
+_OBSOLETE_TIMING_OPTIONS = frozenset(
+    {
+        "automatic_timing",
+        "vbus_minimum_cooldown",
+        "vbus_background_gap",
+        "vbus_idle_timeout",
+        "operational_refresh_interval",
     }
+)
+
+
+def communication_options(options):
+    """Remove unpublished experimental timing preferences once on migration."""
+    result = {
+        key: value
+        for key, value in options.items()
+        if key not in _OBSOLETE_TIMING_OPTIONS
+    }
+    limit = result.get(CONF_VBUS_MAX_LOAD, 0)
+    result[CONF_VBUS_MAX_LOAD] = (
+        limit if type(limit) is int and limit in VBUS_LOAD_LIMITS else 0
+    )
+    return result

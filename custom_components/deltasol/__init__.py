@@ -67,10 +67,10 @@ from .configuration import (
     is_operating_control,
 )
 from .const import (
-    CONF_AUTOMATIC_TIMING,
     CONF_DASHBOARD,
     CONF_ENGINEERING,
     CONF_KEEP_CONNECTED,
+    CONF_VBUS_MAX_LOAD,
     CONF_VBUS_PASSWORD,
     CONF_VBUS_PERFORMANCE,
     DEFAULT_HTTP_MINIMUM_INTERVAL,
@@ -79,7 +79,7 @@ from .const import (
     DEFAULT_TIMEOUT,
     DOMAIN,
     MIN_SCAN_INTERVAL,
-    timing_overrides,
+    communication_options,
 )
 from .deltasolapi import DeltasolApi, DeltasolEndpoint
 from .discovery import (
@@ -212,6 +212,9 @@ async def async_setup_entry(
 
     # Initialise the coordinator that manages data updates from your api.
     # This is defined in below
+    options = communication_options(config_entry.options)
+    if options != config_entry.options:
+        hass.config_entries.async_update_entry(config_entry, options=options)
     coordinator = DeltasolCoordinator(hass, config_entry)
     try:
         return await _async_setup_coordinator(hass, config_entry, coordinator)
@@ -270,7 +273,7 @@ async def _async_setup_coordinator(hass, config_entry, coordinator):
         performance_test=VBusPerformanceTest(
             periodic=config_entry.options.get(CONF_VBUS_PERFORMANCE, True),
             keep_connected=config_entry.options.get(CONF_KEEP_CONNECTED, True),
-            automatic_timing=config_entry.options.get(CONF_AUTOMATIC_TIMING, True),
+            maximum_load=config_entry.options.get(CONF_VBUS_MAX_LOAD, 0),
             release_version=str(integration.version) if integration.version else None,
             gateway_revision=tuple(
                 coordinator.api.product_details.get(key)
@@ -426,11 +429,10 @@ def _reload_config(entry):
     options = {
         CONF_VBUS_PASSWORD: "",
         CONF_KEEP_CONNECTED: True,
-        CONF_AUTOMATIC_TIMING: True,
         CONF_DASHBOARD: False,
         **entry.options,
     }
-    options.update(timing_overrides(options))
+    options = communication_options(options)
     options.setdefault(
         CONF_SCAN_INTERVAL,
         entry.data.get(CONF_SCAN_INTERVAL, DEFAULT_HTTP_MINIMUM_INTERVAL),
@@ -1987,7 +1989,7 @@ class DeltasolCoordinator(DataUpdateCoordinator):
             api_key=config.data.get(CONF_API_KEY),
             vbus_password=config.options.get(CONF_VBUS_PASSWORD),
             keep_connected=config.options.get(CONF_KEEP_CONNECTED, True),
-            timing_options=config.options,
+            maximum_load=config.options.get(CONF_VBUS_MAX_LOAD, 0),
         )
         super().__init__(
             hass,
@@ -2569,12 +2571,7 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
         return DISCOVERY_BATCH_GAP_SECONDS if gap is None else gap
 
     def _operational_refresh_interval(self):
-        configured = self.api.parameter_timing().get("operational_refresh_seconds")
-        return (
-            timedelta(seconds=configured)
-            if configured
-            else OPERATIONAL_REFRESH_INTERVAL
-        )
+        return OPERATIONAL_REFRESH_INTERVAL
 
     def _full_refresh_interval(self):
         return max(self.telemetry.update_interval, timedelta(seconds=60))
@@ -3223,7 +3220,7 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                 # a benchmark is running. Preserve the existing observation
                 # deadline and leave the owner available to foreground work.
                 context, _, _ = self._coupled_http_context(self.telemetry.data or {})
-                if not test.automatic_timing or not test.active or not context:
+                if not test.active or not context:
                     break
                 sample = test.samples[-1]
                 estimate = (
@@ -3274,7 +3271,7 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
         # Healthy read-only trials start at zero. Failure and write guards
         # are enforced independently at the existing serialized owner.
         candidate = None
-        if test.automatic_timing and context and transport:
+        if context and transport:
             candidate = test.probe_candidate(
                 snapshot,
                 context,

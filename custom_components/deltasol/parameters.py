@@ -42,7 +42,7 @@ from .configuration import (
     is_operating_control,
     observed_function_assignments,
 )
-from .const import timing_overrides
+from .const import VBUS_LOAD_LIMITS
 from .vbus import (
     ERROR_CODES,
     ParameterObservation,
@@ -2420,7 +2420,7 @@ async def refresh_relay_modes(
 class RelayParameters:
     """One serialized owner for all relay groups on the controller."""
 
-    def __init__(self, host, password, *, keep_connected=False, timing_options=None):
+    def __init__(self, host, password, *, keep_connected=False, maximum_load=0):
         self.host = host
         self.password = password
         self.keep_connected = keep_connected
@@ -2433,9 +2433,11 @@ class RelayParameters:
         self._last_session_end = None
         self._last_read_released = False
         self._timing_profile = None
-        self._timing_overrides = timing_overrides(timing_options or {})
-        limit = (timing_options or {}).get("vbus_maximum_load", 0)
-        self.maximum_load = limit if type(limit) is int and limit in (10, 20, 30, 50) else 0
+        self.maximum_load = (
+            maximum_load
+            if type(maximum_load) is int and maximum_load in VBUS_LOAD_LIMITS
+            else 0
+        )
         self._load_started = monotonic()
         self._load_observation = ((), 0.0)
         self._rejected_timing = None
@@ -2474,18 +2476,11 @@ class RelayParameters:
         """Effective timing, without acquiring a transport grant."""
         profile = self._timing_profile
         return {
-            "configured_overrides": dict(self._timing_overrides),
             "communication_load": self.communication_load(),
-            "minimum_cooldown_seconds": self._minimum_cooldown(),
-            "default_idle_seconds": self._default_idle(),
+            "minimum_cooldown_seconds": 0,
+            "default_idle_seconds": SESSION_IDLE_SECONDS,
             "cooldown_seconds": self._cooldown(),
-            "background_gap_seconds": (
-                self._timing_overrides["vbus_background_gap"]
-                or (profile["gap"] if profile else None)
-            ),
-            "operational_refresh_seconds": (
-                self._timing_overrides["operational_refresh_interval"] or None
-            ),
+            "background_gap_seconds": profile["gap"] if profile else None,
             "idle_seconds": self._idle_seconds(),
             "report": profile["report"] if profile else None,
             "rejected_report": self._rejected_timing,
@@ -2495,30 +2490,16 @@ class RelayParameters:
         """Apply verified timing only at the existing serialized grant boundary."""
         if profile and (
             profile["report"] == self._rejected_timing
-            or not self._minimum_cooldown() <= profile["gap"] <= 5
-            or not profile["gap"] < profile["idle"] <= self._default_idle()
+            or not 0 <= profile["gap"] <= 5
+            or not profile["gap"] < profile["idle"] <= SESSION_IDLE_SECONDS
         ):
             profile = None
         self._timing_profile = dict(profile) if profile else None
 
-    def _minimum_cooldown(self):
-        # A verified zero is valid. The old guard is fallback, not a floor.
-        return self._timing_overrides["vbus_minimum_cooldown"]
-
-    def _default_cooldown(self):
-        return self._minimum_cooldown() or SESSION_GAP_SECONDS
-
-    def _default_idle(self):
-        return self._timing_overrides["vbus_idle_timeout"] or SESSION_IDLE_SECONDS
-
     def _idle_seconds(self):
         profile = self._timing_profile
         return (
-            profile["idle"]
-            if profile
-            and self.keep_connected
-            and not self._timing_overrides["vbus_idle_timeout"]
-            else self._default_idle()
+            profile["idle"] if profile and self.keep_connected else SESSION_IDLE_SECONDS
         )
 
     @staticmethod
@@ -2580,7 +2561,7 @@ class RelayParameters:
             and not self._failure_streak
             and self._last_session_end is not None
         ):
-            gap = max(probe_gap, minimum_gap, self._minimum_cooldown())
+            gap = max(probe_gap, minimum_gap)
             return max(0, self._last_session_end + gap - monotonic())
         if not self._next_session:
             return 0
@@ -2594,16 +2575,11 @@ class RelayParameters:
         return max(0, deadline - monotonic())
 
     def _cooldown(self):
-        minimum = self._minimum_cooldown()
         if not self._failure_streak:
             profile = self._timing_profile
-            return (
-                max(minimum, profile["gap"])
-                if profile and not self._timing_overrides["vbus_minimum_cooldown"]
-                else self._default_cooldown()
-            )
+            return profile["gap"] if profile else SESSION_GAP_SECONDS
         return max(
-            self._default_cooldown(),
+            SESSION_GAP_SECONDS,
             SESSION_FAILURE_GAPS[
                 min(self._failure_streak, len(SESSION_FAILURE_GAPS)) - 1
             ],
@@ -2761,7 +2737,7 @@ class RelayParameters:
                 # safe accelerated mutation/reconnect behavior.
                 delay = max(
                     delay,
-                    self._last_session_end + self._default_cooldown() - monotonic(),
+                    self._last_session_end + SESSION_GAP_SECONDS - monotonic(),
                 )
             if delay > 0:
                 sleep(delay)
@@ -2842,7 +2818,7 @@ class RelayParameters:
                 elapsed = self._last_session_end - started
                 gap = self._cooldown()
                 if not self._last_read_released:
-                    gap = max(gap, self._default_cooldown())
+                    gap = max(gap, SESSION_GAP_SECONDS)
                 self._next_session = self._last_session_end + gap
                 self._record_session(
                     session,
