@@ -130,6 +130,7 @@ UNRESOLVED_MEASUREMENT_RETRY_SECONDS = 30
 # A normal read cycle must leave capacity for live telemetry and user actions.
 # Initial corrective candidate; validate the cadence against field-paced traces.
 OPERATIONAL_REFRESH_INTERVAL = timedelta(seconds=30)
+INVENTORY_REFRESH_INTERVAL = timedelta(seconds=60)
 
 PLATFORMS: list[Platform] = [
     Platform.SENSOR,
@@ -2025,7 +2026,6 @@ class DeltasolCoordinator(DataUpdateCoordinator):
                         product.get(key)
                         for key in ("serial", "product", "version", "build")
                     ),
-                    self.http_timing.minimum_interval,
                     sorted(routes),
                 )
             ).encode()
@@ -2035,10 +2035,13 @@ class DeltasolCoordinator(DataUpdateCoordinator):
     def coupled_http_evidence(self, data):
         """Own source renewal evidence for both adjacent grants and quiet windows."""
         context, count, age = self.http_timing_evidence(data)
-        if not context or self.http_timing.active or self.http_recovery_reason:
+        if not context or self.http_recovery_reason:
             return None, False, False
+        # A trial cannot supply stable coupled evidence, but it does not
+        # change the physical source identity or invalidate a VBus profile.
+        if self.http_timing.active:
+            return context, False, False
         interval = self.update_interval.total_seconds()
-        context_interval = (self._normal_http_interval or self.update_interval)
         evidence = self.http_statistics["renewal_evidence"] or {}
         renewed = (
             count > 0
@@ -2054,13 +2057,7 @@ class DeltasolCoordinator(DataUpdateCoordinator):
             and spacing is not None
             and 0.8 * interval <= spacing <= 1.5 * interval
         )
-        return (
-            hashlib.sha256(
-                f"{context}:{context_interval.total_seconds()}".encode()
-            ).hexdigest(),
-            renewed,
-            comparable,
-        )
+        return context, renewed, comparable
 
     def _apply_http_timing(self, context):
         interval = timedelta(seconds=self.http_timing.interval(context))
@@ -2081,17 +2078,18 @@ class DeltasolCoordinator(DataUpdateCoordinator):
             or (
                 relay
                 and (
-                    not relay.last_update_success
-                    or not relay.data
-                    or relay._commissioning
+                    relay._commissioning
                     or runtime.performance_test.active
                     or relay._control_recovery
                     or relay._pending_relay_recovery
                     or relay._pending_names
                     or relay._pending_weekly_owners
-                    or any(
-                        cap.current_option != "Auto"
-                        for cap in relay.data.known_relays.values()
+                    or (
+                        relay.data
+                        and any(
+                            cap.current_option != "Auto"
+                            for cap in relay.data.known_relays.values()
+                        )
                     )
                 )
             )
@@ -2700,9 +2698,6 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
             return timedelta(seconds=max(self._operating_timing_cycles))
         return OPERATIONAL_REFRESH_INTERVAL
 
-    def _full_refresh_interval(self):
-        return max(self.telemetry.update_interval, timedelta(seconds=60))
-
     def _recovery_interval(self):
         """Retry at the next safe bus opportunity, not a second fixed delay."""
         return timedelta(seconds=max(1, self.api.parameter_cooldown_remaining()))
@@ -2721,7 +2716,7 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
             return timedelta(seconds=MIN_SCAN_INTERVAL)
         if self._last_full_attempt is not None:
             # A scoped read must not reset the full-scan deadline.
-            remaining = self._full_refresh_interval().total_seconds() - (
+            remaining = INVENTORY_REFRESH_INTERVAL.total_seconds() - (
                 monotonic() - self._last_full_attempt
             )
             interval = min(interval, remaining)
@@ -3703,7 +3698,7 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                 self._last_full_attempt is None
                 or (previous is not None and previous.selector_coverage["pending"] > 0)
                 or monotonic() - self._last_full_attempt
-                >= self._full_refresh_interval().total_seconds()
+                >= INVENTORY_REFRESH_INTERVAL.total_seconds()
             )
             scope = None
             skip_discovery = False
@@ -3785,7 +3780,7 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                     due = previous.due_scope(
                         datetime.now(UTC),
                         self._operational_refresh_interval(),
-                        self._full_refresh_interval(),
+                        INVENTORY_REFRESH_INTERVAL,
                         excluded_names=disabled,
                     )
                     # Recover failed objects alongside ordinary due observations.

@@ -93,7 +93,7 @@ class HttpTimingTests(unittest.TestCase):
             if isinstance(node, ast.FunctionDef)
             and node.name == "coupled_http_evidence"
         )
-        namespace = {"hashlib": hashlib}
+        namespace = {}
         exec(  # noqa: S102
             compile(ast.Module(body=[method], type_ignores=[]), str(path), "exec"),
             namespace,
@@ -104,14 +104,13 @@ class HttpTimingTests(unittest.TestCase):
             http_timing=SimpleNamespace(active=False),
             http_recovery_reason=None,
             update_interval=timedelta(seconds=5),
-            _normal_http_interval=None,
             http_statistics={
                 "renewal_evidence": {"compared_packets": 2, "renewed_packets": 2},
                 "last_spacing_seconds": 5,
             },
             http_poll_evidence={"sessions_before": 1, "sessions_after": 1},
         )
-        context = hashlib.sha256(b"gateway:5.0").hexdigest()
+        context = "gateway"
         self.assertEqual(assess(owner, {}), (context, True, True))
         # An adjacent-grant sample may renew outside a comparable quiet window.
         owner.http_statistics["last_spacing_seconds"] = 2
@@ -140,16 +139,63 @@ class HttpTimingTests(unittest.TestCase):
             "renewed_packets": 2,
         }
         owner.http_timing.active = True
-        self.assertEqual(assess(owner, {}), (None, False, False))
+        self.assertEqual(assess(owner, {}), (context, False, False))
         owner.http_timing.active = False
         owner.http_recovery_reason = "source_loss"
         self.assertEqual(assess(owner, {}), (None, False, False))
         owner.http_recovery_reason = None
         owner.update_interval = timedelta(seconds=10)
-        self.assertEqual(
-            assess(owner, {}),
-            (hashlib.sha256(b"gateway:10.0").hexdigest(), True, False),
+        self.assertEqual(assess(owner, {}), (context, True, False))
+        owner.http_statistics["last_spacing_seconds"] = 10
+        self.assertEqual(assess(owner, {}), (context, True, True))
+        owner.http_timing_evidence.return_value = ("replacement", 2, 1)
+        self.assertEqual(assess(owner, {}), ("replacement", True, True))
+
+    def test_http_calibration_is_not_blocked_by_vbus_unavailability(self):
+        path = (
+            Path(__file__).resolve().parents[1]
+            / "custom_components/deltasol/__init__.py"
         )
+        method = next(
+            node
+            for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
+            if isinstance(node, ast.FunctionDef)
+            and node.name == "_http_timing_allowed"
+        )
+        namespace = {}
+        exec(  # noqa: S102
+            compile(ast.Module(body=[method], type_ignores=[]), str(path), "exec"),
+            namespace,
+        )
+        allowed = namespace["_http_timing_allowed"]
+        relay = SimpleNamespace(
+            last_update_success=False,
+            data=None,
+            _commissioning=False,
+            _control_recovery=False,
+            _pending_relay_recovery=set(),
+            _pending_names=set(),
+            _pending_weekly_owners=set(),
+        )
+        runtime = SimpleNamespace(
+            closing=False,
+            capture_task=None,
+            relay_coordinator=relay,
+            performance_test=SimpleNamespace(active=False),
+        )
+        owner = SimpleNamespace(_http_runtime=runtime, _http_commissioning=False)
+        self.assertTrue(allowed(owner))
+        relay._pending_relay_recovery.add("R1")
+        self.assertFalse(allowed(owner))
+        relay._pending_relay_recovery.clear()
+        relay.data = SimpleNamespace(
+            known_relays={"R1": SimpleNamespace(current_option="Min")}
+        )
+        self.assertFalse(allowed(owner))
+        relay.data.known_relays["R1"].current_option = "Auto"
+        self.assertTrue(allowed(owner))
+        runtime.performance_test.active = True
+        self.assertFalse(allowed(owner))
 
     def setUp(self):
         self.now = datetime.now(UTC)
@@ -836,6 +882,57 @@ class VBusPerformanceTests(unittest.TestCase):
 
 
 class StartupCommissioningTests(unittest.IsolatedAsyncioTestCase):
+    def test_vbus_inventory_deadline_is_independent_of_http_cadence(self):
+        path = (
+            Path(__file__).resolve().parents[1]
+            / "custom_components/deltasol/__init__.py"
+        )
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        nodes = [
+            node
+            for node in ast.walk(tree)
+            if (
+                isinstance(node, ast.FunctionDef)
+                and node.name == "_next_refresh_interval"
+            )
+            or (
+                isinstance(node, ast.Assign)
+                and any(
+                    isinstance(target, ast.Name)
+                    and target.id == "INVENTORY_REFRESH_INTERVAL"
+                    for target in node.targets
+                )
+            )
+        ]
+        namespace = {
+            "datetime": datetime,
+            "UTC": UTC,
+            "timedelta": timedelta,
+            "monotonic": lambda: 100,
+            "MIN_SCAN_INTERVAL": 5,
+        }
+        exec(  # noqa: S102
+            compile(ast.Module(body=nodes, type_ignores=[]), str(path), "exec"),
+            namespace,
+        )
+        owner = SimpleNamespace(
+            telemetry=SimpleNamespace(update_interval=timedelta(seconds=5)),
+            _last_full_attempt=50,
+            _operating_timing_cycles=[],
+            _operational_refresh_interval=MagicMock(
+                return_value=timedelta(seconds=30)
+            ),
+        )
+        result = SimpleNamespace(
+            controller=object(),
+            selector_coverage={"pending": 0},
+            operational_deadline=MagicMock(return_value=30),
+        )
+        interval = namespace["_next_refresh_interval"]
+        for seconds in (1, 5, 60, 120):
+            owner.telemetry.update_interval = timedelta(seconds=seconds)
+            self.assertEqual(interval(owner, result), timedelta(seconds=10))
+
     async def test_optional_probe_repeats_respect_operational_deadline(self):
         path = (
             Path(__file__).resolve().parents[1]
