@@ -559,6 +559,8 @@ class Peer:
     hqm_power_lookups = 0
     mode = 4
     em_mode = 2
+    em_speed_control = 1
+    em_actual_speed = None
     em_present = True
     unused_module_commands = False
     presence_lookup = True
@@ -662,7 +664,7 @@ def peer_scalar(index):
         191: 1,
         193: int(Peer.em_present),
         EM_RELAY: Peer.em_mode,
-        2169: 1,
+        2169: Peer.em_speed_control,
     }[index]
 
 
@@ -981,7 +983,9 @@ class VBusHandler(socketserver.StreamRequestHandler):
                     Peer.extra_values[index] = value
                 else:
                     assert index == EM_RELAY and Peer.em_present
-                    assert value in (0, 1, 2, 3)
+                    assert value in (
+                        (0, 1, 2, 3) if peer_scalar(2169) else (0, 2, 4)
+                    )
                     Peer.em_mode = value
                 Peer.writes += 1
                 relay_changed = True
@@ -1569,6 +1573,13 @@ class HttpHandler(BaseHTTPRequestHandler):
                 result["headersets"][0]["packets"].append(
                     {"field_values": [{"raw_value": temperature[0]}]}
                 )
+                if address == "7E61" and Peer.em_actual_speed is not None:
+                    result["headers"][-1]["fields"].append(
+                        {"id": "012_1_0", "name": "Relay R1 speed", "unit": "%"}
+                    )
+                    result["headersets"][0]["packets"][-1]["field_values"].append(
+                        {"raw_value": Peer.em_actual_speed}
+                    )
             if Peer.all_packet_timestamps and Peer.packet_timestamp is not None:
                 for packet in result["headersets"][0]["packets"]:
                     packet["timestamp"] = Peer.packet_timestamp
@@ -8612,73 +8623,142 @@ async def native_failed_action_recovery(hass, entry, registry, *, restore=False)
         mutations[1] + 1,
         mutations[2],
     )
-    # A full native round-trip with the gateway cache ageing after On.
-    # Recovery of fresh evidence must authorize exactly one explicit Auto,
-    # never replay either mutation or confuse HTTP success with freshness.
-    telemetry = relay.telemetry
-    original_packets = (
-        Peer.packet_timestamp,
-        Peer.snapshot_timestamp,
-        Peer.all_packet_timestamps,
-    )
-    try:
-        Peer.all_packet_timestamps = True
-        Peer.packet_timestamp = int(time.time())
-        Peer.snapshot_timestamp = Peer.packet_timestamp
-        await telemetry.async_refresh()
-        await await_native_control_recovery(relay, expected)
-        before = (Peer.writes, Peer.saves, Peer.bulk_saves)
-        await set_mode(select, "On")
-        assert Peer.mode == 4 and Peer.writes == before[0] + 1
-        await relay.async_refresh()
-        Peer.snapshot_timestamp += 55
-        await telemetry.async_refresh()
-        assert telemetry.last_update_success and telemetry.stale_http_keys
-        assert hass.states.get(select).state == "On"
-        assert not hass.states.get(select).attributes["command_identity_current"]
-        revision = telemetry.http_revision
-        action = asyncio.create_task(set_mode(select, "Auto"))
-        try:
-            async with asyncio.timeout(30):
-                while telemetry.http_revision <= revision:
-                    assert not action.done()
-                    await asyncio.sleep(0.01)
-            assert Peer.mode == 4 and Peer.writes == before[0] + 1
-            assert not action.done()
-            # Supply a new physical packet through the real HTTP peer.
-            Peer.packet_timestamp = Peer.snapshot_timestamp + 1
-            Peer.snapshot_timestamp = Peer.packet_timestamp
-            await asyncio.wait_for(action, timeout=30)
-        finally:
-            if not action.done():
-                action.cancel()
-                await asyncio.gather(action, return_exceptions=True)
-        assert Peer.mode == 2
-        assert (Peer.writes, Peer.saves, Peer.bulk_saves) == (
-            before[0] + 2,
-            before[1],
-            before[2],
-        )
-        assert hass.states.get(select).state == "Auto"
-        assert not telemetry.stale_http_keys
-        evidence = relay.last_relay_action
-        assert evidence["relay"] == "R4"
-        assert evidence["requested_mode"] == "Auto"
-        assert evidence["outcome"] == "confirmed"
-        assert not evidence["cancelled"]
-        offsets = evidence["phase_offsets_seconds"]
-        assert set(offsets) == {"admitted", "dispatched", "readback", "published"}
-        assert 0 <= offsets["admitted"] <= offsets["dispatched"]
-        assert offsets["dispatched"] <= offsets["readback"] <= offsets["published"]
-        assert offsets["published"] <= evidence["elapsed_seconds"]
-        print("NATIVE_CONTRACT stale cache On-to-Auto renewal PASS", flush=True)
-    finally:
-        (
+    # Exercise the same stale-cache command lifecycle for both fixed outputs.
+    async def stale_roundtrip(entity_id, peer_mode, logical_key, cohort, feedback=None):
+        telemetry = relay.telemetry
+        original_packets = (
             Peer.packet_timestamp,
             Peer.snapshot_timestamp,
             Peer.all_packet_timestamps,
-        ) = original_packets
-        await telemetry.async_refresh()
+        )
+        try:
+            Peer.all_packet_timestamps = True
+            Peer.packet_timestamp = int(time.time())
+            Peer.snapshot_timestamp = Peer.packet_timestamp
+            await telemetry.async_refresh()
+            await await_native_control_recovery(relay, cohort)
+            before = (Peer.writes, Peer.saves, Peer.bulk_saves)
+            await set_mode(entity_id, "On")
+            assert peer_mode() == 4 and Peer.writes == before[0] + 1
+            if feedback is not None:
+                await feedback("On")
+            await relay.async_refresh()
+            Peer.snapshot_timestamp += 55
+            await telemetry.async_refresh()
+            assert telemetry.last_update_success and telemetry.stale_http_keys
+            assert hass.states.get(entity_id).state == "On"
+            assert not hass.states.get(entity_id).attributes["command_identity_current"]
+            revision = telemetry.http_revision
+            action = asyncio.create_task(set_mode(entity_id, "Auto"))
+            try:
+                async with asyncio.timeout(30):
+                    while telemetry.http_revision <= revision:
+                        assert not action.done()
+                        await asyncio.sleep(0.01)
+                assert peer_mode() == 4 and Peer.writes == before[0] + 1
+                assert not action.done()
+                # Supply a new physical packet through the real HTTP peer.
+                Peer.packet_timestamp = Peer.snapshot_timestamp + 1
+                Peer.snapshot_timestamp = Peer.packet_timestamp
+                await asyncio.wait_for(action, timeout=30)
+            finally:
+                if not action.done():
+                    action.cancel()
+                    await asyncio.gather(action, return_exceptions=True)
+            assert peer_mode() == 2
+            assert (Peer.writes, Peer.saves, Peer.bulk_saves) == (
+                before[0] + 2,
+                before[1],
+                before[2],
+            )
+            assert hass.states.get(entity_id).state == "Auto"
+            assert not telemetry.stale_http_keys
+            evidence = relay.last_relay_action
+            assert evidence["relay"] == logical_key
+            assert evidence["requested_mode"] == "Auto"
+            assert evidence["outcome"] == "confirmed"
+            assert not evidence["cancelled"]
+            offsets = evidence["phase_offsets_seconds"]
+            assert set(offsets) == {"admitted", "dispatched", "readback", "published"}
+            assert 0 <= offsets["admitted"] <= offsets["dispatched"]
+            assert offsets["dispatched"] <= offsets["readback"] <= offsets["published"]
+            assert offsets["published"] <= evidence["elapsed_seconds"]
+            if feedback is not None:
+                await feedback("Auto")
+            print(
+                f"NATIVE_CONTRACT stale cache On-to-Auto renewal PASS {logical_key}",
+                flush=True,
+            )
+        finally:
+            (
+                Peer.packet_timestamp,
+                Peer.snapshot_timestamp,
+                Peer.all_packet_timestamps,
+            ) = original_packets
+            await telemetry.async_refresh()
+
+
+    await stale_roundtrip(select, lambda: Peer.mode, "R4", expected)
+
+    # Field-equivalent EM1 R1: fixed mode, separate exact module feedback
+    # source, and the same logical native entity as the variable-mode case.
+    original_speed = Peer.em_speed_control
+    original_packets = dict(Peer.module_temperature_packets)
+    original_output = Peer.em_actual_speed
+    main_mode = Peer.mode
+    module_uid = "isolated-gateway_00_0010_7E61_0100__012_1_0"
+    try:
+        Peer.em_speed_control = 0
+        Peer.module_temperature_packets = {**original_packets, "7E61": (30.0, "°C")}
+        Peer.em_actual_speed = 0
+        await relay.telemetry.async_refresh()
+        make_relay_observations_due(relay)
+        await relay.async_refresh()
+        await hass.async_block_till_done()
+        assert registry.async_get_entity_id("select", "deltasol", EM_UID) == em
+        assert hass.states.get(em).attributes["options"] == ["Auto", "Off", "On"]
+        feedback_entity = registry.async_get_entity_id("sensor", "deltasol", module_uid)
+        assert feedback_entity
+        assert (
+            registry.async_get(feedback_entity).device_id
+            == registry.async_get(em).device_id
+        )
+        assert float(hass.states.get(feedback_entity).state) == 0
+        # The speed settings cease to apply to a fixed relay; all
+        # previously installed relay identities must still be observed.
+        fixed_cohort = relay.data.capabilities.keys() | relay.data.configuration.keys()
+        assert {SELECT_UID, EM_UID} <= fixed_cohort
+        assert expected & relay.data.known_relays.keys() <= fixed_cohort
+
+        async def feedback(option):
+            # A mode is not a measurement: the peer deliberately leaves
+            # actual speed unchanged until a separate HTTP packet arrives.
+            assert Peer.mode == main_mode
+            assert hass.states.get(select).state == "Auto"
+            prior = 0 if option == "On" else 100
+            assert float(hass.states.get(feedback_entity).state) == prior
+            if option == "On":
+                Peer.em_actual_speed = 100
+                Peer.packet_timestamp += 1
+                Peer.snapshot_timestamp = Peer.packet_timestamp
+                await relay.telemetry.async_refresh()
+                assert float(hass.states.get(feedback_entity).state) == 100
+            # Auto may legitimately leave the physical output running.
+
+        await stale_roundtrip(em, lambda: Peer.em_mode, "M1_R1", fixed_cohort, feedback)
+        assert Peer.em_mode == 2 and Peer.mode == main_mode
+        assert float(hass.states.get(feedback_entity).state) == 100
+    finally:
+        Peer.em_speed_control = original_speed
+        Peer.module_temperature_packets = original_packets
+        Peer.em_actual_speed = original_output
+        await relay.telemetry.async_refresh()
+        make_relay_observations_due(relay)
+        await relay.async_refresh()
+    await await_native_control_recovery(relay, expected)
+    assert registry.async_get_entity_id("select", "deltasol", EM_UID) == em
+    assert hass.states.get(em).attributes["options"] == ["Auto", "Off", "Min", "Max"]
+    print("NATIVE_CONTRACT fixed EM1 R1 mode and independent output PASS", flush=True)
 
     # Real cancellation after dispatch, before the held physical grant has
     # returned. The executor must drain and release, and recovery must read
