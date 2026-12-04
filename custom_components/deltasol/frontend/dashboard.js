@@ -620,7 +620,70 @@ const PUBLIC_COPY={
     "insufficient_comparable_renewal_evidence": "Evidenze di rinnovo confrontabili insufficienti"
   }
 };
-const TEXT_SOURCES=[DIAGNOSTIC_COPY,CHANGE_COPY,OUTPUT_COPY,OBSERVATION_COPY,CONTRACT_COPY,EVIDENCE_COPY,TASK_COPY,RELATION_COPY,LIVE_COPY,OBJECT_COPY,WEEK_COPY,ENGINEERING_COPY,STATUS_COPY,COPY,UX_COPY,PUBLIC_COPY];
+const CALIBRATION_COPY={
+  "en": {},
+  "nl": {
+    "Error rate": "Foutpercentage",
+    "Recent error rate": "Recent foutpercentage",
+    "Recent attempts": "Recente pogingen",
+    "Calibration": "Herkalibratie",
+    "Last recalibration": "Laatste herkalibratie",
+    "Last verified profile": "Laatst geverifieerd profiel",
+    "Next recalibration": "Volgende herkalibratie",
+    "Previous verified polling": "Vorig geverifieerd pollinginterval",
+    "Calibration result": "Herkalibratieresultaat",
+    "Effective cooldown": "Effectieve cooldown",
+    "Effective background gap": "Effectieve achtergrondpauze",
+    "TCP idle timeout": "TCP-idletimeout",
+    "Verified batch limit": "Geverifieerde batchlimiet"
+  },
+  "fr": {
+    "Error rate": "Taux d’erreur",
+    "Recent error rate": "Taux d’erreur récent",
+    "Recent attempts": "Tentatives récentes",
+    "Calibration": "Étalonnage",
+    "Last recalibration": "Dernier étalonnage",
+    "Last verified profile": "Dernier profil vérifié",
+    "Next recalibration": "Prochain étalonnage",
+    "Previous verified polling": "Intervalle précédent vérifié",
+    "Calibration result": "Résultat de l’étalonnage",
+    "Effective cooldown": "Pause effective",
+    "Effective background gap": "Pause de fond effective",
+    "TCP idle timeout": "Délai TCP inactif",
+    "Verified batch limit": "Limite de lot vérifiée"
+  },
+  "de": {
+    "Error rate": "Fehlerrate",
+    "Recent error rate": "Aktuelle Fehlerrate",
+    "Recent attempts": "Letzte Versuche",
+    "Calibration": "Kalibrierung",
+    "Last recalibration": "Letzte Kalibrierung",
+    "Last verified profile": "Letztes geprüftes Profil",
+    "Next recalibration": "Nächste Kalibrierung",
+    "Previous verified polling": "Vorheriges geprüftes Abfrageintervall",
+    "Calibration result": "Kalibrierungsergebnis",
+    "Effective cooldown": "Effektive Wartezeit",
+    "Effective background gap": "Effektive Hintergrundpause",
+    "TCP idle timeout": "TCP-Leerlaufzeit",
+    "Verified batch limit": "Geprüfte Stapelgrenze"
+  },
+  "it": {
+    "Error rate": "Tasso di errore",
+    "Recent error rate": "Tasso di errore recente",
+    "Recent attempts": "Tentativi recenti",
+    "Calibration": "Calibrazione",
+    "Last recalibration": "Ultima calibrazione",
+    "Last verified profile": "Ultimo profilo verificato",
+    "Next recalibration": "Prossima calibrazione",
+    "Previous verified polling": "Intervallo precedente verificato",
+    "Calibration result": "Risultato della calibrazione",
+    "Effective cooldown": "Pausa effettiva",
+    "Effective background gap": "Pausa in background effettiva",
+    "TCP idle timeout": "Timeout TCP inattivo",
+    "Verified batch limit": "Limite batch verificato"
+  }
+};
+const TEXT_SOURCES=[CALIBRATION_COPY,DIAGNOSTIC_COPY,CHANGE_COPY,OUTPUT_COPY,OBSERVATION_COPY,CONTRACT_COPY,EVIDENCE_COPY,TASK_COPY,RELATION_COPY,LIVE_COPY,OBJECT_COPY,WEEK_COPY,ENGINEERING_COPY,STATUS_COPY,COPY,UX_COPY,PUBLIC_COPY];
 const TEXT=Object.fromEntries(["en","nl","fr","de","it"].map(lang=>[lang,Object.assign({},...TEXT_SOURCES.map(source=>source[lang]))]));
 const LABELS={
   en:{"anlage wf# activity":"Arrangement function # · Activity","anlage wf# weekly timer enabled":"Arrangement function # · Weekly timer enabled","anlauf mode":"Startup mode","drainback befuellzeit":"Drainback filling time","drainback drainimpuls_dauer":"Drainback drain pulse duration","drainback drainimpuls_verzoegerung":"Drainback drain pulse delay","drainback erholungszeit":"Drainback recovery time","drainback initialisierungszeit":"Drainback initialization time","feststoffkessel modulation rise":"Solid-fuel boiler modulation rise","feststoffkessel sink maximum temperature":"Solid-fuel boiler sink maximum temperature","feststoffkessel source minimum temperature":"Solid-fuel boiler source minimum temperature","feststoffkessel switch-off differential":"Solid-fuel boiler switch-off differential","feststoffkessel switch-on differential":"Solid-fuel boiler switch-on differential","feststoffkessel target differential":"Solid-fuel boiler target differential","feststoffkessel target temperature":"Solid-fuel boiler target temperature","funktionsblock switch-off differential":"Function block switch-off differential","funktionsblock switch-on differential":"Function block switch-on differential","funktionsblock target differential":"Function block target differential","heating pumpe # manual mode":"Heating pump # · Manual mode","heating ventil # manual mode":"Heating valve # · Manual mode","heizung heizkreis# activity":"Heating circuit # · Activity","heizung heizkreis# nachheizung activity":"Heating circuit # · Supplementary heating activity","heizung heizkreis# raumthermostat# temporary activation":"Heating circuit # · Room thermostat # · Temporary activation","heizung heizkreis# raumthermostat# weekly timer enabled":"Heating circuit # · Room thermostat # · Weekly timer enabled","heizung heizkreis# weekly timer enabled":"Heating circuit # · Weekly timer enabled","heizung wf# activity":"Heating function # · Activity","heizung wf# weekly timer enabled":"Heating function # · Weekly timer enabled","nachlauf mode":"Run-on mode","ruecklaufanhebung switch-off differential":"Return temperature boost switch-off differential","ruecklaufanhebung switch-on differential":"Return temperature boost switch-on differential","solar sp# activity":"Solar store # · Activity","solar wf# activity":"Solar function # · Activity","solar wf# bereitschaft activity":"Solar function # · Standby activity","solar wf# bypass activity":"Solar function # · Bypass activity","solar wf# csbypass activity":"Solar function # · CS bypass activity","solar wf# drainback activity":"Solar function # · Drainback activity","solar wf# roehrenkollektor activity":"Solar function # · Tube collector activity","solar wf# zieltemperatur activity":"Solar function # · Target temperature activity","waermeaustausch modulation rise":"Heat exchange modulation rise","waermeaustausch sink maximum temperature":"Heat exchange sink maximum temperature","waermeaustausch source minimum temperature":"Heat exchange source minimum temperature","waermeaustausch switch-off differential":"Heat exchange switch-off differential","waermeaustausch switch-on differential":"Heat exchange switch-on differential","waermeaustausch target differential":"Heat exchange target differential","wmz# activity":"Heat meter # · Activity"},
@@ -1122,6 +1185,10 @@ class ResolDashboard extends HTMLElement {
     const value=(raw,unit="")=>raw==null?this.t("not_confirmed"):typeof raw==="number"?this.formatNumber(raw)+unit:typeof raw==="boolean"?this.optionLabel(raw?"On":"Off"):this.t(String(raw))===String(raw)?String(raw).replaceAll("_"," "):this.t(String(raw));
     const line=(label,raw,unit="")=>'<div class="line"><span>'+escape(this.t(label))+'</span><strong>'+escape(value(raw,unit))+'</strong></div>';
     const metric=(attrs,label,key,unit="")=>line(label,attrs[key],unit);
+    const timestamp=raw=>raw?new Date(raw).toLocaleString(this.language()):null;
+    const dateLine=(label,raw)=>line(label,timestamp(raw));
+    const details=(row,body)=>'<details data-disclosure="'+escape(JSON.stringify(["diagnostics",row.entity_id]))+'"><summary>'+escape(this.t("details"))+'</summary>'+body+'</details>';
+    const rates=a=>metric(a,"Error rate","error_rate_percent"," %")+metric(a,"Recent error rate","recent_error_rate_percent"," %")+metric(a,"Recent attempts","recent_error_rate_attempts");
     const stageTable=report=>{
       if(!report)return '<p class="muted">'+escape(this.t("not_confirmed"))+'</p>';
       return line("Release",report.release_version)+line("Finished",report.finished_at)+line("Result",report.status)+line("Stop reason",report.reason)+line("Maximum verified batch",report.maximum_verified_batch)+'<table><thead><tr><th>'+escape(this.t("Batch"))+'</th><th>'+escape(this.t("Passed / samples"))+'</th><th>'+escape(this.t("Mean (s)"))+'</th><th>'+escape(this.t("Failed sessions"))+'</th><th>'+escape(this.t("Release failures"))+'</th></tr></thead><tbody>'+Object.entries(report.stages||{}).map(([size,s])=>'<tr><td>'+escape(size)+'</td><td>'+escape(s.passed+" / "+s.samples)+'</td><td>'+escape(value(s.mean_seconds))+'</td><td>'+escape(s.failed_sessions)+'</td><td>'+escape(s.release_failures)+'</td></tr>').join("")+'</tbody></table>';
@@ -1130,16 +1197,22 @@ class ResolDashboard extends HTMLElement {
       const state=this.state(row),a=state?.attributes||{};
       let body=line(this.t("status"),state?.state);
       if(row.role==="http_communication"){
-        body+=[["Desired polling","desired_poll_interval_seconds"," s"],["Effective polling","effective_poll_interval_seconds"," s"],["Actual request spacing","last_spacing_seconds"," s"],["Last response","last_duration_seconds"," s"],["Average response","average_duration_seconds"," s"],["Maximum response","maximum_duration_seconds"," s"],["Successful polls","successful_polls"],["Failed polls","failed_polls"],["Last successful poll","last_success_at"],["Last error","last_error"],["Recovery reason","recovery_reason"],["Reported fields","reported_field_count"],["Relevant fields","relevant_field_count"],["Unobserved module fields","unobserved_module_field_count"],["Cached relevant fields","cached_relevant_field_count"],["Maximum reported packet age","maximum_reported_packet_age_seconds"," s"],["Recommended polling","recommended_poll_interval_seconds"," s"],["Recommendation evidence","recommendation_status"],["Comparable normal polling windows","comparable_poll_windows"]].map(([label,key,unit])=>metric(a,label,key,unit)).join("");
-        if(a.renewal_evidence)body+=line("Sampled packets",a.renewal_evidence.compared_packets)+line("Renewed packets",a.renewal_evidence.renewed_packets)+line("Minimum sampled timestamp advance",a.renewal_evidence.minimum_advance_seconds," s")+line("Maximum sampled timestamp advance",a.renewal_evidence.maximum_advance_seconds," s");
-        if(Object.keys(a.module_presence||{}).length)body+='<h3>'+escape(this.t("Module presence"))+'</h3>'+Object.entries(a.module_presence).map(([address,status])=>line(address,status)).join("");
+        body+=rates(a)+metric(a,"Effective polling","effective_poll_interval_seconds"," s")+metric(a,"Average response","average_duration_seconds"," s")+metric(a,"Calibration","timing_status")+dateLine("Last recalibration",a.last_recalibration_at)+metric(a,"Calibration result","last_recalibration_result")+dateLine("Last verified profile",a.last_verified_at)+dateLine("Next recalibration",a.next_recalibration_at);
+        let technical=metric(a,"Previous verified polling","previous_verified_interval_seconds"," s")+[["Desired polling","desired_poll_interval_seconds"," s"],["Effective polling","effective_poll_interval_seconds"," s"],["Actual request spacing","last_spacing_seconds"," s"],["Last response","last_duration_seconds"," s"],["Average response","average_duration_seconds"," s"],["Maximum response","maximum_duration_seconds"," s"],["Successful polls","successful_polls"],["Failed polls","failed_polls"],["Last successful poll","last_success_at"],["Last error","last_error"],["Recovery reason","recovery_reason"],["Reported fields","reported_field_count"],["Relevant fields","relevant_field_count"],["Unobserved module fields","unobserved_module_field_count"],["Cached relevant fields","cached_relevant_field_count"],["Maximum reported packet age","maximum_reported_packet_age_seconds"," s"],["Recommended polling","recommended_poll_interval_seconds"," s"],["Recommendation evidence","recommendation_status"],["Comparable normal polling windows","comparable_poll_windows"]].map(([label,key,unit])=>metric(a,label,key,unit)).join("");
+        if(a.renewal_evidence)technical+=line("Sampled packets",a.renewal_evidence.compared_packets)+line("Renewed packets",a.renewal_evidence.renewed_packets)+line("Minimum sampled timestamp advance",a.renewal_evidence.minimum_advance_seconds," s")+line("Maximum sampled timestamp advance",a.renewal_evidence.maximum_advance_seconds," s");
+        if(Object.keys(a.module_presence||{}).length)technical+='<h3>'+escape(this.t("Module presence"))+'</h3>'+Object.entries(a.module_presence).map(([address,status])=>line(address,status)).join("");
+        body+=details(row,technical);
       }else if(row.role==="vbus_communication"){
-        body+=[["Successful sessions","successful_sessions"],["Failed sessions","failed_sessions"],["TCP connections","tcp_connections"],["Reused connections","reused_connections"],["Connection reuse","connection_reuse_percent"," %"],["Reads","read_requests"],["Lookups","lookup_requests"],["Release failures","release_failures"],["Resync attempts","read_resync_attempts"],["Last session","last_session_finished_at"]].map(([label,key,unit])=>metric(a,label,key,unit)).join("");
-        if(a.last_failure)body+=line("Last error",a.last_failure.error)+line("Failure phase",a.last_failure.phase)+line("Failure observed",a.last_failure.observed_at);
-        body+='<h3>'+escape(this.t("Session timings"))+'</h3>'+Object.entries(a.phase_timings||{}).map(([phase,t])=>line(phase,t.average_seconds," s")+ '<small>'+escape(this.t("Maximum"))+': '+escape(value(t.maximum_seconds," s"))+' · '+escape(this.t("Last"))+': '+escape(value(t.last_seconds," s"))+'</small>').join("");
+        body+=rates(a)+metric(a,"Connection reuse","connection_reuse_percent"," %");
+        let technical=[["Successful sessions","successful_sessions"],["Failed sessions","failed_sessions"],["TCP connections","tcp_connections"],["Reused connections","reused_connections"],["Connection reuse","connection_reuse_percent"," %"],["Reads","read_requests"],["Lookups","lookup_requests"],["Release failures","release_failures"],["Resync attempts","read_resync_attempts"],["Last session","last_session_finished_at"]].map(([label,key,unit])=>metric(a,label,key,unit)).join("");
+        if(a.last_failure)technical+=line("Last error",a.last_failure.error)+line("Failure phase",a.last_failure.phase)+line("Failure observed",a.last_failure.observed_at);
+        technical+='<h3>'+escape(this.t("Session timings"))+'</h3>'+Object.entries(a.phase_timings||{}).map(([phase,t])=>line(phase,t.average_seconds," s")+ '<small>'+escape(this.t("Maximum"))+': '+escape(value(t.maximum_seconds," s"))+' · '+escape(this.t("Last"))+': '+escape(value(t.last_seconds," s"))+'</small>').join("");
+        const timing=a.effective_timing||{};
+        body+=metric(timing,"Effective cooldown","cooldown_seconds"," s")+metric(timing,"Effective background gap","effective_background_gap_seconds"," s")+metric(timing,"TCP idle timeout","idle_seconds"," s")+metric(a,"Verified batch limit","capture_batch_limit")+details(row,technical);
       }else if(row.role==="vbus_performance"){
-        body+=[["Periodic","periodic"],["Next due","next_due"],["Wait reason","wait_reason"],["Active samples","active_sample_count"],["Comparable context","comparable"],["Comparison evidence","comparison_status"]].map(([label,key])=>metric(a,label,key)).join("");
-        body+='<h3>'+escape(this.t("Latest benchmark"))+'</h3>'+stageTable(a.latest)+'<h3>'+escape(this.t("Previous benchmark"))+'</h3>'+stageTable(a.previous);
+        body+=dateLine("Last recalibration",a.last_recalibration_at)+metric(a,"Calibration result","last_recalibration_result")+dateLine("Next recalibration",a.next_due);
+        const technical=[["Periodic","periodic"],["Next due","next_due"],["Wait reason","wait_reason"],["Active samples","active_sample_count"],["Comparable context","comparable"],["Comparison evidence","comparison_status"]].map(([label,key])=>metric(a,label,key)).join("");
+        body+=details(row,technical+'<h3>'+escape(this.t("Latest benchmark"))+'</h3>'+stageTable(a.latest)+'<h3>'+escape(this.t("Previous benchmark"))+'</h3>'+stageTable(a.previous));
         const button=rows.find(item=>item.role==="vbus_performance_test"&&item.kind==="button");
         if(button)body+=this.detail(button,true);
       }

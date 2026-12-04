@@ -2349,6 +2349,10 @@ class DeltasolCoordinator(DataUpdateCoordinator):
                     duration, stats["maximum_duration_seconds"] or 0
                 )
                 stats["total_duration_seconds"] += duration
+                stats["recent_outcomes"] = (
+                    *stats.get("recent_outcomes", ())[-99:],
+                    (datetime.now(UTC).isoformat(), error is not None),
+                )
             if completed:
                 self._observe_http_timing(data)
             elif error is not None:

@@ -91,6 +91,7 @@ class HttpTiming:
     samples: list = field(default_factory=list)
     started: datetime | None = None
     last_attempt: datetime | None = None
+    last_result: dict | None = None
     status: str = "not_started"
     degraded_windows: int = 0
 
@@ -107,15 +108,18 @@ class HttpTiming:
             return self.latest["interval_seconds"]
         return self.configured
 
+    def next_due(self):
+        if self.automatic and self.periodic and self.last_attempt and not self.active:
+            return self.last_attempt + PERFORMANCE_PERIOD
+        return None
+
     def due(self, now):
+        deadline = self.next_due()
         return (
             self.automatic
             and self.periodic
             and not self.active
-            and (
-                self.last_attempt is None
-                or now >= self.last_attempt + PERFORMANCE_PERIOD
-            )
+            and (deadline is None or now >= deadline)
         )
 
     def start(self, context, count, now):
@@ -124,8 +128,7 @@ class HttpTiming:
             self.status = "manual"
             return False
         if not context or not count:
-            self.last_attempt = now
-            self.status = "insufficient_timestamp_evidence"
+            self.finish(now, "insufficient_timestamp_evidence")
             return False
         self.context, self.route_count = context, count
         self.base = self.candidate = min(self.configured, MIN_SCAN_INTERVAL)
@@ -138,6 +141,11 @@ class HttpTiming:
 
     def finish(self, now, reason):
         self.last_attempt = now
+        self.last_result = {
+            "finished_at": now.isoformat(),
+            "status": reason,
+            "context": self.context,
+        }
         self.candidate = None
         self.started = None
         self.status = reason
@@ -273,6 +281,7 @@ class HttpTiming:
         return {
             "latest": self.latest,
             "previous": self.previous,
+            "last_result": self.last_result,
             "last_attempt": (
                 self.last_attempt.isoformat() if self.last_attempt else None
             ),
@@ -318,6 +327,17 @@ class HttpTiming:
         else:
             # Missing or incompatible evidence requires a fresh measurement.
             self.last_attempt = None
+        self.last_result = None
+        last_result = row.get("last_result")
+        if isinstance(last_result, dict) and last_result.get("context") == context:
+            try:
+                finished = datetime.fromisoformat(last_result["finished_at"])
+                if finished.tzinfo is not None and isinstance(
+                    last_result["status"], str
+                ):
+                    self.last_result = last_result
+            except (KeyError, TypeError, ValueError):
+                pass
 
 
 def performance_parameters(snapshot, inventory):

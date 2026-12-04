@@ -2596,6 +2596,7 @@ class RelayParameters:
                 "phase": getattr(error, "phase", None),
                 "observed_at": datetime.now(UTC).isoformat(),
             }
+        finished_at = datetime.now(UTC).isoformat()
         acquisition = (
             session.acquisition_stats
             if real_session and isinstance(session.acquisition_stats, dict)
@@ -2605,7 +2606,11 @@ class RelayParameters:
             **previous,
             "active_session_started_at": None,
             "last_session_started_at": previous["active_session_started_at"],
-            "last_session_finished_at": datetime.now(UTC).isoformat(),
+            "last_session_finished_at": finished_at,
+            "recent_outcomes": (
+                *previous.get("recent_outcomes", ())[-99:],
+                (finished_at, error is not None),
+            ),
             "last_acquisition": acquisition or previous["last_acquisition"],
             "last_failed_acquisition": (
                 acquisition

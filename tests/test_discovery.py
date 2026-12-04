@@ -19,7 +19,7 @@ import xml.etree.ElementTree as ET
 import zipfile
 import zlib
 from collections import Counter
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -64,8 +64,6 @@ class HttpTimingTests(unittest.TestCase):
         self.timing = discovery.HttpTiming(configured=60)
 
     def sample(self, timing, spacing, *, renewed=2, context="gateway"):
-        from datetime import timedelta
-
         self.now += timedelta(seconds=spacing)
         timing.observe(
             context,
@@ -95,6 +93,22 @@ class HttpTimingTests(unittest.TestCase):
         self.assertEqual(timing.status, "measured")
         self.assertEqual(len(timing.latest["samples"]), 4)
         self.assertEqual(timing.interval("different"), 60)
+
+    def test_recalibration_result_is_distinct_from_verified_profile(self):
+        timing = self.measured()
+        verified_at = timing.latest["finished_at"]
+        self.assertEqual(timing.last_result["status"], "measured")
+        self.now += timedelta(days=7)
+        self.assertTrue(timing.due(self.now))
+        timing.start("gateway", 2, self.now)
+        timing.finish(self.now, "http_failure")
+        self.assertEqual(timing.last_result["status"], "http_failure")
+        self.assertEqual(timing.latest["finished_at"], verified_at)
+        self.assertEqual(timing.next_due(), self.now + timedelta(days=7))
+        restored = discovery.HttpTiming(configured=60)
+        restored.restore(timing.checkpoint(), "gateway")
+        self.assertEqual(restored.last_result, timing.last_result)
+        self.assertEqual(restored.latest["finished_at"], verified_at)
 
     def test_cache_widens_without_fabricating_success(self):
         timing = self.timing

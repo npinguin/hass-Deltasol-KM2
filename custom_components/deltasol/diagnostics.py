@@ -55,6 +55,23 @@ def module_presence(current, historical):
     }
 
 
+def communication_error_rates(successful, failed, recent):
+    """Report completed attempts only, with an explicit bounded sample window."""
+    total = successful + failed
+    recent_failed = sum(failed for _, failed in recent)
+    return {
+        "error_rate_percent": round(100 * failed / total, 2) if total else None,
+        "error_rate_attempts": total,
+        "recent_error_rate_percent": (
+            round(100 * recent_failed / len(recent), 2) if recent else None
+        ),
+        "recent_error_rate_attempts": len(recent),
+        "recent_error_rate_failures": recent_failed,
+        "recent_error_rate_from": recent[0][0] if recent else None,
+        "recent_error_rate_to": recent[-1][0] if recent else None,
+    }
+
+
 def http_communication_summary(telemetry):
     """Compact evidence from normal HTTP polls, never a new network probe."""
     stats = telemetry.http_statistics
@@ -98,8 +115,13 @@ def http_communication_summary(telemetry):
         **{
             key: value
             for key, value in stats.items()
-            if key != "total_duration_seconds"
+            if key not in ("total_duration_seconds", "recent_outcomes")
         },
+        **communication_error_rates(
+            stats["successful_polls"],
+            stats["failed_polls"],
+            stats.get("recent_outcomes", ()),
+        ),
         "average_duration_seconds": (
             round(stats["total_duration_seconds"] / completed, 3) if completed else None
         ),
@@ -115,6 +137,29 @@ def http_communication_summary(telemetry):
         "recommended_poll_interval_seconds": normal if supported else None,
         "automatic_timing": telemetry.http_timing.automatic,
         "timing_status": telemetry.http_timing.status,
+        "last_recalibration_at": (
+            telemetry.http_timing.last_result["finished_at"]
+            if telemetry.http_timing.last_result
+            else None
+        ),
+        "last_recalibration_result": (
+            telemetry.http_timing.last_result["status"]
+            if telemetry.http_timing.last_result
+            else None
+        ),
+        "last_verified_at": (
+            telemetry.http_timing.latest["finished_at"]
+            if telemetry.http_timing.latest
+            else None
+        ),
+        "next_recalibration_at": (
+            due.isoformat() if (due := telemetry.http_timing.next_due()) else None
+        ),
+        "previous_verified_interval_seconds": (
+            telemetry.http_timing.previous["interval_seconds"]
+            if telemetry.http_timing.previous
+            else None
+        ),
         "timing_samples": (
             telemetry.http_timing.latest["samples"]
             if telemetry.http_timing.latest
@@ -170,6 +215,11 @@ def vbus_communication_summary(runtime):
                 "consecutive_transport_failures",
             )
         },
+        **communication_error_rates(
+            health.get("successful_sessions", 0),
+            health.get("failed_sessions", 0),
+            health.get("recent_outcomes", ()),
+        ),
         "connection_reuse_percent": (
             round(100 * health.get("reused_connections", 0) / total, 1)
             if total
@@ -248,6 +298,13 @@ def performance_summary(test):
         "periodic": report["periodic"],
         "wait_reason": report["wait_reason"],
         "next_due": report["next_due"],
+        "last_recalibration_at": (
+            report["latest"]["finished_at"] if report["latest"] else None
+        ),
+        "last_recalibration_result": (
+            report["latest"]["status"] if report["latest"] else None
+        ),
+        "retained_verified_timing": report["retained_verified_timing"],
         "active_sample_count": len(report["active_samples"]),
         "latest": compact(report["latest"]),
         "previous": compact(report["previous"]),
