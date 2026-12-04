@@ -10,7 +10,7 @@ import logging
 from dataclasses import dataclass
 from dataclasses import field as dataclass_field
 from datetime import UTC, datetime, timedelta
-from math import ceil, isfinite
+from math import isfinite
 from time import monotonic
 
 import voluptuous as vol
@@ -2565,10 +2565,8 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
         self.api.configure_parameter_timing(profile)
 
     def _background_read_gap(self):
-        return (
-            self.api.parameter_timing().get("background_gap_seconds")
-            or DISCOVERY_BATCH_GAP_SECONDS
-        )
+        gap = self.api.parameter_timing().get("background_gap_seconds")
+        return DISCOVERY_BATCH_GAP_SECONDS if gap is None else gap
 
     def _operational_refresh_interval(self):
         configured = self.api.parameter_timing().get("operational_refresh_seconds")
@@ -3267,25 +3265,21 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
             return
         context, _, _ = self._coupled_http_context(self.telemetry.data or {})
         transport = self.api.parameter_timing()
-        # Verify a modest-margin candidate using real spacing, not just the
-        # requested sleep. Keep the existing minimum and fault backoff.
+        # Healthy read-only trials start at zero. Failure and write guards
+        # are enforced independently at the existing serialized owner.
         candidate = None
         if test.automatic_timing and context and transport:
-            candidate = max(
-                ceil(transport["minimum_cooldown_seconds"] * 11.5) / 10,
-                transport.get("configured_overrides", {}).get("vbus_background_gap", 0),
+            candidate = test.probe_candidate(
+                snapshot,
+                context,
+                transport["minimum_cooldown_seconds"],
+                transport["default_idle_seconds"],
             )
-            if not 0 < candidate < min(5, transport["default_idle_seconds"]):
-                candidate = None
         async with parameter_read_slot(
             self._lock,
             self.api,
-            candidate
-            or (
-                transport.get("configured_overrides", {}).get("vbus_background_gap", 0)
-                if commissioning
-                else self._background_read_gap()
-            ),
+            0 if commissioning else self._background_read_gap(),
+            **({"probe_gap": candidate} if candidate is not None else {}),
         ):
             if (
                 self.runtime.closing
@@ -3327,6 +3321,7 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                     snapshot.controller,
                     names,
                     snapshot.changeset,
+                    *(() if candidate is None else (None, None, candidate)),
                 )
             except VBusTransientError as caught:
                 error = caught
@@ -3402,8 +3397,20 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                 reason,
                 timing=probe,
             )
-            if not test.active and not reason:
-                self._sync_transport_timing(snapshot)
+            if not test.active:
+                if (
+                    probe is not None
+                    and context == current_context
+                    and (
+                        getattr(error, "phase", None) in ("acquire", "response", "release")
+                        or after.get("read_resync_attempts", 0)
+                        > before.get("read_resync_attempts", 0)
+                    )
+                ):
+                    test.retry_after_timing_fault(snapshot, context, candidate)
+                elif test.latest and test.latest["status"] == "complete":
+                    test.retry_probe_gap = test.retry_probe_context = None
+                    self._sync_transport_timing(snapshot)
             if _parameter_grant_failed(error) or after.get(
                 "consecutive_transport_failures", 0
             ):

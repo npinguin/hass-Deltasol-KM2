@@ -498,7 +498,7 @@ def restore_performance_report(row):
                     not isinstance(timing, dict)
                     or not isinstance(timing.get("http_context"), str)
                     or not re.fullmatch(r"[0-9a-f]{64}", timing["http_context"])
-                    or not 0 < number(timing["candidate"]) <= 5
+                    or not 0 <= number(timing["candidate"]) <= 5
                     or number(timing["actual_gap"]) < timing["candidate"]
                     or (
                         timing.get("renewal_revision") is not None
@@ -589,6 +589,24 @@ class VBusPerformanceTest:
     verified_reports: list = field(default_factory=list)
     last_probe_session: int | None = None
     last_probe_http_revision: int | None = None
+    retry_probe_gap: float | None = None
+    retry_probe_context: tuple | None = None
+
+    def probe_candidate(self, snapshot, http_context, minimum, idle_limit):
+        """Begin at zero; only a measured timing fault widens the trial."""
+        context = (self.profile_context(snapshot.controller, snapshot.changeset), http_context)
+        if context != self.retry_probe_context:
+            self.retry_probe_gap = self.retry_probe_context = None
+        candidate = max(minimum, self.retry_probe_gap or 0)
+        return candidate if candidate < min(5, idle_limit) else None
+
+    def retry_after_timing_fault(self, snapshot, http_context, candidate):
+        """Queue one larger trial after ordinary fault recovery, never a write retry."""
+        following = next((gap for gap in (0.05, 0.1, 0.25, 0.5, 1, 1.5, 2, 3) if gap > candidate), None)
+        self.retry_probe_gap = following
+        self.retry_probe_context = (self.profile_context(snapshot.controller, snapshot.changeset), http_context)
+        if following is not None:
+            self.request()
 
     def profile_context(self, controller, changeset):
         """Bind measured settings to the exact installation and transport."""
@@ -748,6 +766,7 @@ class VBusPerformanceTest:
                 and (timing := sample.get("timing"))
                 and timing["candidate"] == gap
                 and timing["http_context"] == http_context
+                and (sample["reused_connections"] == 1 if self.keep_connected else sample["tcp_connections"] == 1)
                 and gap <= timing["actual_gap"] <= gap + max(0.25, gap * 0.15)
             ]
             renewals = {

@@ -2291,7 +2291,7 @@ async def run_parameter_job(hass, function, *args):
 
 
 @asynccontextmanager
-async def parameter_read_slot(owner, api, minimum_gap=0, *, wakeup=None):
+async def parameter_read_slot(owner, api, minimum_gap=0, *, wakeup=None, probe_gap=None):
     """Wait for normal traffic outside the owner; allow capture to stop."""
     while True:
         if wakeup is not None and wakeup.is_set():
@@ -2301,7 +2301,9 @@ async def parameter_read_slot(owner, api, minimum_gap=0, *, wakeup=None):
             if wakeup is not None and wakeup.is_set():
                 yield False
                 return
-            if minimum_gap is None:
+            if probe_gap is not None:
+                delay = api.parameter_cooldown_remaining(probe_gap=probe_gap)
+            elif minimum_gap is None:
                 # A prioritized read still waits for the transport's base
                 # cooldown/backoff, without the optional background gap.
                 delay = api.parameter_cooldown_remaining()
@@ -2419,6 +2421,7 @@ class RelayParameters:
         self._idle_timer = None
         self._next_session = 0.0
         self._last_session_end = None
+        self._last_read_released = False
         self._timing_profile = None
         self._timing_overrides = timing_overrides(timing_options or {})
         self._rejected_timing = None
@@ -2484,7 +2487,11 @@ class RelayParameters:
         self._timing_profile = dict(profile) if profile else None
 
     def _minimum_cooldown(self):
-        return max(SESSION_GAP_SECONDS, self._timing_overrides["vbus_minimum_cooldown"])
+        # A verified zero is valid. The old guard is fallback, not a floor.
+        return self._timing_overrides["vbus_minimum_cooldown"]
+
+    def _default_cooldown(self):
+        return self._minimum_cooldown() or SESSION_GAP_SECONDS
 
     def _default_idle(self):
         return self._timing_overrides["vbus_idle_timeout"] or SESSION_IDLE_SECONDS
@@ -2499,7 +2506,18 @@ class RelayParameters:
             else self._default_idle()
         )
 
-    def cooldown_remaining(self, minimum_gap=0):
+    def cooldown_remaining(self, minimum_gap=0, *, probe_gap=None):
+        # Only a successful, positively released read may bypass its
+        # conservative healthy guard for a controlled read-only trial.
+        # An outstanding failure or write guard remains authoritative.
+        if (
+            probe_gap is not None
+            and self._last_read_released
+            and not self._failure_streak
+            and self._last_session_end is not None
+        ):
+            gap = max(probe_gap, minimum_gap, self._minimum_cooldown())
+            return max(0, self._last_session_end + gap - monotonic())
         if not self._next_session:
             return 0
         if self._last_session_end is not None:
@@ -2518,10 +2536,10 @@ class RelayParameters:
             return (
                 max(minimum, profile["gap"])
                 if profile and not self._timing_overrides["vbus_minimum_cooldown"]
-                else minimum
+                else self._default_cooldown()
             )
         return max(
-            minimum,
+            self._default_cooldown(),
             SESSION_FAILURE_GAPS[
                 min(self._failure_streak, len(SESSION_FAILURE_GAPS)) - 1
             ],
@@ -2654,11 +2672,22 @@ class RelayParameters:
         }
 
     @contextmanager
-    def _session(self, address, *, acquire=True, reuse=False):
+    def _session(self, address, *, acquire=True, reuse=False, probe_gap=None):
         """Serialize grants; reuse only a positively released read connection."""
         with self._lock:
             waiting = monotonic()
-            delay = self.cooldown_remaining()
+            if probe_gap is not None and (
+                not reuse or not 0 <= probe_gap <= 5
+            ):
+                raise ValueError("Invalid read-only timing trial")
+            delay = self.cooldown_remaining(probe_gap=probe_gap)
+            if not reuse and self._last_session_end is not None:
+                # Scalar read probes do not establish post-write settling or
+                # safe accelerated mutation/reconnect behavior.
+                delay = max(
+                    delay,
+                    self._last_session_end + self._default_cooldown() - monotonic(),
+                )
             if delay > 0:
                 sleep(delay)
             started = monotonic()
@@ -2726,9 +2755,20 @@ class RelayParameters:
                     self._retain_connection()
                 else:
                     self._close_connection()
+                self._last_read_released = (
+                    reuse
+                    and failure is None
+                    and session is not None
+                    and session.release_failed is False
+                    and session.release_confirmation
+                    in ("controller_offer", "controller_live_packet")
+                )
                 self._last_session_end = monotonic()
                 elapsed = self._last_session_end - started
-                self._next_session = self._last_session_end + self._cooldown()
+                gap = self._cooldown()
+                if not self._last_read_released:
+                    gap = max(gap, self._default_cooldown())
+                self._next_session = self._last_session_end + gap
                 self._record_session(
                     session,
                     failure,
@@ -2739,9 +2779,11 @@ class RelayParameters:
                 )
                 self._health = {**self._health, "last_inter_grant_seconds": inter_grant}
 
-    def _read_only_session(self, address, operation):
+    def _read_only_session(self, address, operation, *, probe_gap=None):
         """One bounded same-connection resync after a confirmed release."""
-        with self._session(address, acquire=False, reuse=True) as session:
+        with self._session(
+            address, acquire=False, reuse=True, probe_gap=probe_gap
+        ) as session:
             session.read_resync_attempts = 0
             session.read_resync_successes = 0
             try:
@@ -3593,7 +3635,8 @@ class RelayParameters:
         )
 
     def read_configuration_batch(
-        self, telemetry, controller, names, changeset, packed=None, stable=None
+        self, telemetry, controller, names, changeset, packed=None, stable=None,
+        probe_gap=None,
     ):
         """One bounded read batch using the existing session and identity gates."""
         inventory = device_inventory(telemetry)
@@ -3625,7 +3668,7 @@ class RelayParameters:
                 **({"stable": stable} if stable else {}),
             )
 
-        observations = self._read_only_session(profile.address, read)
+        observations = self._read_only_session(profile.address, read, probe_gap=probe_gap)
         return {name: observations[name] for name in names}
 
     def set_configuration(
