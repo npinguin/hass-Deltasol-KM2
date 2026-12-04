@@ -171,6 +171,63 @@ if [[ "$phase" == prepare || "$phase" == verify-inputs ]]; then
   fi
   exit 0
 fi
+verify_installed_package() {
+  python - "$1" "$2" <<'PY'
+import sys
+from pathlib import Path
+from zipfile import ZipFile
+
+package, installed = map(Path, sys.argv[1:])
+with ZipFile(package) as archive:
+    expected = {row.filename for row in archive.infolist() if not row.is_dir()}
+    actual = {
+        str(path.relative_to(installed))
+        for path in installed.rglob("*")
+        if path.is_file()
+    }
+    assert actual == expected, (actual - expected, expected - actual)
+    for name in expected:
+        assert (installed / name).read_bytes() == archive.read(name), name
+PY
+}
+if [[ "$phase" == performance ]]; then
+  variant="${2:?performance variant required}"
+  scenario="${3:?performance scenario required}"
+  case "$variant" in
+    baseline) package="$Q/rollback/deltasol.zip" ;;
+    candidate) package="$Q/deltasol.zip" ;;
+    *) echo "::error::Unknown performance variant: $variant"; exit 2 ;;
+  esac
+  P="$Q/performance/$variant"
+  config="$P/custom_components/deltasol"
+  case "$scenario" in
+    cold)
+      budget=360
+      test ! -e "$config"
+      mkdir -p "$config"
+      unzip -q "$package" -d "$config"
+      if [[ "$variant" == candidate ]]; then
+        jq '.cadence.ids' "$Q/performance/baseline/performance-restored.json" > "$P/performance-cohort.json"
+      fi
+      ;;
+    restored) budget=540 ;;
+    *) echo "::error::Unknown performance scenario: $scenario"; exit 2 ;;
+  esac
+  verify_installed_package "$package" "$config"
+  container="deltasol-qualification-performance-$variant-$scenario"
+  trap 'docker rm -f "$container" >/dev/null 2>&1 || true' EXIT
+  started=$SECONDS
+  echo "QUALIFICATION_PERFORMANCE_PHASE $variant/$scenario (limit ${budget}s)"
+  timeout --kill-after=15s "$budget" docker run --rm --name "$container" \
+    --network host --entrypoint python3 \
+    -e PYTHONDONTWRITEBYTECODE=1 \
+    -v "$P:/qualification" \
+    -v "$GITHUB_WORKSPACE/tests/qualify_ha.py:/qualify.py:ro" \
+    -v "$Q/BXPLUS_2.08.zip:/reference/BXPLUS_2.08.zip:ro" \
+    "$HA_IMAGE" /qualify.py /qualification "smoke-performance-$scenario"
+  echo "QUALIFICATION_PERFORMANCE_PHASE $variant/$scenario completed in $((SECONDS - started))s"
+  exit 0
+fi
 config="$Q/config/custom_components/deltasol"
 phase_timeout=480
 case "$phase" in
@@ -194,23 +251,7 @@ fi
 if [[ -z "$package" ]]; then
   package="$Q/deltasol.zip"
 fi
-python - "$package" "$config" <<'PY'
-import sys
-from pathlib import Path
-from zipfile import ZipFile
-
-package, installed = map(Path, sys.argv[1:])
-with ZipFile(package) as archive:
-    expected = {row.filename for row in archive.infolist() if not row.is_dir()}
-    actual = {
-        str(path.relative_to(installed))
-        for path in installed.rglob("*")
-        if path.is_file()
-    }
-    assert actual == expected, (actual - expected, expected - actual)
-    for name in expected:
-        assert (installed / name).read_bytes() == archive.read(name), name
-PY
+verify_installed_package "$package" "$config"
 container="deltasol-qualification-$phase"
 trap 'docker rm -f "$container" >/dev/null 2>&1 || true' EXIT
 started=$SECONDS

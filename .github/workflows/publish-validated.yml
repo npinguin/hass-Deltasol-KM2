@@ -440,12 +440,13 @@ jobs:
             docker rm -f "deltasol-qualification-$phase" >/dev/null 2>&1 || true
           done
 
-  qualify-performance:
-    name: Exact predecessor and candidate comparative performance
+  qualify-predecessor-performance:
+    name: Exact predecessor comparative performance
     needs: qualify-package
     runs-on: ubuntu-latest
-    # Independent clean directories, identical predecessor-derived cohort.
-    timeout-minutes: 36
+    timeout-minutes: 18
+    outputs:
+      artifact_name: ${{ steps.receipt.outputs.artifact_name }}
     env:
       HA_IMAGE: ${{ needs.qualify-package.outputs.ha_image }}
     steps:
@@ -459,33 +460,72 @@ jobs:
       - name: Verify identical package inputs and prepare isolated HA
         shell: bash
         run: bash tests/qualify_phase.sh prepare
-      - name: Compare exact packaged predecessor and candidate performance
-        shell: bash
+      - name: Exact predecessor — cold startup
+        run: bash tests/qualify_phase.sh performance baseline cold
+      - name: Exact predecessor — restored workload and connection modes
+        run: bash tests/qualify_phase.sh performance baseline restored
+      - name: Record actual predecessor metrics and input identity
+        id: receipt
         run: |
           set -euo pipefail
           Q="$RUNNER_TEMP/deltasol-qualification"
-          P="$Q/performance"
-          mkdir -p "$P/baseline/custom_components/deltasol" "$P/candidate/custom_components/deltasol"
-          unzip -q "$Q/rollback/deltasol.zip" -d "$P/baseline/custom_components/deltasol"
-          unzip -q "$Q/deltasol.zip" -d "$P/candidate/custom_components/deltasol"
-          for variant in baseline candidate; do
-            if [[ "$variant" == candidate ]]; then
-              jq '.cadence.ids' "$P/baseline/performance-restored.json" > "$P/candidate/performance-cohort.json"
-            fi
-            for phase in cold restored; do
-              budget=360
-              if [[ "$phase" == restored ]]; then budget=540; fi
-              container="deltasol-qualification-performance-$variant-$phase"
-              echo "QUALIFICATION_PERFORMANCE_PHASE $variant/$phase (limit ${budget}s)"
-              timeout --kill-after=15s "$budget" docker run --rm --name "$container" \
-                --network host --entrypoint python3 \
-                -e PYTHONDONTWRITEBYTECODE=1 \
-                -v "$P/$variant:/qualification" \
-                -v "$GITHUB_WORKSPACE/tests/qualify_ha.py:/qualify.py:ro" \
-                -v "$Q/BXPLUS_2.08.zip:/reference/BXPLUS_2.08.zip:ro" \
-                "$HA_IMAGE" /qualify.py /qualification "smoke-performance-$phase"
-            done
-          done
+          B="$Q/performance/baseline"
+          test -s "$B/performance-cold.json"
+          test -s "$B/performance-restored.json"
+          cp "$Q/source-tree" "$Q/inputs.sha256" "$B/"
+          echo "artifact_name=qualification-predecessor-performance-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.receipt.outputs.artifact_name }}
+          path: |
+            ${{ runner.temp }}/deltasol-qualification/performance/baseline/performance-cold.json
+            ${{ runner.temp }}/deltasol-qualification/performance/baseline/performance-restored.json
+            ${{ runner.temp }}/deltasol-qualification/performance/baseline/source-tree
+            ${{ runner.temp }}/deltasol-qualification/performance/baseline/inputs.sha256
+          if-no-files-found: error
+          retention-days: 7
+
+  qualify-performance:
+    name: Exact candidate comparative performance and automatic policy
+    needs: [qualify-package, qualify-predecessor-performance]
+    runs-on: ubuntu-latest
+    # The predecessor runs separately. Only its actual metrics and exact
+    # input identity cross the runner boundary, never HA or vendor state.
+    timeout-minutes: 23
+    env:
+      HA_IMAGE: ${{ needs.qualify-package.outputs.ha_image }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 0
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ needs.qualify-package.outputs.artifact_name }}
+          path: ${{ runner.temp }}/deltasol-qualification
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ needs.qualify-predecessor-performance.outputs.artifact_name }}
+          path: ${{ runner.temp }}/deltasol-qualification/performance/baseline
+      - name: Verify identical package inputs and prepare isolated HA
+        shell: bash
+        run: bash tests/qualify_phase.sh prepare
+      - name: Verify predecessor metrics use the same exact inputs
+        run: |
+          set -euo pipefail
+          Q="$RUNNER_TEMP/deltasol-qualification"
+          B="$Q/performance/baseline"
+          cmp "$Q/source-tree" "$B/source-tree"
+          cmp "$Q/inputs.sha256" "$B/inputs.sha256"
+          jq -e '.cadence.ids | length > 0' "$B/performance-restored.json"
+      - name: Exact candidate — cold startup
+        run: bash tests/qualify_phase.sh performance candidate cold
+      - name: Exact candidate — restored workload and connection modes
+        run: bash tests/qualify_phase.sh performance candidate restored
+      - name: Compare exact predecessor and candidate observations
+        shell: bash
+        run: |
+          set -euo pipefail
+          P="$RUNNER_TEMP/deltasol-qualification/performance"
           python - "$P" <<'PY'
           import json
           import sys
@@ -564,18 +604,17 @@ jobs:
         shell: bash
         run: |
           docker rm -f deltasol-qualification-communication >/dev/null 2>&1 || true
-          for variant in baseline candidate; do
-            for phase in cold restored; do
-              docker rm -f "deltasol-qualification-performance-$variant-$phase" >/dev/null 2>&1 || true
-            done
+          for phase in cold restored; do
+            docker rm -f "deltasol-qualification-performance-candidate-$phase" >/dev/null 2>&1 || true
           done
 
   qualify-ha:
     name: Seal complete exact-artifact qualification
-    needs: [qualify-package, qualify-lifecycle, qualify-performance]
+    needs: [qualify-package, qualify-lifecycle, qualify-predecessor-performance, qualify-performance]
     if: >-
       !cancelled() && needs.qualify-package.result == 'success' &&
       needs.qualify-lifecycle.result == 'success' &&
+      needs.qualify-predecessor-performance.result == 'success' &&
       needs.qualify-performance.result == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 10
