@@ -899,9 +899,7 @@ class VBusPerformanceTest:
             if gap < idle <= 10:
                 # Use the same observed grant-occupancy counter as normal
                 # admission. Rounded phase durations are not load evidence.
-                occupied = sum(
-                    sample.get("occupied_seconds", 0) for sample in verified
-                )
+                occupied = sum(sample.get("occupied_seconds", 0) for sample in verified)
                 observation = sum(
                     sample["elapsed_seconds"] + sample["timing"]["actual_gap"]
                     for sample in verified
