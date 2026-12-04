@@ -505,6 +505,28 @@ class ParameterTests(unittest.TestCase):
         self.assertFalse(snapshot.configuration)
         self.assertFalse(snapshot.capabilities)
 
+    def test_recovery_inventory_demand_excludes_live_and_inactive_settings(self):
+        names = ("Missing", "Live", "Disabled", "Inactive", "Refused")
+        caps = {
+            name: SimpleNamespace(setting=SimpleNamespace(name=name))
+            for name in names
+        }
+        snapshot = parameters.RelayDiscovery(
+            None,
+            {},
+            {},
+            configuration={"Live": caps["Live"]},
+            retained_settings={name: (cap, None) for name, cap in caps.items()},
+            property_reasons={
+                "Disabled": "monitoring_disabled",
+                "Inactive": "inactive",
+                "Refused": "read_refused",
+            },
+        )
+        self.assertEqual(snapshot.recovery_inventory_names(), {"Missing", "Refused"})
+        self.assertEqual(set(snapshot.configuration), {"Live"})
+        self.assertEqual(set(snapshot.retained_settings), set(names))
+
     def test_due_scope_preserves_fairness_and_recent_observations(self):
         now = datetime.now(UTC)
         interval = timedelta(seconds=5)
@@ -8242,6 +8264,9 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
             "identity_missing",
             "identity_lost_during_recovery",
             "replacement",
+            "recovered_inventory",
+            "recovered_startup",
+            "recovered_relay",
         ):
             with self.subTest(phase=phase):
                 owner = SimpleNamespace(
@@ -8381,6 +8406,40 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                                 )
                     finally:
                         observed.return_value = (None, identity)
+                    continue
+                if phase.startswith("recovered_"):
+                    owner._control_recovery = True
+                    owner._configuration_hints = Mock(return_value={})
+                    owner._recovery_interval = Mock(return_value=timedelta(seconds=1))
+                    snapshot.recovery_setting_names = Mock(return_value={"operating"})
+                    snapshot.recovery_inventory_names = Mock(return_value={"missing"})
+                    if phase == "recovered_startup":
+                        owner._last_full_attempt = None
+                    if phase == "recovered_relay":
+                        owner._pending_relay_recovery.add("relay")
+                    health.return_value = {"consecutive_transport_failures": 0}
+                    read = AsyncMock(return_value=snapshot)
+                    namespace["refresh_relay_modes"] = read
+                    self.assertIs(await refresh(owner), snapshot)
+                    self.assertEqual(
+                        owner._last_full_attempt,
+                        None if phase == "recovered_startup" else 99,
+                    )
+                    if phase == "recovered_inventory":
+                        self.assertEqual(owner._pending_names, {"missing"})
+                        self.assertFalse(owner._control_recovery)
+                        snapshot.recovery_inventory_names.assert_called_once()
+                    else:
+                        self.assertFalse(owner._pending_names)
+                        snapshot.recovery_inventory_names.assert_not_called()
+                    if phase == "recovered_relay":
+                        self.assertEqual(
+                            read.call_args.kwargs["scope"].recovery_relays,
+                            frozenset({"relay"}),
+                        )
+                        self.assertTrue(owner._control_recovery)
+                    else:
+                        self.assertTrue(read.call_args.kwargs["scope"].control_recovery)
                     continue
                 if phase == "real_fault":
                     with self.assertRaisesRegex(RuntimeError, "parameter access"):

@@ -863,6 +863,16 @@ class RelayDiscovery:
         )
         return names & {setting.name for setting in settings}
 
+    def recovery_inventory_names(self):
+        """Schedule missing known settings after operational recovery, not a rescan."""
+        return {
+            cap.setting.name
+            for uid, (cap, _) in self.retained_settings.items()
+            if uid not in self.configuration
+            and self.property_reasons.get(cap.setting.name)
+            not in ("inactive", "monitoring_disabled")
+        }
+
     def affected_configuration(self, *names, timer_owner=None):
         """Find affected properties once for a set of changed native names."""
         changed = set(names)

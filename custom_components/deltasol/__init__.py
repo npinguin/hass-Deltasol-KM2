@@ -3274,10 +3274,8 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                 ):
                     self._last_full_attempt = monotonic()
                 if scope and scope.recovery_relays:
-                    # A targeted success does not renew the full-scan deadline.
-                    # Revalidate remaining historical capabilities on the next
-                    # ordinary coordinator cycle.
-                    self._last_full_attempt = None
+                    # A targeted success does not renew or invalidate the
+                    # inventory deadline. The operating cohort still follows.
                     self.update_interval = self._recovery_interval()
                 elif recovering_controls:
                     health = self.api.parameter_transport_health() or {}
@@ -3287,7 +3285,15 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                         # Any correlated local refusal stays in failed_objects;
                         # a healthy transport must not create an endless P0 loop.
                         self._control_recovery = False
-                    self._last_full_attempt = None
+                        if self._last_full_attempt is not None:
+                            # Same-owner recovery withdrew live observations,
+                            # not the verified catalogue. Revalidate only the
+                            # missing known settings via explicit read demand.
+                            # A real startup/invalidation still has a None
+                            # deadline and keeps its complete discovery plan.
+                            self._pending_names.update(
+                                result.recovery_inventory_names()
+                            )
                     self.update_interval = self._recovery_interval()
                 else:
                     # A partial routine refresh can report completed observations
