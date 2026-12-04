@@ -8081,41 +8081,72 @@ class ActionCompletionTests(unittest.IsolatedAsyncioTestCase):
         identity = object()
         snapshot = SimpleNamespace(controller=identity, changeset=123)
         refresh = AsyncMock(side_effect=parameters.VBusError("read failed"))
+        observed = Mock(return_value=(None, identity))
         namespace = {
             "HomeAssistantError": ValueError,
             "VBusError": parameters.VBusError,
             "VBusTransientError": parameters.VBusTransientError,
             "RefreshScope": parameters.RefreshScope,
-            "find_profile": lambda inventory: (None, identity),
+            "find_profile": observed,
             "refresh_relay_modes": refresh,
         }
         exec(  # noqa: S102
             compile(ast.Module(body=[method], type_ignores=[]), str(path), "exec"),
             namespace,
         )
-        coordinator = SimpleNamespace(
-            data=snapshot,
-            telemetry=SimpleNamespace(last_update_success=True, observed_inventory={}),
-            runtime=SimpleNamespace(closing=False),
-            last_update_success=True,
-            _check_open=Mock(),
-            _configuration_hints=Mock(return_value={}),
-            _configuration_catalog=Mock(return_value=None),
-            _pending_names=set(),
-            _pending_weekly_owners=set(),
-            async_set_update_error=Mock(),
-            _publish_action=Mock(),
-        )
-        with self.assertRaisesRegex(ValueError, "Mutation verified"):
-            await namespace["_async_confirm_action_dependencies"](
-                coordinator, {"dependent"}, {"weekly"}
-            )
-        self.assertEqual(coordinator._pending_names, {"dependent"})
-        self.assertEqual(coordinator._pending_weekly_owners, {"weekly"})
-        self.assertIs(coordinator.data, snapshot)
-        coordinator.async_set_update_error.assert_called_once()
-        coordinator._publish_action.assert_not_called()
-        refresh.assert_awaited_once()
+        for fault in ("same", "missing", "http_lost", "replacement", "transient"):
+            with self.subTest(fault=fault):
+                current = identity
+                if fault == "missing":
+                    current = None
+                elif fault == "replacement":
+                    current = object()
+                observed.return_value = (None, current)
+                refresh.reset_mock()
+                refresh.side_effect = (
+                    parameters.VBusTransientError("read failed", "read")
+                    if fault == "transient"
+                    else parameters.VBusError("read failed")
+                )
+                coordinator = SimpleNamespace(
+                    data=snapshot,
+                    telemetry=SimpleNamespace(
+                        last_update_success=fault != "http_lost", observed_inventory={}
+                    ),
+                    runtime=SimpleNamespace(closing=False),
+                    last_update_success=True,
+                    _check_open=Mock(),
+                    _configuration_hints=Mock(return_value={}),
+                    _configuration_catalog=Mock(return_value=None),
+                    _pending_names=set(),
+                    _pending_weekly_owners=set(),
+                    _request_control_recovery=Mock(),
+                    async_set_update_error=Mock(),
+                    _publish_action=Mock(),
+                )
+                with self.assertRaisesRegex(ValueError, "Mutation verified"):
+                    await namespace["_async_confirm_action_dependencies"](
+                        coordinator, {"dependent"}, {"weekly"}
+                    )
+                self.assertEqual(
+                    coordinator._pending_names,
+                    set() if fault == "replacement" else {"dependent"},
+                )
+                self.assertEqual(
+                    coordinator._pending_weekly_owners,
+                    set() if fault == "replacement" else {"weekly"},
+                )
+                self.assertIs(coordinator.data, snapshot)
+                self.assertEqual(
+                    coordinator.async_set_update_error.call_count,
+                    int(fault != "transient"),
+                )
+                self.assertEqual(
+                    coordinator._request_control_recovery.call_count,
+                    int(fault in ("missing", "http_lost", "transient")),
+                )
+                coordinator._publish_action.assert_not_called()
+                refresh.assert_awaited_once()
 
 
 class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
