@@ -6630,6 +6630,7 @@ async def field_paced_cadence(relay, ids, normal_read_gap):
     telemetry = relay.telemetry
     assert ids and ids <= operational_ids(relay.data)
     await await_native_control_recovery(relay, ids)
+    original_interval = telemetry._normal_http_interval or telemetry.update_interval
     original_packets = (
         Peer.packet_timestamp,
         Peer.snapshot_timestamp,
@@ -6648,8 +6649,12 @@ async def field_paced_cadence(relay, ids, normal_read_gap):
         Peer.paced_http.clear()
         Peer.paced_acquiring.clear()
         Peer.paced_wire = pacing
+        # HA exposes update_interval as a property with a setter, not a
+        # deletable instance attribute. Use that setter on both releases.
+        telemetry.update_interval = timedelta(seconds=5)
+        if telemetry._normal_http_interval is not None:
+            telemetry._normal_http_interval = telemetry.update_interval
         with (
-            patch.object(telemetry, "update_interval", timedelta(seconds=5)),
             patch("custom_components.deltasol.parameters.SESSION_GAP_SECONDS", 1.5),
             patch.object(deltasol, "DISCOVERY_BATCH_GAP_SECONDS", normal_read_gap),
         ):
@@ -6665,6 +6670,13 @@ async def field_paced_cadence(relay, ids, normal_read_gap):
                 "http_interval_seconds": 5,
                 "window_seconds": 150,
             }
+        # Emit the actual window before any acceptance assertion, so failed
+        # comparative cases retain their wire, freshness and availability proof.
+        print(
+            "DEVELOPER_PERFORMANCE field-paced observation "
+            + json.dumps(metrics, sort_keys=True),
+            flush=True,
+        )
         assert metrics["traffic"]["grants"] > 0
         assert metrics["peer_http"]["polls"] >= 2
         assert metrics["peer_http"].get("cached", 0) > 0, metrics["peer_http"]
@@ -6680,6 +6692,12 @@ async def field_paced_cadence(relay, ids, normal_read_gap):
             Peer.snapshot_timestamp,
             Peer.all_packet_timestamps,
         ) = original_packets
+        # Preserve a real outage's adaptive cadence until the normal HTTP
+        # refresh restores its configured interval. Otherwise restore directly.
+        if telemetry._normal_http_interval is not None:
+            telemetry._normal_http_interval = original_interval
+        else:
+            telemetry.update_interval = original_interval
         await telemetry.async_refresh()
 
 
