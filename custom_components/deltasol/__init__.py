@@ -2917,7 +2917,9 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                     return
                 if test.latest is not previous:
                     test.commissioning_status = (
-                        "measured" if test.latest["status"] == "complete" else "deferred"
+                        "measured"
+                        if test.latest["status"] == "complete"
+                        else "deferred"
                     )
                     return
                 if len(test.samples) <= before:
