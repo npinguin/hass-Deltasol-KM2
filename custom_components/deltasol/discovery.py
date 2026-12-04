@@ -135,14 +135,11 @@ class HttpTiming:
 
     def due(self, now):
         deadline = self.next_due()
-        return (
-            not self.active
-            and (
-                self.requested
-                or (
-                    (self.periodic or self.startup_pending)
-                    and (deadline is None or now >= deadline)
-                )
+        return not self.active and (
+            self.requested
+            or (
+                (self.periodic or self.startup_pending)
+                and (deadline is None or now >= deadline)
             )
         )
 
@@ -353,7 +350,9 @@ class HttpTiming:
                 finished = datetime.fromisoformat(profile["finished_at"])
                 if (
                     type(interval) is not int
-                    or not max(1, self.minimum_interval) <= interval <= self.search_limit
+                    or not max(1, self.minimum_interval)
+                    <= interval
+                    <= self.search_limit
                     or type(count) is not int
                     or count <= 0
                     or finished.tzinfo is None
@@ -623,11 +622,7 @@ class VBusPerformanceTest:
     def retry_after_timing_fault(self, snapshot, http_context, candidate):
         """Queue one larger trial after ordinary fault recovery, never a write retry."""
         following = next(
-            (
-                gap
-                for gap in (0.05, 0.1, 0.25, 0.5, 1, 1.5, 2, 3)
-                if gap > candidate
-            ),
+            (gap for gap in (0.05, 0.1, 0.25, 0.5, 1, 1.5, 2, 3) if gap > candidate),
             None,
         )
         self.confirming_probe_gap = None
@@ -646,7 +641,9 @@ class VBusPerformanceTest:
     def margin_confirmed(self, candidate):
         return candidate == 0 or candidate == self.confirming_probe_gap
 
-    def prepare_margin_confirmation(self, snapshot, http_context, candidate, idle_limit):
+    def prepare_margin_confirmation(
+        self, snapshot, http_context, candidate, idle_limit
+    ):
         """A nonzero candidate is evidence only until the margin is tested."""
         if candidate is None or self.margin_confirmed(candidate) or not http_context:
             return False
@@ -830,9 +827,7 @@ class VBusPerformanceTest:
                 and (timing := sample.get("timing"))
                 and timing["candidate"] == gap
                 and timing["http_context"] == http_context
-                and (
-                    not require_margin or gap == 0 or timing.get("margin_confirmed")
-                )
+                and (not require_margin or gap == 0 or timing.get("margin_confirmed"))
                 and (
                     sample["reused_connections"] == 1
                     if self.keep_connected

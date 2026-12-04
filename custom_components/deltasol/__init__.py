@@ -2594,11 +2594,14 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
     @staticmethod
     def _operating_ids(snapshot):
         return set(snapshot.capabilities) | {
-            uid for uid, cap in snapshot.configuration.items()
+            uid
+            for uid, cap in snapshot.configuration.items()
             if is_operating_control(cap.setting)
         }
 
-    def _observe_operating_timing(self, previous, result, scope, before, after, elapsed):
+    def _observe_operating_timing(
+        self, previous, result, scope, before, after, elapsed
+    ):
         """Measure actual complete operating cohorts, not scalar batch estimates."""
         timing = self.api.parameter_timing()
         load = timing.get("communication_load", {}).get("target_percent")
@@ -2613,14 +2616,20 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
             self._operating_timing_context = context
             self._operating_timing_pending = set(ids)
         if (
-            not ids or not scope or not scope.routine or scope.rotate_inventory
-            or scope.objects or result.incomplete or result.failed_objects
+            not ids
+            or not scope
+            or not scope.routine
+            or scope.rotate_inventory
+            or scope.objects
+            or result.incomplete
+            or result.failed_objects
             or before.get("failed_sessions") != after.get("failed_sessions")
             or before.get("read_resync_attempts") != after.get("read_resync_attempts")
         ):
             return
         renewed = {
-            uid for uid in ids
+            uid
+            for uid in ids
             if (stamp := result.observation_times.get(uid)) is not None
             and stamp != previous.observation_times.get(uid)
         }
@@ -3491,7 +3500,8 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                     probe is not None
                     and context == current_context
                     and (
-                        getattr(error, "phase", None) in ("acquire", "response", "release")
+                        getattr(error, "phase", None)
+                        in ("acquire", "response", "release")
                         or after.get("read_resync_attempts", 0)
                         > before.get("read_resync_attempts", 0)
                     )
@@ -3817,7 +3827,11 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                     result = result.reconcile(self.data)
                 health = self.api.parameter_transport_health() or {}
                 self._observe_operating_timing(
-                    previous, result, scope, operating_before, health,
+                    previous,
+                    result,
+                    scope,
+                    operating_before,
+                    health,
                     monotonic() - operating_started,
                 )
                 optional = not recovering_controls and not health.get(

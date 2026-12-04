@@ -57,9 +57,9 @@ STEP_AUTH_DATA_SCHEMA = vol.Schema(
 
 STEP_OPTIONS_DATA_SCHEMA = vol.Schema(
     {
-        vol.Optional(CONF_SCAN_INTERVAL, default=DEFAULT_HTTP_MINIMUM_INTERVAL): vol.All(
-            vol.Coerce(int), vol.Range(min=0)
-        ),
+        vol.Optional(
+            CONF_SCAN_INTERVAL, default=DEFAULT_HTTP_MINIMUM_INTERVAL
+        ): vol.All(vol.Coerce(int), vol.Range(min=0)),
     }
 )
 

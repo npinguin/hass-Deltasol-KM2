@@ -382,7 +382,13 @@ class DeltasolApi:
         return result
 
     def read_configuration_batch(
-        self, telemetry, controller, names, changeset, packed=None, stable=None,
+        self,
+        telemetry,
+        controller,
+        names,
+        changeset,
+        packed=None,
+        stable=None,
         probe_gap=None,
     ):
         """Share the same parameter transport and lock as relay operations."""

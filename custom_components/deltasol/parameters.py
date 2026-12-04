@@ -2315,9 +2315,7 @@ async def parameter_read_slot(
                     api.parameter_cooldown_remaining(minimum_gap) if minimum_gap else 0
                 )
             if budgeted:
-                delay = max(
-                    delay, api.parameter_load_wait(probe=probe_gap is not None)
-                )
+                delay = max(delay, api.parameter_load_wait(probe=probe_gap is not None))
             if delay <= 0:
                 yield True
                 return
@@ -2521,7 +2519,8 @@ class RelayParameters:
             else None
         )
         limits = [
-            limit for limit in (user_limit, measured)
+            limit
+            for limit in (user_limit, measured)
             if type(limit) in (int, float) and 0 < limit <= 1
         ]
         return min(limits, default=None)
@@ -2749,9 +2748,7 @@ class RelayParameters:
         """Serialize grants; reuse only a positively released read connection."""
         with self._lock:
             waiting = monotonic()
-            if probe_gap is not None and (
-                not reuse or not 0 <= probe_gap <= 5
-            ):
+            if probe_gap is not None and (not reuse or not 0 <= probe_gap <= 5):
                 raise ValueError("Invalid read-only timing trial")
             delay = self.cooldown_remaining(probe_gap=probe_gap)
             if not reuse and self._last_session_end is not None:
@@ -3708,7 +3705,13 @@ class RelayParameters:
         )
 
     def read_configuration_batch(
-        self, telemetry, controller, names, changeset, packed=None, stable=None,
+        self,
+        telemetry,
+        controller,
+        names,
+        changeset,
+        packed=None,
+        stable=None,
         probe_gap=None,
     ):
         """One bounded read batch using the existing session and identity gates."""
@@ -3741,7 +3744,9 @@ class RelayParameters:
                 **({"stable": stable} if stable else {}),
             )
 
-        observations = self._read_only_session(profile.address, read, probe_gap=probe_gap)
+        observations = self._read_only_session(
+            profile.address, read, probe_gap=probe_gap
+        )
         return {name: observations[name] for name in names}
 
     def set_configuration(
