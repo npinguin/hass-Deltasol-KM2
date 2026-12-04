@@ -63,16 +63,31 @@
           "enable_dashboard": "Activer le tableau de bord RESOL",
           "show_engineering": "Afficher l’onglet Engineering",
           "keep_connected": "Maintenir la connexion VBus ouverte",
-          "periodic_vbus_performance_test": "Test de performance des communications hebdomadaire",          "automatic_timing": "Temporisation automatique des communications"
+          "periodic_vbus_performance_test": "Test de performance des communications hebdomadaire",
+          "automatic_timing": "Temporisation automatique des communications",
+          "scan_interval": "Limite de scrutation HTTP (secondes)",
+          "vbus_minimum_cooldown": "Délai minimal VBus (secondes)",
+          "vbus_background_gap": "Intervalle des lectures en arrière-plan (secondes)",
+          "vbus_idle_timeout": "Délai d'inactivité TCP VBus (secondes)",
+          "operational_refresh_interval": "Intervalle cible de lecture opérationnelle (secondes)"
         },
         "data_description": {
           "vbus_password": "Distinct du mot de passe HTTP/web. Configurez-le dans les paramètres d'accès distant de la passerelle RESOL.",
           "enable_dashboard": "Une seule application latérale pour toutes les installations RESOL activées.",
           "show_engineering": "Outils techniques réservés aux administrateurs dans le même tableau de bord.",
           "keep_connected": "Réutiliser la connexion TCP pour les lectures ; libérer le bus après chaque accès et fermer après 10 secondes d'inactivité. Les écritures conservent une vérification indépendante de la connexion.",
-          "periodic_vbus_performance_test": "Exécuter tous les sept jours des mesures de communication limitées en lecture seule, après les commandes et mesures normales.",          "automatic_timing": "Utiliser les intervalles HTTP mesurés dans la limite configurée et les tailles de lots de découverte mesurées. Désactiver pour conserver l’intervalle configuré et la taille de lot standard."
+          "periodic_vbus_performance_test": "Exécuter tous les sept jours des mesures de communication limitées en lecture seule, après les commandes et mesures normales.",
+          "automatic_timing": "Utiliser les intervalles HTTP mesurés dans la limite configurée et les tailles de lots de découverte mesurées. Désactiver pour conserver l’intervalle configuré et la taille de lot standard.",
+          "vbus_minimum_cooldown": "Utilisez 0 pour le réglage automatique ou la valeur par défaut. Les valeurs explicites doivent respecter la plage prise en charge. 1.5–5 s.",
+          "vbus_background_gap": "Utilisez 0 pour le réglage automatique ou la valeur par défaut. Les valeurs explicites doivent respecter la plage prise en charge. 1.5–60 s.",
+          "vbus_idle_timeout": "Utilisez 0 pour le réglage automatique ou la valeur par défaut. Les valeurs explicites doivent respecter la plage prise en charge. 2–60 s.",
+          "operational_refresh_interval": "Utilisez 0 pour le réglage automatique ou la valeur par défaut. Les valeurs explicites doivent respecter la plage prise en charge. 5–300 s.",
+          "scan_interval": "Limite de scrutation HTTP (secondes) (≥5 s)."
         }
       }
+    },
+    "error": {
+      "invalid_timing": "Saisissez 0 ou une valeur dans la plage prise en charge."
     }
   },
   "entity": {

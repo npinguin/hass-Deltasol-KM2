@@ -7646,9 +7646,11 @@ class ParameterTests(unittest.TestCase):
         self.ctx.__enter__.side_effect = parameters.VBusTransientError(
             "VBus bus acquisition failed", "acquire"
         )
-        with self.assertRaises(parameters.VBusTransientError):
-            with self.api._session(0x7112):
-                pass
+        with (
+            self.assertRaises(parameters.VBusTransientError),
+            self.api._session(0x7112),
+        ):
+            pass
         self.assertEqual(self.api.timing()["rejected_report"], "verified")
         self.assertIsNone(self.api.timing()["background_gap_seconds"])
         self.assertEqual(self.api.timing()["cooldown_seconds"], 2)
@@ -7657,6 +7659,38 @@ class ParameterTests(unittest.TestCase):
         self.api.configure_timing({**profile, "report": "new-verified"})
         self.assertEqual(self.api.timing()["background_gap_seconds"], 1.8)
         self.assertEqual(self.api.timing()["cooldown_seconds"], 2)
+
+    def test_manual_timing_overrides_preserve_transport_safety(self):
+        owner = parameters.RelayParameters(
+            "gateway",
+            "password",
+            keep_connected=True,
+            timing_options={
+                "vbus_minimum_cooldown": 3,
+                "vbus_background_gap": 7,
+                "vbus_idle_timeout": 20,
+                "operational_refresh_interval": 45,
+            },
+        )
+        owner.configure_timing({"report": "verified", "gap": 3.5, "idle": 9})
+        timing = owner.timing()
+        self.assertEqual(timing["cooldown_seconds"], 3)
+        self.assertEqual(timing["background_gap_seconds"], 7)
+        self.assertEqual(timing["idle_seconds"], 20)
+        self.assertEqual(timing["operational_refresh_seconds"], 45)
+        owner._failure_streak = 3
+        self.assertEqual(owner.timing()["cooldown_seconds"], 10)
+        owner.configure_timing(None)
+        self.assertEqual(owner.timing()["background_gap_seconds"], 7)
+        owner._failure_streak = 0
+        self.assertEqual(owner.timing()["cooldown_seconds"], 3)
+        invalid = parameters.RelayParameters(
+            "gateway",
+            "password",
+            timing_options={"vbus_minimum_cooldown": 0.1, "vbus_idle_timeout": 99},
+        )
+        self.assertEqual(invalid.timing()["minimum_cooldown_seconds"], 1.5)
+        self.assertEqual(invalid.timing()["idle_seconds"], 10)
 
     def test_transport_phase_totals_preserve_previous_snapshot(self):
         self.api._record_session(None, None, 1.25, 0.25, 0.5)
@@ -8328,6 +8362,9 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                     _next_refresh_interval=Mock(return_value=timedelta(seconds=5)),
                     _sync_transport_timing=Mock(),
                     _background_read_gap=Mock(return_value=5),
+                    _operational_refresh_interval=Mock(
+                        return_value=timedelta(seconds=30)
+                    ),
                 )
                 health = owner.api.parameter_transport_health
                 health.return_value = {"consecutive_transport_failures": 1}
@@ -8694,6 +8731,11 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
             "CONF_VBUS_PASSWORD": "vbus_password",
             "CONF_KEEP_CONNECTED": "keep_connected",
             "CONF_AUTOMATIC_TIMING": "automatic_timing",
+            "CONF_SCAN_INTERVAL": "scan_interval",
+            "DEFAULT_SCAN_INTERVAL": 300,
+            "timing_overrides": importlib.import_module(
+                f"{PACKAGE}.const"
+            ).timing_overrides,
             "datetime": datetime,
             "UTC": UTC,
             "CONF_DASHBOARD": "enable_dashboard",
@@ -8765,6 +8807,11 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
             ("vbus_password", "changed"),
             ("keep_connected", False),
             ("automatic_timing", False),
+            ("vbus_minimum_cooldown", 2),
+            ("vbus_background_gap", 6),
+            ("vbus_idle_timeout", 20),
+            ("operational_refresh_interval", 45),
+            ("scan_interval", 90),
             ("enable_dashboard", True),
             ("future_option", True),
         ):

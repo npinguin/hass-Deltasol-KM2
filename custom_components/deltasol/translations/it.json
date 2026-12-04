@@ -63,16 +63,31 @@
           "enable_dashboard": "Attiva il dashboard RESOL",
           "show_engineering": "Mostra la scheda Engineering",
           "keep_connected": "Mantieni aperta la connessione VBus",
-          "periodic_vbus_performance_test": "Test delle prestazioni di comunicazione settimanale",          "automatic_timing": "Temporizzazione automatica delle comunicazioni"
+          "periodic_vbus_performance_test": "Test delle prestazioni di comunicazione settimanale",
+          "automatic_timing": "Temporizzazione automatica delle comunicazioni",
+          "scan_interval": "Limite di polling HTTP (secondi)",
+          "vbus_minimum_cooldown": "Attesa minima VBus (secondi)",
+          "vbus_background_gap": "Intervallo letture in background (secondi)",
+          "vbus_idle_timeout": "Timeout inattività TCP VBus (secondi)",
+          "operational_refresh_interval": "Intervallo obiettivo letture operative (secondi)"
         },
         "data_description": {
           "vbus_password": "Separata dalla password HTTP/web. Impostarla nella configurazione di accesso remoto del gateway RESOL.",
           "enable_dashboard": "Una sola applicazione laterale per tutti gli impianti RESOL attivi.",
           "show_engineering": "Strumenti tecnici riservati agli amministratori nello stesso dashboard.",
           "keep_connected": "Riutilizza la connessione TCP per le letture; rilascia il bus dopo ogni accesso e chiudi dopo 10 secondi di inattività. Le scritture mantengono la verifica indipendente della connessione.",
-          "periodic_vbus_performance_test": "Eseguire ogni sette giorni misurazioni di comunicazione limitate in sola lettura, dopo i normali controlli e misurazioni.",          "automatic_timing": "Usa gli intervalli HTTP misurati entro il limite configurato e le dimensioni dei batch di rilevamento misurate. Disattiva per mantenere l’intervallo configurato e la dimensione standard."
+          "periodic_vbus_performance_test": "Eseguire ogni sette giorni misurazioni di comunicazione limitate in sola lettura, dopo i normali controlli e misurazioni.",
+          "automatic_timing": "Usa gli intervalli HTTP misurati entro il limite configurato e le dimensioni dei batch di rilevamento misurate. Disattiva per mantenere l’intervallo configurato e la dimensione standard.",
+          "vbus_minimum_cooldown": "Usare 0 per la temporizzazione automatica o il valore predefinito. I valori espliciti devono rispettare l'intervallo supportato. 1.5–5 s.",
+          "vbus_background_gap": "Usare 0 per la temporizzazione automatica o il valore predefinito. I valori espliciti devono rispettare l'intervallo supportato. 1.5–60 s.",
+          "vbus_idle_timeout": "Usare 0 per la temporizzazione automatica o il valore predefinito. I valori espliciti devono rispettare l'intervallo supportato. 2–60 s.",
+          "operational_refresh_interval": "Usare 0 per la temporizzazione automatica o il valore predefinito. I valori espliciti devono rispettare l'intervallo supportato. 5–300 s.",
+          "scan_interval": "Limite di polling HTTP (secondi) (≥5 s)."
         }
       }
+    },
+    "error": {
+      "invalid_timing": "Inserire 0 o un valore nell'intervallo supportato."
     }
   },
   "entity": {

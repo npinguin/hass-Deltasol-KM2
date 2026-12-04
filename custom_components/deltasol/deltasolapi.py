@@ -45,6 +45,7 @@ class DeltasolApi:
         api_key=None,
         vbus_password=None,
         keep_connected=False,
+        timing_options=None,
     ) -> None:
         """Initialise api."""
         self.data = None
@@ -59,7 +60,12 @@ class DeltasolApi:
         self._http_session = None
         self._http_closed = False
         self._parameters = (
-            RelayParameters(host, vbus_password, keep_connected=keep_connected)
+            RelayParameters(
+                host,
+                vbus_password,
+                keep_connected=keep_connected,
+                timing_options=timing_options,
+            )
             if vbus_password
             else None
         )

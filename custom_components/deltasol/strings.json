@@ -63,16 +63,31 @@
           "enable_dashboard": "Enable RESOL dashboard",
           "show_engineering": "Show Engineering tab",
           "keep_connected": "Keep VBus connection open",
-          "periodic_vbus_performance_test": "Weekly communication performance test",          "automatic_timing": "Automatic communication timing"
+          "periodic_vbus_performance_test": "Weekly communication performance test",
+          "automatic_timing": "Automatic communication timing",
+          "scan_interval": "HTTP polling limit (seconds)",
+          "vbus_minimum_cooldown": "Minimum VBus cooldown (seconds)",
+          "vbus_background_gap": "Background read gap (seconds)",
+          "vbus_idle_timeout": "VBus TCP idle timeout (seconds)",
+          "operational_refresh_interval": "Operational refresh target (seconds)"
         },
         "data_description": {
           "vbus_password": "Separate from the HTTP/web password. Set it in the RESOL gateway's Remote access configuration.",
           "enable_dashboard": "One optional sidebar application for all enabled RESOL installations.",
           "show_engineering": "Administrator-only engineering tools in the same dashboard.",
           "keep_connected": "Reuse the TCP connection for read operations; release the bus after each grant and close after 10 seconds idle. Writes retain independent connection verification.",
-          "periodic_vbus_performance_test": "Run bounded read-only communication measurements every seven days, after normal control and telemetry work.",          "automatic_timing": "Use measured HTTP intervals within the configured limit and measured discovery batch sizes. Disable to retain the configured interval and standard batch size."
+          "periodic_vbus_performance_test": "Run bounded read-only communication measurements every seven days, after normal control and telemetry work.",
+          "automatic_timing": "Use measured HTTP intervals within the configured limit and measured discovery batch sizes. Disable to retain the configured interval and standard batch size.",
+          "vbus_minimum_cooldown": "Use 0 for automatic timing or the existing default. Explicit values must be within the supported range. 1.5–5 s.",
+          "vbus_background_gap": "Use 0 for automatic timing or the existing default. Explicit values must be within the supported range. 1.5–60 s.",
+          "vbus_idle_timeout": "Use 0 for automatic timing or the existing default. Explicit values must be within the supported range. 2–60 s.",
+          "operational_refresh_interval": "Use 0 for automatic timing or the existing default. Explicit values must be within the supported range. 5–300 s.",
+          "scan_interval": "HTTP polling limit (seconds) (≥5 s)."
         }
       }
+    },
+    "error": {
+      "invalid_timing": "Enter 0 or a value within the supported range."
     }
   },
   "entity": {

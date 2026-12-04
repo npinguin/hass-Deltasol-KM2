@@ -42,6 +42,7 @@ from .configuration import (
     is_operating_control,
     observed_function_assignments,
 )
+from .const import timing_overrides
 from .vbus import (
     ERROR_CODES,
     ParameterObservation,
@@ -2407,7 +2408,7 @@ async def refresh_relay_modes(
 class RelayParameters:
     """One serialized owner for all relay groups on the controller."""
 
-    def __init__(self, host, password, *, keep_connected=False):
+    def __init__(self, host, password, *, keep_connected=False, timing_options=None):
         self.host = host
         self.password = password
         self.keep_connected = keep_connected
@@ -2419,6 +2420,7 @@ class RelayParameters:
         self._next_session = 0.0
         self._last_session_end = None
         self._timing_profile = None
+        self._timing_overrides = timing_overrides(timing_options or {})
         self._rejected_timing = None
         self._failure_streak = 0
         self._health = {
@@ -2455,10 +2457,17 @@ class RelayParameters:
         """Effective timing, without acquiring a transport grant."""
         profile = self._timing_profile
         return {
-            "minimum_cooldown_seconds": SESSION_GAP_SECONDS,
-            "default_idle_seconds": SESSION_IDLE_SECONDS,
+            "configured_overrides": dict(self._timing_overrides),
+            "minimum_cooldown_seconds": self._minimum_cooldown(),
+            "default_idle_seconds": self._default_idle(),
             "cooldown_seconds": self._cooldown(),
-            "background_gap_seconds": profile["gap"] if profile else None,
+            "background_gap_seconds": (
+                self._timing_overrides["vbus_background_gap"]
+                or (profile["gap"] if profile else None)
+            ),
+            "operational_refresh_seconds": (
+                self._timing_overrides["operational_refresh_interval"] or None
+            ),
             "idle_seconds": self._idle_seconds(),
             "report": profile["report"] if profile else None,
             "rejected_report": self._rejected_timing,
@@ -2468,18 +2477,26 @@ class RelayParameters:
         """Apply verified timing only at the existing serialized grant boundary."""
         if profile and (
             profile["report"] == self._rejected_timing
-            or not SESSION_GAP_SECONDS <= profile["gap"] <= 5
-            or not profile["gap"] < profile["idle"] <= 10
+            or not self._minimum_cooldown() <= profile["gap"] <= 5
+            or not profile["gap"] < profile["idle"] <= self._default_idle()
         ):
             profile = None
         self._timing_profile = dict(profile) if profile else None
+
+    def _minimum_cooldown(self):
+        return max(SESSION_GAP_SECONDS, self._timing_overrides["vbus_minimum_cooldown"])
+
+    def _default_idle(self):
+        return self._timing_overrides["vbus_idle_timeout"] or SESSION_IDLE_SECONDS
 
     def _idle_seconds(self):
         profile = self._timing_profile
         return (
             profile["idle"]
-            if profile and self.keep_connected
-            else SESSION_IDLE_SECONDS
+            if profile
+            and self.keep_connected
+            and not self._timing_overrides["vbus_idle_timeout"]
+            else self._default_idle()
         )
 
     def cooldown_remaining(self, minimum_gap=0):
@@ -2495,16 +2512,20 @@ class RelayParameters:
         return max(0, deadline - monotonic())
 
     def _cooldown(self):
+        minimum = self._minimum_cooldown()
         if not self._failure_streak:
             profile = self._timing_profile
             return (
-                max(SESSION_GAP_SECONDS, profile["gap"])
-                if profile
-                else SESSION_GAP_SECONDS
+                max(minimum, profile["gap"])
+                if profile and not self._timing_overrides["vbus_minimum_cooldown"]
+                else minimum
             )
-        return SESSION_FAILURE_GAPS[
-            min(self._failure_streak, len(SESSION_FAILURE_GAPS)) - 1
-        ]
+        return max(
+            minimum,
+            SESSION_FAILURE_GAPS[
+                min(self._failure_streak, len(SESSION_FAILURE_GAPS)) - 1
+            ],
+        )
 
     def _close_connection(self):
         """Close only under the existing owner lock."""

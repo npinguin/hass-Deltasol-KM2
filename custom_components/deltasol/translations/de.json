@@ -63,16 +63,31 @@
           "enable_dashboard": "RESOL-Dashboard aktivieren",
           "show_engineering": "Engineering-Register anzeigen",
           "keep_connected": "VBus-Verbindung offen halten",
-          "periodic_vbus_performance_test": "Wöchentlicher Kommunikationsleistungstest",          "automatic_timing": "Automatische Kommunikationsintervalle"
+          "periodic_vbus_performance_test": "Wöchentlicher Kommunikationsleistungstest",
+          "automatic_timing": "Automatische Kommunikationsintervalle",
+          "scan_interval": "HTTP-Abfragegrenze (Sekunden)",
+          "vbus_minimum_cooldown": "Minimale VBus-Wartezeit (Sekunden)",
+          "vbus_background_gap": "Pause für Hintergrundabfragen (Sekunden)",
+          "vbus_idle_timeout": "VBus-TCP-Leerlaufzeit (Sekunden)",
+          "operational_refresh_interval": "Zielintervall für Betriebswerte (Sekunden)"
         },
         "data_description": {
           "vbus_password": "Separat vom HTTP/Web-Passwort. In der Fernzugriff-Konfiguration des RESOL-Gateways einstellen.",
           "enable_dashboard": "Eine optionale Seitenleisten-Anwendung für alle aktivierten RESOL-Anlagen.",
           "show_engineering": "Engineering nur für Administratoren im selben Dashboard.",
           "keep_connected": "TCP-Verbindung für Lesevorgänge wiederverwenden; Bus nach jedem Zugriff freigeben und nach 10 Sekunden Inaktivität trennen. Schreibvorgänge behalten die unabhängige Verbindungsprüfung.",
-          "periodic_vbus_performance_test": "Alle sieben Tage begrenzte Nur-Lese-Kommunikationsmessungen nach der normalen Steuerung und Messung ausführen.",          "automatic_timing": "Gemessene HTTP-Intervalle innerhalb der konfigurierten Grenze und gemessene Discovery-Batchgrößen verwenden. Deaktivieren, um das konfigurierte Intervall und die Standard-Batchgröße beizubehalten."
+          "periodic_vbus_performance_test": "Alle sieben Tage begrenzte Nur-Lese-Kommunikationsmessungen nach der normalen Steuerung und Messung ausführen.",
+          "automatic_timing": "Gemessene HTTP-Intervalle innerhalb der konfigurierten Grenze und gemessene Discovery-Batchgrößen verwenden. Deaktivieren, um das konfigurierte Intervall und die Standard-Batchgröße beizubehalten.",
+          "vbus_minimum_cooldown": "0 verwendet die automatische Einstellung oder den Standardwert. Explizite Werte müssen im unterstützten Bereich liegen. 1.5–5 s.",
+          "vbus_background_gap": "0 verwendet die automatische Einstellung oder den Standardwert. Explizite Werte müssen im unterstützten Bereich liegen. 1.5–60 s.",
+          "vbus_idle_timeout": "0 verwendet die automatische Einstellung oder den Standardwert. Explizite Werte müssen im unterstützten Bereich liegen. 2–60 s.",
+          "operational_refresh_interval": "0 verwendet die automatische Einstellung oder den Standardwert. Explizite Werte müssen im unterstützten Bereich liegen. 5–300 s.",
+          "scan_interval": "HTTP-Abfragegrenze (Sekunden) (≥5 s)."
         }
       }
+    },
+    "error": {
+      "invalid_timing": "Geben Sie 0 oder einen Wert im unterstützten Bereich ein."
     }
   },
   "entity": {

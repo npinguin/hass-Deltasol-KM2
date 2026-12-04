@@ -438,6 +438,9 @@ class StartupCommissioningTests(unittest.IsolatedAsyncioTestCase):
                     telemetry=SimpleNamespace(data={}),
                     _coupled_http_context=MagicMock(return_value=(context, 1, 0)),
                     _background_read_gap=MagicMock(return_value=5),
+                    _operational_refresh_interval=MagicMock(
+                        return_value=timedelta(seconds=30)
+                    ),
                     _async_performance_step=AsyncMock(side_effect=step),
                 )
                 await namespace["_async_performance_cycle"](owner, snapshot, snapshot)

@@ -33,6 +33,8 @@ from .const import (
     DEFAULT_USERNAME,
     DOMAIN,
     MIN_SCAN_INTERVAL,
+    VBUS_TIMING_LIMITS,
+    timing_overrides,
 )
 from .deltasolapi import DeltasolApi
 
@@ -373,11 +375,27 @@ class ResolOptionsFlow(OptionsFlow):
     """Optional, separate local VBus credentials; existing reads are unchanged."""
 
     async def async_step_init(self, user_input=None):
+        errors = {}
         if user_input is not None:
+            values = timing_overrides({**self.config_entry.options, **user_input})
+            for key, value in values.items():
+                if key in user_input and user_input[key] != value:
+                    errors[key] = "invalid_timing"
+        if user_input is not None and not errors:
             return self.async_create_entry(
                 title="",
                 data={
                     **self.config_entry.options,
+                    **values,
+                    CONF_SCAN_INTERVAL: user_input.get(
+                        CONF_SCAN_INTERVAL,
+                        self.config_entry.options.get(
+                            CONF_SCAN_INTERVAL,
+                            self.config_entry.data.get(
+                                CONF_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL
+                            ),
+                        ),
+                    ),
                     CONF_VBUS_PASSWORD: user_input.get(CONF_VBUS_PASSWORD, ""),
                     CONF_KEEP_CONNECTED: user_input.get(
                         CONF_KEEP_CONNECTED,
@@ -424,6 +442,26 @@ class ResolOptionsFlow(OptionsFlow):
                     CONF_AUTOMATIC_TIMING,
                     default=self.config_entry.options.get(CONF_AUTOMATIC_TIMING, True),
                 ): bool,
+                vol.Optional(
+                    CONF_SCAN_INTERVAL,
+                    default=self.config_entry.options.get(
+                        CONF_SCAN_INTERVAL,
+                        self.config_entry.data.get(
+                            CONF_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL
+                        ),
+                    ),
+                ): vol.All(vol.Coerce(int), vol.Range(min=MIN_SCAN_INTERVAL)),
+                **{
+                    vol.Optional(key, default=value): selector.NumberSelector(
+                        selector.NumberSelectorConfig(
+                            min=0,
+                            max=VBUS_TIMING_LIMITS[key][1],
+                            step=0.1,
+                            mode=selector.NumberSelectorMode.BOX,
+                        )
+                    )
+                    for key, value in timing_overrides(self.config_entry.options).items()
+                },
             }
         )
-        return self.async_show_form(step_id="init", data_schema=schema)
+        return self.async_show_form(step_id="init", data_schema=schema, errors=errors)

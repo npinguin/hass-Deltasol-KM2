@@ -78,6 +78,7 @@ from .const import (
     DEFAULT_TIMEOUT,
     DOMAIN,
     MIN_SCAN_INTERVAL,
+    timing_overrides,
 )
 from .deltasolapi import DeltasolApi, DeltasolEndpoint
 from .discovery import (
@@ -428,6 +429,10 @@ def _reload_config(entry):
         CONF_DASHBOARD: False,
         **entry.options,
     }
+    options.update(timing_overrides(options))
+    options.setdefault(
+        CONF_SCAN_INTERVAL, entry.data.get(CONF_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL)
+    )
     options.pop(CONF_VBUS_PERFORMANCE, None)
     options.pop(CONF_ENGINEERING, None)
     return dict(entry.data), options
@@ -1958,7 +1963,10 @@ class DeltasolCoordinator(DataUpdateCoordinator):
         self._normal_http_interval = None
         self.http_timing = HttpTiming(
             configured=max(
-                config.data.get(CONF_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL),
+                config.options.get(
+                    CONF_SCAN_INTERVAL,
+                    config.data.get(CONF_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL),
+                ),
                 MIN_SCAN_INTERVAL,
             ),
             automatic=config.options.get(CONF_AUTOMATIC_TIMING, True),
@@ -1978,6 +1986,7 @@ class DeltasolCoordinator(DataUpdateCoordinator):
             api_key=config.data.get(CONF_API_KEY),
             vbus_password=config.options.get(CONF_VBUS_PASSWORD),
             keep_connected=config.options.get(CONF_KEEP_CONNECTED, True),
+            timing_options=config.options,
         )
         super().__init__(
             hass,
@@ -1987,7 +1996,10 @@ class DeltasolCoordinator(DataUpdateCoordinator):
             # Polling interval. Will only be polled if there are subscribers.
             update_interval=timedelta(
                 seconds=max(
-                    config.data.get(CONF_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL),
+                    config.options.get(
+                        CONF_SCAN_INTERVAL,
+                        config.data.get(CONF_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL),
+                    ),
                     MIN_SCAN_INTERVAL,
                 )
             ),
@@ -2558,6 +2570,12 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
             or DISCOVERY_BATCH_GAP_SECONDS
         )
 
+    def _operational_refresh_interval(self):
+        configured = self.api.parameter_timing().get("operational_refresh_seconds")
+        return (
+            timedelta(seconds=configured) if configured else OPERATIONAL_REFRESH_INTERVAL
+        )
+
     def _full_refresh_interval(self):
         return max(self.telemetry.update_interval, timedelta(seconds=60))
 
@@ -2571,7 +2589,7 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
         # Use actual observation deadlines but never spin on an overdue
         # routine read. Explicit actions and recovery use their existing paths.
         interval = result.operational_deadline(
-            datetime.now(UTC), OPERATIONAL_REFRESH_INTERVAL
+            datetime.now(UTC), self._operational_refresh_interval()
         )
         if result.selector_coverage["pending"] > 0:
             # Bootstrap bounded selector batches on ordinary polling. A
@@ -3206,7 +3224,7 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                     sample["elapsed_seconds"] + self._background_read_gap()
                 ) * 1.15
                 remaining = snapshot.operational_deadline(
-                    datetime.now(UTC), OPERATIONAL_REFRESH_INTERVAL
+                    datetime.now(UTC), self._operational_refresh_interval()
                 )
                 if estimate >= remaining:
                     break
@@ -3251,13 +3269,21 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
         # requested sleep. Keep the existing minimum and fault backoff.
         candidate = None
         if test.automatic_timing and context and transport:
-            candidate = ceil(transport["minimum_cooldown_seconds"] * 11.5) / 10
+            candidate = max(
+                ceil(transport["minimum_cooldown_seconds"] * 11.5) / 10,
+                transport.get("configured_overrides", {}).get("vbus_background_gap", 0),
+            )
             if not 0 < candidate < min(5, transport["default_idle_seconds"]):
                 candidate = None
         async with parameter_read_slot(
             self._lock,
             self.api,
-            candidate or (None if commissioning else self._background_read_gap()),
+            candidate
+            or (
+                transport.get("configured_overrides", {}).get("vbus_background_gap", 0)
+                if commissioning
+                else self._background_read_gap()
+            ),
         ):
             if (
                 self.runtime.closing
@@ -3572,7 +3598,7 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                     }
                     due = previous.due_scope(
                         datetime.now(UTC),
-                        OPERATIONAL_REFRESH_INTERVAL,
+                        self._operational_refresh_interval(),
                         self._full_refresh_interval(),
                         excluded_names=disabled,
                     )
