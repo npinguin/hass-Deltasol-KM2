@@ -8401,7 +8401,9 @@ async def keep_connected_lifecycle(hass, entry, registry, *, exercise_overlap=Fa
             ):
                 make_relay_observations_due(relay)
                 Peer.drop_relay_response = True
-                await refresh_with_budget(relay, "retained fault recovery", recover=True)
+                await refresh_with_budget(
+                    relay, "retained fault recovery", recover=True
+                )
                 assert not Peer.drop_relay_response
                 recovered = api.parameter_transport_health()
                 assert recovered["tcp_connections"] > after["tcp_connections"]
