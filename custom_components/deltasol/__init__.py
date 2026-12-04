@@ -3358,8 +3358,18 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
         if self.telemetry.fallback_keys:
             test.finish("http_not_current", now)
             return
-        context, _, _ = self._coupled_http_context(self.telemetry.data or {})
+        context, count, _ = self._coupled_http_context(self.telemetry.data or {})
         transport = self.api.parameter_timing()
+        evidence = self.telemetry.http_statistics["renewal_evidence"] or {}
+        renewed = bool(
+            context
+            and count
+            and self.telemetry.http_poll_evidence
+            and evidence.get("compared_packets") == count
+            and evidence.get("renewed_packets") == count
+        )
+        if not test.renewal_ready(self.telemetry.http_revision, renewed, now):
+            return
         # Healthy read-only trials start at zero. Failure and write guards
         # are enforced independently at the existing serialized owner.
         candidate = None
@@ -3410,7 +3420,13 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                 test.clear_probe_retry()
                 test.request()
                 return
-            names = test.plan(snapshot, inventory, now, http_context=context)
+            names = test.plan(
+                snapshot,
+                inventory,
+                now,
+                http_context=context,
+                http_revision=self.telemetry.http_revision,
+            )
             if not names:
                 return
             before = self.api.parameter_transport_health() or {}
@@ -3494,7 +3510,8 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                     "margin_confirmed": test.margin_confirmed(candidate),
                 }
             test.last_probe_session = after.get("sessions")
-            test.last_probe_http_revision = revision
+            if probe and probe["renewal_revision"] is not None:
+                test.last_probe_http_revision = revision
             test.record(
                 names,
                 observations,
@@ -3506,6 +3523,8 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                 reason,
                 timing=probe,
             )
+            interval = self.telemetry.update_interval.total_seconds()
+            test.continue_renewal_workload(revision, datetime.now(UTC), interval)
             if not test.active:
                 if (
                     probe is not None
@@ -3532,7 +3551,12 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                     test.resolve_commissioning(
                         self.api.parameter_timing(), current_context
                     )
-                    if not test.requested:
+                    if (
+                        test.requested
+                        and test.commissioning_status == "awaiting_renewal"
+                    ):
+                        test.wait_for_renewal(revision, datetime.now(UTC), interval)
+                    elif not test.requested:
                         test.clear_probe_retry()
             if _parameter_grant_failed(error) or after.get(
                 "consecutive_transport_failures", 0

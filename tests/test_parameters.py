@@ -8720,12 +8720,11 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
         namespace = {
             "CONF_VBUS_PASSWORD": "vbus_password",
             "CONF_KEEP_CONNECTED": "keep_connected",
-            "CONF_AUTOMATIC_TIMING": "automatic_timing",
             "CONF_SCAN_INTERVAL": "scan_interval",
-            "DEFAULT_SCAN_INTERVAL": 300,
-            "timing_overrides": importlib.import_module(
+            "DEFAULT_HTTP_MINIMUM_INTERVAL": 0,
+            "communication_options": importlib.import_module(
                 f"{PACKAGE}.const"
-            ).timing_overrides,
+            ).communication_options,
             "datetime": datetime,
             "UTC": UTC,
             "CONF_DASHBOARD": "enable_dashboard",
@@ -8750,7 +8749,7 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
         report = {"status": "complete"}
         performance = SimpleNamespace(periodic=False, latest=report, active=True)
         discovery = importlib.import_module(f"{PACKAGE}.discovery")
-        http_timing = discovery.HttpTiming(minimum_interval=0)
+        http_timing = discovery.HttpTiming(minimum_interval=60)
         http_timing.start("gateway", 2, datetime.now(UTC))
         telemetry = SimpleNamespace(
             http_timing=http_timing,
@@ -8789,18 +8788,26 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(performance.periodic)
         self.assertTrue(performance.active)
         self.assertFalse(http_timing.periodic)
-        self.assertFalse(http_timing.active)
+        self.assertTrue(http_timing.active)
         self.assertEqual(http_timing.interval("gateway"), 60)
-        telemetry._apply_http_timing.assert_called_once_with("gateway")
+        telemetry._apply_http_timing.assert_not_called()
         reload_entry.assert_not_awaited()
         for key, value in (
-            ("vbus_password", "changed"),
-            ("keep_connected", False),
             ("automatic_timing", False),
             ("vbus_minimum_cooldown", 2),
             ("vbus_background_gap", 6),
             ("vbus_idle_timeout", 20),
             ("operational_refresh_interval", 45),
+        ):
+            with self.subTest(obsolete=key):
+                entry.options = {key: value}
+                reload_entry.reset_mock()
+                await listener(hass, entry)
+                reload_entry.assert_not_awaited()
+        for key, value in (
+            ("vbus_password", "changed"),
+            ("keep_connected", False),
+            ("vbus_maximum_load", 20),
             ("scan_interval", 90),
             ("enable_dashboard", True),
             ("future_option", True),

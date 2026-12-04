@@ -70,6 +70,7 @@ PERFORMANCE_STOP_REASONS = frozenset(
         "parameter_access_error",
         "entry_unloaded",
         "communication_load_limit",
+        "http_renewal_timeout",
     }
 )
 
@@ -324,6 +325,9 @@ class HttpTiming:
         }
         if self.supported(sample, interval, count):
             self.degraded_windows = 0
+            if self.status == "context_changed":
+                self.status = "restored"
+                return True
             return False
         self.degraded_windows += 1
         if self.degraded_windows < 3:
@@ -621,6 +625,8 @@ class VBusPerformanceTest:
     live_timing_context: tuple | None = None
     reconciled_rejection: str | None = None
     active_http_context: str | None = None
+    renewal_after_revision: int | None = None
+    renewal_deadline: datetime | None = None
     rejected_timing: str | None = None
     rejected_reports: set = field(default_factory=set)
     verified_reports: list = field(default_factory=list)
@@ -636,20 +642,22 @@ class VBusPerformanceTest:
         if not owner or not http_context:
             return
         context = (owner, http_context)
-        changed = (
+        changed = self.live_timing_context != context and (
             self.live_timing_context is not None
-            and self.live_timing_context != context
+            or self.commissioning_status == "insufficient_timing_evidence"
         )
         self.live_timing_context = context
         new_rejection = rejected is not None and rejected != self.reconciled_rejection
         if new_rejection:
             self.reconciled_rejection = rejected
-        if changed:
-            if self.active:
-                self.finish("context_changed", now)
-            self.clear_probe_retry()
-            self.commissioning_retry_used = False
         if changed or new_rejection:
+            if self.active:
+                self.finish("context_changed" if changed else "transport_fault", now)
+            self.clear_probe_retry()
+            self.renewal_after_revision = self.renewal_deadline = None
+            self.commissioning_retry_used = False
+            if self.commissioning_status != "not_started":
+                self.commissioning_status = "deferred"
             self.request()
 
     def prepare_warm_verification(self, snapshot, http_context, timing):
@@ -692,6 +700,46 @@ class VBusPerformanceTest:
                 if timing.get("report")
                 else "insufficient_timing_evidence"
             )
+
+    def wait_for_renewal(self, revision, now, interval):
+        """Continue commissioning on real HTTP windows, not a second poller."""
+        if self.renewal_deadline is None:
+            self.renewal_deadline = now + timedelta(seconds=max(45, 5 * interval))
+        self.renewal_after_revision = revision
+        self.wait_reason = "awaiting_http_renewal"
+
+    def renewal_ready(self, revision, renewed, now):
+        """Keep ordinary work available while a bounded optional probe waits."""
+        if self.renewal_deadline is not None and now >= self.renewal_deadline:
+            self.finish("http_renewal_timeout", now)
+            self.requested = False
+            self.renewal_after_revision = self.renewal_deadline = None
+            self.clear_probe_retry()
+            self.commissioning_status = "insufficient_timing_evidence"
+            return False
+        if self.renewal_after_revision is not None and (
+            revision <= self.renewal_after_revision or not renewed
+        ):
+            self.wait_reason = "awaiting_http_renewal"
+            return False
+        return True
+
+    def continue_renewal_workload(self, revision, now, interval):
+        """Leave space between probe cohorts until two renewal windows exist."""
+        if (
+            self.active
+            and self.renewal_deadline is not None
+            and len(self.samples) % PERFORMANCE_REPEATS == 0
+            and len(
+                {
+                    sample["timing"]["renewal_revision"]
+                    for sample in self.samples
+                    if sample.get("timing", {}).get("renewal_revision") is not None
+                }
+            )
+            < 2
+        ):
+            self.wait_for_renewal(revision, now, interval)
 
     def probe_candidate(self, snapshot, http_context, minimum, idle_limit):
         """Begin at zero; only a measured timing fault widens the trial."""
@@ -1001,7 +1049,7 @@ class VBusPerformanceTest:
             {min(size, len(self.parameters)) for size in (1, 4, 8, BATCH_SIZE)}
         )
 
-    def plan(self, snapshot, inventory, now, *, http_context=None):
+    def plan(self, snapshot, inventory, now, *, http_context=None, http_revision=None):
         """One cumulative, repeatable batch, never an unverified parameter scan."""
         current = performance_parameters(snapshot, inventory)
         identity = (snapshot.controller, snapshot.changeset)
@@ -1031,6 +1079,11 @@ class VBusPerformanceTest:
             self.samples = []
             self.last_probe_session = self.last_probe_http_revision = None
             self.requested = False
+        if self.renewal_after_revision is not None:
+            self.last_probe_http_revision = self.renewal_after_revision
+            self.renewal_after_revision = None
+        elif self.last_probe_http_revision is None:
+            self.last_probe_http_revision = http_revision
         self.wait_reason = None
         size = self.stages()[len(self.samples) // PERFORMANCE_REPEATS]
         return dict(self.parameters[:size])
@@ -1125,6 +1178,7 @@ class VBusPerformanceTest:
         )
         self.started_at = self.identity = self.active_profile_context = None
         self.active_http_context = None
+        self.renewal_after_revision = self.renewal_deadline = None
         self.parameters = ()
         self.samples = []
         if reason and self.commissioning_status in ("running", "awaiting_renewal"):

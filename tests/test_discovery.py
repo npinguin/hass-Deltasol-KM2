@@ -115,7 +115,7 @@ class HttpTimingTests(unittest.TestCase):
         timing = self.measured()
         self.assertEqual(timing.status, "measured")
         self.assertEqual(len(timing.latest["samples"]), 4)
-        self.assertEqual(timing.interval("different"), 60)
+        self.assertEqual(timing.interval("different"), discovery.DEFAULT_SCAN_INTERVAL)
 
     def test_recalibration_result_is_distinct_from_verified_profile(self):
         timing = self.measured()
@@ -147,7 +147,7 @@ class HttpTimingTests(unittest.TestCase):
         )
         timing.finish(self.now, "probe_budget_exhausted")
         self.assertIsNone(timing.latest)
-        self.assertEqual(timing.interval("gateway"), 60)
+        self.assertEqual(timing.interval("gateway"), discovery.DEFAULT_SCAN_INTERVAL)
 
     def test_early_foreground_reads_are_not_probe_windows(self):
         timing = self.timing
@@ -167,7 +167,7 @@ class HttpTimingTests(unittest.TestCase):
         self.assertEqual(restored.status, "restored")
         restored.restore(timing.checkpoint(), "different")
         self.assertIsNone(restored.latest)
-        self.assertEqual(restored.interval("different"), 60)
+        self.assertEqual(restored.interval("different"), discovery.DEFAULT_SCAN_INTERVAL)
 
     def test_user_minimum_and_missing_evidence_preserve_safe_interval(self):
         timing = discovery.HttpTiming(minimum_interval=60, periodic=False)
@@ -175,7 +175,7 @@ class HttpTimingTests(unittest.TestCase):
         self.assertEqual(timing.candidate, 60)
         self.assertEqual(timing.interval("gateway"), 60)
         self.assertFalse(self.timing.start(None, 0, self.now))
-        self.assertEqual(self.timing.interval(None), 60)
+        self.assertEqual(self.timing.interval(None), discovery.DEFAULT_SCAN_INTERVAL)
 
     def test_context_change_recommissions_with_periodic_opt_out(self):
         timing = self.measured()
@@ -190,7 +190,7 @@ class HttpTimingTests(unittest.TestCase):
         )
         self.assertIsNone(timing.latest)
         self.assertTrue(timing.due(self.now))
-        self.assertEqual(timing.interval("replacement"), 60)
+        self.assertEqual(timing.interval("replacement"), discovery.DEFAULT_SCAN_INTERVAL)
 
     def test_repeated_degradation_rolls_back_not_one_cached_poll(self):
         timing = self.measured()
@@ -206,7 +206,7 @@ class HttpTimingTests(unittest.TestCase):
             )
             self.assertEqual(changed, index == 2)
         self.assertIsNone(timing.latest)
-        self.assertEqual(timing.interval("gateway"), 60)
+        self.assertEqual(timing.interval("gateway"), discovery.DEFAULT_SCAN_INTERVAL)
         self.assertEqual(timing.status, "rolled_back")
 
 
@@ -448,6 +448,34 @@ class VBusPerformanceTests(unittest.TestCase):
         test.resolve_commissioning(timing, context)
         self.assertFalse(test.requested)
         self.assertEqual(test.commissioning_status, "retained_profile")
+
+    def test_renewal_followup_uses_new_completed_windows_and_expires(self):
+        test = discovery.VBusPerformanceTest(periodic=False)
+        test.request()
+        test.wait_for_renewal(10, self.now, 20)
+        self.assertFalse(test.renewal_ready(10, True, self.now))
+        self.assertFalse(test.renewal_ready(11, False, self.now))
+        self.assertTrue(test.renewal_ready(11, True, self.now))
+        context = "a" * 64
+        for _ in range(discovery.PERFORMANCE_REPEATS):
+            names = test.plan(
+                self.snapshot,
+                self.inventory,
+                self.now,
+                http_context=context,
+                http_revision=11,
+            )
+            self.observe(test, names)
+        self.assertEqual(test.last_probe_http_revision, 10)
+        test.continue_renewal_workload(11, self.now, 20)
+        self.assertFalse(test.renewal_ready(11, True, self.now))
+        self.assertTrue(test.renewal_ready(12, True, self.now))
+        self.assertFalse(
+            test.renewal_ready(12, True, self.now + timedelta(seconds=101))
+        )
+        self.assertEqual(test.latest["reason"], "http_renewal_timeout")
+        self.assertEqual(test.commissioning_status, "insufficient_timing_evidence")
+        self.assertFalse(test.due(self.now))
 
     def test_live_context_change_recommissions_without_periodic_schedule(self):
         test = discovery.VBusPerformanceTest(periodic=False)
