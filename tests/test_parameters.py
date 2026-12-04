@@ -8665,6 +8665,9 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
         namespace = {
             "CONF_VBUS_PASSWORD": "vbus_password",
             "CONF_KEEP_CONNECTED": "keep_connected",
+            "CONF_AUTOMATIC_TIMING": "automatic_timing",
+            "datetime": datetime,
+            "UTC": UTC,
             "CONF_DASHBOARD": "enable_dashboard",
             "CONF_VBUS_PERFORMANCE": "periodic_vbus_performance_test",
             "CONF_ENGINEERING": "show_engineering",
@@ -8686,7 +8689,17 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
         )
         report = {"status": "complete"}
         performance = SimpleNamespace(periodic=False, latest=report, active=True)
+        discovery = importlib.import_module(f"{PACKAGE}.discovery")
+        http_timing = discovery.HttpTiming(configured=60)
+        http_timing.start("gateway", 2, datetime.now(UTC))
+        telemetry = SimpleNamespace(
+            http_timing=http_timing,
+            data={},
+            http_timing_evidence=Mock(return_value=("gateway", 2, 0)),
+            _apply_http_timing=Mock(),
+        )
         runtime = SimpleNamespace(
+            coordinator=telemetry,
             closing=False,
             reload_config=reload_config(entry),
             performance_test=performance,
@@ -8699,6 +8712,7 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
             "enable_dashboard": False,
             "show_engineering": True,
             "periodic_vbus_performance_test": True,
+            "automatic_timing": True,
         }
         await listener(hass, entry)
         self.assertIs(entry.runtime_data, runtime)
@@ -8706,16 +8720,23 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertIs(performance.latest, report)
         self.assertTrue(performance.active)
         self.assertTrue(performance.periodic)
+        self.assertTrue(http_timing.periodic)
+        self.assertTrue(http_timing.active)
         runtime.notify_capture.assert_called_once()
         reload_entry.assert_not_awaited()
         entry.options["periodic_vbus_performance_test"] = False
         await listener(hass, entry)
         self.assertFalse(performance.periodic)
         self.assertTrue(performance.active)
+        self.assertFalse(http_timing.periodic)
+        self.assertFalse(http_timing.active)
+        self.assertEqual(http_timing.interval("gateway"), 60)
+        telemetry._apply_http_timing.assert_called_once_with("gateway")
         reload_entry.assert_not_awaited()
         for key, value in (
             ("vbus_password", "changed"),
             ("keep_connected", False),
+            ("automatic_timing", False),
             ("enable_dashboard", True),
             ("future_option", True),
         ):
