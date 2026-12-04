@@ -637,7 +637,7 @@ async def _async_save_observations(runtime):
         if relay:
             rejected = telemetry.api.parameter_timing().get("rejected_report")
             if rejected:
-                runtime.performance_test.rejected_timing = rejected
+                runtime.performance_test.reject_timing(rejected)
             changes["vbus_performance"] = runtime.performance_test.checkpoint(
                 product["serial"]
             )
@@ -2540,7 +2540,7 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
         test = self.runtime.performance_test
         timing = self.api.parameter_timing()
         if timing.get("rejected_report"):
-            test.rejected_timing = timing["rejected_report"]
+            test.reject_timing(timing["rejected_report"])
         test.gateway_revision = tuple(
             (self.api.product_details or {}).get(key)
             for key in ("product", "version", "build")
@@ -2552,7 +2552,8 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
             and snapshot
             and snapshot.controller
             and self.telemetry.last_update_success
-            and find_profile(self.telemetry.observed_inventory)[1] == snapshot.controller
+            and find_profile(self.telemetry.observed_inventory)[1]
+            == snapshot.controller
             and not self._control_recovery
             and not self._pending_relay_recovery
         ):
@@ -2573,7 +2574,9 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
     def _operational_refresh_interval(self):
         configured = self.api.parameter_timing().get("operational_refresh_seconds")
         return (
-            timedelta(seconds=configured) if configured else OPERATIONAL_REFRESH_INTERVAL
+            timedelta(seconds=configured)
+            if configured
+            else OPERATIONAL_REFRESH_INTERVAL
         )
 
     def _full_refresh_interval(self):

@@ -317,6 +317,42 @@ class VBusPerformanceTests(unittest.TestCase):
             restored.measured_transport_profile(self.snapshot, context, 1.5, 10)
         )
 
+    def test_timing_rollback_retains_working_report_after_failed_retunes(self):
+        test = discovery.VBusPerformanceTest()
+        test.request()
+        while test.due(self.now):
+            self.observe(test, test.plan(self.snapshot, self.inventory, self.now))
+        context = "a" * 64
+        for index, sample in enumerate(test.latest["samples"][:3]):
+            sample["timing"] = {
+                "candidate": 1.8,
+                "actual_gap": 1.85,
+                "http_context": context,
+                "renewal_revision": index + 1,
+            }
+            sample["reused_connections"] = 1
+        working = test.measured_transport_profile(self.snapshot, context, 1.5, 10)
+        self.assertIsNotNone(working)
+        # Later incomplete retunes must not discard the accepted evidence.
+        for _ in range(2):
+            test.request()
+            test.plan(self.snapshot, self.inventory, self.now)
+            test.finish("transport_fault", self.now + timedelta(seconds=1))
+        restored = discovery.VBusPerformanceTest()
+        restored.restore(test.checkpoint("gateway"), "gateway")
+        self.assertEqual(
+            restored.measured_transport_profile(self.snapshot, context, 1.5, 10),
+            working,
+        )
+        # A fault on the active profile rejects it for this exact report.
+        restored.reject_timing(working["report"])
+        self.assertIsNone(
+            restored.measured_transport_profile(self.snapshot, context, 1.5, 10)
+        )
+        self.assertIsNone(
+            restored.measured_transport_profile(self.snapshot, "b" * 64, 1.5, 10)
+        )
+
     def test_comparison_requires_exact_workload_and_keeps_legacy_reports(self):
         test = discovery.VBusPerformanceTest(release_version="1.3.2")
 
@@ -361,7 +397,9 @@ class VBusPerformanceTests(unittest.TestCase):
         test = discovery.VBusPerformanceTest(gateway_revision=("km2", "1", "2"))
         test.request()
         names = test.plan(self.snapshot, self.inventory, self.now)
-        context = test.profile_context(self.snapshot.controller, self.snapshot.changeset)
+        context = test.profile_context(
+            self.snapshot.controller, self.snapshot.changeset
+        )
         self.observe(test, names)
         test.gateway_revision = ("km2", "1", "3")
         self.assertFalse(test.plan(self.snapshot, self.inventory, self.now))
@@ -420,7 +458,11 @@ class StartupCommissioningTests(unittest.IsolatedAsyncioTestCase):
             compile(ast.Module(body=[method], type_ignores=[]), str(path), "exec"),
             namespace,
         )
-        for remaining, context, expected in ((30, "http", 3), (2, "http", 1), (30, None, 1)):
+        for remaining, context, expected in (
+            (30, "http", 3),
+            (2, "http", 1),
+            (30, None, 1),
+        ):
             with self.subTest(remaining=remaining, context=context):
                 fixture = VBusPerformanceTests()
                 fixture.setUp()

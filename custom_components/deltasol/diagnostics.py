@@ -195,7 +195,20 @@ def vbus_communication_summary(runtime):
             is not None
             else "default"
         ),
-        "effective_timing": runtime.coordinator.api.parameter_timing(),
+        "effective_timing": {
+            **runtime.coordinator.api.parameter_timing(),
+            **(
+                {
+                    "effective_background_gap_seconds": relay._background_read_gap(),
+                    "operational_target_seconds": (
+                        relay._operational_refresh_interval().total_seconds()
+                    ),
+                    "coordinator_refresh_seconds": relay.update_interval.total_seconds(),
+                }
+                if relay
+                else {}
+            ),
+        },
         "phase_timings": timings,
     }
 

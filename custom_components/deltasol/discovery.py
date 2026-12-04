@@ -519,6 +519,8 @@ class VBusPerformanceTest:
     wait_reason: str | None = None
     commissioning_status: str = "not_started"
     rejected_timing: str | None = None
+    rejected_reports: set = field(default_factory=set)
+    verified_reports: list = field(default_factory=list)
     last_probe_session: int | None = None
     last_probe_http_revision: int | None = None
 
@@ -545,12 +547,48 @@ class VBusPerformanceTest:
         )
         return hashlib.sha256(encoded.encode()).hexdigest()
 
+    def _timing_reports(self):
+        """Retain at most two previously accepted timing reports across failed probes."""
+        seen = set()
+        for row in (self.latest, *self.verified_reports, self.previous):
+            if (
+                row
+                and row["finished_at"] not in seen
+                and row["finished_at"] != self.rejected_timing
+                and row["finished_at"] not in self.rejected_reports
+            ):
+                seen.add(row["finished_at"])
+                yield row
+
+    def _prune_rejections(self):
+        retained = {
+            row["finished_at"]
+            for row in (self.latest, self.previous, *self.verified_reports)
+            if row
+        }
+        self.rejected_reports.intersection_update(retained)
+
+    def reject_timing(self, report):
+        """Reject a failed measured profile without losing its working predecessor."""
+        if not isinstance(report, str):
+            return
+        self.rejected_timing = report
+        self.rejected_reports.add(report)
+        self.verified_reports = [
+            row for row in self.verified_reports if row["finished_at"] != report
+        ]
+        self._prune_rejections()
+
     def compatible_measurement(self, snapshot):
         """A completed measurement is reusable evidence, never authority."""
-        row = self.latest
+        return self._compatible_report(snapshot, self.latest)
+
+    def _compatible_report(self, snapshot, row):
         context = self.profile_context(snapshot.controller, snapshot.changeset)
         return bool(
             row
+            and row["finished_at"] != self.rejected_timing
+            and row["finished_at"] not in self.rejected_reports
             and row["status"] == "complete"
             and row["maximum_verified_batch"] > 0
             and row.get("workload_digest")
@@ -564,14 +602,18 @@ class VBusPerformanceTest:
     def measured_capture_batch(self, controller, changeset):
         """Prefer shorter grants within ten percent of measured peak rate."""
         context = self.profile_context(controller, changeset)
-        report = self.latest
-        if (
-            not self.automatic_timing
-            or not context
-            or not report
-            or report["status"] != "complete"
-            or report.get("profile_context") != context
-        ):
+        if not self.automatic_timing or not context:
+            return None
+        report = next(
+            (
+                row
+                for row in self._timing_reports()
+                if row["status"] == "complete"
+                and row.get("profile_context") == context
+            ),
+            None,
+        )
+        if report is None:
             return None
         rates = {}
         for size in {sample["requested"] for sample in report["samples"]}:
@@ -602,14 +644,25 @@ class VBusPerformanceTest:
 
     def measured_transport_profile(self, snapshot, http_context, minimum, idle_limit):
         """Use only repeated actual grant spacing with coupled source renewal."""
-        report = self.latest
-        if (
-            not self.automatic_timing
-            or not http_context
-            or not self.compatible_measurement(snapshot)
-            or report["finished_at"] == self.rejected_timing
-        ):
+        if not self.automatic_timing or not http_context:
             return None
+        for report in self._timing_reports():
+            if not self._compatible_report(snapshot, report):
+                continue
+            profile = self._verified_transport_profile(
+                report, http_context, minimum, idle_limit
+            )
+            if profile:
+                if not any(
+                    row["finished_at"] == report["finished_at"]
+                    for row in self.verified_reports
+                ):
+                    self.verified_reports = [report, *self.verified_reports][:2]
+                    self._prune_rejections()
+                return profile
+        return None
+
+    def _verified_transport_profile(self, report, http_context, minimum, idle_limit):
         for gap in sorted(
             {
                 sample["timing"]["candidate"]
@@ -639,7 +692,7 @@ class VBusPerformanceTest:
             }
             if len(verified) < PERFORMANCE_REPEATS or len(renewals) < 2:
                 continue
-            idle = idle_limit
+            idle = min(idle_limit, 10)
             reused = [sample for sample in verified if sample["reused_connections"]]
             if self.keep_connected and len(reused) >= PERFORMANCE_REPEATS:
                 idle = min(
@@ -807,6 +860,7 @@ class VBusPerformanceTest:
         self.started_at = self.identity = self.active_profile_context = None
         self.parameters = ()
         self.samples = []
+        self._prune_rejections()
 
     def checkpoint(self, serial):
         return {
@@ -814,14 +868,33 @@ class VBusPerformanceTest:
             "latest": self.latest,
             "previous": self.previous,
             "rejected_timing": self.rejected_timing,
+            "rejected_reports": sorted(self.rejected_reports),
+            "verified_reports": list(self.verified_reports),
         }
 
     def restore(self, stored, serial):
         if isinstance(stored, dict) and stored.get("serial") == serial:
             self.latest = restore_performance_report(stored.get("latest"))
             self.previous = restore_performance_report(stored.get("previous"))
-            if self.latest and stored.get("rejected_timing") == self.latest["finished_at"]:
-                self.rejected_timing = stored["rejected_timing"]
+            verified = stored.get("verified_reports")
+            if isinstance(verified, list):
+                self.verified_reports = [
+                    row
+                    for raw in verified[:2]
+                    if (row := restore_performance_report(raw)) is not None
+                ]
+            rejected = stored.get("rejected_reports")
+            if isinstance(rejected, list):
+                self.rejected_reports = {
+                    value for value in rejected[:4] if isinstance(value, str)
+                }
+            self.reject_timing(stored.get("rejected_timing"))
+            self.verified_reports = [
+                row
+                for row in self.verified_reports
+                if row["finished_at"] not in self.rejected_reports
+            ]
+            self._prune_rejections()
 
     def report(self):
         due = self.next_due()
@@ -851,6 +924,10 @@ class VBusPerformanceTest:
             "active_samples": list(self.samples),
             "latest": self.latest,
             "previous": self.previous,
+            "retained_verified_timing": [
+                row["finished_at"] for row in self.verified_reports
+            ],
+            "rejected_timing": sorted(self.rejected_reports),
             "comparable": comparison_status == "comparable",
             "comparison_status": comparison_status,
         }

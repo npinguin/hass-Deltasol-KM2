@@ -460,7 +460,9 @@ class ResolOptionsFlow(OptionsFlow):
                             mode=selector.NumberSelectorMode.BOX,
                         )
                     )
-                    for key, value in timing_overrides(self.config_entry.options).items()
+                    for key, value in timing_overrides(
+                        self.config_entry.options
+                    ).items()
                 },
             }
         )
