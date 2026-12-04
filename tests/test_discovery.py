@@ -207,6 +207,28 @@ class HttpTimingTests(unittest.TestCase):
         self.assertIsNone(timing.previous)
         self.assertEqual(timing.last_result["status"], "measured")
 
+    def test_required_rollback_recalibration_survives_opt_out_and_restart(self):
+        timing = self.measured()
+        timing.periodic = False
+        actual_attempt = timing.last_attempt
+        for _ in range(3):
+            timing.observe_failure(self.now)
+        due = self.now + timedelta(minutes=5)
+        self.assertEqual(timing.last_attempt, actual_attempt)
+        self.assertEqual(timing.next_due(), due)
+        self.assertFalse(timing.due(self.now))
+        restored = discovery.HttpTiming(minimum_interval=0, periodic=False)
+        restored.restore(timing.checkpoint(), "gateway")
+        self.assertEqual(restored.status, "rolled_back")
+        self.assertEqual(restored.last_attempt, actual_attempt)
+        self.assertEqual(restored.next_due(), due)
+        self.assertTrue(restored.due(due))
+        self.assertTrue(restored.start("gateway", 2, due))
+        self.assertIsNone(restored.recovery_at)
+        self.assertIsNone(restored.next_due())
+        restored.finish(due, "http_failure")
+        self.assertFalse(restored.due(due))
+
     def test_repeated_degradation_rolls_back_not_one_cached_poll(self):
         timing = self.measured()
         for index in range(3):
@@ -368,6 +390,8 @@ class VBusPerformanceTests(unittest.TestCase):
                 "margin_confirmed": True,
             }
             sample["reused_connections"] = 1
+            if index < 2:
+                sample["timing"]["renewal_basis"] = "quiet_after_probe"
         profile = test.measured_transport_profile(self.snapshot, context, 1.5, 10)
         self.assertEqual(profile["gap"], 1.8)
         self.assertEqual(profile["idle"], 3)
@@ -381,6 +405,10 @@ class VBusPerformanceTests(unittest.TestCase):
         )
         self.assertIsNone(
             restored.measured_transport_profile(self.snapshot, "b" * 64, 1.5, 10)
+        )
+        self.assertEqual(
+            restored.latest["samples"][0]["timing"]["renewal_basis"],
+            "quiet_after_probe",
         )
         restored.latest["samples"][1]["timing"]["renewal_revision"] = 1
         self.assertIsNone(
@@ -528,6 +556,7 @@ class VBusPerformanceTests(unittest.TestCase):
         test.wait_for_renewal(10, self.now, 5)
         test.observe_renewal_opportunity(context, 11, poll, True)
         self.assertEqual(timing["renewal_revision"], 11)
+        self.assertEqual(timing["renewal_basis"], "quiet_after_probe")
         test.observe_renewal_opportunity(context, 12, poll, True)
         self.assertEqual(timing["renewal_revision"], 11)
         test.plan(

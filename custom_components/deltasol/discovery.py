@@ -93,6 +93,7 @@ class HttpTiming:
     samples: list = field(default_factory=list)
     started: datetime | None = None
     last_attempt: datetime | None = None
+    recovery_at: datetime | None = None
     last_result: dict | None = None
     status: str = "not_started"
     degraded_windows: int = 0
@@ -128,6 +129,8 @@ class HttpTiming:
     def next_due(self):
         if self.active or self.requested:
             return None
+        if self.recovery_at is not None:
+            return self.recovery_at
         if self.startup_pending:
             return self.last_attempt
         if self.periodic and self.last_attempt:
@@ -139,7 +142,7 @@ class HttpTiming:
         return not self.active and (
             self.requested
             or (
-                (self.periodic or self.startup_pending)
+                (self.periodic or self.startup_pending or self.recovery_at is not None)
                 and (deadline is None or now >= deadline)
             )
         )
@@ -158,6 +161,7 @@ class HttpTiming:
             self.samples = []
             self.finish(now, "insufficient_timestamp_evidence")
             return False
+        self.recovery_at = None
         # Whole-second HA cadence; no imposed operational five-second floor.
         initial = max(
             1,
@@ -297,7 +301,7 @@ class HttpTiming:
         previous_context = self.latest["context"] if self.latest else self.context
         if context is not None and context != previous_context:
             self.latest = self.previous = None
-            self.last_attempt = None
+            self.last_attempt = self.recovery_at = None
             self.degraded_windows = 0
             self.context = context
             self.request()
@@ -350,8 +354,9 @@ class HttpTiming:
         self.latest = prior if prior and prior["context"] == context else None
         self.previous = None
         self.degraded_windows = 0
-        # Re-evaluate on the normal scheduler after a bounded quiet period.
-        self.last_attempt = now - PERFORMANCE_PERIOD + timedelta(minutes=5)
+        # Required recovery is independent of optional periodic tuning.
+        # Keep the actual last-attempt timestamp rather than inventing one.
+        self.recovery_at = now + timedelta(minutes=5)
         self.status = "rolled_back"
         return True
 
@@ -360,6 +365,7 @@ class HttpTiming:
             "latest": self.latest,
             "previous": self.previous,
             "last_result": self.last_result,
+            "recovery_at": self.recovery_at.isoformat() if self.recovery_at else None,
             "last_attempt": (
                 self.last_attempt.isoformat() if self.last_attempt else None
             ),
@@ -400,6 +406,7 @@ class HttpTiming:
             return profile
 
         self.context = context
+        self.recovery_at = None
         self.latest = validate(row.get("latest"))
         self.previous = validate(row.get("previous"))
         if self.latest:
@@ -420,6 +427,11 @@ class HttpTiming:
                     scheduled_from = datetime.fromisoformat(row["last_attempt"])
                     if scheduled_from.tzinfo is not None and scheduled_from <= finished:
                         self.last_attempt = scheduled_from
+                    if isinstance(row.get("recovery_at"), str):
+                        recovery_at = datetime.fromisoformat(row["recovery_at"])
+                        if recovery_at.tzinfo is not None and recovery_at >= finished:
+                            self.recovery_at = recovery_at
+                            self.status = "rolled_back"
             except (KeyError, TypeError, ValueError):
                 pass
         elif self.latest:
@@ -546,6 +558,14 @@ def restore_performance_report(row):
                     or number(timing["actual_gap"]) < timing["candidate"]
                     or type(timing.get("margin_confirmed", False)) is not bool
                     or (
+                        "renewal_basis" in timing
+                        and (
+                            timing["renewal_basis"]
+                            not in ("adjacent_grants", "quiet_after_probe")
+                            or timing.get("renewal_revision") is None
+                        )
+                    )
+                    or (
                         timing.get("renewal_revision") is not None
                         and (
                             type(timing["renewal_revision"]) is not int
@@ -560,6 +580,11 @@ def restore_performance_report(row):
                     "http_context": timing["http_context"],
                     "renewal_revision": timing.get("renewal_revision"),
                     "margin_confirmed": timing.get("margin_confirmed", False),
+                    **(
+                        {"renewal_basis": timing["renewal_basis"]}
+                        if "renewal_basis" in timing
+                        else {}
+                    ),
                 }
             samples.append(
                 {
@@ -779,6 +804,7 @@ class VBusPerformanceTest:
         ):
             return
         timing["renewal_revision"] = revision
+        timing["renewal_basis"] = "quiet_after_probe"
         self.last_probe_http_revision = revision
 
     def continue_renewal_workload(self, revision, now, interval):

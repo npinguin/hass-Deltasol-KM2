@@ -2078,6 +2078,9 @@ class DeltasolCoordinator(DataUpdateCoordinator):
             timing.status = "deferred"
             return
         context, count, _ = self.http_timing_evidence(self.data or {})
+        if timing.recovery_at is not None and now < timing.recovery_at:
+            self._apply_http_timing(context)
+            return
         if self._http_commission_deferred:
             timing.status = "deferred"
             self._apply_http_timing(context)
@@ -2144,8 +2147,38 @@ class DeltasolCoordinator(DataUpdateCoordinator):
             return
         if timing.check_health(context, count, evidence, spacing, duration, age, now):
             self._apply_http_timing(context)
+        runtime = self._http_runtime
         if (
-            self._http_timing_allowed()
+            runtime
+            and not runtime.closing
+            and runtime.relay_coordinator
+            and runtime.performance_test.active
+        ):
+            # Observe the actual completed HTTP window here, before another
+            # ordinary poll can overwrite it. No additional poll or grant.
+            relay = runtime.relay_coordinator
+            coupled, count, age = relay._coupled_http_context(data or {})
+            interval = self.update_interval.total_seconds()
+            poll = self.http_poll_evidence or {}
+            renewed = bool(
+                coupled
+                and count
+                and poll
+                and evidence
+                and spacing is not None
+                and 0.8 * interval <= spacing <= 1.5 * interval
+                and age is not None
+                and age <= interval
+                and evidence.get("compared_packets") == count
+                and evidence.get("renewed_packets") == count
+            )
+            runtime.performance_test.observe_renewal_opportunity(
+                coupled, self.http_revision, poll, renewed
+            )
+        if (
+            context
+            and count
+            and self._http_timing_allowed()
             and not self.http_recovery_reason
             and (
                 timing.due(now)
@@ -3375,9 +3408,6 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
             and evidence.get("compared_packets") == count
             and evidence.get("renewed_packets") == count
         )
-        test.observe_renewal_opportunity(
-            context, self.telemetry.http_revision, poll, renewed
-        )
         if not test.renewal_ready(self.telemetry.http_revision, renewed, now):
             return
         # Healthy read-only trials start at zero. Failure and write guards
@@ -3517,6 +3547,11 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                     "actual_gap": actual_gap,
                     "http_context": context,
                     "renewal_revision": renewal,
+                    **(
+                        {"renewal_basis": "adjacent_grants"}
+                        if renewal is not None
+                        else {}
+                    ),
                     "margin_confirmed": test.margin_confirmed(candidate),
                 }
             test.last_probe_session = after.get("sessions")
