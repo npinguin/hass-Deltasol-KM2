@@ -8238,6 +8238,37 @@ async def keep_connected_lifecycle(hass, entry, registry, *, exercise_overlap=Fa
                 assert state is not None, uid
                 assert state.state not in ("unknown", "unavailable"), uid
 
+    async def refresh_with_budget(owner, stage, *, recover=False):
+        before = owner.api.parameter_transport_health()
+        started = time.monotonic()
+        try:
+            async with asyncio.timeout(90):
+                await owner.async_refresh()
+                if recover:
+                    await await_native_control_recovery(owner, controls.keys())
+                assert owner.last_update_success
+        except TimeoutError as error:
+            after = owner.api.parameter_transport_health()
+            raise AssertionError(
+                "Keep-connected lifecycle refresh exceeded its budget",
+                {
+                    "stage": stage,
+                    "elapsed_seconds": time.monotonic() - started,
+                    "grants": after["sessions"] - before["sessions"],
+                    "tcp_connections": (
+                        after["tcp_connections"] - before["tcp_connections"]
+                    ),
+                    "reused_connections": (
+                        after["reused_connections"] - before["reused_connections"]
+                    ),
+                    "missing_controls": sorted(
+                        controls.keys() - owner.data.configuration.keys()
+                    ),
+                    "selector_coverage": owner.data.selector_coverage,
+                    "transport": after,
+                },
+            ) from error
+
     async def set_connection_mode(enabled):
         retiring = entry.runtime_data.relay_coordinator
         result = await flow.async_init(entry.entry_id)
@@ -8311,12 +8342,16 @@ async def keep_connected_lifecycle(hass, entry, registry, *, exercise_overlap=Fa
         return relay
 
     # Exercise the explicit reconnect opt-out and the independent write
-    # reconnect contract. Accelerate only successful idle gaps on loopback.
+    # reconnect contract. Own both successful idle gaps locally: the
+    # shortened idle expiry must exceed the optional read gap on every
+    # caller, not just when developer smoke happens to accelerate it.
+    # Production cadence is measured separately in scheduled_cadence.
     Peer.keep_connected = True
     try:
         with (
             qualification_capture_filter(),
             patch("custom_components.deltasol.parameters.SESSION_GAP_SECONDS", 0.05),
+            patch("custom_components.deltasol.DISCOVERY_BATCH_GAP_SECONDS", 0.02),
             patch("custom_components.deltasol.parameters.SESSION_IDLE_SECONDS", 2.0),
         ):
             relay = await set_connection_mode(True)
@@ -8324,9 +8359,7 @@ async def keep_connected_lifecycle(hass, entry, registry, *, exercise_overlap=Fa
             before = api.parameter_transport_health()
             sessions_before = Peer.sessions
             started = time.monotonic()
-            async with asyncio.timeout(90):
-                await relay.async_refresh()
-                assert relay.last_update_success
+            await refresh_with_budget(relay, "retained connection initial inventory")
             after = api.parameter_transport_health()
             grants = after["sessions"] - before["sessions"]
             connections = after["tcp_connections"] - before["tcp_connections"]
@@ -8368,10 +8401,7 @@ async def keep_connected_lifecycle(hass, entry, registry, *, exercise_overlap=Fa
             ):
                 make_relay_observations_due(relay)
                 Peer.drop_relay_response = True
-                async with asyncio.timeout(90):
-                    await relay.async_refresh()
-                    await await_native_control_recovery(relay, controls.keys())
-                    assert relay.last_update_success
+                await refresh_with_budget(relay, "retained fault recovery", recover=True)
                 assert not Peer.drop_relay_response
                 recovered = api.parameter_transport_health()
                 assert recovered["tcp_connections"] > after["tcp_connections"]
@@ -8380,7 +8410,7 @@ async def keep_connected_lifecycle(hass, entry, registry, *, exercise_overlap=Fa
                 # refresh at the recovery interval, even when every control is
                 # already live. Complete that real refresh before testing idle
                 # socket expiry; a busy socket must not expire.
-                await relay.async_refresh()
+                await refresh_with_budget(relay, "post-recovery inventory")
                 await hass.async_block_till_done()
                 assert relay.last_update_success
                 assert not getattr(relay, "_control_recovery", False)
@@ -8401,9 +8431,7 @@ async def keep_connected_lifecycle(hass, entry, registry, *, exercise_overlap=Fa
             # Resume the normal coordinator cadence and prove reconnection
             # after a real idle close before proceeding with native writes.
             make_relay_observations_due(relay)
-            async with asyncio.timeout(90):
-                await relay.async_refresh()
-                assert relay.last_update_success
+            await refresh_with_budget(relay, "reconnect after idle expiry")
             reconnected = api.parameter_transport_health()
             assert reconnected["tcp_connections"] > recovered["tcp_connections"]
             assert_parity(relay.data, live=True)
@@ -8435,18 +8463,14 @@ async def keep_connected_lifecycle(hass, entry, registry, *, exercise_overlap=Fa
             # an actual read grant before testing retained-socket lifecycle.
             make_relay_observations_due(relay)
             before = api.parameter_transport_health()
-            async with asyncio.timeout(90):
-                await relay.async_refresh()
-                assert relay.last_update_success
+            await refresh_with_budget(relay, "retained connection before unload")
             assert api.parameter_transport_health()["sessions"] > before["sessions"]
             assert api._parameters._connection_session is not None
             relay = await set_connection_mode(False)
             assert api._parameters._connection_session is None
             assert not relay.api._parameters.keep_connected
             before = relay.api.parameter_transport_health()
-            async with asyncio.timeout(90):
-                await relay.async_refresh()
-                assert relay.last_update_success
+            await refresh_with_budget(relay, "reconnect mode initial inventory")
             await hass.async_block_till_done()
             assert_parity(relay.data, live=True)
             after = relay.api.parameter_transport_health()
