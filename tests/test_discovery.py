@@ -159,8 +159,7 @@ class HttpTimingTests(unittest.TestCase):
         method = next(
             node
             for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
-            if isinstance(node, ast.FunctionDef)
-            and node.name == "_http_timing_allowed"
+            if isinstance(node, ast.FunctionDef) and node.name == "_http_timing_allowed"
         )
         namespace = {}
         exec(  # noqa: S102
@@ -882,6 +881,52 @@ class VBusPerformanceTests(unittest.TestCase):
 
 
 class StartupCommissioningTests(unittest.IsolatedAsyncioTestCase):
+    async def test_manual_recalibration_does_not_wait_for_http_refresh(self):
+        path = (
+            Path(__file__).resolve().parents[1]
+            / "custom_components/deltasol/__init__.py"
+        )
+        method = next(
+            node
+            for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
+            if isinstance(node, ast.AsyncFunctionDef)
+            and node.name == "async_request_communication_recalibration"
+        )
+        namespace = {"asyncio": asyncio, "HomeAssistantError": RuntimeError}
+        exec(  # noqa: S102
+            compile(ast.Module(body=[method], type_ignores=[]), str(path), "exec"),
+            namespace,
+        )
+        request = namespace["async_request_communication_recalibration"]
+        http_release = asyncio.Event()
+        vbus_requested = asyncio.Event()
+        owner = SimpleNamespace(
+            http_timing=SimpleNamespace(request=MagicMock()),
+            async_request_refresh=AsyncMock(side_effect=http_release.wait),
+            _http_runtime=SimpleNamespace(
+                closing=False,
+                performance_test=SimpleNamespace(request_recalibration=MagicMock()),
+                relay_coordinator=SimpleNamespace(
+                    async_request_refresh=AsyncMock(side_effect=vbus_requested.set)
+                ),
+            ),
+        )
+        task = asyncio.create_task(request(owner))
+        try:
+            await asyncio.wait_for(vbus_requested.wait(), timeout=1)
+            self.assertFalse(task.done())
+            owner.http_timing.request.assert_called_once_with()
+            owner._http_runtime.performance_test.request_recalibration.assert_called_once_with()
+        finally:
+            http_release.set()
+            await task
+        owner._http_runtime.relay_coordinator = None
+        await request(owner)
+        self.assertEqual(owner.async_request_refresh.await_count, 2)
+        owner._http_runtime.closing = True
+        with self.assertRaises(RuntimeError):
+            await request(owner)
+
     def test_vbus_inventory_deadline_is_independent_of_http_cadence(self):
         path = (
             Path(__file__).resolve().parents[1]
@@ -919,9 +964,7 @@ class StartupCommissioningTests(unittest.IsolatedAsyncioTestCase):
             telemetry=SimpleNamespace(update_interval=timedelta(seconds=5)),
             _last_full_attempt=50,
             _operating_timing_cycles=[],
-            _operational_refresh_interval=MagicMock(
-                return_value=timedelta(seconds=30)
-            ),
+            _operational_refresh_interval=MagicMock(return_value=timedelta(seconds=30)),
         )
         result = SimpleNamespace(
             controller=object(),

@@ -2142,16 +2142,19 @@ class DeltasolCoordinator(DataUpdateCoordinator):
             self._apply_http_timing(context)
 
     async def async_request_communication_recalibration(self):
-        """Queue both protocols on their existing owners, HTTP first."""
+        """Queue both protocols independently on their existing owners."""
         runtime = self._http_runtime
         if runtime is None or runtime.closing:
             raise HomeAssistantError("Communication owner is unavailable")
         self.http_timing.request()
         if runtime.relay_coordinator:
             runtime.performance_test.request_recalibration()
-        await self.async_request_refresh()
-        if runtime.relay_coordinator:
-            await runtime.relay_coordinator.async_request_refresh()
+            await asyncio.gather(
+                self.async_request_refresh(),
+                runtime.relay_coordinator.async_request_refresh(),
+            )
+        else:
+            await self.async_request_refresh()
 
     def _observe_http_timing(self, data):
         """Retune on existing HTTP polls; no additional periodic task."""
@@ -2588,9 +2591,7 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
             (self.api.product_details or {}).get(key)
             for key in ("product", "version", "build")
         )
-        context, _, _ = self.telemetry.coupled_http_evidence(
-            self.telemetry.data or {}
-        )
+        context, _, _ = self.telemetry.coupled_http_evidence(self.telemetry.data or {})
         profile = None
         if (
             timing
