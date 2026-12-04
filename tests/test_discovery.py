@@ -62,7 +62,9 @@ class VBusPerformanceTests(unittest.TestCase):
     def setUp(self):
         self.now = datetime.now(UTC)
         self.snapshot = SimpleNamespace(
-            controller=SimpleNamespace(address=0x7112, channel=0),
+            controller=SimpleNamespace(
+                address=0x7112, channel=0, serial="gateway", source="BX Plus"
+            ),
             changeset=123,
             capabilities={
                 str(index): SimpleNamespace(
@@ -150,6 +152,38 @@ class VBusPerformanceTests(unittest.TestCase):
         restored.latest = {**restored.latest, "status": "stopped"}
         self.assertFalse(restored.compatible_measurement(self.snapshot))
 
+    def test_capture_batch_uses_verified_throughput_and_exact_context(self):
+        test = discovery.VBusPerformanceTest(gateway_revision=("km2", "1", "2"))
+        test.request()
+        while test.due(self.now):
+            self.observe(test, test.plan(self.snapshot, self.inventory, self.now))
+        controller = self.snapshot.controller
+        changeset = self.snapshot.changeset
+        self.assertEqual(test.capture_batch_limit(controller, changeset), 16)
+        # Three genuine repeated measurements per size: a smaller grant
+        # can outperform the largest verified batch without losing coverage.
+        for sample in test.latest["samples"]:
+            if sample["requested"] == 16:
+                sample["elapsed_seconds"] = 6.0
+        self.assertEqual(test.capture_batch_limit(controller, changeset), 8)
+        restored = discovery.VBusPerformanceTest(
+            gateway_revision=("km2", "1", "2")
+        )
+        restored.restore(test.checkpoint("gateway"), "gateway")
+        self.assertEqual(restored.capture_batch_limit(controller, changeset), 8)
+        self.assertIsNone(restored.measured_capture_batch(controller, changeset + 1))
+        controller.source = "Replacement"
+        self.assertIsNone(restored.measured_capture_batch(controller, changeset))
+        controller.source = "BX Plus"
+        restored.keep_connected = False
+        self.assertIsNone(restored.measured_capture_batch(controller, changeset))
+        restored.keep_connected = True
+        restored.gateway_revision = ("km2", "1", "3")
+        self.assertIsNone(restored.measured_capture_batch(controller, changeset))
+        restored.gateway_revision = ("km2", "1", "2")
+        restored.latest["status"] = "stopped"
+        self.assertIsNone(restored.measured_capture_batch(controller, changeset))
+
     def test_comparison_requires_exact_workload_and_keeps_legacy_reports(self):
         test = discovery.VBusPerformanceTest(release_version="1.3.2")
 
@@ -171,7 +205,9 @@ class VBusPerformanceTests(unittest.TestCase):
         self.assertEqual(test.report()["comparison_status"], "context_changed")
         run()
         self.assertTrue(test.report()["comparable"])
-        self.snapshot.controller = SimpleNamespace(address=0x7112, channel=1)
+        self.snapshot.controller = SimpleNamespace(
+            address=0x7112, channel=1, serial="gateway", source="BX Plus"
+        )
         run()
         self.assertFalse(test.report()["comparable"])
         legacy = {
@@ -4208,6 +4244,7 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
             capture_wakeup=asyncio.Event(),
             notify_capture=lambda: None,
             coordinator=telemetry,
+            performance_test=discovery.VBusPerformanceTest(),
             relay_coordinator=SimpleNamespace(
                 async_read_configuration_batch=read_batch
             ),

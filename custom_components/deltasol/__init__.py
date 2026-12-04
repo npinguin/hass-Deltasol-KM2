@@ -265,6 +265,10 @@ async def _async_setup_coordinator(hass, config_entry, coordinator):
             periodic=config_entry.options.get(CONF_VBUS_PERFORMANCE, True),
             keep_connected=config_entry.options.get(CONF_KEEP_CONNECTED, True),
             release_version=str(integration.version) if integration.version else None,
+            gateway_revision=tuple(
+                coordinator.api.product_details.get(key)
+                for key in ("product", "version", "build")
+            ),
         ),
     )
 

@@ -169,6 +169,24 @@ def vbus_communication_summary(runtime):
         ),
         "last_failure": health.get("last_failure"),
         "last_session_finished_at": health.get("last_session_finished_at"),
+        "capture_batch_limit": (
+            runtime.performance_test.capture_batch_limit(
+                relay.data.controller, relay.data.changeset
+            )
+            if relay and relay.data and relay.data.controller
+            else None
+        ),
+        "capture_batch_source": (
+            "measured"
+            if relay
+            and relay.data
+            and relay.data.controller
+            and runtime.performance_test.measured_capture_batch(
+                relay.data.controller, relay.data.changeset
+            )
+            is not None
+            else "default"
+        ),
         "phase_timings": timings,
     }
 

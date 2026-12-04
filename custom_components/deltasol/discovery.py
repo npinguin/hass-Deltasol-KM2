@@ -109,6 +109,7 @@ def performance_report(
     reason,
     version=None,
     workload_digest=None,
+    profile_context=None,
 ):
     """A stage is verified only after every requested repeat passed."""
     passed = Counter(
@@ -129,6 +130,7 @@ def performance_report(
         "samples": list(samples),
         **({"release_version": version} if version else {}),
         **({"workload_digest": workload_digest} if workload_digest else {}),
+        **({"profile_context": profile_context} if profile_context else {}),
     }
 
 
@@ -204,6 +206,11 @@ def restore_performance_report(row):
             r"[0-9a-f]{64}", workload_digest
         ):
             workload_digest = None
+        profile_context = row.get("profile_context")
+        if not isinstance(profile_context, str) or not re.fullmatch(
+            r"[0-9a-f]{64}", profile_context
+        ):
+            profile_context = None
         return performance_report(
             started,
             finished,
@@ -214,6 +221,7 @@ def restore_performance_report(row):
             reason,
             version,
             workload_digest,
+            profile_context,
         )
     except (KeyError, TypeError, ValueError, OverflowError):
         return None
@@ -226,6 +234,7 @@ class VBusPerformanceTest:
     periodic: bool = False
     keep_connected: bool = True
     release_version: str | None = None
+    gateway_revision: tuple = ()
     requested: bool = False
     started_at: datetime | None = None
     identity: tuple | None = None
@@ -236,19 +245,84 @@ class VBusPerformanceTest:
     wait_reason: str | None = None
     commissioning_status: str = "not_started"
 
+    def profile_context(self, controller, changeset):
+        """Bind measured settings to the exact installation and transport."""
+        if (
+            controller is None
+            or changeset is None
+            or not getattr(controller, "serial", None)
+            or not getattr(controller, "source", None)
+        ):
+            return None
+        encoded = json.dumps(
+            (
+                controller.serial,
+                controller.channel,
+                controller.address,
+                controller.source,
+                changeset,
+                self.keep_connected,
+                self.gateway_revision,
+            ),
+            separators=(",", ":"),
+        )
+        return hashlib.sha256(encoded.encode()).hexdigest()
+
     def compatible_measurement(self, snapshot):
         """A completed measurement is reusable evidence, never authority."""
         row = self.latest
+        context = self.profile_context(snapshot.controller, snapshot.changeset)
         return bool(
             row
             and row["status"] == "complete"
             and row["maximum_verified_batch"] > 0
             and row.get("workload_digest")
-            and snapshot.controller
+            and context
+            and row.get("profile_context") == context
             and row["controller_address"] == snapshot.controller.address
             and row["changeset"] == snapshot.changeset
             and row["keep_connected"] == self.keep_connected
         )
+
+    def measured_capture_batch(self, controller, changeset):
+        """Prefer shorter grants within ten percent of measured peak rate."""
+        context = self.profile_context(controller, changeset)
+        report = self.latest
+        if (
+            not context
+            or not report
+            or report["status"] != "complete"
+            or report.get("profile_context") != context
+        ):
+            return None
+        rates = {}
+        for size in {sample["requested"] for sample in report["samples"]}:
+            samples = [
+                sample for sample in report["samples"] if sample["requested"] == size
+            ]
+            if len(samples) != PERFORMANCE_REPEATS or not all(
+                sample["status"] == "passed"
+                and sample["verified"] == size
+                and sample["sessions"] == 1
+                and not sample["failed_sessions"]
+                and not sample["release_failures"]
+                and not sample["read_resync_attempts"]
+                and sample["elapsed_seconds"] > 0
+                for sample in samples
+            ):
+                continue
+            if 1 <= size <= BATCH_SIZE:
+                rates[size] = size * len(samples) / sum(
+                    sample["elapsed_seconds"] for sample in samples
+                )
+        if not rates:
+            return None
+        threshold = max(rates.values()) * 0.9
+        return min(size for size, rate in rates.items() if rate >= threshold)
+
+    def capture_batch_limit(self, controller, changeset):
+        """Use measured scalar batching only for the matching live layout."""
+        return self.measured_capture_batch(controller, changeset) or BATCH_SIZE
 
     @property
     def active(self):
@@ -382,6 +456,7 @@ class VBusPerformanceTest:
             reason,
             self.release_version,
             workload_digest,
+            self.profile_context(controller, changeset),
         )
         self.started_at = self.identity = None
         self.parameters = ()
@@ -840,8 +915,9 @@ class ConfigurationCapture:
             result[definition.name] = {flag.name: flag.index for flag in flags}
         return result
 
-    def next_batch(self):
-        batch = self.candidates[self.offset : self.offset + BATCH_SIZE]
+    def next_batch(self, limit=None):
+        limit = BATCH_SIZE if limit is None else min(BATCH_SIZE, limit)
+        batch = self.candidates[self.offset : self.offset + limit]
         # Extra subindex and allocation reads stay inside the existing bounded
         # bus scheduling windows, not one long secondary schedule scan.
         for position, definition in enumerate(batch):
@@ -1454,7 +1530,11 @@ async def capture_batches(runtime, checkpoint=None):
     relay = runtime.relay_coordinator
     try:
         while not runtime.stop_capture:
-            batch = capture.next_batch()
+            batch = capture.next_batch(
+                runtime.performance_test.capture_batch_limit(
+                    capture.controller, capture.changeset
+                )
+            )
             if not batch:
                 capture.apply((), {})
                 return
