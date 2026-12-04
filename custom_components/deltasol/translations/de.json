@@ -63,14 +63,14 @@
           "enable_dashboard": "RESOL-Dashboard aktivieren",
           "show_engineering": "Engineering-Register anzeigen",
           "keep_connected": "VBus-Verbindung offen halten",
-          "periodic_vbus_performance_test": "Wöchentlicher VBus-Leistungstest"
+          "periodic_vbus_performance_test": "Wöchentlicher Kommunikationsleistungstest",          "automatic_timing": "Automatische Kommunikationsintervalle"
         },
         "data_description": {
           "vbus_password": "Separat vom HTTP/Web-Passwort. In der Fernzugriff-Konfiguration des RESOL-Gateways einstellen.",
           "enable_dashboard": "Eine optionale Seitenleisten-Anwendung für alle aktivierten RESOL-Anlagen.",
           "show_engineering": "Engineering nur für Administratoren im selben Dashboard.",
           "keep_connected": "TCP-Verbindung für Lesevorgänge wiederverwenden; Bus nach jedem Zugriff freigeben und nach 10 Sekunden Inaktivität trennen. Schreibvorgänge behalten die unabhängige Verbindungsprüfung.",
-          "periodic_vbus_performance_test": "Alle sieben Tage einen begrenzten Nur-Lese-Test über die vorhandene Parameterverbindung nach der normalen Steuerung und Messung ausführen."
+          "periodic_vbus_performance_test": "Alle sieben Tage begrenzte Nur-Lese-Kommunikationsmessungen nach der normalen Steuerung und Messung ausführen.",          "automatic_timing": "Gemessene HTTP-Intervalle innerhalb der konfigurierten Grenze und gemessene Discovery-Batchgrößen verwenden. Deaktivieren, um das konfigurierte Intervall und die Standard-Batchgröße beizubehalten."
         }
       }
     }

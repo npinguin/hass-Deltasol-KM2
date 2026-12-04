@@ -22,6 +22,7 @@ from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import selector
 
 from .const import (
+    CONF_AUTOMATIC_TIMING,
     CONF_DASHBOARD,
     CONF_ENGINEERING,
     CONF_KEEP_CONNECTED,
@@ -384,6 +385,10 @@ class ResolOptionsFlow(OptionsFlow):
                     ),
                     CONF_DASHBOARD: user_input.get(CONF_DASHBOARD, False),
                     CONF_ENGINEERING: user_input.get(CONF_ENGINEERING, False),
+                    CONF_AUTOMATIC_TIMING: user_input.get(
+                        CONF_AUTOMATIC_TIMING,
+                        self.config_entry.options.get(CONF_AUTOMATIC_TIMING, True),
+                    ),
                     **(
                         {CONF_VBUS_PERFORMANCE: user_input[CONF_VBUS_PERFORMANCE]}
                         if CONF_VBUS_PERFORMANCE in user_input
@@ -414,6 +419,10 @@ class ResolOptionsFlow(OptionsFlow):
                 vol.Optional(
                     CONF_VBUS_PERFORMANCE,
                     default=self.config_entry.options.get(CONF_VBUS_PERFORMANCE, True),
+                ): bool,
+                vol.Optional(
+                    CONF_AUTOMATIC_TIMING,
+                    default=self.config_entry.options.get(CONF_AUTOMATIC_TIMING, True),
                 ): bool,
             }
         )

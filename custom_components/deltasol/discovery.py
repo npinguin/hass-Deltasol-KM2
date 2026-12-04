@@ -10,7 +10,7 @@ from collections import Counter
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from functools import cached_property
-from math import isfinite
+from math import ceil, isfinite
 
 from .catalog import (
     BX_PLUS_CHANGESET,
@@ -22,6 +22,7 @@ from .catalog import (
     ordinal_options,
 )
 from .configuration import decode_native_day, encode_native_day, find_device
+from .const import MIN_SCAN_INTERVAL
 from .parameters import device_inventory, find_profile
 from .vbus import ERROR_CODES, ParameterObservation, VBusError, VBusTransientError
 
@@ -70,6 +71,253 @@ PERFORMANCE_STOP_REASONS = frozenset(
         "entry_unloaded",
     }
 )
+
+
+@dataclass
+class HttpTiming:
+    """Evidence-led HTTP cadence; the existing HTTP coordinator owns every poll."""
+
+    configured: int
+    automatic: bool = True
+    periodic: bool = True
+    latest: dict | None = None
+    previous: dict | None = None
+    context: str | None = None
+    route_count: int = 0
+    candidate: int | None = None
+    base: int = 0
+    confirming: bool = False
+    consecutive: int = 0
+    samples: list = field(default_factory=list)
+    started: datetime | None = None
+    last_attempt: datetime | None = None
+    status: str = "not_started"
+    degraded_windows: int = 0
+
+    @property
+    def active(self):
+        return self.candidate is not None
+
+    def interval(self, context):
+        if not self.automatic:
+            return self.configured
+        if self.active and self.context == context:
+            return self.candidate
+        if self.latest and self.latest["context"] == context:
+            return self.latest["interval_seconds"]
+        return self.configured
+
+    def due(self, now):
+        return (
+            self.automatic
+            and self.periodic
+            and not self.active
+            and (
+                self.last_attempt is None
+                or now >= self.last_attempt + PERFORMANCE_PERIOD
+            )
+        )
+
+    def start(self, context, count, now):
+        """Begin a bounded search at the existing minimum HTTP cadence."""
+        if not self.automatic:
+            self.status = "manual"
+            return False
+        if not context or not count:
+            self.last_attempt = now
+            self.status = "insufficient_timestamp_evidence"
+            return False
+        self.context, self.route_count = context, count
+        self.base = self.candidate = min(self.configured, MIN_SCAN_INTERVAL)
+        self.confirming = False
+        self.consecutive = 0
+        self.samples = []
+        self.started = now
+        self.status = "measuring"
+        return True
+
+    def finish(self, now, reason):
+        self.last_attempt = now
+        self.candidate = None
+        self.started = None
+        self.status = reason
+        self.consecutive = 0
+
+    def budget_available(self, now, *, include_next=False):
+        if not self.active or self.started is None:
+            return False
+        elapsed = (now - self.started).total_seconds()
+        return (
+            len(self.samples) < 8
+            and elapsed + (self.candidate if include_next else 0) <= 45
+        )
+
+    @staticmethod
+    def supported(sample, interval, count):
+        """Require complete source renewal, measured spacing and response headroom."""
+        return (
+            count > 0
+            and sample["compared"] == count
+            and sample["renewed"] == count
+            and 0.8 * interval <= sample["spacing"] <= 1.5 * interval
+            and 0 <= sample["duration"] < 0.8 * interval
+            and 0 <= sample["maximum_age"] <= interval
+        )
+
+    def observe(self, context, count, evidence, spacing, duration, age, now):
+        """Use completed real poll windows; early foreground reads are not samples."""
+        if not self.active:
+            return
+        if context != self.context or count != self.route_count:
+            self.finish(now, "context_changed")
+            return
+        if not self.budget_available(now):
+            self.finish(now, "probe_budget_exhausted")
+            return
+        interval = self.candidate
+        if spacing is not None and spacing < 0.8 * interval:
+            return
+        if (
+            spacing is None
+            or duration is None
+            or age is None
+            or not evidence
+            or not all(isfinite(x) for x in (spacing, duration, age))
+        ):
+            self.finish(now, "insufficient_timestamp_evidence")
+            return
+        sample = {
+            "interval": interval,
+            "spacing": spacing,
+            "duration": duration,
+            "maximum_age": age,
+            "compared": evidence["compared_packets"],
+            "renewed": evidence["renewed_packets"],
+        }
+        passed = self.supported(sample, interval, count)
+        sample["passed"] = passed
+        self.samples.append(sample)
+        if passed:
+            self.consecutive += 1
+            if self.consecutive < 2:
+                return
+            margin = min(self.configured, ceil(self.base * 1.15))
+            if not self.confirming and margin > interval:
+                self.candidate = margin
+                self.confirming = True
+                self.consecutive = 0
+                return
+            self.previous = self.latest
+            self.latest = {
+                "context": context,
+                "route_count": count,
+                "interval_seconds": interval,
+                "finished_at": now.isoformat(),
+                "samples": list(self.samples),
+            }
+            self.degraded_windows = 0
+            self.finish(now, "measured")
+            return
+        # A failed candidate is not a transport fault. Widen only within the
+        # user's configured bound and the finite commissioning budget.
+        next_interval = min(self.configured, self.base * 2)
+        if next_interval <= self.base:
+            self.finish(now, "no_supported_interval")
+            return
+        self.base = self.candidate = next_interval
+        self.confirming = False
+        self.consecutive = 0
+
+    def check_health(self, context, count, evidence, spacing, duration, age, now):
+        """Rollback after repeated comparable degraded windows, not one cached packet."""
+        if not self.automatic or not self.latest or self.active:
+            return False
+        if context != self.latest["context"]:
+            self.status = "context_changed"
+            if context is not None:
+                self.latest = self.previous = None
+                self.last_attempt = None
+            return True
+        interval = self.latest["interval_seconds"]
+        if (
+            not evidence
+            or spacing is None
+            or duration is None
+            or age is None
+            or not 0.8 * interval <= spacing <= 1.5 * interval
+        ):
+            return False
+        sample = {
+            "spacing": spacing,
+            "duration": duration,
+            "maximum_age": age,
+            "compared": evidence["compared_packets"],
+            "renewed": evidence["renewed_packets"],
+        }
+        if self.supported(sample, interval, count):
+            self.degraded_windows = 0
+            return False
+        self.degraded_windows += 1
+        if self.degraded_windows < 3:
+            return False
+        prior = self.previous
+        self.latest = prior if prior and prior["context"] == context else None
+        self.previous = None
+        self.degraded_windows = 0
+        # Re-evaluate on the normal scheduler after a bounded quiet period.
+        self.last_attempt = now - PERFORMANCE_PERIOD + timedelta(minutes=5)
+        self.status = "rolled_back"
+        return True
+
+    def checkpoint(self):
+        return {
+            "latest": self.latest,
+            "previous": self.previous,
+            "last_attempt": (
+                self.last_attempt.isoformat() if self.last_attempt else None
+            ),
+        }
+
+    def restore(self, row, context):
+        """Accept only a bounded, matching profile with actual passing windows."""
+        if not context or not isinstance(row, dict):
+            return
+
+        def validate(profile):
+            if not isinstance(profile, dict) or profile.get("context") != context:
+                return None
+            try:
+                interval = profile["interval_seconds"]
+                count = profile["route_count"]
+                samples = profile["samples"]
+                finished = datetime.fromisoformat(profile["finished_at"])
+                if (
+                    type(interval) is not int
+                    or not MIN_SCAN_INTERVAL <= interval <= self.configured
+                    or type(count) is not int
+                    or count <= 0
+                    or finished.tzinfo is None
+                    or not 2 <= len(samples) <= 8
+                    or not all(
+                        sample["interval"] == interval
+                        and sample["passed"] is True
+                        and self.supported(sample, interval, count)
+                        for sample in samples[-2:]
+                    )
+                ):
+                    return None
+            except (KeyError, TypeError, ValueError, OverflowError):
+                return None
+            return profile
+
+        self.latest = validate(row.get("latest"))
+        self.previous = validate(row.get("previous"))
+        if self.latest:
+            self.status = "restored"
+            self.last_attempt = datetime.fromisoformat(self.latest["finished_at"])
+        else:
+            # Missing or incompatible evidence requires a fresh measurement.
+            self.last_attempt = None
 
 
 def performance_parameters(snapshot, inventory):
@@ -233,6 +481,7 @@ class VBusPerformanceTest:
 
     periodic: bool = False
     keep_connected: bool = True
+    automatic_timing: bool = True
     release_version: str | None = None
     gateway_revision: tuple = ()
     requested: bool = False
@@ -289,7 +538,8 @@ class VBusPerformanceTest:
         context = self.profile_context(controller, changeset)
         report = self.latest
         if (
-            not context
+            not self.automatic_timing
+            or not context
             or not report
             or report["status"] != "complete"
             or report.get("profile_context") != context
@@ -493,6 +743,7 @@ class VBusPerformanceTest:
         return {
             "periodic": self.periodic,
             "commissioning_status": self.commissioning_status,
+            "automatic_timing": self.automatic_timing,
             "status": self.status,
             "wait_reason": self.wait_reason,
             "next_due": due.isoformat() if due else None,

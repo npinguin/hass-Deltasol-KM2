@@ -63,14 +63,14 @@
           "enable_dashboard": "Enable RESOL dashboard",
           "show_engineering": "Show Engineering tab",
           "keep_connected": "Keep VBus connection open",
-          "periodic_vbus_performance_test": "Weekly VBus performance test"
+          "periodic_vbus_performance_test": "Weekly communication performance test",          "automatic_timing": "Automatic communication timing"
         },
         "data_description": {
           "vbus_password": "Separate from the HTTP/web password. Set it in the RESOL gateway's Remote access configuration.",
           "enable_dashboard": "One optional sidebar application for all enabled RESOL installations.",
           "show_engineering": "Administrator-only engineering tools in the same dashboard.",
           "keep_connected": "Reuse the TCP connection for read operations; release the bus after each grant and close after 10 seconds idle. Writes retain independent connection verification.",
-          "periodic_vbus_performance_test": "Run a bounded read-only test on the existing parameter connection every seven days, after normal control and telemetry work."
+          "periodic_vbus_performance_test": "Run bounded read-only communication measurements every seven days, after normal control and telemetry work.",          "automatic_timing": "Use measured HTTP intervals within the configured limit and measured discovery batch sizes. Disable to retain the configured interval and standard batch size."
         }
       }
     }

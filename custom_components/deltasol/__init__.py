@@ -5,6 +5,7 @@ Author: dm82m
 https://github.com/dm82m/hass-Deltasol-KM2"""
 
 import asyncio
+import hashlib
 import logging
 from dataclasses import dataclass
 from dataclasses import field as dataclass_field
@@ -66,6 +67,7 @@ from .configuration import (
     is_operating_control,
 )
 from .const import (
+    CONF_AUTOMATIC_TIMING,
     CONF_DASHBOARD,
     CONF_ENGINEERING,
     CONF_KEEP_CONNECTED,
@@ -82,6 +84,7 @@ from .discovery import (
     PERFORMANCE_REPEATS,
     CheckpointError,
     ConfigurationCapture,
+    HttpTiming,
     VBusPerformanceTest,
     capture_batches,
     capture_identity,
@@ -89,6 +92,7 @@ from .discovery import (
 )
 from .parameters import (
     FAILED_OBJECTS_PER_REFRESH,
+    MODE_VALUES,
     ConfigurationConstraintRejected,
     ConfigurationWriteUncertain,
     RefreshScope,
@@ -264,6 +268,7 @@ async def _async_setup_coordinator(hass, config_entry, coordinator):
         performance_test=VBusPerformanceTest(
             periodic=config_entry.options.get(CONF_VBUS_PERFORMANCE, True),
             keep_connected=config_entry.options.get(CONF_KEEP_CONNECTED, True),
+            automatic_timing=config_entry.options.get(CONF_AUTOMATIC_TIMING, True),
             release_version=str(integration.version) if integration.version else None,
             gateway_revision=tuple(
                 coordinator.api.product_details.get(key)
@@ -279,13 +284,16 @@ async def _async_setup_coordinator(hass, config_entry, coordinator):
     runtime = config_entry.runtime_data
     if coordinator.api.supports_parameter_access:
         runtime.relay_coordinator = DeltasolRelayCoordinator(hass, coordinator, runtime)
+    # Restore historical telemetry and commission the existing HTTP owner
+    # before adding subscribers that would start its normal polling schedule.
+    await _async_restore_observations(hass, runtime, telemetry_only=True)
+    await coordinator.async_commission_http(runtime)
+    if runtime.relay_coordinator:
         config_entry.async_on_unload(
             coordinator.async_add_listener(
                 runtime.relay_coordinator.async_update_listeners
             )
         )
-    # Restore historical telemetry before native platforms register entities.
-    await _async_restore_observations(hass, runtime, telemetry_only=True)
     reconcile_registered_routes(hass, config_entry.entry_id, coordinator)
     await hass.config_entries.async_forward_entry_setups(config_entry, PLATFORMS)
     if not runtime.relay_coordinator:
@@ -416,6 +424,7 @@ def _reload_config(entry):
     options = {
         CONF_VBUS_PASSWORD: "",
         CONF_KEEP_CONNECTED: True,
+        CONF_AUTOMATIC_TIMING: True,
         CONF_DASHBOARD: False,
         **entry.options,
     }
@@ -432,6 +441,12 @@ async def _async_reload_entry(hass, entry):
     # Engineering permission is already resolved from the current entry.
     # A recurrence toggle changes demand, not transport or native readiness.
     runtime.performance_test.periodic = entry.options.get(CONF_VBUS_PERFORMANCE, True)
+    telemetry = runtime.coordinator
+    telemetry.http_timing.periodic = runtime.performance_test.periodic
+    if not telemetry.http_timing.periodic and telemetry.http_timing.active:
+        telemetry.http_timing.finish(datetime.now(UTC), "periodic_disabled")
+        context, _, _ = telemetry.http_timing_evidence(telemetry.data or {})
+        telemetry._apply_http_timing(context)
     runtime.notify_capture()
 
 
@@ -607,6 +622,7 @@ async def _async_save_observations(runtime):
             return
         changes = {
             "gateway": gateway,
+            "http_timing": telemetry.http_timing.checkpoint(),
             "telemetry_observations": telemetry_checkpoint(
                 telemetry.telemetry_observations, product["serial"]
             ),
@@ -721,6 +737,20 @@ async def _async_restore_observations(hass, runtime, *, telemetry_only=False):
                     rebased=rebased,
                 )
             telemetry.telemetry_observations = historical
+            context, _, _ = telemetry.http_timing_evidence(telemetry.data or {})
+            if telemetry.last_update_success and context:
+                telemetry.http_timing.restore(stored.get("http_timing"), context)
+            # A retained override must be checked before optional commissioning.
+            native = stored.get("native_observations")
+            inventory = native.get("inventory", {}) if isinstance(native, dict) else {}
+            if not isinstance(inventory, dict):
+                inventory = {}
+            rows = inventory.get("relays", [])
+            if isinstance(rows, list):
+                telemetry._http_commission_deferred = any(
+                    isinstance(row, dict) and row.get("value") != MODE_VALUES["Auto"]
+                    for row in rows
+                )
             return
         relay = runtime.relay_coordinator
         inventory = (
@@ -1923,6 +1953,18 @@ class DeltasolCoordinator(DataUpdateCoordinator):
         }
         self._http_started = None
         self._normal_http_interval = None
+        self.http_timing = HttpTiming(
+            configured=max(
+                config.data.get(CONF_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL),
+                MIN_SCAN_INTERVAL,
+            ),
+            automatic=config.options.get(CONF_AUTOMATIC_TIMING, True),
+            periodic=config.options.get(CONF_VBUS_PERFORMANCE, True),
+        )
+        self._http_timing_ready = False
+        self._http_commission_deferred = False
+        self._http_commissioning = False
+        self._http_runtime = None
         # Ephemeral evidence only; never restore a pending lower clock epoch.
         self.packet_clock_candidates = {}
         self.api = DeltasolApi(
@@ -1947,6 +1989,157 @@ class DeltasolCoordinator(DataUpdateCoordinator):
                 )
             ),
         )
+
+    def http_timing_evidence(self, data):
+        """Use only the currently verified gateway and independently timed sources."""
+        product = self.api.product_details
+        if not product or not product.get("serial"):
+            return None, 0, None
+        routes = set()
+        ages = []
+        for key, endpoint in data.items():
+            if key in self.unobserved_module_keys:
+                continue
+            identity = http_field_identity(key, endpoint)
+            packet, snapshot = self.http_packet_times.get(key, (None, None))
+            if (
+                identity is None
+                or identity[1][2] == 0x0200
+                or packet is None
+                or snapshot is None
+                or snapshot < packet
+            ):
+                continue
+            routes.add(repr((identity[0], identity[1][:3])))
+            ages.append((snapshot - packet).total_seconds())
+        if not routes:
+            return None, 0, None
+        context = hashlib.sha256(
+            repr(
+                (
+                    tuple(
+                        product.get(key)
+                        for key in ("serial", "product", "version", "build")
+                    ),
+                    self.http_timing.configured,
+                    sorted(routes),
+                )
+            ).encode()
+        ).hexdigest()
+        return context, len(routes), max(ages)
+
+    def _apply_http_timing(self, context):
+        interval = timedelta(seconds=self.http_timing.interval(context))
+        if self.http_recovery_reason:
+            self._normal_http_interval = interval
+        else:
+            self.update_interval = interval
+
+    def _http_timing_allowed(self):
+        runtime = self._http_runtime
+        if runtime is None or runtime.closing:
+            return False
+        if self._http_commissioning:
+            return True
+        relay = runtime.relay_coordinator
+        return not (
+            (runtime.capture_task and not runtime.capture_task.done())
+            or (
+                relay
+                and (
+                    not relay.last_update_success
+                    or not relay.data
+                    or relay._commissioning
+                    or relay._control_recovery
+                    or relay._pending_relay_recovery
+                    or relay._pending_names
+                    or relay._pending_weekly_owners
+                    or any(
+                        cap.current_option != "Auto"
+                        for cap in relay.data.known_relays.values()
+                    )
+                )
+            )
+        )
+
+    async def async_commission_http(self, runtime):
+        """Cold-start probes use the same poller before normal subscribers exist."""
+        self._http_runtime = runtime
+        self._http_timing_ready = True
+        timing = self.http_timing
+        now = datetime.now(UTC)
+        if not timing.automatic:
+            timing.status = "manual"
+            return
+        if not self.last_update_success:
+            timing.status = "deferred"
+            return
+        context, count, _ = self.http_timing_evidence(self.data or {})
+        if timing.latest and timing.latest["context"] == context:
+            self._apply_http_timing(context)
+            return
+        if self._http_commission_deferred:
+            timing.status = "deferred"
+            return
+        if not timing.start(context, count, now):
+            return
+        self._http_commissioning = True
+        self._apply_http_timing(context)
+        try:
+            while timing.active and timing.budget_available(
+                datetime.now(UTC), include_next=True
+            ):
+                # Sleep outside the network owner. Only real completed poll
+                # windows can advance the same timing policy used at runtime.
+                await asyncio.sleep(timing.candidate)
+                if runtime.closing:
+                    break
+                await self.async_refresh()
+                if not self.last_update_success:
+                    break
+        finally:
+            self._http_commissioning = False
+            if timing.active:
+                timing.finish(datetime.now(UTC), "probe_budget_exhausted")
+            context, _, _ = self.http_timing_evidence(self.data or {})
+            self._apply_http_timing(context)
+
+    def _observe_http_timing(self, data):
+        """Retune on existing HTTP polls; no additional periodic task."""
+        if not self._http_timing_ready or not self.http_timing.automatic:
+            return
+        timing = self.http_timing
+        now = datetime.now(UTC)
+        context, count, age = self.http_timing_evidence(data or {})
+        stats = self.http_statistics
+        evidence = stats["renewal_evidence"]
+        spacing = stats["last_spacing_seconds"]
+        duration = stats["last_duration_seconds"]
+        if timing.active:
+            if not self._http_timing_allowed() or self.http_recovery_reason:
+                timing.finish(now, "control_or_source_recovery")
+            else:
+                timing.observe(context, count, evidence, spacing, duration, age, now)
+            self._apply_http_timing(context)
+            return
+        if timing.check_health(context, count, evidence, spacing, duration, age, now):
+            self._apply_http_timing(context)
+        if (
+            self._http_timing_allowed()
+            and not self.http_recovery_reason
+            and (
+                timing.due(now)
+                or (timing.status == "deferred" and timing.last_attempt is None)
+            )
+            and timing.start(context, count, now)
+        ):
+            self._apply_http_timing(context)
+
+    def _stop_http_timing_on_failure(self):
+        timing = self.http_timing
+        if timing.active:
+            timing.finish(datetime.now(UTC), "http_failure")
+            self._apply_http_timing(timing.context)
 
     def _update_http_cadence(self, reason):
         """Use the existing poller at its safe minimum during source loss."""
@@ -2140,6 +2333,10 @@ class DeltasolCoordinator(DataUpdateCoordinator):
                     duration, stats["maximum_duration_seconds"] or 0
                 )
                 stats["total_duration_seconds"] += duration
+            if completed:
+                self._observe_http_timing(data)
+            elif error is not None:
+                self._stop_http_timing_on_failure()
 
     async def _async_fetch_snapshot(self):
         """Fetch data through the existing single HTTP poller."""

@@ -68,20 +68,21 @@ def http_communication_summary(telemetry):
         and (snapshot := pair[1]) is not None
         and snapshot >= packet
     ]
-    desired = (
+    desired = telemetry.http_timing.configured
+    normal = (
         telemetry._normal_http_interval or telemetry.update_interval
     ).total_seconds()
     # Do not infer the physical packet period from sampled timestamp advances.
-    # Three representative healthy windows support retaining the current cadence,
-    # never an unmeasured faster/slower interval or an automatic tuning action.
+    # The independent commissioning policy requires repeated real windows;
+    # normal diagnostics only corroborate the currently effective cadence.
     supported = bool(
         telemetry.last_update_success
         and not telemetry.http_recovery_reason
         and stats["comparable_poll_windows"] >= 3
         and ages
-        and max(ages) <= desired
+        and max(ages) <= normal
         and stats["last_duration_seconds"] is not None
-        and stats["last_duration_seconds"] < desired
+        and stats["last_duration_seconds"] < normal
     )
     return {
         "status": (
@@ -111,7 +112,14 @@ def http_communication_summary(telemetry):
         "relevant_field_count": len(relevant) if telemetry.last_update_success else 0,
         "cached_relevant_field_count": len(relevant & telemetry.stale_http_keys),
         "maximum_reported_packet_age_seconds": max(ages, default=None),
-        "recommended_poll_interval_seconds": desired if supported else None,
+        "recommended_poll_interval_seconds": normal if supported else None,
+        "automatic_timing": telemetry.http_timing.automatic,
+        "timing_status": telemetry.http_timing.status,
+        "timing_samples": (
+            telemetry.http_timing.latest["samples"]
+            if telemetry.http_timing.latest
+            else list(telemetry.http_timing.samples)
+        ),
         "recommendation_status": (
             "current_interval_supported"
             if supported

@@ -58,6 +58,101 @@ def menu():
     </root>""".encode()
 
 
+class HttpTimingTests(unittest.TestCase):
+    def setUp(self):
+        self.now = datetime.now(UTC)
+        self.timing = discovery.HttpTiming(configured=60)
+
+    def sample(self, timing, spacing, *, renewed=2, context="gateway"):
+        from datetime import timedelta
+
+        self.now += timedelta(seconds=spacing)
+        timing.observe(
+            context,
+            2,
+            {"compared_packets": 2, "renewed_packets": renewed},
+            spacing,
+            0.1,
+            0.5,
+            self.now,
+        )
+
+    def measured(self):
+        timing = self.timing
+        self.assertTrue(timing.start("gateway", 2, self.now))
+        self.sample(timing, 5)
+        self.sample(timing, 5)
+        self.assertEqual(timing.candidate, 6)
+        self.assertIsNone(timing.latest)
+        self.sample(timing, 6)
+        self.sample(timing, 6)
+        self.assertFalse(timing.active)
+        self.assertEqual(timing.interval("gateway"), 6)
+        return timing
+
+    def test_commission_measures_and_confirms_margin(self):
+        timing = self.measured()
+        self.assertEqual(timing.status, "measured")
+        self.assertEqual(len(timing.latest["samples"]), 4)
+        self.assertEqual(timing.interval("different"), 60)
+
+    def test_cache_widens_without_fabricating_success(self):
+        timing = self.timing
+        timing.start("gateway", 2, self.now)
+        self.sample(timing, 5, renewed=0)
+        self.assertEqual(timing.candidate, 10)
+        self.sample(timing, 10, renewed=1)
+        self.assertEqual(timing.candidate, 20)
+        self.sample(timing, 20, renewed=0)
+        self.assertFalse(timing.budget_available(self.now, include_next=True))
+        timing.finish(self.now, "probe_budget_exhausted")
+        self.assertIsNone(timing.latest)
+        self.assertEqual(timing.interval("gateway"), 60)
+
+    def test_early_foreground_reads_are_not_probe_windows(self):
+        timing = self.timing
+        timing.start("gateway", 2, self.now)
+        self.sample(timing, 1)
+        self.assertEqual(timing.samples, [])
+        self.sample(timing, 5, context="changed")
+        self.assertFalse(timing.active)
+        self.assertEqual(timing.status, "context_changed")
+
+    def test_restore_requires_same_verified_context(self):
+        timing = self.measured()
+        restored = discovery.HttpTiming(configured=60)
+        restored.restore(timing.checkpoint(), "gateway")
+        self.assertEqual(restored.interval("gateway"), 6)
+        self.assertEqual(restored.status, "restored")
+        restored.restore(timing.checkpoint(), "different")
+        self.assertIsNone(restored.latest)
+        self.assertEqual(restored.interval("different"), 60)
+
+    def test_manual_and_missing_evidence_preserve_configured_interval(self):
+        manual = discovery.HttpTiming(configured=60, automatic=False)
+        self.assertFalse(manual.start("gateway", 2, self.now))
+        self.assertEqual(manual.interval("gateway"), 60)
+        self.assertFalse(self.timing.start(None, 0, self.now))
+        self.assertEqual(self.timing.interval(None), 60)
+
+    def test_repeated_degradation_rolls_back_not_one_cached_poll(self):
+        timing = self.measured()
+        for index in range(3):
+            changed = timing.check_health(
+                "gateway",
+                2,
+                {"compared_packets": 2, "renewed_packets": 0},
+                6,
+                0.1,
+                6,
+                self.now,
+            )
+            self.assertEqual(changed, index == 2)
+        self.assertIsNone(timing.latest)
+        self.assertEqual(timing.interval("gateway"), 60)
+        self.assertEqual(timing.status, "rolled_back")
+
+
 class VBusPerformanceTests(unittest.TestCase):
     def setUp(self):
         self.now = datetime.now(UTC)
