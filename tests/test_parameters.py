@@ -8246,7 +8246,10 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
             last_update_success=True,
             data=telemetry(),
             hass=SimpleNamespace(async_add_executor_job=execute),
-            api=SimpleNamespace(relay_discovery_batches=batches),
+            api=SimpleNamespace(
+                relay_discovery_batches=batches,
+                parameter_cooldown_remaining=Mock(return_value=0.0),
+            ),
         )
 
     async def test_refresh_uses_completed_action_health(self):
@@ -9240,6 +9243,7 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(parameters.VBusTransientError):
             await parameters.refresh_relay_modes(source, interrupt_on_failure=True)
         operation.assert_called_once()
+        source.api.parameter_cooldown_remaining.assert_called_once_with()
 
     async def test_initial_refresh_attempts_only_once(self):
         operation = Mock(
