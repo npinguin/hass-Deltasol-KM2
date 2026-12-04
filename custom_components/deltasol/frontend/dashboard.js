@@ -1247,6 +1247,8 @@ class ResolDashboard extends HTMLElement {
         if(a.renewal_evidence)technical+=line("Sampled packets",a.renewal_evidence.compared_packets)+line("Renewed packets",a.renewal_evidence.renewed_packets)+line("Minimum sampled timestamp advance",a.renewal_evidence.minimum_advance_seconds," s")+line("Maximum sampled timestamp advance",a.renewal_evidence.maximum_advance_seconds," s");
         if(Object.keys(a.module_presence||{}).length)technical+='<h3>'+escape(this.t("Module presence"))+'</h3>'+Object.entries(a.module_presence).map(([address,status])=>line(address,status)).join("");
         body+=details(row,rateDetails(a)+technical);
+        const button=rows.find(item=>item.role==="vbus_performance_test"&&item.kind==="button");
+        if(button)body+=this.detail(button,true);
       }else if(row.role==="vbus_communication"){
         body+=rates(a)+metric(a,"Connection reuse","connection_reuse_percent"," %");
         let technical=[["Successful sessions","successful_sessions"],["Failed sessions","failed_sessions"],["TCP connections","tcp_connections"],["Reused connections","reused_connections"],["Reads","read_requests"],["Lookups","lookup_requests"],["Release failures","release_failures"],["Resync attempts","read_resync_attempts"],["Last session","last_session_finished_at"]].map(([label,key,unit])=>metric(a,label,key,unit)).join("");
@@ -1260,8 +1262,6 @@ class ResolDashboard extends HTMLElement {
         body+=dateLine("Last recalibration",a.last_recalibration_at)+metric(a,"Calibration result","last_recalibration_result")+dateLine("Next recalibration",a.next_due);
         const technical=[["Periodic","periodic"],["Wait reason","wait_reason"],["Active samples","active_sample_count"],["Comparable context","comparable"],["Comparison evidence","comparison_status"]].map(([label,key])=>metric(a,label,key)).join("");
         body+=details(row,technical+'<h3>'+escape(this.t("Latest benchmark"))+'</h3>'+stageTable(a.latest)+'<h3>'+escape(this.t("Previous benchmark"))+'</h3>'+stageTable(a.previous));
-        const button=rows.find(item=>item.role==="vbus_performance_test"&&item.kind==="button");
-        if(button)body+=this.detail(button,true);
       }
       return '<section class="card"><h2>'+this.entityLink(row)+'</h2>'+body+'</section>';
     }).join("")+'</div>';

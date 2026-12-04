@@ -452,10 +452,6 @@ async def _async_reload_entry(hass, entry):
     runtime.performance_test.periodic = entry.options.get(CONF_VBUS_PERFORMANCE, True)
     telemetry = runtime.coordinator
     telemetry.http_timing.periodic = runtime.performance_test.periodic
-    if not telemetry.http_timing.periodic and telemetry.http_timing.active:
-        telemetry.http_timing.finish(datetime.now(UTC), "periodic_disabled")
-        context, _, _ = telemetry.http_timing_evidence(telemetry.data or {})
-        telemetry._apply_http_timing(context)
     runtime.notify_capture()
 
 
@@ -2117,6 +2113,18 @@ class DeltasolCoordinator(DataUpdateCoordinator):
             context, _, _ = self.http_timing_evidence(self.data or {})
             self._apply_http_timing(context)
 
+    async def async_request_communication_recalibration(self):
+        """Queue both protocols on their existing owners, HTTP first."""
+        runtime = self._http_runtime
+        if runtime is None or runtime.closing:
+            raise HomeAssistantError("Communication owner is unavailable")
+        self.http_timing.request()
+        if runtime.relay_coordinator:
+            runtime.performance_test.request()
+        await self.async_request_refresh()
+        if runtime.relay_coordinator:
+            await runtime.relay_coordinator.async_request_refresh()
+
     def _observe_http_timing(self, data):
         """Retune on existing HTTP polls; no additional periodic task."""
         if not self._http_timing_ready:
@@ -3122,11 +3130,6 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
         telemetry.telemetry_observations = observations
         telemetry.async_update_listeners()
 
-    async def async_request_performance_test(self):
-        """Queue one read-only run on the existing normal refresh owner."""
-        self.runtime.performance_test.request()
-        await self.async_request_refresh()
-
     async def async_commission(self):
         """Prioritize the existing bounded read-only benchmark before capture."""
         test = self.runtime.performance_test
@@ -3150,8 +3153,9 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                 return
             if test.compatible_measurement(snapshot):
                 self._sync_transport_timing(snapshot)
-                test.commissioning_status = "existing_measurement"
-                return
+                if self.api.parameter_timing().get("report"):
+                    test.commissioning_status = "existing_profile"
+                    return
             if (
                 snapshot.incomplete
                 or snapshot.failed_objects
@@ -3192,7 +3196,9 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                     return
                 if test.latest is not previous:
                     test.commissioning_status = (
-                        "measured"
+                        "profile_verified"
+                        if self.api.parameter_timing().get("report")
+                        else "insufficient_timing_evidence"
                         if test.latest["status"] == "complete"
                         else "deferred"
                     )
@@ -3247,6 +3253,10 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
         if not test.due(now):
             return
         if self.runtime.closing:
+            return
+        http = self.telemetry.http_timing
+        if http.active or (http.requested and not test.active):
+            test.wait_reason = "http_calibration"
             return
         if self._control_recovery or self._pending_relay_recovery:
             test.finish("transport_fault", now)

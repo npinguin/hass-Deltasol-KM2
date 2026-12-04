@@ -80,6 +80,7 @@ class HttpTiming:
 
     minimum_interval: int
     periodic: bool = True
+    requested: bool = False
     latest: dict | None = None
     previous: dict | None = None
     context: str | None = None
@@ -124,7 +125,7 @@ class HttpTiming:
         )
 
     def next_due(self):
-        if self.active:
+        if self.active or self.requested:
             return None
         if self.startup_pending:
             return self.last_attempt
@@ -135,13 +136,25 @@ class HttpTiming:
     def due(self, now):
         deadline = self.next_due()
         return (
-            (self.periodic or self.startup_pending)
-            and not self.active
-            and (deadline is None or now >= deadline)
+            not self.active
+            and (
+                self.requested
+                or (
+                    (self.periodic or self.startup_pending)
+                    and (deadline is None or now >= deadline)
+                )
+            )
         )
+
+    def request(self):
+        """Queue manual recalibration independently of the recurring preference."""
+        if not self.active:
+            self.requested = True
+            self.status = "queued"
 
     def start(self, context, count, now, *, duration=None, revalidate=False):
         """Start from actual response time or revalidate a matching warm profile."""
+        self.requested = False
         self.context, self.route_count = context, count
         if not context or not count:
             self.samples = []
