@@ -4475,9 +4475,7 @@ async def qualify(directory, phase):
         assert (Peer.writes, Peer.saves) == (before[0] + 2, before[1])
         # The real Options Flow has now registered the panel. Exercise the
         # exact fixed EM1 browser journey on the installed packaged candidate.
-        await native_fixed_module_relay(
-            hass, entry, registry, exercise_browser=True
-        )
+        await native_fixed_module_relay(hass, entry, registry, exercise_browser=True)
         before = (Peer.writes, Peer.saves)
         print(
             "ISOLATED_HA actual admin frontend browser and native inspection PASS",
@@ -8768,6 +8766,7 @@ async def native_fixed_module_relay(
         assert expected & relay.data.known_relays.keys() <= fixed_cohort
 
         if stale_roundtrip is not None:
+
             async def feedback(option):
                 # A mode is not a measurement: the peer deliberately leaves
                 # actual speed unchanged until a separate HTTP packet arrives.
@@ -8783,7 +8782,9 @@ async def native_fixed_module_relay(
                     assert float(hass.states.get(feedback_entity).state) == 100
                 # Auto may legitimately leave the physical output running.
 
-            await stale_roundtrip(em, lambda: Peer.em_mode, "M1_R1", fixed_cohort, feedback)
+            await stale_roundtrip(
+                em, lambda: Peer.em_mode, "M1_R1", fixed_cohort, feedback
+            )
             assert Peer.em_mode == 2 and Peer.mode == main_mode
             assert float(hass.states.get(feedback_entity).state) == 100
         if exercise_browser:
