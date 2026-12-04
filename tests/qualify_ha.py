@@ -10415,9 +10415,17 @@ async def developer_smoke(directory, phase):
                         while runtime.capture is None:
                             await asyncio.sleep(0.1)
                         assert len(attempts) == 2
-                        if runtime.capture_task:
-                            await runtime.capture_task
-                        assert runtime.capture.status == "complete"
+                        # The capture is assigned before _start_capture awaits
+                        # checkpoint storage and publishes its background task.
+                        assert runtime.auto_start_task is not None
+                        await runtime.auto_start_task
+                        assert runtime.capture_task is not None
+                        await runtime.capture_task
+                        assert runtime.capture.status == "complete", (
+                            runtime.capture.status,
+                            runtime.capture.offset,
+                            runtime.capture.error,
+                        )
                         assert runtime.capture.offset == 3
                         assert runtime.checkpoint_error is None
                         assert Peer.writes == Peer.saves == 0
