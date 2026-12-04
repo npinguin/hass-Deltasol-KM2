@@ -166,9 +166,7 @@ class VBusPerformanceTests(unittest.TestCase):
             if sample["requested"] == 16:
                 sample["elapsed_seconds"] = 6.0
         self.assertEqual(test.capture_batch_limit(controller, changeset), 8)
-        restored = discovery.VBusPerformanceTest(
-            gateway_revision=("km2", "1", "2")
-        )
+        restored = discovery.VBusPerformanceTest(gateway_revision=("km2", "1", "2"))
         restored.restore(test.checkpoint("gateway"), "gateway")
         self.assertEqual(restored.capture_batch_limit(controller, changeset), 8)
         self.assertIsNone(restored.measured_capture_batch(controller, changeset + 1))

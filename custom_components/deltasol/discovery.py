@@ -312,8 +312,10 @@ class VBusPerformanceTest:
             ):
                 continue
             if 1 <= size <= BATCH_SIZE:
-                rates[size] = size * len(samples) / sum(
-                    sample["elapsed_seconds"] for sample in samples
+                rates[size] = (
+                    size
+                    * len(samples)
+                    / sum(sample["elapsed_seconds"] for sample in samples)
                 )
         if not rates:
             return None
