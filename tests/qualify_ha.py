@@ -6910,6 +6910,7 @@ async def scheduled_cadence(relay, ids, seconds):
 
 async def field_paced_cadence(relay, ids, normal_read_gap):
     """Compare the same bounded delayed TCP/HTTP-cache hypothesis on both releases."""
+    from copy import deepcopy
     from datetime import timedelta
 
     from custom_components import deltasol
@@ -6941,13 +6942,30 @@ async def field_paced_cadence(relay, ids, normal_read_gap):
         telemetry.update_interval = timedelta(seconds=5)
         if telemetry._normal_http_interval is not None:
             telemetry._normal_http_interval = telemetry.update_interval
-        with (
-            patch("custom_components.deltasol.parameters.SESSION_GAP_SECONDS", 1.5),
-            patch.object(deltasol, "DISCOVERY_BATCH_GAP_SECONDS", normal_read_gap),
-        ):
+        with ExitStack() as controlled:
+            controlled.enter_context(
+                patch("custom_components.deltasol.parameters.SESSION_GAP_SECONDS", 1.5)
+            )
+            controlled.enter_context(
+                patch.object(deltasol, "DISCOVERY_BATCH_GAP_SECONDS", normal_read_gap)
+            )
+            # Both artifacts must actually run at the declared fixed HTTP
+            # cadence. The candidate's policy otherwise restores its configured
+            # minimum on the first poll. Isolate that test input from the
+            # retained policy; the separate automatic-policy test is unpatched.
+            timing = getattr(telemetry, "http_timing", None)
+            if timing is not None:
+                fixed = deepcopy(timing)
+                controlled.enter_context(patch.object(telemetry, "http_timing", fixed))
+                controlled.enter_context(
+                    patch.object(telemetry, "http_startup_trial", False)
+                )
+                controlled.enter_context(patch.object(fixed, "interval", return_value=5))
             await telemetry.async_refresh()
             assert telemetry.last_update_success
+            assert telemetry.update_interval == timedelta(seconds=5)
             metrics = await scheduled_cadence(relay, ids, 150)
+            assert telemetry.update_interval == timedelta(seconds=5)
             metrics["peer_http"] = dict(Peer.paced_http)
             metrics["profile"] = {
                 "offer_delay_seconds": pacing[0],
@@ -6965,7 +6983,10 @@ async def field_paced_cadence(relay, ids, normal_read_gap):
             flush=True,
         )
         assert metrics["traffic"]["grants"] > 0
-        assert metrics["peer_http"]["polls"] >= 2
+        # A 150-second fixed five-second window must not silently revert
+        # to a slower configured cadence. Allow the same 1.5x spacing
+        # tolerance as the communication evidence contract.
+        assert metrics["peer_http"]["polls"] >= 20, metrics["peer_http"]
         # Zero cached responses is a valid improvement, not a failure of
         # the delayed peer fixture. Count all actual peer responses.
         assert metrics["peer_http"]["polls"] == (
