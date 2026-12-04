@@ -514,6 +514,7 @@ def restore_performance_report(row):
                     or not re.fullmatch(r"[0-9a-f]{64}", timing["http_context"])
                     or not 0 <= number(timing["candidate"]) <= 5
                     or number(timing["actual_gap"]) < timing["candidate"]
+                    or type(timing.get("margin_confirmed", False)) is not bool
                     or (
                         timing.get("renewal_revision") is not None
                         and (
@@ -528,6 +529,7 @@ def restore_performance_report(row):
                     "actual_gap": timing["actual_gap"],
                     "http_context": timing["http_context"],
                     "renewal_revision": timing.get("renewal_revision"),
+                    "margin_confirmed": timing.get("margin_confirmed", False),
                 }
             samples.append(
                 {
@@ -605,22 +607,67 @@ class VBusPerformanceTest:
     last_probe_http_revision: int | None = None
     retry_probe_gap: float | None = None
     retry_probe_context: tuple | None = None
+    confirming_probe_gap: float | None = None
 
     def probe_candidate(self, snapshot, http_context, minimum, idle_limit):
         """Begin at zero; only a measured timing fault widens the trial."""
-        context = (self.profile_context(snapshot.controller, snapshot.changeset), http_context)
+        context = (
+            self.profile_context(snapshot.controller, snapshot.changeset),
+            http_context,
+        )
         if context != self.retry_probe_context:
-            self.retry_probe_gap = self.retry_probe_context = None
+            self.clear_probe_retry()
         candidate = max(minimum, self.retry_probe_gap or 0)
         return candidate if candidate < min(5, idle_limit) else None
 
     def retry_after_timing_fault(self, snapshot, http_context, candidate):
         """Queue one larger trial after ordinary fault recovery, never a write retry."""
-        following = next((gap for gap in (0.05, 0.1, 0.25, 0.5, 1, 1.5, 2, 3) if gap > candidate), None)
+        following = next(
+            (
+                gap
+                for gap in (0.05, 0.1, 0.25, 0.5, 1, 1.5, 2, 3)
+                if gap > candidate
+            ),
+            None,
+        )
+        self.confirming_probe_gap = None
         self.retry_probe_gap = following
-        self.retry_probe_context = (self.profile_context(snapshot.controller, snapshot.changeset), http_context)
+        self.retry_probe_context = (
+            self.profile_context(snapshot.controller, snapshot.changeset),
+            http_context,
+        )
         if following is not None:
             self.request()
+
+    def clear_probe_retry(self):
+        self.retry_probe_gap = self.retry_probe_context = None
+        self.confirming_probe_gap = None
+
+    def margin_confirmed(self, candidate):
+        return candidate == 0 or candidate == self.confirming_probe_gap
+
+    def prepare_margin_confirmation(self, snapshot, http_context, candidate, idle_limit):
+        """A nonzero candidate is evidence only until the margin is tested."""
+        if candidate is None or self.margin_confirmed(candidate) or not http_context:
+            return False
+        report = self.latest
+        if not self._compatible_report(snapshot, report):
+            return False
+        profile = self._verified_transport_profile(
+            report, http_context, 0, idle_limit, require_margin=False
+        )
+        if not profile or profile["gap"] != candidate:
+            return False
+        margin = ceil(candidate * 1150) / 1000
+        if not candidate < margin < min(5, idle_limit):
+            return False
+        self.retry_probe_context = (
+            self.profile_context(snapshot.controller, snapshot.changeset),
+            http_context,
+        )
+        self.retry_probe_gap = self.confirming_probe_gap = margin
+        self.request()
+        return True
 
     def profile_context(self, controller, changeset):
         """Bind measured settings to the exact installation and transport."""
@@ -760,7 +807,9 @@ class VBusPerformanceTest:
                 return profile
         return None
 
-    def _verified_transport_profile(self, report, http_context, minimum, idle_limit):
+    def _verified_transport_profile(
+        self, report, http_context, minimum, idle_limit, *, require_margin=True
+    ):
         for gap in sorted(
             {
                 sample["timing"]["candidate"]
@@ -781,7 +830,14 @@ class VBusPerformanceTest:
                 and (timing := sample.get("timing"))
                 and timing["candidate"] == gap
                 and timing["http_context"] == http_context
-                and (sample["reused_connections"] == 1 if self.keep_connected else sample["tcp_connections"] == 1)
+                and (
+                    not require_margin or gap == 0 or timing.get("margin_confirmed")
+                )
+                and (
+                    sample["reused_connections"] == 1
+                    if self.keep_connected
+                    else sample["tcp_connections"] == 1
+                )
                 and gap <= timing["actual_gap"] <= gap + max(0.25, gap * 0.15)
             ]
             renewals = {
@@ -825,6 +881,8 @@ class VBusPerformanceTest:
         return "idle"
 
     def next_due(self):
+        if self.active or self.requested:
+            return None
         if self.periodic and self.latest:
             return (
                 datetime.fromisoformat(self.latest["finished_at"]) + PERFORMANCE_PERIOD

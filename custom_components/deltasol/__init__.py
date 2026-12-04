@@ -3397,6 +3397,7 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                     "actual_gap": actual_gap,
                     "http_context": context,
                     "renewal_revision": renewal,
+                    "margin_confirmed": test.margin_confirmed(candidate),
                 }
             test.last_probe_session = after.get("sessions")
             test.last_probe_http_revision = revision
@@ -3423,7 +3424,13 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                 ):
                     test.retry_after_timing_fault(snapshot, context, candidate)
                 elif test.latest and test.latest["status"] == "complete":
-                    test.retry_probe_gap = test.retry_probe_context = None
+                    if not test.prepare_margin_confirmation(
+                        snapshot,
+                        current_context,
+                        candidate,
+                        transport.get("default_idle_seconds", 10),
+                    ):
+                        test.clear_probe_retry()
                     self._sync_transport_timing(snapshot)
             if _parameter_grant_failed(error) or after.get(
                 "consecutive_transport_failures", 0
