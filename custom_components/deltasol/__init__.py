@@ -2537,7 +2537,11 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
 
     def _coupled_http_context(self, data):
         context, count, age = self.telemetry.http_timing_evidence(data)
-        if not context or self.telemetry.http_timing.active:
+        if (
+            not context
+            or self.telemetry.http_timing.active
+            or self.telemetry.http_recovery_reason
+        ):
             return None, count, age
         interval = (
             self.telemetry._normal_http_interval or self.telemetry.update_interval
@@ -2570,6 +2574,9 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
             and not self._control_recovery
             and not self._pending_relay_recovery
         ):
+            test.reconcile_live_context(
+                snapshot, context, timing.get("rejected_report"), datetime.now(UTC)
+            )
             profile = test.measured_transport_profile(
                 snapshot,
                 context,
@@ -2577,7 +2584,7 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                 timing["default_idle_seconds"],
             )
         self.api.configure_parameter_timing(profile)
-        if not profile:
+        if not profile or profile["report"] != timing.get("report"):
             self._reset_operating_timing()
 
     def _background_read_gap(self):
@@ -3397,7 +3404,13 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
             ):
                 test.finish("http_not_current", now)
                 return
-            names = test.plan(snapshot, inventory, now)
+            admitted_context, _, _ = self._coupled_http_context(live)
+            if admitted_context != context:
+                test.finish("context_changed", now)
+                test.clear_probe_retry()
+                test.request()
+                return
+            names = test.plan(snapshot, inventory, now, http_context=context)
             if not names:
                 return
             before = self.api.parameter_transport_health() or {}
@@ -3440,6 +3453,8 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
             # spacing. Count real completed HTTP windows once, not cached values
             # or an unrelated foreground grant between benchmark samples.
             current_context, count, age = self._coupled_http_context(live_after)
+            if current_context != context:
+                reason = reason or "context_changed"
             stats = self.telemetry.http_statistics
             evidence = stats["renewal_evidence"] or {}
             poll = self.telemetry.http_poll_evidence or {}
@@ -3503,18 +3518,22 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                     )
                 ):
                     test.retry_after_timing_fault(snapshot, context, candidate)
+                elif test.latest and test.latest["reason"] == "context_changed":
+                    test.clear_probe_retry()
+                    test.request()
                 elif test.latest and test.latest["status"] == "complete":
-                    if not test.prepare_margin_confirmation(
+                    test.prepare_margin_confirmation(
                         snapshot,
                         current_context,
                         candidate,
                         transport.get("default_idle_seconds", 10),
-                    ):
-                        test.clear_probe_retry()
+                    )
                     self._sync_transport_timing(snapshot)
                     test.resolve_commissioning(
                         self.api.parameter_timing(), current_context
                     )
+                    if not test.requested:
+                        test.clear_probe_retry()
             if _parameter_grant_failed(error) or after.get(
                 "consecutive_transport_failures", 0
             ):
@@ -3548,6 +3567,8 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                 elif not self.last_update_success:
                     test.finish("parameter_access_error", datetime.now(UTC))
             http_failed = not self.telemetry.last_update_success
+            if http_failed:
+                self._sync_transport_timing(None)
             # Control recovery needs a current bulk HTTP identity and cannot
             # progress during its outage. The independent read-only fallback
             # re-identifies the gateway and checks the live parameter layout.
@@ -3613,6 +3634,7 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                 # Missing or ambiguous evidence cannot authorize a command,
                 # but it is not proof that the original owner was replaced.
                 # Preserve all pending reads until that owner can be checked.
+                self._sync_transport_timing(None)
                 self._prioritize_control_recovery()
                 self.update_interval = timedelta(seconds=MIN_SCAN_INTERVAL)
                 raise UpdateFailed("Controller telemetry is unavailable")

@@ -221,6 +221,8 @@ class HttpTiming:
             return
         if context != self.context or count != self.route_count:
             self.finish(now, "context_changed")
+            if context is not None:
+                self.request()
             return
         if not self.budget_available(now):
             self.finish(now, "probe_budget_exhausted")
@@ -286,13 +288,23 @@ class HttpTiming:
 
     def check_health(self, context, count, evidence, spacing, duration, age, now):
         """Rollback after repeated comparable degraded windows, not one cached packet."""
-        if not self.latest or self.active:
+        if self.active:
             return False
-        if context != self.latest["context"]:
+        # A new positively identified source needs commissioning even when
+        # the user opted out of recurring recalibration. Temporary absence
+        # merely suspends the effective profile; it does not erase evidence.
+        previous_context = self.latest["context"] if self.latest else self.context
+        if context is not None and context != previous_context:
+            self.latest = self.previous = None
+            self.last_attempt = None
+            self.degraded_windows = 0
+            self.context = context
+            self.request()
+            return True
+        if not self.latest:
+            return False
+        if context is None:
             self.status = "context_changed"
-            if context is not None:
-                self.latest = self.previous = None
-                self.last_attempt = None
             return True
         interval = self.latest["interval_seconds"]
         if (
@@ -369,6 +381,7 @@ class HttpTiming:
                 return None
             return profile
 
+        self.context = context
         self.latest = validate(row.get("latest"))
         self.previous = validate(row.get("previous"))
         if self.latest:
@@ -605,6 +618,9 @@ class VBusPerformanceTest:
     wait_reason: str | None = None
     commissioning_status: str = "not_started"
     commissioning_retry_used: bool = False
+    live_timing_context: tuple | None = None
+    reconciled_rejection: str | None = None
+    active_http_context: str | None = None
     rejected_timing: str | None = None
     rejected_reports: set = field(default_factory=set)
     verified_reports: list = field(default_factory=list)
@@ -613,6 +629,28 @@ class VBusPerformanceTest:
     retry_probe_gap: float | None = None
     retry_probe_context: tuple | None = None
     confirming_probe_gap: float | None = None
+
+    def reconcile_live_context(self, snapshot, http_context, rejected, now):
+        """Recommission a positively changed owner/source, not a transient gap."""
+        owner = self.profile_context(snapshot.controller, snapshot.changeset)
+        if not owner or not http_context:
+            return
+        context = (owner, http_context)
+        changed = (
+            self.live_timing_context is not None
+            and self.live_timing_context != context
+        )
+        self.live_timing_context = context
+        new_rejection = rejected is not None and rejected != self.reconciled_rejection
+        if new_rejection:
+            self.reconciled_rejection = rejected
+        if changed:
+            if self.active:
+                self.finish("context_changed", now)
+            self.clear_probe_retry()
+            self.commissioning_retry_used = False
+        if changed or new_rejection:
+            self.request()
 
     def prepare_warm_verification(self, snapshot, http_context, timing):
         """Recheck the retained measured gap on the same live context."""
@@ -963,7 +1001,7 @@ class VBusPerformanceTest:
             {min(size, len(self.parameters)) for size in (1, 4, 8, BATCH_SIZE)}
         )
 
-    def plan(self, snapshot, inventory, now):
+    def plan(self, snapshot, inventory, now, *, http_context=None):
         """One cumulative, repeatable batch, never an unverified parameter scan."""
         current = performance_parameters(snapshot, inventory)
         identity = (snapshot.controller, snapshot.changeset)
@@ -972,9 +1010,12 @@ class VBusPerformanceTest:
             if (
                 self.identity != identity
                 or self.active_profile_context != context
+                or self.active_http_context != http_context
                 or not set(self.parameters) <= set(current)
             ):
                 self.finish("context_changed", now)
+                self.clear_probe_retry()
+                self.request()
                 return {}
         else:
             if not self.due(now):
@@ -985,6 +1026,7 @@ class VBusPerformanceTest:
             self.started_at = now
             self.identity = identity
             self.active_profile_context = context
+            self.active_http_context = http_context
             self.parameters = current
             self.samples = []
             self.last_probe_session = self.last_probe_http_revision = None
@@ -1082,6 +1124,7 @@ class VBusPerformanceTest:
             self.active_profile_context,
         )
         self.started_at = self.identity = self.active_profile_context = None
+        self.active_http_context = None
         self.parameters = ()
         self.samples = []
         if reason and self.commissioning_status in ("running", "awaiting_renewal"):

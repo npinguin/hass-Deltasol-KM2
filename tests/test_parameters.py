@@ -7660,37 +7660,26 @@ class ParameterTests(unittest.TestCase):
         self.assertEqual(self.api.timing()["background_gap_seconds"], 1.8)
         self.assertEqual(self.api.timing()["cooldown_seconds"], 2)
 
-    def test_manual_timing_overrides_preserve_transport_safety(self):
+    def test_measured_timing_and_user_load_cap_preserve_transport_safety(self):
         owner = parameters.RelayParameters(
-            "gateway",
-            "password",
-            keep_connected=True,
-            timing_options={
-                "vbus_minimum_cooldown": 3,
-                "vbus_background_gap": 7,
-                "vbus_idle_timeout": 20,
-                "operational_refresh_interval": 45,
-            },
+            "gateway", "password", keep_connected=True, maximum_load=50
         )
-        owner.configure_timing({"report": "verified", "gap": 3.5, "idle": 9})
+        owner.configure_timing(
+            {"report": "verified", "gap": 0, "idle": 2, "load_fraction": 0.8}
+        )
         timing = owner.timing()
-        self.assertEqual(timing["cooldown_seconds"], 3)
-        self.assertEqual(timing["background_gap_seconds"], 7)
-        self.assertEqual(timing["idle_seconds"], 20)
-        self.assertEqual(timing["operational_refresh_seconds"], 45)
+        self.assertEqual(timing["cooldown_seconds"], 0)
+        self.assertEqual(timing["background_gap_seconds"], 0)
+        self.assertEqual(timing["idle_seconds"], 2)
+        self.assertEqual(timing["communication_load"]["target_percent"], 50)
         owner._failure_streak = 3
         self.assertEqual(owner.timing()["cooldown_seconds"], 10)
         owner.configure_timing(None)
-        self.assertEqual(owner.timing()["background_gap_seconds"], 7)
+        self.assertIsNone(owner.timing()["background_gap_seconds"])
+        self.assertEqual(owner.timing()["communication_load"]["target_percent"], 50)
         owner._failure_streak = 0
-        self.assertEqual(owner.timing()["cooldown_seconds"], 3)
-        invalid = parameters.RelayParameters(
-            "gateway",
-            "password",
-            timing_options={"vbus_minimum_cooldown": 0.1, "vbus_idle_timeout": 99},
-        )
-        self.assertEqual(invalid.timing()["minimum_cooldown_seconds"], 1.5)
-        self.assertEqual(invalid.timing()["idle_seconds"], 10)
+        self.assertEqual(owner.timing()["cooldown_seconds"], 1.5)
+        self.assertEqual(owner.timing()["idle_seconds"], 10)
 
     def test_transport_phase_totals_preserve_previous_snapshot(self):
         self.api._record_session(None, None, 1.25, 0.25, 0.5)
@@ -8761,7 +8750,7 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
         report = {"status": "complete"}
         performance = SimpleNamespace(periodic=False, latest=report, active=True)
         discovery = importlib.import_module(f"{PACKAGE}.discovery")
-        http_timing = discovery.HttpTiming(configured=60)
+        http_timing = discovery.HttpTiming(minimum_interval=0)
         http_timing.start("gateway", 2, datetime.now(UTC))
         telemetry = SimpleNamespace(
             http_timing=http_timing,

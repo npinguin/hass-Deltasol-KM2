@@ -84,7 +84,7 @@ class CommunicationDiagnosticsTests(unittest.TestCase):
 class HttpTimingTests(unittest.TestCase):
     def setUp(self):
         self.now = datetime.now(UTC)
-        self.timing = discovery.HttpTiming(configured=60)
+        self.timing = discovery.HttpTiming(minimum_interval=0)
 
     def sample(self, timing, spacing, *, renewed=2, context="gateway"):
         self.now += timedelta(seconds=spacing)
@@ -100,7 +100,7 @@ class HttpTimingTests(unittest.TestCase):
 
     def measured(self):
         timing = self.timing
-        self.assertTrue(timing.start("gateway", 2, self.now))
+        self.assertTrue(timing.start("gateway", 2, self.now, duration=4))
         self.sample(timing, 5)
         self.sample(timing, 5)
         self.assertEqual(timing.candidate, 6)
@@ -128,7 +128,7 @@ class HttpTimingTests(unittest.TestCase):
         self.assertEqual(timing.last_result["status"], "http_failure")
         self.assertEqual(timing.latest["finished_at"], verified_at)
         self.assertEqual(timing.next_due(), self.now + timedelta(days=7))
-        restored = discovery.HttpTiming(configured=60)
+        restored = discovery.HttpTiming(minimum_interval=0)
         restored.restore(timing.checkpoint(), "gateway")
         self.assertEqual(restored.last_result, timing.last_result)
         self.assertEqual(restored.latest["finished_at"], verified_at)
@@ -136,29 +136,32 @@ class HttpTimingTests(unittest.TestCase):
 
     def test_cache_widens_without_fabricating_success(self):
         timing = self.timing
-        timing.start("gateway", 2, self.now)
+        timing.start("gateway", 2, self.now, duration=4)
         self.sample(timing, 5, renewed=0)
         self.assertEqual(timing.candidate, 10)
         self.sample(timing, 10, renewed=1)
         self.assertEqual(timing.candidate, 20)
         self.sample(timing, 20, renewed=0)
-        self.assertFalse(timing.budget_available(self.now, include_next=True))
+        self.assertFalse(
+            timing.budget_available(self.now, include_next=True, startup=True)
+        )
         timing.finish(self.now, "probe_budget_exhausted")
         self.assertIsNone(timing.latest)
         self.assertEqual(timing.interval("gateway"), 60)
 
     def test_early_foreground_reads_are_not_probe_windows(self):
         timing = self.timing
-        timing.start("gateway", 2, self.now)
+        timing.start("gateway", 2, self.now, duration=4)
         self.sample(timing, 1)
         self.assertEqual(timing.samples, [])
         self.sample(timing, 5, context="changed")
         self.assertFalse(timing.active)
-        self.assertEqual(timing.status, "context_changed")
+        self.assertEqual(timing.last_result["status"], "context_changed")
+        self.assertTrue(timing.requested)
 
     def test_restore_requires_same_verified_context(self):
         timing = self.measured()
-        restored = discovery.HttpTiming(configured=60)
+        restored = discovery.HttpTiming(minimum_interval=0)
         restored.restore(timing.checkpoint(), "gateway")
         self.assertEqual(restored.interval("gateway"), 6)
         self.assertEqual(restored.status, "restored")
@@ -166,12 +169,28 @@ class HttpTimingTests(unittest.TestCase):
         self.assertIsNone(restored.latest)
         self.assertEqual(restored.interval("different"), 60)
 
-    def test_manual_and_missing_evidence_preserve_configured_interval(self):
-        manual = discovery.HttpTiming(configured=60, automatic=False)
-        self.assertFalse(manual.start("gateway", 2, self.now))
-        self.assertEqual(manual.interval("gateway"), 60)
+    def test_user_minimum_and_missing_evidence_preserve_safe_interval(self):
+        timing = discovery.HttpTiming(minimum_interval=60, periodic=False)
+        self.assertTrue(timing.start("gateway", 2, self.now))
+        self.assertEqual(timing.candidate, 60)
+        self.assertEqual(timing.interval("gateway"), 60)
         self.assertFalse(self.timing.start(None, 0, self.now))
         self.assertEqual(self.timing.interval(None), 60)
+
+    def test_context_change_recommissions_with_periodic_opt_out(self):
+        timing = self.measured()
+        timing.periodic = False
+        self.assertTrue(
+            timing.check_health(None, 0, None, None, None, None, self.now)
+        )
+        self.assertIsNotNone(timing.latest)
+        self.assertFalse(timing.requested)
+        self.assertTrue(
+            timing.check_health("replacement", 2, None, None, None, None, self.now)
+        )
+        self.assertIsNone(timing.latest)
+        self.assertTrue(timing.due(self.now))
+        self.assertEqual(timing.interval("replacement"), 60)
 
     def test_repeated_degradation_rolls_back_not_one_cached_poll(self):
         timing = self.measured()
@@ -429,6 +448,28 @@ class VBusPerformanceTests(unittest.TestCase):
         test.resolve_commissioning(timing, context)
         self.assertFalse(test.requested)
         self.assertEqual(test.commissioning_status, "retained_profile")
+
+    def test_live_context_change_recommissions_without_periodic_schedule(self):
+        test = discovery.VBusPerformanceTest(periodic=False)
+        first = "a" * 64
+        test.reconcile_live_context(self.snapshot, first, None, self.now)
+        self.assertFalse(test.due(self.now))
+        test.request()
+        names = test.plan(self.snapshot, self.inventory, self.now, http_context=first)
+        self.observe(test, names)
+        test.reconcile_live_context(self.snapshot, None, None, self.now)
+        self.assertTrue(test.active)
+        second = "b" * 64
+        test.reconcile_live_context(self.snapshot, second, None, self.now)
+        self.assertEqual(test.latest["reason"], "context_changed")
+        self.assertTrue(test.requested)
+        self.assertFalse(test.active)
+        test.plan(self.snapshot, self.inventory, self.now, http_context=second)
+        self.assertFalse(
+            test.plan(self.snapshot, self.inventory, self.now, http_context=first)
+        )
+        self.assertEqual(test.latest["reason"], "context_changed")
+        self.assertTrue(test.requested)
 
     def test_diagnostics_distinguish_attempt_and_applied_profile(self):
         diagnostics = importlib.import_module(f"{PACKAGE}.diagnostics")
