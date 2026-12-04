@@ -24,8 +24,9 @@ class PackageProofTests(unittest.TestCase):
         original = {
             name: deepcopy(getattr(Peer, name)) for name in QUALIFICATION_PEER_FIELDS
         }
-        with tempfile.TemporaryDirectory() as directory, patch.multiple(
-            Peer, **original
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            patch.multiple(Peer, **original),
         ):
             root = Path(directory)
             Peer.mode = 2
@@ -52,9 +53,11 @@ class PackageProofTests(unittest.TestCase):
             self.assertEqual(Peer.mode, 4)
             restore_qualification_peer(root, "upgrade-native")
             self.assertEqual(qualification_peer_state(), expected)
-            with patch.object(Peer, "drop_next_offer", True):
-                with self.assertRaises(AssertionError):
-                    qualification_peer_state()
+            with (
+                patch.object(Peer, "drop_next_offer", True),
+                self.assertRaises(AssertionError),
+            ):
+                qualification_peer_state()
             self.assertFalse((root / ".storage").exists())
 
     def test_native_proof_depends_on_actual_execution_inputs(self):
