@@ -203,9 +203,11 @@ jobs:
             local budget=180
             case "$1" in
               smoke-browser) budget=270 ;;
-              # Shared capture/reload and full fault recovery journeys are bounded
-              # individually; allow their combined runtime and HA shutdown.
-              smoke-restart-stored) budget=300 ;;
+              # 47286558646 reached all native PASS markers, then hit the
+              # 300s container cap during shutdown (exit 124). The fixed EM
+              # journey adds a second bounded stale-cache roundtrip. Preserve
+              # individual fault/command deadlines; bound their aggregate.
+              smoke-restart-stored) budget=480 ;;
               # This phase now includes the separately bounded archive, registry
               # reload, two delayed-fault, benchmark and configuration journeys.
               # Keep their functional deadlines; allow their combined duration.
