@@ -627,6 +627,10 @@ const CALIBRATION_COPY={
     "Recent error rate": "Recent foutpercentage",
     "Recent attempts": "Recente pogingen",
     "Calibration": "Herkalibratie",
+    "Communication load": "Communicatiebelasting",
+    "Maximum communication load": "Maximale communicatiebelasting",
+    "Load observation window": "Meetvenster belasting",
+    "Own grant time": "Eigen granttijd",
     "Last recalibration": "Laatste herkalibratie",
     "Last verified profile": "Laatst geverifieerd profiel",
     "Next recalibration": "Volgende herkalibratie",
@@ -649,6 +653,10 @@ const CALIBRATION_COPY={
     "Recent error rate": "Taux d’erreur récent",
     "Recent attempts": "Tentatives récentes",
     "Calibration": "Étalonnage",
+    "Communication load": "Charge de communication",
+    "Maximum communication load": "Charge de communication maximale",
+    "Load observation window": "Fenêtre de mesure",
+    "Own grant time": "Durée des accès propres",
     "Last recalibration": "Dernier étalonnage",
     "Last verified profile": "Dernier profil vérifié",
     "Next recalibration": "Prochain étalonnage",
@@ -671,6 +679,10 @@ const CALIBRATION_COPY={
     "Recent error rate": "Aktuelle Fehlerrate",
     "Recent attempts": "Letzte Versuche",
     "Calibration": "Kalibrierung",
+    "Communication load": "Kommunikationslast",
+    "Maximum communication load": "Maximale Kommunikationslast",
+    "Load observation window": "Lastmessfenster",
+    "Own grant time": "Eigene Zugriffszeit",
     "Last recalibration": "Letzte Kalibrierung",
     "Last verified profile": "Letztes geprüftes Profil",
     "Next recalibration": "Nächste Kalibrierung",
@@ -693,6 +705,10 @@ const CALIBRATION_COPY={
     "Recent error rate": "Tasso di errore recente",
     "Recent attempts": "Tentativi recenti",
     "Calibration": "Calibrazione",
+    "Communication load": "Carico di comunicazione",
+    "Maximum communication load": "Carico massimo di comunicazione",
+    "Load observation window": "Finestra di misura",
+    "Own grant time": "Durata degli accessi propri",
     "Last recalibration": "Ultima calibrazione",
     "Last verified profile": "Ultimo profilo verificato",
     "Next recalibration": "Prossima calibrazione",
@@ -1236,7 +1252,9 @@ class ResolDashboard extends HTMLElement {
         let technical=[["Successful sessions","successful_sessions"],["Failed sessions","failed_sessions"],["TCP connections","tcp_connections"],["Reused connections","reused_connections"],["Reads","read_requests"],["Lookups","lookup_requests"],["Release failures","release_failures"],["Resync attempts","read_resync_attempts"],["Last session","last_session_finished_at"]].map(([label,key,unit])=>metric(a,label,key,unit)).join("");
         if(a.last_failure)technical+=line("Last error",a.last_failure.error)+line("Failure phase",a.last_failure.phase)+line("Failure observed",a.last_failure.observed_at);
         technical+='<h3>'+escape(this.t("Session timings"))+'</h3>'+Object.entries(a.phase_timings||{}).map(([phase,t])=>line(phase,t.average_seconds," s")+ '<small>'+escape(this.t("Maximum"))+': '+escape(value(t.maximum_seconds," s"))+' · '+escape(this.t("Last"))+': '+escape(value(t.last_seconds," s"))+'</small>').join("");
-        const timing=a.effective_timing||{};
+        const timing=a.effective_timing||{},load=timing.communication_load||{};
+        body+=metric(load,"Communication load","observed_percent"," %")+metric(load,"Maximum communication load","maximum_percent"," %");
+        technical+=metric(load,"Load observation window","window_seconds"," s")+metric(load,"Own grant time","occupied_seconds"," s");
         body+=metric(timing,"Effective cooldown","cooldown_seconds"," s")+metric(timing,"Effective background gap","effective_background_gap_seconds"," s")+metric(timing,"TCP idle timeout","idle_seconds"," s")+metric(a,"Effective batch limit","capture_batch_limit")+details(row,rateDetails(a)+metric(a,"Batch limit source","capture_batch_source")+technical);
       }else if(row.role==="vbus_performance"){
         body+=dateLine("Last recalibration",a.last_recalibration_at)+metric(a,"Calibration result","last_recalibration_result")+dateLine("Next recalibration",a.next_due);
