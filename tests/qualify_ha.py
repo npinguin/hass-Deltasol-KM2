@@ -2922,6 +2922,15 @@ async def persisted_generic_lifecycle(
     return entries
 
 
+UPGRADE_CONTINUATIONS = (
+    "upgrade-native",
+    "upgrade-recovery",
+    "upgrade-fallback",
+    "upgrade-priority-local",
+    "upgrade-priority-module",
+)
+
+
 async def qualify(directory, phase):
     from homeassistant import bootstrap, loader
     from homeassistant.config_entries import ConfigEntry, ConfigEntryState
@@ -3047,7 +3056,7 @@ async def qualify(directory, phase):
 
     candidate_filter = (
         qualification_capture_filter()
-        if phase in ("upgrade", "upgrade-native", "upgrade-recovery", "restart")
+        if phase in ("upgrade", "restart", *UPGRADE_CONTINUATIONS)
         else nullcontext()
     )
     candidate_filter.__enter__()
@@ -4816,9 +4825,7 @@ async def qualify(directory, phase):
         print("ISOLATED_HA native semantic matrix PASS", flush=True)
         return admin.id
 
-    async def final_recovery(admin):
-        nonlocal stopped
-
+    async def native_write_recovery(admin):
         async def undo_schedule(entity_id, token):
             return await dashboard_request(
                 admin,
@@ -4840,6 +4847,8 @@ async def qualify(directory, phase):
         # the complete original reconnect-mode matrix above.
         await keep_connected_lifecycle(hass, entry, registry, exercise_overlap=True)
         phase_checkpoint("both connection modes PASS")
+
+    async def fallback_recovery():
         with patch("custom_components.deltasol.parameters.SESSION_GAP_SECONDS", 0.05):
             await native_temperature_fallback(hass, entry, registry)
             # Restore the commissioned fixture for the next lifecycle case.
@@ -4847,7 +4856,10 @@ async def qualify(directory, phase):
             await entry.runtime_data.relay_coordinator.async_refresh()
             assert entry.runtime_data.relay_coordinator.last_update_success
 
-        await native_priority_control_recovery(hass, entry, registry)
+        phase_checkpoint("source fallback PASS")
+
+    async def active_capture_shutdown():
+        nonlocal stopped
 
         # Preserve evidence that the peer actually persisted the commissioned
         # values before stopping. A restart failure must distinguish missing
@@ -4916,13 +4928,7 @@ async def qualify(directory, phase):
             await hass.async_start()
             await hass.async_block_till_done()
             await qualify_http_ready(hass, initial_boot=phase == "baseline")
-            if phase in (
-                "upgrade",
-                "upgrade-native",
-                "upgrade-recovery",
-                "restart",
-                "rollback",
-            ):
+            if phase in ("upgrade", "restart", "rollback", *UPGRADE_CONTINUATIONS):
                 # The exact predecessor also starts parameters asynchronously.
                 # Rollback must observe completed live startup, not LOADED
                 # with historical/unavailable controls. Never force a read or
@@ -4941,7 +4947,7 @@ async def qualify(directory, phase):
                     await initial.capture_task
                 assert initial.capture.status == "complete"
                 assert initial.capture.offset == 3 and Peer.writes == 0
-        if phase in ("upgrade-native", "upgrade-recovery"):
+        if phase in UPGRADE_CONTINUATIONS:
             # Read genuine committed state, not manufactured HA storage.
             boundary = json.loads(
                 (directory / "qualification-upgrade-boundary.json").read_text(
@@ -4997,10 +5003,23 @@ async def qualify(directory, phase):
             if phase == "upgrade-native":
                 admin_id = await native_matrix()
                 await save_upgrade_boundary("upgrade-recovery", admin_id=admin_id)
-            else:
+            elif phase == "upgrade-recovery":
                 admin = await hass.auth.async_get_user(boundary["admin_id"])
                 assert admin and admin.is_admin
-                await final_recovery(admin)
+                await native_write_recovery(admin)
+                await save_upgrade_boundary("upgrade-fallback")
+            elif phase == "upgrade-fallback":
+                await fallback_recovery()
+                await save_upgrade_boundary("upgrade-priority-local")
+            elif phase == "upgrade-priority-local":
+                await native_priority_control_recovery(
+                    hass, entry, registry, MAIN_R1_UID
+                )
+                await save_upgrade_boundary("upgrade-priority-module")
+            else:
+                assert phase == "upgrade-priority-module"
+                await native_priority_control_recovery(hass, entry, registry, EM_UID)
+                await active_capture_shutdown()
             return
         if phase == "baseline":
             flow = hass.config_entries.flow
@@ -9822,8 +9841,9 @@ async def paired_control_recovery(hass, entry, registry, cohort):
         assert (Peer.writes, Peer.saves, Peer.bulk_saves) == mutations
 
 
-async def native_priority_control_recovery(hass, entry, registry):
-    """Actual controller and module overrides, loss, readback and new action."""
+async def native_priority_control_recovery(hass, entry, registry, uid):
+    """One native relay family: override, loss, verified recovery and action."""
+    assert uid in (MAIN_R1_UID, EM_UID)
     from datetime import UTC, datetime
 
     from homeassistant.exceptions import HomeAssistantError
@@ -10033,8 +10053,7 @@ async def native_priority_control_recovery(hass, entry, registry):
         await set_mode(manual, previous_manual)
         await relay.async_refresh()
 
-    for uid in (MAIN_R1_UID, EM_UID):
-        await recover(uid)
+    await recover(uid)
     await set_mode(sibling, previous_sibling)
 
 
@@ -10485,7 +10504,8 @@ async def developer_smoke(directory, phase):
             "custom_components.deltasol.load_catalog",
             return_value=small_capture_catalog(),
         )
-        if phase in ("smoke-actions-stored", "smoke-recovery-stored", "smoke-archive-stored")
+        if phase
+        in ("smoke-actions-stored", "smoke-recovery-stored", "smoke-archive-stored")
         else nullcontext()
     )
     from custom_components import deltasol
@@ -10573,9 +10593,7 @@ async def developer_smoke(directory, phase):
             )
 
         with (
-            patch(
-                "custom_components.deltasol.load_catalog", return_value=fixture
-            ),
+            patch("custom_components.deltasol.load_catalog", return_value=fixture),
             patch("custom_components.deltasol.discovery.BATCH_SIZE", 1),
         ):
             async with asyncio.timeout(45):
@@ -10595,12 +10613,8 @@ async def developer_smoke(directory, phase):
                     )
                     assert relay.last_update_success
                     assert relay.telemetry.last_update_success
-                    relay_action = asyncio.create_task(
-                        select_option(select, "Off")
-                    )
-                    unit_action = asyncio.create_task(
-                        select_option(display, "°C")
-                    )
+                    relay_action = asyncio.create_task(select_option(select, "Off"))
+                    unit_action = asyncio.create_task(select_option(display, "°C"))
                     await asyncio.sleep(0.1)
                     assert not relay_action.done() and not unit_action.done()
                 finally:
@@ -10640,17 +10654,13 @@ async def developer_smoke(directory, phase):
         # offline, recover in place, pause a real capture, then unload.
         expected = set(relay.data.capabilities) | set(relay.data.configuration)
         with (
-            patch(
-                "custom_components.deltasol.load_catalog", return_value=fixture
-            ),
+            patch("custom_components.deltasol.load_catalog", return_value=fixture),
             patch("custom_components.deltasol.discovery.BATCH_SIZE", 1),
         ):
             async with asyncio.timeout(60):
                 Peer.deny_http = Peer.deny = True
                 try:
-                    assert await hass.config_entries.async_reload(
-                        entry.entry_id
-                    )
+                    assert await hass.config_entries.async_reload(entry.entry_id)
                     await await_parameter_start(entry)
                     runtime = entry.runtime_data
                     assert not runtime.relay_coordinator.last_update_success
@@ -10705,15 +10715,11 @@ async def developer_smoke(directory, phase):
                 if entry.runtime_data.capture_task:
                     await entry.runtime_data.capture_task
                 assert paused.status == "complete" and paused.offset == 3
-                await native_active_capture_reload(
-                    hass, entry, registry, button
-                )
+                await native_active_capture_reload(hass, entry, registry, button)
             await native_failed_action_recovery(
                 hass, entry, registry, restore=True, exercise_browser=True
             )
-        print(
-            "DEVELOPER_VBUS offline recovery and paused reload PASS", flush=True
-        )
+        print("DEVELOPER_VBUS offline recovery and paused reload PASS", flush=True)
 
     try:
         if performance or phase == "smoke-monitoring-stored":
@@ -10822,7 +10828,9 @@ async def developer_smoke(directory, phase):
             assert prior["next_phase"] == phase
             assert prior["entry_id"] == entry.entry_id
             runtime = entry.runtime_data
-            await await_native_control_recovery(runtime.relay_coordinator, prior["cohort"])
+            await await_native_control_recovery(
+                runtime.relay_coordinator, prior["cohort"]
+            )
             if runtime.auto_start_task:
                 await runtime.auto_start_task
             if runtime.capture_task:
@@ -11206,8 +11214,8 @@ async def developer_smoke(directory, phase):
             await hass.async_stop(force=True)
         finally:
             pacing.close()
-    # The body returns from individual journeys; persist only after a real
-    # successful HA shutdown, never after an assertion or aborted process.
+        # The body returns from individual journeys; persist only after a real
+        # successful HA shutdown, never after an assertion or aborted process.
         if boundary is not None:
             write_qualification_boundary(directory, boundary)
 
@@ -11328,8 +11336,7 @@ def main():
             ).items()
         }
     if phase in (
-        "upgrade-native",
-        "upgrade-recovery",
+        *UPGRADE_CONTINUATIONS,
         "smoke-actions-stored",
         "smoke-recovery-stored",
         "smoke-archive-stored",

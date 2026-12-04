@@ -412,9 +412,18 @@ jobs:
       - name: Upgrade — native semantic and browser contracts
         shell: bash
         run: bash tests/qualify_phase.sh upgrade-native
-      - name: Upgrade — recovery and active capture shutdown
+      - name: Upgrade — partial readback and both connection modes
         shell: bash
         run: bash tests/qualify_phase.sh upgrade-recovery
+      - name: Upgrade — HTTP and temperature-source fallback
+        shell: bash
+        run: bash tests/qualify_phase.sh upgrade-fallback
+      - name: Upgrade — local R1 priority recovery
+        shell: bash
+        run: bash tests/qualify_phase.sh upgrade-priority-local
+      - name: Upgrade — module EM1 priority recovery and active capture shutdown
+        shell: bash
+        run: bash tests/qualify_phase.sh upgrade-priority-module
       - name: Restart — persisted candidate state
         shell: bash
         run: bash tests/qualify_phase.sh restart
@@ -427,7 +436,7 @@ jobs:
         run: |
           Q="$RUNNER_TEMP/deltasol-qualification"
           bash tests/qualify_phase.sh browser-stop "$Q"
-          for phase in baseline upgrade upgrade-native upgrade-recovery restart rollback; do
+          for phase in baseline upgrade upgrade-native upgrade-recovery upgrade-fallback upgrade-priority-local upgrade-priority-module restart rollback; do
             docker rm -f "deltasol-qualification-$phase" >/dev/null 2>&1 || true
           done
 

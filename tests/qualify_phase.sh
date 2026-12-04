@@ -175,9 +175,12 @@ config="$Q/config/custom_components/deltasol"
 phase_timeout=480
 case "$phase" in
   baseline|rollback) package="$Q/rollback/deltasol.zip" ;;
-  upgrade) package="$Q/deltasol.zip"; phase_timeout=900 ;;
-  upgrade-native) package=""; phase_timeout=900 ;;
-  upgrade-recovery) package=""; phase_timeout=480 ;;
+  upgrade) package="$Q/deltasol.zip"; phase_timeout=660 ;;
+  upgrade-native) package=""; phase_timeout=720 ;;
+  upgrade-recovery) package=""; phase_timeout=240 ;;
+  upgrade-fallback) package=""; phase_timeout=360 ;;
+  upgrade-priority-local) package=""; phase_timeout=240 ;;
+  upgrade-priority-module) package=""; phase_timeout=300 ;;
   restart) package="" ;; # retain the candidate and its persisted state
   *) echo "::error::Unknown qualification phase: $phase"; exit 2 ;;
 esac
