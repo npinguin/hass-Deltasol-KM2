@@ -2119,7 +2119,7 @@ class DeltasolCoordinator(DataUpdateCoordinator):
             raise HomeAssistantError("Communication owner is unavailable")
         self.http_timing.request()
         if runtime.relay_coordinator:
-            runtime.performance_test.request()
+            runtime.performance_test.request_recalibration()
         await self.async_request_refresh()
         if runtime.relay_coordinator:
             await runtime.relay_coordinator.async_request_refresh()
@@ -3357,15 +3357,26 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
         if self.telemetry.fallback_keys:
             test.finish("http_not_current", now)
             return
-        context, count, _ = self._coupled_http_context(self.telemetry.data or {})
+        context, count, age = self._coupled_http_context(self.telemetry.data or {})
         transport = self.api.parameter_timing()
-        evidence = self.telemetry.http_statistics["renewal_evidence"] or {}
+        stats = self.telemetry.http_statistics
+        evidence = stats["renewal_evidence"] or {}
+        poll = self.telemetry.http_poll_evidence or {}
+        interval = self.telemetry.update_interval.total_seconds()
+        spacing = stats["last_spacing_seconds"]
         renewed = bool(
             context
             and count
-            and self.telemetry.http_poll_evidence
+            and poll
+            and spacing is not None
+            and 0.8 * interval <= spacing <= 1.5 * interval
+            and age is not None
+            and age <= interval
             and evidence.get("compared_packets") == count
             and evidence.get("renewed_packets") == count
+        )
+        test.observe_renewal_opportunity(
+            context, self.telemetry.http_revision, poll, renewed
         )
         if not test.renewal_ready(self.telemetry.http_revision, renewed, now):
             return

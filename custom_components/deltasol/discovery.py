@@ -742,6 +742,45 @@ class VBusPerformanceTest:
             return False
         return True
 
+    def observe_renewal_opportunity(self, context, revision, poll, renewed):
+        """Attribute a quiet HTTP renewal to the immediately preceding probe.
+
+        The measured gap belongs to that completed adjacent-grant sample,
+        not to the subsequent longer HTTP opportunity. An intervening grant
+        or active transport session makes the quiet window unattributable.
+        """
+        if (
+            not self.active
+            or not self.samples
+            or not renewed
+            or not context
+            or context != self.active_http_context
+            or self.last_probe_session is None
+            or self.last_probe_http_revision is None
+            or revision <= self.last_probe_http_revision
+            or poll.get("sessions_before") != self.last_probe_session
+            or poll.get("sessions_after") != self.last_probe_session
+            or poll.get("active_session_before") is not None
+            or poll.get("active_session_after") is not None
+        ):
+            return
+        sample = self.samples[-1]
+        timing = sample.get("timing")
+        if (
+            sample["status"] != "passed"
+            or not timing
+            or timing["http_context"] != context
+            or timing["renewal_revision"] is not None
+            or not (
+                timing["candidate"]
+                <= timing["actual_gap"]
+                <= timing["candidate"] + max(0.25, timing["candidate"] * 0.15)
+            )
+        ):
+            return
+        timing["renewal_revision"] = revision
+        self.last_probe_http_revision = revision
+
     def continue_renewal_workload(self, revision, now, interval):
         """Leave space between probe cohorts until two renewal windows exist."""
         if (
@@ -1062,6 +1101,15 @@ class VBusPerformanceTest:
         if not self.active:
             self.requested = True
 
+    def request_recalibration(self):
+        """Start a fresh manual calibration, not another concurrent workload."""
+        if self.active or self.requested:
+            return
+        self.commissioning_retry_used = False
+        self.clear_probe_retry()
+        self.commissioning_status = "deferred"
+        self.request()
+
     def stages(self):
         return sorted(
             {min(size, len(self.parameters)) for size in (1, 4, 8, BATCH_SIZE)}
@@ -1089,6 +1137,12 @@ class VBusPerformanceTest:
             if not current:
                 self.wait_reason = "no_verified_parameters"
                 return {}
+            if not self.requested:
+                # A due periodic calibration has its own bounded renewal
+                # continuation, independent of the previous attempt's status.
+                self.commissioning_retry_used = False
+                self.clear_probe_retry()
+                self.commissioning_status = "running"
             self.started_at = now
             self.identity = identity
             self.active_profile_context = context
@@ -1098,7 +1152,9 @@ class VBusPerformanceTest:
             self.last_probe_session = self.last_probe_http_revision = None
             self.requested = False
         if self.renewal_after_revision is not None:
-            self.last_probe_http_revision = self.renewal_after_revision
+            self.last_probe_http_revision = max(
+                self.last_probe_http_revision or 0, self.renewal_after_revision
+            )
             self.renewal_after_revision = None
         elif self.last_probe_http_revision is None:
             self.last_probe_http_revision = http_revision

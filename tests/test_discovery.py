@@ -492,6 +492,72 @@ class VBusPerformanceTests(unittest.TestCase):
         self.assertEqual(test.commissioning_status, "insufficient_timing_evidence")
         self.assertFalse(test.due(self.now))
 
+    def test_quiet_http_renewal_is_attributed_to_the_prior_measured_gap(self):
+        test = discovery.VBusPerformanceTest()
+        test.request()
+        context = "a" * 64
+        names = test.plan(
+            self.snapshot,
+            self.inventory,
+            self.now,
+            http_context=context,
+            http_revision=10,
+        )
+        self.observe(test, names)
+        test.last_probe_session = 3
+        timing = {
+            "candidate": 0,
+            "actual_gap": 0.05,
+            "http_context": context,
+            "renewal_revision": None,
+        }
+        test.samples[-1]["timing"] = timing
+        poll = {"sessions_before": 3, "sessions_after": 3}
+        for invalid, renewed in (
+            ({**poll, "sessions_before": 2}, True),
+            ({**poll, "sessions_after": 4}, True),
+            ({**poll, "active_session_before": "active"}, True),
+            ({**poll, "active_session_after": "active"}, True),
+            (poll, False),
+        ):
+            test.observe_renewal_opportunity(context, 11, invalid, renewed)
+            self.assertIsNone(timing["renewal_revision"])
+        test.observe_renewal_opportunity("b" * 64, 11, poll, True)
+        test.observe_renewal_opportunity(context, 10, poll, True)
+        self.assertIsNone(timing["renewal_revision"])
+        test.wait_for_renewal(10, self.now, 5)
+        test.observe_renewal_opportunity(context, 11, poll, True)
+        self.assertEqual(timing["renewal_revision"], 11)
+        test.observe_renewal_opportunity(context, 12, poll, True)
+        self.assertEqual(timing["renewal_revision"], 11)
+        test.plan(
+            self.snapshot,
+            self.inventory,
+            self.now,
+            http_context=context,
+            http_revision=11,
+        )
+        self.assertEqual(test.last_probe_http_revision, 11)
+
+    def test_later_manual_and_periodic_calibrations_reset_attempt_budget(self):
+        for periodic in (False, True):
+            with self.subTest(periodic=periodic):
+                test = discovery.VBusPerformanceTest(periodic=periodic)
+                test.commissioning_status = "profile_verified"
+                test.commissioning_retry_used = True
+                test.retry_probe_gap = 1.0
+                if not periodic:
+                    test.request_recalibration()
+                    self.assertTrue(test.requested)
+                    self.assertEqual(test.commissioning_status, "deferred")
+                test.plan(self.snapshot, self.inventory, self.now)
+                self.assertTrue(test.active)
+                self.assertFalse(test.commissioning_retry_used)
+                self.assertIsNone(test.retry_probe_gap)
+                test.request_recalibration()
+                self.assertFalse(test.requested)
+                self.assertTrue(test.active)
+
     def test_transport_rejection_preserves_the_measured_wider_retry(self):
         test = discovery.VBusPerformanceTest(periodic=False)
         context = "a" * 64
