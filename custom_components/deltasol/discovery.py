@@ -599,6 +599,7 @@ class VBusPerformanceTest:
     previous: dict | None = None
     wait_reason: str | None = None
     commissioning_status: str = "not_started"
+    commissioning_retry_used: bool = False
     rejected_timing: str | None = None
     rejected_reports: set = field(default_factory=set)
     verified_reports: list = field(default_factory=list)
@@ -607,6 +608,47 @@ class VBusPerformanceTest:
     retry_probe_gap: float | None = None
     retry_probe_context: tuple | None = None
     confirming_probe_gap: float | None = None
+
+    def prepare_warm_verification(self, snapshot, http_context, timing):
+        """Recheck the retained measured gap on the same live context."""
+        gap = timing.get("background_gap_seconds")
+        if not timing.get("report") or gap is None or not http_context:
+            return False
+        self.retry_probe_context = (
+            self.profile_context(snapshot.controller, snapshot.changeset),
+            http_context,
+        )
+        self.retry_probe_gap = self.confirming_probe_gap = gap
+        return True
+
+    def resolve_commissioning(self, timing, http_context):
+        """Separate a completed workload from a newly verified timing profile."""
+        if self.commissioning_status not in (
+            "running",
+            "deferred",
+            "awaiting_renewal",
+        ):
+            return
+        if not self.latest or self.latest["status"] != "complete":
+            self.commissioning_status = "deferred"
+            return
+        if timing.get("report") == self.latest["finished_at"]:
+            self.commissioning_status = "profile_verified"
+        elif self.requested:
+            # The measured nonzero margin still needs its own confirmation.
+            self.commissioning_status = "deferred"
+        elif http_context and not self.commissioning_retry_used:
+            # Startup grants may finish before two real HTTP renewals. One
+            # further workload can use ordinary scheduling, not block setup.
+            self.commissioning_retry_used = True
+            self.request()
+            self.commissioning_status = "awaiting_renewal"
+        else:
+            self.commissioning_status = (
+                "retained_profile"
+                if timing.get("report")
+                else "insufficient_timing_evidence"
+            )
 
     def probe_candidate(self, snapshot, http_context, minimum, idle_limit):
         """Begin at zero; only a measured timing fault widens the trial."""
@@ -1027,6 +1069,8 @@ class VBusPerformanceTest:
         self.started_at = self.identity = self.active_profile_context = None
         self.parameters = ()
         self.samples = []
+        if reason and self.commissioning_status in ("running", "awaiting_renewal"):
+            self.commissioning_status = "deferred"
         self._prune_rejections()
 
     def checkpoint(self, serial):

@@ -1079,8 +1079,7 @@ async def _async_restore_and_resume(hass, entry, runtime):
         # The verified native bootstrap already established live identity and
         # scalar seed controls. Prefer real commissioning before optional
         # catalogue acquisition/resume, including first recovery from offline.
-        if runtime.capture is None:
-            await runtime.relay_coordinator.async_commission()
+        await runtime.relay_coordinator.async_commission()
         if runtime.closing:
             return
         runtime.discovery_retry_after = None
@@ -2599,10 +2598,8 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
             if is_operating_control(cap.setting)
         }
 
-    def _observe_operating_timing(
-        self, previous, result, scope, before, after, elapsed
-    ):
-        """Measure actual complete operating cohorts, not scalar batch estimates."""
+    def _observe_operating_timing(self, previous, result, scope, metrics):
+        """Measure routine grant cost for each completely renewed operating cohort."""
         timing = self.api.parameter_timing()
         load = timing.get("communication_load", {}).get("target_percent")
         report = timing.get("report")
@@ -2619,13 +2616,14 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
             not ids
             or not scope
             or not scope.routine
-            or scope.rotate_inventory
             or scope.objects
             or result.incomplete
             or result.failed_objects
-            or before.get("failed_sessions") != after.get("failed_sessions")
-            or before.get("read_resync_attempts") != after.get("read_resync_attempts")
+            or metrics["faulted"]
         ):
+            # Never complete a cohort using observations from a failed scope.
+            self._operating_timing_pending = set(ids)
+            self._operating_timing_elapsed = self._operating_timing_occupied = 0.0
             return
         renewed = {
             uid
@@ -2635,9 +2633,11 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
         }
         if not renewed:
             return
-        occupied = after.get("occupied_grant_seconds", 0) - before.get(
-            "occupied_grant_seconds", 0
-        )
+        # Rotation can share a grant with operating reads. Account for the
+        # whole measured routine scope as a conservative upper bound, rather
+        # than guessing how much of a mixed grant belonged to each property.
+        occupied = metrics["occupied_seconds"]
+        elapsed = metrics["elapsed_seconds"]
         if occupied <= 0 or elapsed <= 0:
             return
         self._operating_timing_pending.difference_update(renewed)
@@ -3220,10 +3220,14 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
             return
         async with self._lock:
             snapshot = self.data
+            if self.runtime.closing or self.closing:
+                test.commissioning_status = "deferred"
+                return
+            # A temporary recovery or manual override defers commissioning,
+            # even when recurring recalibration is disabled.
+            test.request()
             if (
-                self.runtime.closing
-                or self.closing
-                or not self.last_update_success
+                not self.last_update_success
                 or not self.telemetry.last_update_success
                 or not snapshot
                 or not snapshot.controller
@@ -3234,11 +3238,6 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
             ):
                 test.commissioning_status = "deferred"
                 return
-            if test.compatible_measurement(snapshot):
-                self._sync_transport_timing(snapshot)
-                if self.api.parameter_timing().get("report"):
-                    test.commissioning_status = "existing_profile"
-                    return
             if (
                 snapshot.incomplete
                 or snapshot.failed_objects
@@ -3250,22 +3249,25 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
             ):
                 test.commissioning_status = "deferred"
                 return
+            self._sync_transport_timing(snapshot)
+            context, _, _ = self._coupled_http_context(self.telemetry.data or {})
+            warm = test.prepare_warm_verification(
+                snapshot, context, self.api.parameter_timing()
+            )
             self._commissioning = True
             test.commissioning_status = "running"
-            test.request()
             previous = test.latest
 
         try:
-            # One existing benchmark, at most four stages of three real
-            # grants. Each grant releases the owner before the next one.
-            # A foreground action or an unresolved fault can interrupt it.
-            for _ in range(4 * PERFORMANCE_REPEATS):
+            # Warm startup rechecks the retained setting with three real
+            # grants. Cold startup can explore the existing four stages.
+            # Unfinished evidence continues through ordinary polling.
+            limit = PERFORMANCE_REPEATS if warm else 4 * PERFORMANCE_REPEATS
+            for _ in range(limit):
                 if self.runtime.closing or self.closing:
                     break
                 if self.api.parameter_load_wait(probe=True) > 0:
-                    test.finish("communication_load_limit", datetime.now(UTC))
-                    test.request()
-                    test.commissioning_status = "deferred"
+                    test.wait_reason = "communication_load_limit"
                     return
                 before = len(test.samples)
                 try:
@@ -3278,24 +3280,14 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                     test.commissioning_status = "deferred"
                     return
                 if test.latest is not previous:
-                    test.commissioning_status = (
-                        "profile_verified"
-                        if self.api.parameter_timing().get("report")
-                        else "insufficient_timing_evidence"
-                        if test.latest["status"] == "complete"
-                        else "deferred"
-                    )
                     return
                 if len(test.samples) <= before:
                     break
         finally:
             self._commissioning = False
             if test.commissioning_status == "running":
-                if test.active:
-                    test.finish(
-                        "entry_unloaded" if self.runtime.closing else "context_changed",
-                        datetime.now(UTC),
-                    )
+                if test.active and (self.runtime.closing or self.closing):
+                    test.finish("entry_unloaded", datetime.now(UTC))
                 test.commissioning_status = "deferred"
 
     async def _async_performance_cycle(self, snapshot, expected_snapshot):
@@ -3520,6 +3512,9 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                     ):
                         test.clear_probe_retry()
                     self._sync_transport_timing(snapshot)
+                    test.resolve_commissioning(
+                        self.api.parameter_timing(), current_context
+                    )
             if _parameter_grant_failed(error) or after.get(
                 "consecutive_transport_failures", 0
             ):
@@ -3790,8 +3785,11 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                             "Controller parameter access is unavailable",
                             "availability",
                         )
-            operating_before = self.api.parameter_transport_health() or {}
-            operating_started = monotonic()
+            grant_metrics = {
+                "elapsed_seconds": 0.0,
+                "occupied_seconds": 0.0,
+                "faulted": False,
+            }
             if skip_discovery:
                 result = self.data
             else:
@@ -3821,6 +3819,7 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                         if was_current and not self.initial_refresh
                         else None
                     ),
+                    grant_metrics=grant_metrics if scope and scope.routine else None,
                 )
             async with self._lock:
                 guard()
@@ -3830,14 +3829,7 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                 if result is not self.data:
                     result = result.reconcile(self.data)
                 health = self.api.parameter_transport_health() or {}
-                self._observe_operating_timing(
-                    previous,
-                    result,
-                    scope,
-                    operating_before,
-                    health,
-                    monotonic() - operating_started,
-                )
+                self._observe_operating_timing(previous, result, scope, grant_metrics)
                 optional = not recovering_controls and not health.get(
                     "consecutive_transport_failures", 0
                 )

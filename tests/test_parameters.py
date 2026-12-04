@@ -8361,6 +8361,7 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                     _prioritize_control_recovery=Mock(),
                     _next_refresh_interval=Mock(return_value=timedelta(seconds=5)),
                     _sync_transport_timing=Mock(),
+                    _observe_operating_timing=Mock(),
                     _background_read_gap=Mock(return_value=5),
                     _operational_refresh_interval=Mock(
                         return_value=timedelta(seconds=30)
@@ -9056,20 +9057,37 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                 await finish_first.wait()
             return function(*args)
 
-        def batches(*args):
-            yield lambda: order.append("first")
-            yield lambda: order.append("second")
-            return "verified"
-
         source = self.coordinator(Mock())
         source.hass.async_add_executor_job = execute
-        source.api.relay_discovery_batches = batches
+        health = {"sessions": 0, "occupied_grant_seconds": 0.0}
+
+        def measured_batches(*args):
+            def read(name):
+                order.append(name)
+                health["sessions"] += 1
+                health["occupied_grant_seconds"] += 2
+
+            yield lambda: read("first")
+            yield lambda: read("second")
+            return "verified"
+
+        source.api.relay_discovery_batches = measured_batches
+        source.api.parameter_transport_health = lambda: dict(health)
+        metrics = {
+            "elapsed_seconds": 0.0,
+            "occupied_seconds": 0.0,
+            "faulted": False,
+        }
 
         async def action():
             async with lock:
                 order.append("action")
+                health["sessions"] += 1
+                health["occupied_grant_seconds"] += 10
 
-        refresh = asyncio.create_task(parameters.refresh_relay_modes(source, lock))
+        refresh = asyncio.create_task(
+            parameters.refresh_relay_modes(source, lock, grant_metrics=metrics)
+        )
         await first_started.wait()
         foreground = asyncio.create_task(action())
         await asyncio.sleep(0)
@@ -9077,6 +9095,9 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await refresh, "verified")
         await foreground
         self.assertEqual(order, ["first", "action", "second"])
+        self.assertEqual(metrics["occupied_seconds"], 4)
+        self.assertEqual(health["occupied_grant_seconds"], 14)
+        self.assertFalse(metrics["faulted"])
 
     async def test_read_plan_cannot_commit_during_foreground_action(self):
         async def exercise(checkpoint):

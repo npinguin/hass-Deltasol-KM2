@@ -2352,6 +2352,7 @@ async def refresh_relay_modes(
     progress=None,
     interrupt_on_failure=False,
     background_gap=None,
+    grant_metrics=None,
 ):
     """Serialize each read and its observation commit, yielding between grants."""
     owner = lock if lock is not None else nullcontext()
@@ -2373,7 +2374,33 @@ async def refresh_relay_modes(
                         raise VBusTransientError(
                             "Controller telemetry is unavailable", "telemetry"
                         )
-                    return await run_parameter_job(telemetry.hass, operation)
+                    if grant_metrics is not None:
+                        before = telemetry.api.parameter_transport_health() or {}
+                        started = monotonic()
+                    try:
+                        return await run_parameter_job(telemetry.hass, operation)
+                    finally:
+                        if grant_metrics is not None:
+                            after = telemetry.api.parameter_transport_health() or {}
+                            # The owner is still held: unrelated capture and
+                            # foreground grants cannot enter these deltas.
+                            if after.get("sessions", 0) > before.get("sessions", 0):
+                                grant_metrics["elapsed_seconds"] += (
+                                    monotonic() - started
+                                )
+                                grant_metrics["occupied_seconds"] += max(
+                                    0,
+                                    after.get("occupied_grant_seconds", 0)
+                                    - before.get("occupied_grant_seconds", 0),
+                                )
+                            grant_metrics["faulted"] |= any(
+                                after.get(key, 0) != before.get(key, 0)
+                                for key in (
+                                    "failed_sessions",
+                                    "release_failures",
+                                    "read_resync_attempts",
+                                )
+                            )
             except VBusTransientError:
                 if delay is None:
                     raise

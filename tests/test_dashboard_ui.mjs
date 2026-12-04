@@ -135,7 +135,8 @@ test("Diagnostics is reachable and reads native states without Engineering",()=>
   p.tab="diagnostics";
   for(const language of ["nl","fr","en","de","it"]){
     p._hass.language=language;
-    assert.ok(p.diagnosticsView().includes(p.t("Desired polling")));
+    assert.ok(p.diagnosticsView().includes(p.t("Minimum polling (0 = automatic)")));
+    assert.ok(p.diagnosticsView().includes(p.t("Effective polling")));
     assert.match(p.diagnosticsView(),/60/);
     assert.ok(p.diagnosticsView().includes(p.t("Error rate")));
     assert.ok(p.diagnosticsView().includes(p.t("Last recalibration")));

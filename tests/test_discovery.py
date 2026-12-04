@@ -330,6 +330,7 @@ class VBusPerformanceTests(unittest.TestCase):
                 "actual_gap": 1.85,
                 "http_context": context,
                 "renewal_revision": index + 1 if index < 2 else None,
+                "margin_confirmed": True,
             }
             sample["reused_connections"] = 1
         profile = test.measured_transport_profile(self.snapshot, context, 1.5, 10)
@@ -367,6 +368,7 @@ class VBusPerformanceTests(unittest.TestCase):
                 "actual_gap": 1.85,
                 "http_context": context,
                 "renewal_revision": index + 1,
+                "margin_confirmed": True,
             }
             sample["reused_connections"] = 1
         working = test.measured_transport_profile(self.snapshot, context, 1.5, 10)
@@ -390,6 +392,43 @@ class VBusPerformanceTests(unittest.TestCase):
         self.assertIsNone(
             restored.measured_transport_profile(self.snapshot, "b" * 64, 1.5, 10)
         )
+
+    def test_warm_verification_and_bounded_renewal_retry(self):
+        test = discovery.VBusPerformanceTest()
+        test.request()
+        while test.due(self.now):
+            self.observe(test, test.plan(self.snapshot, self.inventory, self.now))
+        context = "a" * 64
+        for index, sample in enumerate(test.latest["samples"][:3]):
+            sample["timing"] = {
+                "candidate": 0,
+                "actual_gap": 0.05,
+                "http_context": context,
+                "renewal_revision": index + 1,
+                "margin_confirmed": True,
+            }
+            sample["reused_connections"] = 1
+        profile = test.measured_transport_profile(self.snapshot, context, 0, 10)
+        self.assertIsNotNone(profile)
+        timing = {
+            "report": profile["report"],
+            "background_gap_seconds": profile["gap"],
+        }
+        self.assertTrue(
+            test.prepare_warm_verification(self.snapshot, context, timing)
+        )
+        self.assertEqual(test.probe_candidate(self.snapshot, context, 0, 10), 0)
+        self.assertTrue(test.margin_confirmed(0))
+        test.commissioning_status = "running"
+        # A retained profile is not evidence that the new attempt passed.
+        test.latest = {**test.latest, "finished_at": "new attempt"}
+        test.resolve_commissioning(timing, context)
+        self.assertTrue(test.requested)
+        self.assertEqual(test.commissioning_status, "awaiting_renewal")
+        test.requested = False
+        test.resolve_commissioning(timing, context)
+        self.assertFalse(test.requested)
+        self.assertEqual(test.commissioning_status, "retained_profile")
 
     def test_comparison_requires_exact_workload_and_keeps_legacy_reports(self):
         test = discovery.VBusPerformanceTest(release_version="1.3.2")
@@ -548,7 +587,7 @@ class StartupCommissioningTests(unittest.IsolatedAsyncioTestCase):
             namespace,
         )
         run = namespace["async_commission"]
-        for condition in ("clean", "manual", "pending", "offline"):
+        for condition in ("clean", "warm", "limited", "manual", "pending", "offline"):
             with self.subTest(condition=condition):
                 fixture = VBusPerformanceTests()
                 fixture.setUp()
@@ -569,8 +608,22 @@ class StartupCommissioningTests(unittest.IsolatedAsyncioTestCase):
                     data=snapshot,
                     last_update_success=condition != "offline",
                     telemetry=SimpleNamespace(
-                        last_update_success=True, fallback_keys=set()
+                        last_update_success=True, fallback_keys=set(), data={}
                     ),
+                    api=SimpleNamespace(
+                        parameter_timing=MagicMock(
+                            return_value=(
+                                {"report": "retained", "background_gap_seconds": 0}
+                                if condition == "warm"
+                                else {}
+                            )
+                        ),
+                        parameter_load_wait=MagicMock(
+                            return_value=1 if condition == "limited" else 0
+                        ),
+                    ),
+                    _sync_transport_timing=MagicMock(),
+                    _coupled_http_context=MagicMock(return_value=("http", 1, 0)),
                     _control_recovery=False,
                     _pending_relay_recovery=set(),
                     _pending_names={"pending"} if condition == "pending" else set(),
@@ -592,16 +645,25 @@ class StartupCommissioningTests(unittest.IsolatedAsyncioTestCase):
                     self.assertIs(observed, expected)
                     names = test.plan(snapshot, fixture.inventory, fixture.now)
                     fixture.observe(test, names)
+                    if not test.active:
+                        test.resolve_commissioning({}, "http")
 
                 owner._async_performance_step = AsyncMock(side_effect=step)
                 await run(owner)
                 self.assertFalse(owner._commissioning)
                 if condition == "clean":
-                    self.assertEqual(test.commissioning_status, "measured")
+                    self.assertEqual(test.commissioning_status, "awaiting_renewal")
                     self.assertEqual(owner._async_performance_step.await_count, 12)
                     self.assertEqual(test.latest["maximum_verified_batch"], 16)
+                    self.assertTrue(test.requested)
+                elif condition == "warm":
+                    self.assertEqual(test.commissioning_status, "deferred")
+                    self.assertEqual(owner._async_performance_step.await_count, 3)
+                    self.assertTrue(test.active)
+                    self.assertEqual(len(test.samples), 3)
                 else:
                     self.assertEqual(test.commissioning_status, "deferred")
+                    self.assertTrue(test.requested)
                     owner._async_performance_step.assert_not_awaited()
 
 
