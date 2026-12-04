@@ -8322,6 +8322,7 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                     _full_refresh_interval=Mock(return_value=timedelta(seconds=60)),
                     _async_restore_initial_observations=AsyncMock(),
                     _async_performance_step=AsyncMock(),
+                    _async_performance_cycle=AsyncMock(),
                     _check_open=Mock(),
                     _prioritize_control_recovery=Mock(),
                     _next_refresh_interval=Mock(return_value=timedelta(seconds=5)),

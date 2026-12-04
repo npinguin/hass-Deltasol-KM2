@@ -357,6 +357,18 @@ class VBusPerformanceTests(unittest.TestCase):
             restored.report()["comparison_status"], "workload_not_recorded"
         )
 
+    def test_active_measurement_cannot_mix_gateway_revisions(self):
+        test = discovery.VBusPerformanceTest(gateway_revision=("km2", "1", "2"))
+        test.request()
+        names = test.plan(self.snapshot, self.inventory, self.now)
+        context = test.profile_context(self.snapshot.controller, self.snapshot.changeset)
+        self.observe(test, names)
+        test.gateway_revision = ("km2", "1", "3")
+        self.assertFalse(test.plan(self.snapshot, self.inventory, self.now))
+        self.assertEqual(test.latest["reason"], "context_changed")
+        self.assertEqual(test.latest["profile_context"], context)
+        self.assertFalse(test.compatible_measurement(self.snapshot))
+
     def test_refusal_stops_without_promoting_partial_stage(self):
         test = discovery.VBusPerformanceTest(periodic=True)
         for _ in range(3):
@@ -384,6 +396,53 @@ class VBusPerformanceTests(unittest.TestCase):
 
 
 class StartupCommissioningTests(unittest.IsolatedAsyncioTestCase):
+    async def test_optional_probe_repeats_respect_operational_deadline(self):
+        path = (
+            Path(__file__).resolve().parents[1]
+            / "custom_components/deltasol/__init__.py"
+        )
+        method = next(
+            node
+            for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
+            if isinstance(node, ast.AsyncFunctionDef)
+            and node.name == "_async_performance_cycle"
+        )
+        from datetime import timedelta
+
+        namespace = {
+            "datetime": datetime,
+            "UTC": UTC,
+            "asyncio": asyncio,
+            "PERFORMANCE_REPEATS": discovery.PERFORMANCE_REPEATS,
+            "OPERATIONAL_REFRESH_INTERVAL": timedelta(seconds=30),
+        }
+        exec(  # noqa: S102
+            compile(ast.Module(body=[method], type_ignores=[]), str(path), "exec"),
+            namespace,
+        )
+        for remaining, context, expected in ((30, "http", 3), (2, "http", 1), (30, None, 1)):
+            with self.subTest(remaining=remaining, context=context):
+                fixture = VBusPerformanceTests()
+                fixture.setUp()
+                snapshot = fixture.snapshot
+                snapshot.operational_deadline = MagicMock(return_value=remaining)
+                test = discovery.VBusPerformanceTest()
+                test.request()
+
+                async def step(observed, expected_snapshot, test=test, fixture=fixture):
+                    names = test.plan(observed, fixture.inventory, fixture.now)
+                    fixture.observe(test, names)
+
+                owner = SimpleNamespace(
+                    runtime=SimpleNamespace(performance_test=test),
+                    telemetry=SimpleNamespace(data={}),
+                    _coupled_http_context=MagicMock(return_value=(context, 1, 0)),
+                    _background_read_gap=MagicMock(return_value=5),
+                    _async_performance_step=AsyncMock(side_effect=step),
+                )
+                await namespace["_async_performance_cycle"](owner, snapshot, snapshot)
+                self.assertEqual(owner._async_performance_step.await_count, expected)
+
     async def test_real_startup_path_prioritizes_existing_probe(self):
         path = (
             Path(__file__).resolve().parents[1]

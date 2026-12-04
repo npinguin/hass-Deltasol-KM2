@@ -511,6 +511,7 @@ class VBusPerformanceTest:
     requested: bool = False
     started_at: datetime | None = None
     identity: tuple | None = None
+    active_profile_context: str | None = None
     parameters: tuple = ()
     samples: list = field(default_factory=list)
     latest: dict | None = None
@@ -699,8 +700,13 @@ class VBusPerformanceTest:
         """One cumulative, repeatable batch, never an unverified parameter scan."""
         current = performance_parameters(snapshot, inventory)
         identity = (snapshot.controller, snapshot.changeset)
+        context = self.profile_context(*identity)
         if self.active:
-            if self.identity != identity or not set(self.parameters) <= set(current):
+            if (
+                self.identity != identity
+                or self.active_profile_context != context
+                or not set(self.parameters) <= set(current)
+            ):
                 self.finish("context_changed", now)
                 return {}
         else:
@@ -711,6 +717,7 @@ class VBusPerformanceTest:
                 return {}
             self.started_at = now
             self.identity = identity
+            self.active_profile_context = context
             self.parameters = current
             self.samples = []
             self.last_probe_session = self.last_probe_http_revision = None
@@ -795,9 +802,9 @@ class VBusPerformanceTest:
             reason,
             self.release_version,
             workload_digest,
-            self.profile_context(controller, changeset),
+            self.active_profile_context,
         )
-        self.started_at = self.identity = None
+        self.started_at = self.identity = self.active_profile_context = None
         self.parameters = ()
         self.samples = []
 

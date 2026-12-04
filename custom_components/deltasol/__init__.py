@@ -3188,6 +3188,35 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                     )
                 test.commissioning_status = "deferred"
 
+    async def _async_performance_cycle(self, snapshot, expected_snapshot):
+        """Use measured spare operational capacity for adjacent optional probes."""
+        test = self.runtime.performance_test
+        if not test.due(datetime.now(UTC)):
+            return
+        for index in range(PERFORMANCE_REPEATS):
+            if index:
+                # A repeat is not entitled to another grant simply because
+                # a benchmark is running. Preserve the existing observation
+                # deadline and leave the owner available to foreground work.
+                context, _, _ = self._coupled_http_context(self.telemetry.data or {})
+                if not test.automatic_timing or not test.active or not context:
+                    break
+                sample = test.samples[-1]
+                estimate = (
+                    sample["elapsed_seconds"] + self._background_read_gap()
+                ) * 1.15
+                remaining = snapshot.operational_deadline(
+                    datetime.now(UTC), OPERATIONAL_REFRESH_INTERVAL
+                )
+                if estimate >= remaining:
+                    break
+                await asyncio.sleep(0)
+            previous = test.latest
+            before = len(test.samples)
+            await self._async_performance_step(snapshot, expected_snapshot)
+            if test.latest is not previous or len(test.samples) <= before:
+                break
+
     async def _async_performance_step(
         self, snapshot, expected_snapshot, *, commissioning=False
     ):
@@ -3660,7 +3689,7 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
                 )
             if optional:
                 if fallback_first:
-                    await self._async_performance_step(result, expected_snapshot)
+                    await self._async_performance_cycle(result, expected_snapshot)
                 elif not names and not owners and not recovery:
                     await self._async_refresh_missing_measurements(identity)
 
