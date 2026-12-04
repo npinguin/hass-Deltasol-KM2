@@ -180,6 +180,7 @@ class HttpTimingTests(unittest.TestCase):
         allowed = namespace["_http_timing_allowed"]
         relay = RelayOwner(
             last_update_success=False,
+            initial_refresh=True,
             data=None,
             _commissioning=False,
             _control_recovery=False,
@@ -194,8 +195,13 @@ class HttpTimingTests(unittest.TestCase):
             performance_test=SimpleNamespace(active=False),
         )
         relay.runtime = runtime
-        owner = SimpleNamespace(_http_runtime=runtime, _http_commissioning=False)
+        owner = SimpleNamespace(_http_runtime=runtime, _http_retained_override=False)
         self.assertTrue(allowed(owner))
+        owner._http_retained_override = True
+        self.assertFalse(allowed(owner))
+        relay.initial_refresh = False
+        self.assertTrue(allowed(owner))
+        owner._http_retained_override = False
         self.assertFalse(relay.has_priority_control_work())
         for demand in (
             relay._pending_relay_recovery,
@@ -231,6 +237,103 @@ class HttpTimingTests(unittest.TestCase):
         self.assertTrue(allowed(owner))
         runtime.closing = True
         self.assertFalse(allowed(owner))
+
+    def test_startup_calibration_uses_native_poll_windows(self):
+        path = (
+            Path(__file__).resolve().parents[1]
+            / "custom_components/deltasol/__init__.py"
+        )
+        methods = [
+            node
+            for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
+            if isinstance(node, ast.FunctionDef)
+            and node.name
+            in (
+                "prepare_http_timing",
+                "_bound_http_startup",
+                "_observe_http_timing",
+                "_stop_http_timing_on_failure",
+                "_apply_http_timing",
+            )
+        ]
+        clock = MagicMock(wraps=datetime)
+        clock.now.return_value = self.now
+        namespace = {"datetime": clock, "UTC": UTC, "timedelta": timedelta}
+        exec(  # noqa: S102
+            compile(ast.Module(body=methods, type_ignores=[]), str(path), "exec"),
+            namespace,
+        )
+
+        class HttpOwner(SimpleNamespace):
+            prepare_http_timing = namespace["prepare_http_timing"]
+            _bound_http_startup = namespace["_bound_http_startup"]
+            _observe_http_timing = namespace["_observe_http_timing"]
+            _stop_http_timing_on_failure = namespace["_stop_http_timing_on_failure"]
+            _apply_http_timing = namespace["_apply_http_timing"]
+
+        runtime = SimpleNamespace(closing=False, relay_coordinator=None)
+
+        def owner(minimum=0):
+            return HttpOwner(
+                http_timing=discovery.HttpTiming(
+                    minimum_interval=minimum, periodic=False
+                ),
+                http_startup_trial=False,
+                http_recovery_reason=None,
+                last_update_success=True,
+                data={},
+                http_timing_evidence=MagicMock(return_value=("gateway", 2, 1)),
+                _http_timing_allowed=MagicMock(return_value=True),
+                http_statistics={
+                    "last_duration_seconds": 4,
+                    "last_spacing_seconds": None,
+                    "renewal_evidence": None,
+                },
+                async_refresh=AsyncMock(),
+            )
+
+        cold = owner()
+        cold.prepare_http_timing(runtime)
+        self.assertTrue(cold.http_startup_trial)
+        self.assertEqual(cold.update_interval, timedelta(seconds=5))
+        cold.async_refresh.assert_not_awaited()
+        for spacing in (5, 5, 6, 6):
+            clock.now.return_value += timedelta(seconds=spacing)
+            cold.http_statistics.update(
+                last_spacing_seconds=spacing,
+                last_duration_seconds=0.1,
+                renewal_evidence={"compared_packets": 2, "renewed_packets": 2},
+            )
+            cold._observe_http_timing({})
+        self.assertFalse(cold.http_startup_trial)
+        self.assertEqual(cold.http_timing.latest["interval_seconds"], 6)
+        self.assertEqual(cold.update_interval, timedelta(seconds=6))
+        self.assertIsNone(cold.http_timing.next_due())
+        cold.async_refresh.assert_not_awaited()
+
+        slow = owner(60)
+        slow.prepare_http_timing(runtime)
+        self.assertFalse(slow.http_startup_trial)
+        self.assertEqual(slow.update_interval, timedelta(seconds=60))
+        self.assertTrue(slow.http_timing.startup_pending)
+        slow.async_refresh.assert_not_awaited()
+
+        interrupted = owner()
+        interrupted.prepare_http_timing(runtime)
+        interrupted._http_timing_allowed.return_value = False
+        interrupted._observe_http_timing({})
+        self.assertFalse(interrupted.http_startup_trial)
+        self.assertTrue(interrupted.http_timing.requested)
+        self.assertEqual(
+            interrupted.http_timing.last_result["status"], "control_or_source_recovery"
+        )
+
+        failed = owner()
+        failed.prepare_http_timing(runtime)
+        failed._stop_http_timing_on_failure()
+        self.assertFalse(failed.http_startup_trial)
+        self.assertTrue(failed.http_timing.requested)
+        self.assertEqual(failed.http_timing.last_result["status"], "http_failure")
 
     def setUp(self):
         self.now = datetime.now(UTC)
@@ -917,6 +1020,73 @@ class VBusPerformanceTests(unittest.TestCase):
 
 
 class StartupCommissioningTests(unittest.IsolatedAsyncioTestCase):
+    async def test_native_vbus_start_does_not_wait_for_http_trial(self):
+        path = (
+            Path(__file__).resolve().parents[1]
+            / "custom_components/deltasol/__init__.py"
+        )
+        method = next(
+            node
+            for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
+            if isinstance(node, ast.AsyncFunctionDef)
+            and node.name == "_async_start_parameters"
+        )
+        restore = AsyncMock()
+        unsubscribe = MagicMock()
+        namespace = {
+            "callback": lambda fn: fn,
+            "monotonic": lambda: 100,
+            "_async_restore_and_resume": restore,
+            "_async_restore_capture": AsyncMock(),
+            "_listen_for_observation_saves": MagicMock(),
+        }
+        exec(  # noqa: S102
+            compile(ast.Module(body=[method], type_ignores=[]), str(path), "exec"),
+            namespace,
+        )
+        relay = SimpleNamespace(
+            async_refresh=AsyncMock(),
+            last_update_success=True,
+            data=SimpleNamespace(controller=object()),
+            _control_recovery=False,
+            _pending_relay_recovery=set(),
+            async_add_listener=MagicMock(return_value=unsubscribe),
+        )
+        runtime = SimpleNamespace(
+            closing=False,
+            relay_coordinator=relay,
+            coordinator=SimpleNamespace(http_startup_trial=True),
+            checkpoint_error="checkpoint_waiting_for_controller",
+            capture=None,
+            discovery_retry_after=None,
+            parameter_start_task=None,
+        )
+
+        def schedule(hass, coroutine, name):
+            return asyncio.create_task(coroutine)
+
+        entry = SimpleNamespace(
+            async_on_unload=MagicMock(),
+            async_create_background_task=MagicMock(side_effect=schedule),
+        )
+        await namespace["_async_start_parameters"](None, entry, runtime)
+        relay.async_refresh.assert_awaited_once()
+        restore.assert_not_awaited()
+        entry.async_create_background_task.assert_not_called()
+        listener = relay.async_add_listener.call_args.args[0]
+        listener()
+        entry.async_create_background_task.assert_not_called()
+        runtime.coordinator.http_startup_trial = False
+        listener()
+        listener()
+        await runtime.parameter_start_task
+        restore.assert_awaited_once_with(None, entry, runtime)
+        entry.async_create_background_task.assert_called_once()
+        remove = entry.async_on_unload.call_args.args[0]
+        remove()
+        remove()
+        unsubscribe.assert_called_once()
+
     async def test_manual_recalibration_does_not_wait_for_http_refresh(self):
         path = (
             Path(__file__).resolve().parents[1]

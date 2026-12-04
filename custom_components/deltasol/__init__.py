@@ -290,10 +290,10 @@ async def _async_setup_coordinator(hass, config_entry, coordinator):
     runtime = config_entry.runtime_data
     if coordinator.api.supports_parameter_access:
         runtime.relay_coordinator = DeltasolRelayCoordinator(hass, coordinator, runtime)
-    # Restore historical telemetry and commission the existing HTTP owner
-    # before adding subscribers that would start its normal polling schedule.
+    # Restore history and select the HTTP owner's initial polling policy.
+    # Completed native polls, not setup, own the actual calibration windows.
     await _async_restore_observations(hass, runtime, telemetry_only=True)
-    await coordinator.async_commission_http(runtime)
+    coordinator.prepare_http_timing(runtime)
     if runtime.relay_coordinator:
         config_entry.async_on_unload(
             coordinator.async_add_listener(
@@ -344,7 +344,12 @@ async def _async_start_parameters(hass, entry, runtime):
         relay.last_update_success and relay.data and relay.data.controller
     )
     if not restore_pending:
-        await _async_restore_and_resume(hass, entry, runtime)
+        if runtime.coordinator.http_startup_trial:
+            # Native controls are already refreshed. Only optional catalogue
+            # commissioning waits for the bounded HTTP startup measurement.
+            restore_pending = True
+        else:
+            await _async_restore_and_resume(hass, entry, runtime)
     else:
         # A compatible persisted capture can be displayed as historical
         # evidence even when live parameter communication is down.
@@ -385,6 +390,7 @@ async def _async_start_parameters(hass, entry, runtime):
             or not relay.last_update_success
             or not relay.data
             or not relay.data.controller
+            or (restore_pending and runtime.coordinator.http_startup_trial)
         ):
             return
         retry_due = (
@@ -756,7 +762,7 @@ async def _async_restore_observations(hass, runtime, *, telemetry_only=False):
                 inventory = {}
             rows = inventory.get("relays", [])
             if isinstance(rows, list):
-                telemetry._http_commission_deferred = any(
+                telemetry._http_retained_override = any(
                     isinstance(row, dict) and row.get("value") != MODE_VALUES["Auto"]
                     for row in rows
                 )
@@ -1971,8 +1977,8 @@ class DeltasolCoordinator(DataUpdateCoordinator):
             ),
             periodic=config.options.get(CONF_VBUS_PERFORMANCE, True),
         )
-        self._http_commission_deferred = False
-        self._http_commissioning = False
+        self._http_retained_override = False
+        self.http_startup_trial = False
         self._http_runtime = None
         # Ephemeral evidence only; never restore a pending lower clock epoch.
         self.packet_clock_candidates = {}
@@ -2070,13 +2076,14 @@ class DeltasolCoordinator(DataUpdateCoordinator):
         runtime = self._http_runtime
         if runtime is None or runtime.closing:
             return False
-        if self._http_commissioning:
-            return True
         relay = runtime.relay_coordinator
-        return relay is None or relay.allows_http_calibration()
+        return relay is None or (
+            not (self._http_retained_override and relay.initial_refresh)
+            and relay.allows_http_calibration()
+        )
 
-    async def async_commission_http(self, runtime):
-        """Cold-start probes use the same poller before normal subscribers exist."""
+    def prepare_http_timing(self, runtime):
+        """Prepare a bounded startup trial on the existing native poller."""
         self._http_runtime = runtime
         timing = self.http_timing
         now = datetime.now(UTC)
@@ -2087,39 +2094,28 @@ class DeltasolCoordinator(DataUpdateCoordinator):
         if timing.recovery_at is not None and now < timing.recovery_at:
             self._apply_http_timing(context)
             return
-        if self._http_commission_deferred:
+        if not self._http_timing_allowed() or self.http_recovery_reason:
             timing.status = "deferred"
-            self._apply_http_timing(context)
-            return
-        if not timing.start(
-            context,
-            count,
-            now,
-            duration=self.http_statistics["last_duration_seconds"],
-            revalidate=True,
-        ):
-            self._apply_http_timing(context)
-            return
-        self._http_commissioning = True
+        else:
+            self.http_startup_trial = timing.start(
+                context,
+                count,
+                now,
+                duration=self.http_statistics["last_duration_seconds"],
+                revalidate=True,
+            )
+            self._bound_http_startup(now)
         self._apply_http_timing(context)
-        try:
-            while timing.active and timing.budget_available(
-                datetime.now(UTC), include_next=True, startup=True
+
+    def _bound_http_startup(self, now):
+        """Retain the existing startup budget without a separate refresh loop."""
+        if self.http_startup_trial:
+            timing = self.http_timing
+            if timing.active and not timing.budget_available(
+                now, include_next=True, startup=True
             ):
-                # Sleep outside the network owner. Only real completed poll
-                # windows can advance the same timing policy used at runtime.
-                await asyncio.sleep(timing.candidate)
-                if runtime.closing:
-                    break
-                await self.async_refresh()
-                if not self.last_update_success:
-                    break
-        finally:
-            self._http_commissioning = False
-            if timing.active:
-                timing.finish(datetime.now(UTC), "startup_budget_exhausted")
-            context, _, _ = self.http_timing_evidence(self.data or {})
-            self._apply_http_timing(context)
+                timing.finish(now, "startup_budget_exhausted")
+            self.http_startup_trial = timing.active
 
     async def async_request_communication_recalibration(self):
         """Queue both protocols independently on their existing owners."""
@@ -2150,8 +2146,12 @@ class DeltasolCoordinator(DataUpdateCoordinator):
         if timing.active:
             if not self._http_timing_allowed() or self.http_recovery_reason:
                 timing.finish(now, "control_or_source_recovery")
+                if self.http_startup_trial:
+                    # Required startup verification is not a periodic preference.
+                    timing.request()
             else:
                 timing.observe(context, count, evidence, spacing, duration, age, now)
+            self._bound_http_startup(now)
             self._apply_http_timing(context)
             return
         if timing.check_health(context, count, evidence, spacing, duration, age, now):
@@ -2185,6 +2185,9 @@ class DeltasolCoordinator(DataUpdateCoordinator):
     def _stop_http_timing_on_failure(self):
         timing = self.http_timing
         if timing.observe_failure(datetime.now(UTC)):
+            if self.http_startup_trial:
+                timing.request()
+                self.http_startup_trial = False
             self._apply_http_timing(timing.context)
 
     def _update_http_cadence(self, reason):
