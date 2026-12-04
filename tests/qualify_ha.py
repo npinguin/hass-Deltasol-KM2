@@ -4907,11 +4907,7 @@ async def qualify(directory, phase):
         await hass.async_stop(force=True)
         stopped = True
         assert not Peer.owner.locked()
-        boundary["peer"] = qualification_peer_state()
-        path = directory / "qualification-upgrade-boundary.json"
-        temporary = path.with_suffix(".tmp")
-        temporary.write_text(json.dumps(boundary, sort_keys=True), encoding="utf-8")
-        temporary.replace(path)
+        write_qualification_boundary(directory, boundary)
         phase_checkpoint(f"persisted boundary {next_phase} PASS")
 
     try:
@@ -7231,18 +7227,8 @@ async def representative_refresh(hass, entry, registry, directory, button):
                 flush=True,
             )
 
-        # The exact candidate's source-loss and delayed-wire journeys run
-        # once in packaged qualification. These are distinct native
-        # registry/measurement restoration paths, retained here.
-        # Keep the existing archive/actions deadline. Independent lifecycle
-        # and source-reconciliation journeys have their own bounded budget.
-        async with asyncio.timeout(100):
-            await native_monitoring_lifecycle(hass, entry, registry)
-        async with asyncio.timeout(60):
-            await native_hqm_fallback(hass, entry, registry)
-        # Uncertain weekly writes, the complete report/reload-to-configuration
-        # regression and connection-mode lifecycle now execute once on the
-        # exact packaged candidate. The archive-specific paths above remain.
+    # Monitoring and HQM restoration continue from this genuine completed
+    # archive on the next bounded native process; no recapture or replay.
 
 
 async def native_configuration_change_lifecycle(hass, entry, registry, request=None):
@@ -10485,7 +10471,10 @@ async def developer_smoke(directory, phase):
     # initial trial and must reuse stable storage with no YAML on restart.
     if phase not in (
         "smoke-restart-stored",
+        "smoke-actions-stored",
+        "smoke-recovery-stored",
         "smoke-archive-stored",
+        "smoke-monitoring-stored",
         "smoke-performance-restored",
         "smoke-communication",
     ):
@@ -10496,15 +10485,238 @@ async def developer_smoke(directory, phase):
             "custom_components.deltasol.load_catalog",
             return_value=small_capture_catalog(),
         )
-        if phase == "smoke-archive-stored"
+        if phase in ("smoke-actions-stored", "smoke-recovery-stored", "smoke-archive-stored")
         else nullcontext()
     )
     from custom_components import deltasol
 
     normal_read_gap = deltasol.DISCOVERY_BATCH_GAP_SECONDS
     pacing = ExitStack()
+    boundary = None
+
+    def developer_capture_boundary(next_phase):
+        runtime = entry.runtime_data
+        relay = runtime.relay_coordinator
+        capture = runtime.capture
+        assert relay.last_update_success and capture and capture.status == "complete"
+        assert not runtime.capture_task or runtime.capture_task.done()
+        return {
+            "next_phase": next_phase,
+            "entry_id": entry.entry_id,
+            "capture_started_at": capture.started_at,
+            "capture_offset": capture.offset,
+            "cohort": sorted(
+                relay.data.capabilities.keys() | relay.data.configuration.keys()
+            ),
+        }
+
+    async def developer_actions():
+        fixture = small_capture_catalog()
+        runtime = entry.runtime_data
+        relay = runtime.relay_coordinator
+        select = registry.async_get_entity_id("select", "deltasol", SELECT_UID)
+        assert select
+        previous = hass.states.get(select).state
+        try:
+            await rejected_authentication_action(hass, entry, select, sensor)
+        finally:
+            Peer.deny = False
+        await relay.async_refresh()
+        assert relay.last_update_success
+        assert hass.states.get(select).state == previous
+        assert Peer.writes == Peer.saves == 0
+        display = registry.async_get_entity_id(
+            "select",
+            "deltasol",
+            "isolated-gateway_7112_TemperatureHysteresisSelector_configuration",
+        )
+        assert display and hass.states.get(display).state == "°C"
+        sessions_before = Peer.sessions
+        async with asyncio.timeout(30):
+            await hass.services.async_call(
+                "select",
+                "select_option",
+                {"entity_id": display, "option": "°F"},
+                blocking=True,
+            )
+        assert hass.states.get(display).state == "°F"
+        assert Peer.settings[60] == 1 and Peer.saves == 1
+        assert Peer.writes == 0
+        # Small fixture has no installed thermal functions. A unit
+        # change must not schedule every possible profile object.
+        sessions = Peer.sessions - sessions_before
+        assert sessions <= 12, sessions
+        print(
+            f"DEVELOPER_VBUS unit change PASS sessions={sessions}",
+            flush=True,
+        )
+        # Exercise the same fault-to-foreground journey as the
+        # packaged upgrade, using production pacing and one owner.
+        await native_transport_fault_recovery(relay)
+        button = registry.async_get_entity_id(
+            "button", "deltasol", f"{entry.entry_id}_configuration_discovery"
+        )
+        select = registry.async_get_entity_id("select", "deltasol", SELECT_UID)
+        assert button and select
+        Peer.events.clear()
+        Peer.offer_waiting.clear()
+        Peer.offer_release.clear()
+        Peer.hold_next_offer = True
+        sessions_before = Peer.sessions
+
+        async def select_option(entity_id, option):
+            await hass.services.async_call(
+                "select",
+                "select_option",
+                {"entity_id": entity_id, "option": option},
+                blocking=True,
+            )
+
+        with (
+            patch(
+                "custom_components.deltasol.load_catalog", return_value=fixture
+            ),
+            patch("custom_components.deltasol.discovery.BATCH_SIZE", 1),
+        ):
+            async with asyncio.timeout(45):
+                try:
+                    await hass.services.async_call(
+                        "button", "press", {"entity_id": button}, blocking=True
+                    )
+                    assert await asyncio.to_thread(Peer.offer_waiting.wait, 10)
+                    capture = runtime.capture
+                    assert capture.status == "running"
+                    assert SELECT_UID in relay.data.capabilities, sorted(
+                        relay.data.capabilities
+                    )
+                    assert (
+                        registry.async_get(display).unique_id
+                        in relay.data.configuration
+                    )
+                    assert relay.last_update_success
+                    assert relay.telemetry.last_update_success
+                    relay_action = asyncio.create_task(
+                        select_option(select, "Off")
+                    )
+                    unit_action = asyncio.create_task(
+                        select_option(display, "°C")
+                    )
+                    await asyncio.sleep(0.1)
+                    assert not relay_action.done() and not unit_action.done()
+                finally:
+                    Peer.offer_release.set()
+                await asyncio.gather(relay_action, unit_action)
+                await runtime.capture_task
+        assert capture.status == "complete" and capture.offset == 3
+        assert Peer.events.index("relay_write") < Peer.events.index("missing")
+        assert Peer.events.index("save") < Peer.events.index("missing")
+        assert Peer.mode == 0 and Peer.settings[60] == 0
+        assert Peer.writes == 1 and Peer.saves == 2
+        assert hass.states.get(select).state == "Off"
+        assert hass.states.get(display).state == "°C"
+        assert float(hass.states.get(sensor).state) == 42
+        sessions = Peer.sessions - sessions_before
+        assert sessions <= 20, sessions
+        print(
+            f"DEVELOPER_VBUS foreground contention PASS sessions={sessions}",
+            flush=True,
+        )
+
+    async def developer_recovery():
+        fixture = small_capture_catalog()
+        runtime = entry.runtime_data
+        relay = runtime.relay_coordinator
+        button = registry.async_get_entity_id(
+            "button", "deltasol", f"{entry.entry_id}_configuration_discovery"
+        )
+        select = registry.async_get_entity_id("select", "deltasol", SELECT_UID)
+        display = registry.async_get_entity_id(
+            "select",
+            "deltasol",
+            "isolated-gateway_7112_TemperatureHysteresisSelector_configuration",
+        )
+        assert button and select and display
+        # Exercise the recovery listener's full lifecycle: start
+        # offline, recover in place, pause a real capture, then unload.
+        expected = set(relay.data.capabilities) | set(relay.data.configuration)
+        with (
+            patch(
+                "custom_components.deltasol.load_catalog", return_value=fixture
+            ),
+            patch("custom_components.deltasol.discovery.BATCH_SIZE", 1),
+        ):
+            async with asyncio.timeout(60):
+                Peer.deny_http = Peer.deny = True
+                try:
+                    assert await hass.config_entries.async_reload(
+                        entry.entry_id
+                    )
+                    await await_parameter_start(entry)
+                    runtime = entry.runtime_data
+                    assert not runtime.relay_coordinator.last_update_success
+                finally:
+                    Peer.deny_http = Peer.deny = False
+                await runtime.coordinator.async_refresh()
+                await runtime.relay_coordinator.async_refresh()
+                await await_parameter_start(entry)
+                # Startup readiness is not the complete pre-fault
+                # control cohort. Optional capture is intentionally
+                # deferred while recovery still owns the grant plan.
+                await await_native_control_recovery(
+                    runtime.relay_coordinator, expected, timeout=30
+                )
+                assert entry.runtime_data is runtime
+                assert hass.states.get(select).state == "Off"
+                assert hass.states.get(display).state == "°C"
+                capture = await start_held_capture(hass, entry, button)
+                try:
+                    await hass.services.async_call(
+                        "button",
+                        "press",
+                        {"entity_id": button},
+                        blocking=True,
+                    )
+                finally:
+                    Peer.offer_release.set()
+                await runtime.capture_task
+                assert capture.status == "paused" and capture.offset == 1, (
+                    capture.status,
+                    capture.offset,
+                    capture.error,
+                )
+                assert await hass.config_entries.async_reload(entry.entry_id), (
+                    entry.state,
+                    entry.reason,
+                )
+                await await_parameter_start(entry)
+                paused = entry.runtime_data.capture
+                assert paused.status == "paused"
+                assert paused.started_at == capture.started_at
+                assert paused.offset == capture.offset
+                assert entry.runtime_data.capture_task is None
+                assert entry.runtime_data.auto_start_task is None
+                assert Peer.writes == 1 and Peer.saves == 2
+            async with asyncio.timeout(120):
+                # Resume the same paused checkpoint before starting
+                # the identical active-reload and failed-action chain.
+                await hass.services.async_call(
+                    "button", "press", {"entity_id": button}, blocking=True
+                )
+                if entry.runtime_data.capture_task:
+                    await entry.runtime_data.capture_task
+                assert paused.status == "complete" and paused.offset == 3
+                await native_active_capture_reload(
+                    hass, entry, registry, button
+                )
+            await native_failed_action_recovery(
+                hass, entry, registry, restore=True, exercise_browser=True
+            )
+        print(
+            "DEVELOPER_VBUS offline recovery and paused reload PASS", flush=True
+        )
+
     try:
-        if performance:
+        if performance or phase == "smoke-monitoring-stored":
             pacing.enter_context(qualification_capture_filter())
             pacing.enter_context(
                 patch("custom_components.deltasol.parameters.SESSION_GAP_SECONDS", 0.05)
@@ -10518,7 +10730,12 @@ async def developer_smoke(directory, phase):
             assert await bootstrap.async_from_config_dict(config, hass) is hass
             await hass.async_start()
             await hass.async_block_till_done()
-            if phase == "smoke-archive-stored":
+            if phase in (
+                "smoke-actions-stored",
+                "smoke-recovery-stored",
+                "smoke-archive-stored",
+                "smoke-monitoring-stored",
+            ):
                 (entry,) = hass.config_entries.async_entries("deltasol")
                 await await_parameter_start(entry)
         await qualify_http_ready(hass, initial_boot=cold)
@@ -10585,20 +10802,55 @@ async def developer_smoke(directory, phase):
             )
             return
 
-        if phase == "smoke-archive-stored":
+        if phase in (
+            "smoke-actions-stored",
+            "smoke-recovery-stored",
+            "smoke-archive-stored",
+            "smoke-monitoring-stored",
+        ):
             identity = json.loads(
                 (directory / "developer-smoke-identity.json").read_text(
                     encoding="utf-8"
                 )
             )
             assert identity == {"entry": entry.entry_id, "sensor": sensor}
+            prior = json.loads(
+                (directory / "qualification-upgrade-boundary.json").read_text(
+                    encoding="utf-8"
+                )
+            )
+            assert prior["next_phase"] == phase
+            assert prior["entry_id"] == entry.entry_id
+            runtime = entry.runtime_data
+            await await_native_control_recovery(runtime.relay_coordinator, prior["cohort"])
+            if runtime.auto_start_task:
+                await runtime.auto_start_task
+            if runtime.capture_task:
+                await runtime.capture_task
+            capture = runtime.capture
+            assert capture and capture.status == "complete"
+            assert capture.started_at == prior["capture_started_at"]
+            assert capture.offset == prior["capture_offset"]
             button = registry.async_get_entity_id(
                 "button", "deltasol", f"{entry.entry_id}_configuration_discovery"
             )
             assert button and "resol" in hass.data.get(DATA_PANELS, {})
-            await representative_refresh(hass, entry, registry, directory, button)
-            assert await hass.config_entries.async_remove(entry.entry_id)
-            assert "resol" not in hass.data.get(DATA_PANELS, {})
+            if phase == "smoke-actions-stored":
+                await developer_actions()
+                boundary = developer_capture_boundary("smoke-recovery-stored")
+            elif phase == "smoke-recovery-stored":
+                await developer_recovery()
+                boundary = developer_capture_boundary("smoke-archive-stored")
+            elif phase == "smoke-archive-stored":
+                await representative_refresh(hass, entry, registry, directory, button)
+                boundary = developer_capture_boundary("smoke-monitoring-stored")
+            else:
+                async with asyncio.timeout(100):
+                    await native_monitoring_lifecycle(hass, entry, registry)
+                async with asyncio.timeout(60):
+                    await native_hqm_fallback(hass, entry, registry)
+                assert await hass.config_entries.async_remove(entry.entry_id)
+                assert "resol" not in hass.data.get(DATA_PANELS, {})
             return
 
         async def options(enabled):
@@ -10944,191 +11196,8 @@ async def developer_smoke(directory, phase):
                     assert Peer.writes == Peer.saves == 0
                     assert float(hass.states.get(sensor).state) == 42
                 print("DEVELOPER_VBUS reconnect PASS", flush=True)
-                select = registry.async_get_entity_id("select", "deltasol", SELECT_UID)
-                assert select
-                previous = hass.states.get(select).state
-                try:
-                    await rejected_authentication_action(hass, entry, select, sensor)
-                finally:
-                    Peer.deny = False
-                await relay.async_refresh()
-                assert relay.last_update_success
-                assert hass.states.get(select).state == previous
-                assert Peer.writes == Peer.saves == 0
-                display = registry.async_get_entity_id(
-                    "select",
-                    "deltasol",
-                    "isolated-gateway_7112_TemperatureHysteresisSelector_configuration",
-                )
-                assert display and hass.states.get(display).state == "°C"
-                sessions_before = Peer.sessions
-                async with asyncio.timeout(30):
-                    await hass.services.async_call(
-                        "select",
-                        "select_option",
-                        {"entity_id": display, "option": "°F"},
-                        blocking=True,
-                    )
-                assert hass.states.get(display).state == "°F"
-                assert Peer.settings[60] == 1 and Peer.saves == 1
-                assert Peer.writes == 0
-                # Small fixture has no installed thermal functions. A unit
-                # change must not schedule every possible profile object.
-                sessions = Peer.sessions - sessions_before
-                assert sessions <= 12, sessions
-                print(
-                    f"DEVELOPER_VBUS unit change PASS sessions={sessions}",
-                    flush=True,
-                )
-                # Exercise the same fault-to-foreground journey as the
-                # packaged upgrade, using production pacing and one owner.
-                await native_transport_fault_recovery(relay)
-                button = registry.async_get_entity_id(
-                    "button", "deltasol", f"{entry.entry_id}_configuration_discovery"
-                )
-                select = registry.async_get_entity_id("select", "deltasol", SELECT_UID)
-                assert button and select
-                Peer.events.clear()
-                Peer.offer_waiting.clear()
-                Peer.offer_release.clear()
-                Peer.hold_next_offer = True
-                sessions_before = Peer.sessions
-
-                async def select_option(entity_id, option):
-                    await hass.services.async_call(
-                        "select",
-                        "select_option",
-                        {"entity_id": entity_id, "option": option},
-                        blocking=True,
-                    )
-
-                with (
-                    patch(
-                        "custom_components.deltasol.load_catalog", return_value=fixture
-                    ),
-                    patch("custom_components.deltasol.discovery.BATCH_SIZE", 1),
-                ):
-                    async with asyncio.timeout(45):
-                        try:
-                            await hass.services.async_call(
-                                "button", "press", {"entity_id": button}, blocking=True
-                            )
-                            assert await asyncio.to_thread(Peer.offer_waiting.wait, 10)
-                            capture = runtime.capture
-                            assert capture.status == "running"
-                            assert SELECT_UID in relay.data.capabilities, sorted(
-                                relay.data.capabilities
-                            )
-                            assert (
-                                registry.async_get(display).unique_id
-                                in relay.data.configuration
-                            )
-                            assert relay.last_update_success
-                            assert relay.telemetry.last_update_success
-                            relay_action = asyncio.create_task(
-                                select_option(select, "Off")
-                            )
-                            unit_action = asyncio.create_task(
-                                select_option(display, "°C")
-                            )
-                            await asyncio.sleep(0.1)
-                            assert not relay_action.done() and not unit_action.done()
-                        finally:
-                            Peer.offer_release.set()
-                        await asyncio.gather(relay_action, unit_action)
-                        await runtime.capture_task
-                assert capture.status == "complete" and capture.offset == 3
-                assert Peer.events.index("relay_write") < Peer.events.index("missing")
-                assert Peer.events.index("save") < Peer.events.index("missing")
-                assert Peer.mode == 0 and Peer.settings[60] == 0
-                assert Peer.writes == 1 and Peer.saves == 2
-                assert hass.states.get(select).state == "Off"
-                assert hass.states.get(display).state == "°C"
-                assert float(hass.states.get(sensor).state) == 42
-                sessions = Peer.sessions - sessions_before
-                assert sessions <= 20, sessions
-                print(
-                    f"DEVELOPER_VBUS foreground contention PASS sessions={sessions}",
-                    flush=True,
-                )
-                # Exercise the recovery listener's full lifecycle: start
-                # offline, recover in place, pause a real capture, then unload.
-                expected = set(relay.data.capabilities) | set(relay.data.configuration)
-                with (
-                    patch(
-                        "custom_components.deltasol.load_catalog", return_value=fixture
-                    ),
-                    patch("custom_components.deltasol.discovery.BATCH_SIZE", 1),
-                ):
-                    async with asyncio.timeout(60):
-                        Peer.deny_http = Peer.deny = True
-                        try:
-                            assert await hass.config_entries.async_reload(
-                                entry.entry_id
-                            )
-                            await await_parameter_start(entry)
-                            runtime = entry.runtime_data
-                            assert not runtime.relay_coordinator.last_update_success
-                        finally:
-                            Peer.deny_http = Peer.deny = False
-                        await runtime.coordinator.async_refresh()
-                        await runtime.relay_coordinator.async_refresh()
-                        await await_parameter_start(entry)
-                        # Startup readiness is not the complete pre-fault
-                        # control cohort. Optional capture is intentionally
-                        # deferred while recovery still owns the grant plan.
-                        await await_native_control_recovery(
-                            runtime.relay_coordinator, expected, timeout=30
-                        )
-                        assert entry.runtime_data is runtime
-                        assert hass.states.get(select).state == "Off"
-                        assert hass.states.get(display).state == "°C"
-                        capture = await start_held_capture(hass, entry, button)
-                        try:
-                            await hass.services.async_call(
-                                "button",
-                                "press",
-                                {"entity_id": button},
-                                blocking=True,
-                            )
-                        finally:
-                            Peer.offer_release.set()
-                        await runtime.capture_task
-                        assert capture.status == "paused" and capture.offset == 1, (
-                            capture.status,
-                            capture.offset,
-                            capture.error,
-                        )
-                        assert await hass.config_entries.async_reload(entry.entry_id), (
-                            entry.state,
-                            entry.reason,
-                        )
-                        await await_parameter_start(entry)
-                        paused = entry.runtime_data.capture
-                        assert paused.status == "paused"
-                        assert paused.started_at == capture.started_at
-                        assert paused.offset == capture.offset
-                        assert entry.runtime_data.capture_task is None
-                        assert entry.runtime_data.auto_start_task is None
-                        assert Peer.writes == 1 and Peer.saves == 2
-                    async with asyncio.timeout(120):
-                        # Resume the same paused checkpoint before starting
-                        # the identical active-reload and failed-action chain.
-                        await hass.services.async_call(
-                            "button", "press", {"entity_id": button}, blocking=True
-                        )
-                        if entry.runtime_data.capture_task:
-                            await entry.runtime_data.capture_task
-                        assert paused.status == "complete" and paused.offset == 3
-                        await native_active_capture_reload(
-                            hass, entry, registry, button
-                        )
-                    await native_failed_action_recovery(
-                        hass, entry, registry, restore=True, exercise_browser=True
-                    )
-                print(
-                    "DEVELOPER_VBUS offline recovery and paused reload PASS", flush=True
-                )
+                boundary = developer_capture_boundary("smoke-actions-stored")
+                return
             if phase != "smoke-restart-stored":
                 assert await hass.config_entries.async_remove(entry.entry_id)
                 assert "resol" not in hass.data.get(DATA_PANELS, {})
@@ -11137,6 +11206,10 @@ async def developer_smoke(directory, phase):
             await hass.async_stop(force=True)
         finally:
             pacing.close()
+    # The body returns from individual journeys; persist only after a real
+    # successful HA shutdown, never after an assertion or aborted process.
+        if boundary is not None:
+            write_qualification_boundary(directory, boundary)
 
 
 # Only actual independent peer data and cumulative observations cross the
@@ -11196,6 +11269,16 @@ def qualification_peer_state():
     return {name: getattr(Peer, name) for name in QUALIFICATION_PEER_FIELDS}
 
 
+def write_qualification_boundary(directory, boundary):
+    """Persist only real peer observations after the HA owner has stopped."""
+    row = {**boundary, "peer": qualification_peer_state()}
+    path = directory / "qualification-upgrade-boundary.json"
+    temporary = path.with_suffix(".tmp")
+    temporary.write_text(json.dumps(row, sort_keys=True), encoding="utf-8")
+    temporary.replace(path)
+    print(f"QUALIFICATION_BOUNDARY {row['next_phase']} PASS", flush=True)
+
+
 def restore_qualification_peer(directory, phase):
     row = json.loads(
         (directory / "qualification-upgrade-boundary.json").read_text(encoding="utf-8")
@@ -11244,7 +11327,14 @@ def main():
                 Peer.persistent_file.read_text(encoding="utf-8")
             ).items()
         }
-    if phase in ("upgrade-native", "upgrade-recovery"):
+    if phase in (
+        "upgrade-native",
+        "upgrade-recovery",
+        "smoke-actions-stored",
+        "smoke-recovery-stored",
+        "smoke-archive-stored",
+        "smoke-monitoring-stored",
+    ):
         restore_qualification_peer(directory, phase)
     with (
         ThreadingHTTPServer(("127.0.0.1", 18080), HttpHandler) as http,

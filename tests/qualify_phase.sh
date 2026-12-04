@@ -4,6 +4,115 @@
 set -euo pipefail
 
 phase="${1:?qualification phase required}"
+if [[ "$phase" == regression ]]; then
+  # Each source module runs once in its own bounded interpreter. A stalled
+  # test prints the actual case and Python stacks rather than consuming HA time.
+  group="${2:?source regression group required}"
+  case "$group" in
+    discovery|parameters|contracts) ;;
+    *) echo "::error::Unknown source regression group: $group"; exit 2 ;;
+  esac
+  export RPT_ARCHIVE="${RPT_ARCHIVE:-${RUNNER_TEMP:?runner temp required}/BXPLUS_2.08.zip}"
+  test -f "$RPT_ARCHIVE"
+  status=0
+  selected=0
+  for path in tests/test_*.py; do
+    case "${path##*/}" in
+      test_discovery.py) owner=discovery ;;
+      test_parameters.py) owner=parameters ;;
+      *) owner=contracts ;;
+    esac
+    [[ "$owner" == "$group" ]] || continue
+    selected=$((selected + 1))
+    echo "::group::SOURCE_REGRESSION $path"
+    started=$SECONDS
+    code=0
+    timeout --kill-after=5s 360s python -u - "$path" <<'PY' || code=$?
+import faulthandler
+import sys
+import unittest
+from pathlib import Path
+
+path = Path(sys.argv[1])
+
+
+class BoundedResult(unittest.TextTestResult):
+    def startTest(self, test):
+        super().startTest(test)
+        # Re-arm for every case, including asynchronous test cleanup.
+        faulthandler.dump_traceback_later(90, exit=True)
+        print(f"SOURCE_CASE {test.id()}", flush=True)
+
+    def stopTest(self, test):
+        super().stopTest(test)
+        # Also bound class/module teardown and the next setup.
+        faulthandler.dump_traceback_later(90, exit=True)
+
+
+faulthandler.enable()
+faulthandler.dump_traceback_later(90, exit=True)
+try:
+    suite = unittest.defaultTestLoader.discover(str(path.parent), pattern=path.name)
+    assert suite.countTestCases(), f"No tests discovered in {path}"
+    result = unittest.TextTestRunner(
+        verbosity=2, resultclass=BoundedResult, durations=10
+    ).run(suite)
+finally:
+    faulthandler.cancel_dump_traceback_later()
+sys.exit(not result.wasSuccessful())
+PY
+    echo "SOURCE_REGRESSION $path exit=$code elapsed=$((SECONDS - started))s"
+    echo "::endgroup::"
+    if [[ "$code" != 0 ]]; then
+      echo "::error::Source regression $path failed (exit $code); see last SOURCE_CASE and traceback."
+      status=1
+    fi
+  done
+  test "$selected" -gt 0
+  exit "$status"
+fi
+if [[ "$phase" == developer-prepare || "$phase" == developer-run || "$phase" == developer-cleanup ]]; then
+  Q="${RUNNER_TEMP:?runner temp required}/deltasol-developer-smoke"
+  case "$phase" in
+    developer-prepare)
+      mkdir -p "$Q/config/custom_components"
+      cp -a custom_components/deltasol "$Q/config/custom_components/"
+      docker pull "$HA_IMAGE"
+      ;;
+    developer-cleanup)
+      bash "$0" browser-stop "$Q"
+      for scenario in smoke smoke-browser smoke-restart smoke-restart-stored smoke-actions-stored smoke-recovery-stored smoke-archive-stored smoke-monitoring-stored; do
+        docker rm -f "deltasol-smoke-$scenario" >/dev/null 2>&1 || true
+      done
+      ;;
+    developer-run)
+      scenario="${2:?developer scenario required}"
+      case "$scenario" in
+        smoke|smoke-restart) budget=180 ;;
+        smoke-browser) budget=270 ;;
+        smoke-restart-stored) budget=360 ;;
+        smoke-actions-stored) budget=240 ;;
+        smoke-recovery-stored) budget=300 ;;
+        smoke-archive-stored) budget=360 ;;
+        smoke-monitoring-stored) budget=300 ;;
+        *) echo "::error::Unknown developer scenario: $scenario"; exit 2 ;;
+      esac
+      container="deltasol-smoke-$scenario"
+      trap 'docker rm -f "$container" >/dev/null 2>&1 || true' EXIT
+      started=$SECONDS
+      echo "DEVELOPER_PHASE $scenario (limit ${budget}s)"
+      timeout --kill-after=15s "$budget" docker run --rm --name "$container" \
+        --network host --entrypoint python3 \
+        -e PYTHONDONTWRITEBYTECODE=1 \
+        -v "$Q/config:/qualification" \
+        -v "$GITHUB_WORKSPACE/tests/qualify_ha.py:/qualify.py:ro" \
+        -v "$RUNNER_TEMP/BXPLUS_2.08.zip:/reference/BXPLUS_2.08.zip:ro" \
+        "$HA_IMAGE" /qualify.py /qualification "$scenario"
+      echo "DEVELOPER_PHASE $scenario completed in $((SECONDS - started))s"
+      ;;
+  esac
+  exit 0
+fi
 if [[ "$phase" == native-inputs ]]; then
   # Only the two inspected non-executable documentation files are excluded.
   # All runtime, tests, dependencies, workflows and metadata remain inputs.

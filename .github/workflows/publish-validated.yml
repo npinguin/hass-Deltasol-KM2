@@ -232,69 +232,65 @@ jobs:
       fail-fast: false
       matrix:
         python-version: ["3.13", "3.14"]
+    env:
+      HA_IMAGE: ${{ matrix.python-version == '3.13' && 'ghcr.io/home-assistant/home-assistant:2025.5.0' || 'ghcr.io/home-assistant/home-assistant:2026.12.0' }}
     steps:
       - uses: actions/checkout@v7.0.1
       - uses: actions/setup-python@v6
         with:
           python-version: ${{ matrix.python-version }}
-      - name: Regression tests with exact vendor catalogue (no redistribution)
+      - name: Fetch and verify exact vendor catalogue (no redistribution)
+        id: catalogue
+        timeout-minutes: 3
         shell: bash
         run: |
           set -euo pipefail
           RPT="$RUNNER_TEMP/BXPLUS_2.08.zip"
           curl --fail --location --retry 2 --connect-timeout 10 --max-time 60 https://www.mastersolar.rs/wp-content/uploads/2021/02/BXPLUS_2.08.zip -o "$RPT"
           echo "1bcc59cac3d4176c68de255fced3b95840bada06db33b0bdae0cddb007a9f079  $RPT" | sha256sum -c -
-          RPT_ARCHIVE="$RPT" python -m unittest discover -s tests -p "test_*.py" -v
-
-      - name: Targeted native HA developer smoke
-        shell: bash
-        env:
-          HA_IMAGE: ${{ matrix.python-version == '3.13' && 'ghcr.io/home-assistant/home-assistant:2025.5.0' || 'ghcr.io/home-assistant/home-assistant:2026.12.0' }}
-          PYTHON_VERSION: ${{ matrix.python-version }}
-          GH_TOKEN: ${{ github.token }}
+      - name: Source regression — discovery and commissioning
+        if: ${{ !cancelled() && steps.catalogue.outcome == 'success' }}
+        run: bash tests/qualify_phase.sh regression discovery
+      - name: Source regression — parameters and native action contracts
+        if: ${{ !cancelled() && steps.catalogue.outcome == 'success' }}
+        run: bash tests/qualify_phase.sh regression parameters
+      - name: Source regression — API, sensors, dashboard, transport and package
+        if: ${{ !cancelled() && steps.catalogue.outcome == 'success' }}
+        run: bash tests/qualify_phase.sh regression contracts
+      - name: Prepare isolated HA once
+        run: bash tests/qualify_phase.sh developer-prepare
+      - name: Current HA — startup, identity, permissions and browser
+        if: matrix.python-version == '3.14'
         run: |
-          set -euo pipefail
-          Q="$RUNNER_TEMP/deltasol-developer-smoke"
-          mkdir -p "$Q/config/custom_components"
-          cp -a custom_components/deltasol "$Q/config/custom_components/"
-          docker pull "$HA_IMAGE"
-          run_smoke() {
-            local budget=180
-            case "$1" in
-              smoke-browser) budget=270 ;;
-              # 47286558646 reached all native PASS markers, then hit the
-              # 300s container cap during shutdown (exit 124). The fixed EM
-              # journey adds a second bounded stale-cache roundtrip. Preserve
-              # individual fault/command deadlines; bound their aggregate.
-              smoke-restart-stored) budget=480 ;;
-              # This phase now includes the separately bounded archive, registry
-              # reload, two delayed-fault, benchmark and configuration journeys.
-              # Keep their functional deadlines; allow their combined duration.
-              smoke-archive-stored) budget=1200 ;;
-            esac
-            local container="deltasol-smoke-$1"
-            local status=0
-            timeout --kill-after=15s "$budget" docker run --rm --name "$container" --network host --entrypoint python3 \
-              -e PYTHONDONTWRITEBYTECODE=1 \
-              -v "$Q/config:/qualification" \
-              -v "$GITHUB_WORKSPACE/tests/qualify_ha.py:/qualify.py:ro" \
-              -v "$RUNNER_TEMP/BXPLUS_2.08.zip:/reference/BXPLUS_2.08.zip:ro" \
-              "$HA_IMAGE" /qualify.py /qualification "$1" || status=$?
-            docker rm -f "$container" >/dev/null 2>&1 || true
-            return "$status"
-          }
-          if [[ "$PYTHON_VERSION" == 3.14 ]]; then
-            trap 'bash tests/qualify_phase.sh browser-stop "$Q"' EXIT
-            bash tests/qualify_phase.sh browser-start "$Q"
-            run_smoke smoke-browser
-            run_smoke smoke-restart-stored
-            bash tests/qualify_phase.sh browser-stop "$Q"
-            trap - EXIT
-            run_smoke smoke-archive-stored
-          else
-            run_smoke smoke
-            run_smoke smoke-restart
-          fi
+          bash tests/qualify_phase.sh browser-start "$RUNNER_TEMP/deltasol-developer-smoke"
+          bash tests/qualify_phase.sh developer-run smoke-browser
+      - name: Current HA — persisted entry, catalogue and transport recovery
+        if: matrix.python-version == '3.14'
+        run: bash tests/qualify_phase.sh developer-run smoke-restart-stored
+      - name: Current HA — action readback and foreground contention
+        if: matrix.python-version == '3.14'
+        run: bash tests/qualify_phase.sh developer-run smoke-actions-stored
+      - name: Current HA — offline, paused and active capture recovery
+        if: matrix.python-version == '3.14'
+        run: bash tests/qualify_phase.sh developer-run smoke-recovery-stored
+      - name: Current HA — stop browser after native action coverage
+        if: matrix.python-version == '3.14'
+        run: bash tests/qualify_phase.sh browser-stop "$RUNNER_TEMP/deltasol-developer-smoke"
+      - name: Current HA — exact archive, dependencies and inventory rotation
+        if: matrix.python-version == '3.14'
+        run: bash tests/qualify_phase.sh developer-run smoke-archive-stored
+      - name: Current HA — monitoring and HQM native restoration
+        if: matrix.python-version == '3.14'
+        run: bash tests/qualify_phase.sh developer-run smoke-monitoring-stored
+      - name: Legacy HA — startup and gateway compatibility
+        if: matrix.python-version == '3.13'
+        run: bash tests/qualify_phase.sh developer-run smoke
+      - name: Legacy HA — persisted entry and restart
+        if: matrix.python-version == '3.13'
+        run: bash tests/qualify_phase.sh developer-run smoke-restart
+      - name: Stop isolated developer browser and containers
+        if: always()
+        run: bash tests/qualify_phase.sh developer-cleanup
 
   validate-hassfest:
     name: Hassfest
