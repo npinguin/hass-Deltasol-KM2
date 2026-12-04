@@ -192,6 +192,19 @@ class HttpTimingTests(unittest.TestCase):
         self.assertTrue(timing.due(self.now))
         self.assertEqual(timing.interval("replacement"), discovery.DEFAULT_SCAN_INTERVAL)
 
+    def test_sustained_request_failure_retains_previous_working_interval(self):
+        timing = self.measured()
+        prior = {**timing.latest, "interval_seconds": 10}
+        timing.previous = prior
+        self.assertFalse(timing.observe_failure(self.now))
+        self.assertEqual(timing.interval("gateway"), 6)
+        self.assertFalse(timing.observe_failure(self.now))
+        self.assertTrue(timing.observe_failure(self.now))
+        self.assertEqual(timing.interval("gateway"), 10)
+        self.assertEqual(timing.status, "rolled_back")
+        self.assertIsNone(timing.previous)
+        self.assertEqual(timing.last_result["status"], "measured")
+
     def test_repeated_degradation_rolls_back_not_one_cached_poll(self):
         timing = self.measured()
         for index in range(3):
@@ -476,6 +489,17 @@ class VBusPerformanceTests(unittest.TestCase):
         self.assertEqual(test.latest["reason"], "http_renewal_timeout")
         self.assertEqual(test.commissioning_status, "insufficient_timing_evidence")
         self.assertFalse(test.due(self.now))
+
+    def test_transport_rejection_preserves_the_measured_wider_retry(self):
+        test = discovery.VBusPerformanceTest(periodic=False)
+        context = "a" * 64
+        test.reconcile_live_context(self.snapshot, context, None, self.now)
+        test.retry_after_timing_fault(self.snapshot, context, 0)
+        self.assertEqual(test.probe_candidate(self.snapshot, context, 0, 10), 0.05)
+        test.reconcile_live_context(self.snapshot, context, "prior", self.now)
+        self.assertEqual(test.probe_candidate(self.snapshot, context, 0, 10), 0.05)
+        test.reconcile_live_context(self.snapshot, "b" * 64, "prior", self.now)
+        self.assertEqual(test.probe_candidate(self.snapshot, "b" * 64, 0, 10), 0)
 
     def test_live_context_change_recommissions_without_periodic_schedule(self):
         test = discovery.VBusPerformanceTest(periodic=False)

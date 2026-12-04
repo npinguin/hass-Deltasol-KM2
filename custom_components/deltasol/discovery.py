@@ -329,6 +329,20 @@ class HttpTiming:
                 self.status = "restored"
                 return True
             return False
+        return self._degraded(context, now)
+
+    def observe_failure(self, now):
+        """Keep isolated request failures distinct from sustained degradation."""
+        stopped = self.active
+        if stopped:
+            self.finish(now, "http_failure")
+        # A failed request does not prove a specific cadence caused it.
+        # Sustained failures nevertheless require conservative communication.
+        if self.latest and self.latest["context"] == self.context:
+            return self._degraded(self.context, now) or stopped
+        return stopped
+
+    def _degraded(self, context, now):
         self.degraded_windows += 1
         if self.degraded_windows < 3:
             return False
@@ -653,7 +667,11 @@ class VBusPerformanceTest:
         if changed or new_rejection:
             if self.active:
                 self.finish("context_changed" if changed else "transport_fault", now)
-            self.clear_probe_retry()
+            # A fault at a measured candidate already queues a wider trial.
+            # Do not discard that measured decision when the transport owner
+            # reports rejection of its previous profile on the next refresh.
+            if changed or self.retry_probe_context != context:
+                self.clear_probe_retry()
             self.renewal_after_revision = self.renewal_deadline = None
             self.commissioning_retry_used = False
             if self.commissioning_status != "not_started":

@@ -2157,8 +2157,7 @@ class DeltasolCoordinator(DataUpdateCoordinator):
 
     def _stop_http_timing_on_failure(self):
         timing = self.http_timing
-        if timing.active:
-            timing.finish(datetime.now(UTC), "http_failure")
+        if timing.observe_failure(datetime.now(UTC)):
             self._apply_http_timing(timing.context)
 
     def _update_http_cadence(self, reason):
