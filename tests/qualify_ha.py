@@ -1878,6 +1878,17 @@ async def qualify_http_ready(hass, *, initial_boot):
     print(f"ISOLATED_HA HTTP/frontend/WebSocket ready at {origin}", flush=True)
 
 
+def require_browser_panel(entry, panels):
+    """Check the real installed-panel prerequisite before starting Chrome."""
+    assert entry is not None and entry.options.get("enable_dashboard", False), (
+        "Browser journey requires an enabled installation"
+    )
+    assert getattr(entry.runtime_data, "dashboard_registered", False), (
+        "Enabled installation has not registered its dashboard"
+    )
+    assert "resol" in panels, "RESOL panel absent from native HA registry"
+
+
 async def qualify_native_browser(
     hass,
     user,
@@ -1896,7 +1907,12 @@ async def qualify_native_browser(
 ):
     """Exercise the installed panel in a real HA frontend, not mocked callWS."""
     from aiohttp import ClientSession
+    from homeassistant.components.frontend import DATA_PANELS
 
+    require_browser_panel(
+        hass.config_entries.async_get_entry(entry_id),
+        hass.data.get(DATA_PANELS, {}),
+    )
     origin = qualification_origin(hass)
     refresh = await hass.auth.async_create_refresh_token(user, client_id=origin + "/")
     token_data = {
@@ -4053,6 +4069,8 @@ async def qualify(directory, phase):
             phase_checkpoint("paused capture reload PASS")
             await native_active_capture_reload(hass, entry, registry, button)
 
+        # The migrated owner's dashboard is still disabled here. Keep the
+        # complete native recovery journey independent of optional panel setup.
         await native_failed_action_recovery(hass, entry, registry)
         assert Peer.mode == 2 and Peer.settings[60] == 1
         assert Peer.saves == 4
@@ -4455,6 +4473,11 @@ async def qualify(directory, phase):
             exercise_relay=True,
         )
         assert (Peer.writes, Peer.saves) == (before[0] + 2, before[1])
+        # The real Options Flow has now registered the panel. Exercise the
+        # exact fixed EM1 browser journey on the installed packaged candidate.
+        await native_fixed_module_relay(
+            hass, entry, registry, exercise_browser=True
+        )
         before = (Peer.writes, Peer.saves)
         print(
             "ISOLATED_HA actual admin frontend browser and native inspection PASS",
@@ -8669,7 +8692,141 @@ async def native_active_capture_reload(hass, entry, registry, button):
     print("NATIVE_CONTRACT active capture reload/resume PASS", flush=True)
 
 
-async def native_failed_action_recovery(hass, entry, registry, *, restore=False):
+async def native_fixed_module_relay(
+    hass, entry, registry, *, stale_roundtrip=None, exercise_browser=False
+):
+    """Reuse the fixed EM1 fixture for native and enabled-panel journeys."""
+    from homeassistant.auth.const import GROUP_ID_ADMIN
+
+    assert stale_roundtrip is not None or exercise_browser
+    relay = entry.runtime_data.relay_coordinator
+    select = registry.async_get_entity_id("select", "deltasol", SELECT_UID)
+    em = registry.async_get_entity_id("select", "deltasol", EM_UID)
+    assert select and em
+    expected = (
+        relay.data.capabilities.keys()
+        | relay.data.configuration.keys()
+        | relay.data.known_relays.keys()
+    )
+    await await_native_control_recovery(relay, expected)
+    assert Peer.em_mode == 2 and hass.states.get(em).state == "Auto"
+    assert Peer.mode == 2 and hass.states.get(select).state == "Auto"
+    # Field-equivalent EM1 R1: fixed mode, separate exact module feedback
+    # source, and the same logical native entity as the variable-mode case.
+    original_speed = Peer.em_speed_control
+    original_packets = dict(Peer.module_temperature_packets)
+    original_output = Peer.em_actual_speed
+    main_mode = Peer.mode
+    module_uid = "isolated-gateway_00_0010_7E61_0100__012_1_0"
+
+    async def observe_speed_contract(speed_control):
+        # A foreground command can leave dependency reads ahead of routine
+        # relay work. Drain that real plan, then let normal polling confirm
+        # the externally changed wire value. Do not edit the capability.
+        from datetime import UTC, datetime
+
+        await await_native_control_recovery(relay)
+        changed_at = datetime.now(UTC)
+        make_relay_observations_due(relay)
+        await relay.async_refresh()
+        async with asyncio.timeout(90):
+            while True:
+                cap = relay.data.capabilities.get(EM_UID)
+                stamp = relay.data.last_observation(EM_UID)[1]
+                if (
+                    relay.last_update_success
+                    and cap is not None
+                    and cap.speed_control is speed_control
+                    and stamp is not None
+                    and stamp >= changed_at
+                ):
+                    break
+                await asyncio.sleep(0.1)
+        await hass.async_block_till_done()
+        assert registry.async_get_entity_id("select", "deltasol", EM_UID) == em
+        assert hass.states.get(em).attributes["speed_control"] is speed_control
+
+    try:
+        Peer.em_speed_control = 0
+        Peer.module_temperature_packets = {**original_packets, "7E61": (30.0, "°C")}
+        initial_output = 0 if stale_roundtrip is not None else 100
+        Peer.em_actual_speed = initial_output
+        await relay.telemetry.async_refresh()
+        await observe_speed_contract(False)
+        assert hass.states.get(em).attributes["options"] == ["Auto", "Off", "On"]
+        feedback_entity = registry.async_get_entity_id("sensor", "deltasol", module_uid)
+        assert feedback_entity
+        assert (
+            registry.async_get(feedback_entity).device_id
+            == registry.async_get(em).device_id
+        )
+        assert float(hass.states.get(feedback_entity).state) == initial_output
+        # The speed settings cease to apply to a fixed relay; all
+        # previously installed relay identities must still be observed.
+        fixed_cohort = relay.data.capabilities.keys() | relay.data.configuration.keys()
+        assert {SELECT_UID, EM_UID} <= fixed_cohort
+        assert expected & relay.data.known_relays.keys() <= fixed_cohort
+
+        if stale_roundtrip is not None:
+            async def feedback(option):
+                # A mode is not a measurement: the peer deliberately leaves
+                # actual speed unchanged until a separate HTTP packet arrives.
+                assert Peer.mode == main_mode
+                assert hass.states.get(select).state == "Auto"
+                prior = 0 if option == "On" else 100
+                assert float(hass.states.get(feedback_entity).state) == prior
+                if option == "On":
+                    Peer.em_actual_speed = 100
+                    Peer.packet_timestamp += 1
+                    Peer.snapshot_timestamp = Peer.packet_timestamp
+                    await relay.telemetry.async_refresh()
+                    assert float(hass.states.get(feedback_entity).state) == 100
+                # Auto may legitimately leave the physical output running.
+
+            await stale_roundtrip(em, lambda: Peer.em_mode, "M1_R1", fixed_cohort, feedback)
+            assert Peer.em_mode == 2 and Peer.mode == main_mode
+            assert float(hass.states.get(feedback_entity).state) == 100
+        if exercise_browser:
+            # The same installed-HA browser contract is used in developer
+            # smoke and full packaged qualification, including a real held
+            # grant and full Engineering report, not a second mock UI.
+            browser_admin = await hass.auth.async_create_user(
+                "Fixed module browser verifier", group_ids=[GROUP_ID_ADMIN]
+            )
+            browser_before = (Peer.writes, Peer.saves, Peer.bulk_saves)
+            try:
+                await qualify_native_browser(
+                    hass,
+                    browser_admin,
+                    entry.entry_id,
+                    relay_output=em,
+                    exercise_relay=True,
+                    module_relay=True,
+                )
+            finally:
+                await hass.auth.async_remove_user(browser_admin)
+            assert Peer.em_mode == 2 and Peer.mode == main_mode
+            assert (Peer.writes, Peer.saves, Peer.bulk_saves) == (
+                browser_before[0] + 2,
+                browser_before[1],
+                browser_before[2],
+            )
+            assert float(hass.states.get(feedback_entity).state) == 100
+    finally:
+        Peer.em_speed_control = original_speed
+        Peer.module_temperature_packets = original_packets
+        Peer.em_actual_speed = original_output
+        await relay.telemetry.async_refresh()
+        await observe_speed_contract(bool(original_speed))
+    await await_native_control_recovery(relay, expected)
+    assert registry.async_get_entity_id("select", "deltasol", EM_UID) == em
+    assert hass.states.get(em).attributes["options"] == ["Auto", "Off", "Min", "Max"]
+    print("NATIVE_CONTRACT fixed EM1 R1 mode and independent output PASS", flush=True)
+
+
+async def native_failed_action_recovery(
+    hass, entry, registry, *, restore=False, exercise_browser=False
+):
     """Failed command, autonomous full recovery, then two real native actions."""
     from aiohttp import ClientSession
     from homeassistant.auth.const import GROUP_ID_ADMIN
@@ -8904,114 +9061,13 @@ async def native_failed_action_recovery(hass, entry, registry, *, restore=False)
 
     await stale_roundtrip(select, lambda: Peer.mode, "R4", expected)
 
-    # Field-equivalent EM1 R1: fixed mode, separate exact module feedback
-    # source, and the same logical native entity as the variable-mode case.
-    original_speed = Peer.em_speed_control
-    original_packets = dict(Peer.module_temperature_packets)
-    original_output = Peer.em_actual_speed
-    main_mode = Peer.mode
-    module_uid = "isolated-gateway_00_0010_7E61_0100__012_1_0"
-
-    async def observe_speed_contract(speed_control):
-        # A foreground command can leave dependency reads ahead of routine
-        # relay work. Drain that real plan, then let normal polling confirm
-        # the externally changed wire value. Do not edit the capability.
-        from datetime import UTC, datetime
-
-        await await_native_control_recovery(relay)
-        changed_at = datetime.now(UTC)
-        make_relay_observations_due(relay)
-        await relay.async_refresh()
-        async with asyncio.timeout(90):
-            while True:
-                cap = relay.data.capabilities.get(EM_UID)
-                stamp = relay.data.last_observation(EM_UID)[1]
-                if (
-                    relay.last_update_success
-                    and cap is not None
-                    and cap.speed_control is speed_control
-                    and stamp is not None
-                    and stamp >= changed_at
-                ):
-                    break
-                await asyncio.sleep(0.1)
-        await hass.async_block_till_done()
-        assert registry.async_get_entity_id("select", "deltasol", EM_UID) == em
-        assert hass.states.get(em).attributes["speed_control"] is speed_control
-
-    try:
-        Peer.em_speed_control = 0
-        Peer.module_temperature_packets = {**original_packets, "7E61": (30.0, "°C")}
-        Peer.em_actual_speed = 0
-        await relay.telemetry.async_refresh()
-        await observe_speed_contract(False)
-        assert hass.states.get(em).attributes["options"] == ["Auto", "Off", "On"]
-        feedback_entity = registry.async_get_entity_id("sensor", "deltasol", module_uid)
-        assert feedback_entity
-        assert (
-            registry.async_get(feedback_entity).device_id
-            == registry.async_get(em).device_id
-        )
-        assert float(hass.states.get(feedback_entity).state) == 0
-        # The speed settings cease to apply to a fixed relay; all
-        # previously installed relay identities must still be observed.
-        fixed_cohort = relay.data.capabilities.keys() | relay.data.configuration.keys()
-        assert {SELECT_UID, EM_UID} <= fixed_cohort
-        assert expected & relay.data.known_relays.keys() <= fixed_cohort
-
-        async def feedback(option):
-            # A mode is not a measurement: the peer deliberately leaves
-            # actual speed unchanged until a separate HTTP packet arrives.
-            assert Peer.mode == main_mode
-            assert hass.states.get(select).state == "Auto"
-            prior = 0 if option == "On" else 100
-            assert float(hass.states.get(feedback_entity).state) == prior
-            if option == "On":
-                Peer.em_actual_speed = 100
-                Peer.packet_timestamp += 1
-                Peer.snapshot_timestamp = Peer.packet_timestamp
-                await relay.telemetry.async_refresh()
-                assert float(hass.states.get(feedback_entity).state) == 100
-            # Auto may legitimately leave the physical output running.
-
-        await stale_roundtrip(em, lambda: Peer.em_mode, "M1_R1", fixed_cohort, feedback)
-        assert Peer.em_mode == 2 and Peer.mode == main_mode
-        assert float(hass.states.get(feedback_entity).state) == 100
-        # The same installed-HA browser contract is used in developer
-        # smoke and full packaged qualification, including a real held
-        # grant and full Engineering report, not a second mock UI.
-        browser_admin = await hass.auth.async_create_user(
-            "Fixed module browser verifier", group_ids=[GROUP_ID_ADMIN]
-        )
-        browser_before = (Peer.writes, Peer.saves, Peer.bulk_saves)
-        try:
-            await qualify_native_browser(
-                hass,
-                browser_admin,
-                entry.entry_id,
-                relay_output=em,
-                exercise_relay=True,
-                module_relay=True,
-            )
-        finally:
-            await hass.auth.async_remove_user(browser_admin)
-        assert Peer.em_mode == 2 and Peer.mode == main_mode
-        assert (Peer.writes, Peer.saves, Peer.bulk_saves) == (
-            browser_before[0] + 2,
-            browser_before[1],
-            browser_before[2],
-        )
-        assert float(hass.states.get(feedback_entity).state) == 100
-    finally:
-        Peer.em_speed_control = original_speed
-        Peer.module_temperature_packets = original_packets
-        Peer.em_actual_speed = original_output
-        await relay.telemetry.async_refresh()
-        await observe_speed_contract(bool(original_speed))
-    await await_native_control_recovery(relay, expected)
-    assert registry.async_get_entity_id("select", "deltasol", EM_UID) == em
-    assert hass.states.get(em).attributes["options"] == ["Auto", "Off", "Min", "Max"]
-    print("NATIVE_CONTRACT fixed EM1 R1 mode and independent output PASS", flush=True)
+    await native_fixed_module_relay(
+        hass,
+        entry,
+        registry,
+        stale_roundtrip=stale_roundtrip,
+        exercise_browser=exercise_browser,
+    )
 
     # Real cancellation after dispatch, before the held physical grant has
     # returned. The executor must drain and release, and recovery must read
@@ -10704,7 +10760,7 @@ async def developer_smoke(directory, phase):
                             hass, entry, registry, button
                         )
                     await native_failed_action_recovery(
-                        hass, entry, registry, restore=True
+                        hass, entry, registry, restore=True, exercise_browser=True
                     )
                 print(
                     "DEVELOPER_VBUS offline recovery and paused reload PASS", flush=True

@@ -99,6 +99,22 @@ class QualificationFixtureTests(unittest.TestCase):
                         asyncio.run(wait(relay, {"relay", "setting"}))
                         sleep.assert_not_awaited()
 
+    def test_browser_preflight_requires_enabled_registered_panel(self):
+        require = self.fixture["require_browser_panel"]
+        entry = SimpleNamespace(
+            options={"enable_dashboard": False},
+            runtime_data=SimpleNamespace(dashboard_registered=False),
+        )
+        with self.assertRaisesRegex(AssertionError, "enabled installation"):
+            require(entry, {"resol": object()})
+        entry.options["enable_dashboard"] = True
+        with self.assertRaisesRegex(AssertionError, "not registered"):
+            require(entry, {})
+        entry.runtime_data.dashboard_registered = True
+        with self.assertRaisesRegex(AssertionError, "absent from native HA"):
+            require(entry, {})
+        require(entry, {"resol": object()})
+
     def test_http_trial_is_confirmed_once_and_later_boots_require_stable(self):
         config = {"server_port": 18123, "server_host": ["127.0.0.1"], "error": None}
         store = SimpleNamespace(
