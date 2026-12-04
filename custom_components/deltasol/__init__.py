@@ -2434,14 +2434,17 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
             # or report an uncertain write solely because a dependent read
             # failed. Preserve verified readback on a transient secondary
             # failure; an identity/layout failure still withdraws authority.
-            if find_profile(self.telemetry.observed_inventory)[1] == identity:
+            observed = find_profile(self.telemetry.observed_inventory)[1]
+            missing = observed is None or not self.telemetry.last_update_success
+            if observed == identity or missing:
                 self._pending_names.update(names)
                 self._pending_weekly_owners.update(owners)
-            if (
-                isinstance(error, VBusTransientError)
-                and self.telemetry.last_update_success
-                and find_profile(self.telemetry.observed_inventory)[1] == identity
-            ):
+            if missing:
+                # The verified mutation survives a temporary loss of its
+                # owner. Withdraw live authority, retaining only read demand.
+                self.async_set_update_error(error)
+                self._request_control_recovery()
+            elif isinstance(error, VBusTransientError) and observed == identity:
                 self._request_control_recovery()
             else:
                 self.async_set_update_error(error)
