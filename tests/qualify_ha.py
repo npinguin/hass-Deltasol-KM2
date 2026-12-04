@@ -6846,6 +6846,7 @@ async def representative_refresh(hass, entry, registry, directory, button):
 
     from custom_components import deltasol
 
+    normal_read_gap = deltasol.DISCOVERY_BATCH_GAP_SECONDS
     archive = directory / "deltasol" / "BXPLUS_2.08.zip"
     archive.parent.mkdir(parents=True, exist_ok=True)
     shutil.copyfile("/reference/BXPLUS_2.08.zip", archive)

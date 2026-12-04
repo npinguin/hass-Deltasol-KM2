@@ -135,6 +135,7 @@ jobs:
           set -uo pipefail
           verify_source() {
             local tree runs run id attempt jobs
+            [[ "$NATIVE_REUSED" == true ]] || return 1
             tree=$(git rev-parse HEAD^{tree}) || return 1
             test "$tree" = "$(git merge-tree --write-tree "$PR_BASE" "$PR_HEAD")" || return 1
             runs=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/publish-validated.yml/runs?head_sha=$PR_HEAD&event=pull_request&per_page=100" | jq -c --arg head "$PR_HEAD" --argjson current "$GITHUB_RUN_ID" '[.workflow_runs[] | select(.head_sha == $head and .event == "pull_request" and .id < $current and .status == "completed")] | sort_by(.id) | reverse[]') || return 1
@@ -150,10 +151,7 @@ jobs:
               # Cheap checks remain bound to the exact Ready merge tree.
               # Native jobs may be skipped only with separately verified,
               # identical execution inputs and two actual successful jobs.
-              if ! jq -e 'length == 5 and all(.[]; .conclusion == "success")' <<<"$jobs" >/dev/null; then
-                [[ "$NATIVE_REUSED" == true ]] || continue
-                jq -e '[.[] | select(.name == "Source lint and frontend contracts" or .name == "Hassfest" or .name == "HACS")] | length == 3 and all(.[]; .conclusion == "success")' <<<"$jobs" >/dev/null || continue
-              fi
+              jq -e '[.[] | select(.name == "Source lint and frontend contracts" or .name == "Hassfest" or .name == "HACS")] | length == 3 and all(.[]; .conclusion == "success")' <<<"$jobs" >/dev/null || continue
               mkdir -p "$RUNNER_TEMP/source-proof" || return 1
               rm -f "$RUNNER_TEMP/source-proof/source.json" || return 1
               gh run download "$id" --repo "$GITHUB_REPOSITORY" --name "developer-tree-$attempt" --dir "$RUNNER_TEMP/source-proof" || continue
