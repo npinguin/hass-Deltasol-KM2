@@ -453,6 +453,10 @@ jobs:
                   }
                   assert old["field_paced"]["ids"] == new["field_paced"]["ids"]
                   assert old["field_paced"]["profile"] == new["field_paced"]["profile"]
+                  comparison["connection_modes"] = {
+                      variant: metrics["connection_modes"]
+                      for variant, metrics in (("baseline", old), ("candidate", new))
+                  }
                   comparison["field_paced"] = {
                       variant: {
                           key: metrics["field_paced"][key]
@@ -464,14 +468,31 @@ jobs:
                   }
               print("QUALIFICATION_PAIRED_COMPARISON " + json.dumps(comparison), flush=True)
               if phase == "restored":
+                  assert not new["cadence"]["unrenewed"], comparison
                   assert not new["field_paced"]["unrenewed"], comparison
                   assert not new["field_paced"]["end_unavailable"], comparison
                   assert new["field_paced"]["peer_http"].get("renewed", 0) > 0, comparison
           PY
+      - name: Verify the actual automatic communication policy once
+        shell: bash
+        run: |
+          set -euo pipefail
+          Q="$RUNNER_TEMP/deltasol-qualification"
+          # Reuse the exact candidate and genuine restored HA/peer state.
+          # The preceding equal-input comparison is not calibration proof.
+          timeout --kill-after=15s 300 docker run --rm \
+            --name deltasol-qualification-communication \
+            --network host --entrypoint python3 \
+            -e PYTHONDONTWRITEBYTECODE=1 \
+            -v "$Q/performance/candidate:/qualification" \
+            -v "$GITHUB_WORKSPACE/tests/qualify_ha.py:/qualify.py:ro" \
+            -v "$Q/BXPLUS_2.08.zip:/reference/BXPLUS_2.08.zip:ro" \
+            "$HA_IMAGE" /qualify.py /qualification smoke-communication
       - name: Stop comparative containers
         if: always()
         shell: bash
         run: |
+          docker rm -f deltasol-qualification-communication >/dev/null 2>&1 || true
           for variant in baseline candidate; do
             for phase in cold restored; do
               docker rm -f "deltasol-qualification-performance-$variant-$phase" >/dev/null 2>&1 || true

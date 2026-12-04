@@ -537,6 +537,7 @@ class Peer:
     secondary_unknown = False
     secondary_product = "KM2"
     secondary_filtered_reads = 0
+    secondary_timed = False
     generic_filtered_reads: ClassVar[Counter] = Counter()
     temperature_missing = False
     temperature_refused = False
@@ -549,6 +550,7 @@ class Peer:
     paced_wire = None
     paced_acquiring = threading.Event()
     paced_last_release = 0.0
+    paced_renewal_gap = 2.5
     paced_http: ClassVar[Counter] = Counter()
     temperature_reads = 0
     temperature_parent_reads = 0
@@ -1419,9 +1421,9 @@ class VBusServer(socketserver.ThreadingTCPServer):
     daemon_threads = True
 
 
-def generic_snapshot():
+def generic_snapshot(*, timed=False):
     """Independent observed-only gateway packet, not a vendor profile claim."""
-    return {
+    result = {
         "headers": [
             {
                 "id": "00_0010_7FFE_0100",
@@ -1442,6 +1444,12 @@ def generic_snapshot():
             }
         ],
     }
+    if timed:
+        # The independent gateway renews its packet clock in real time.
+        now = int(time.time())
+        result["headersets"][0]["timestamp"] = now
+        result["headersets"][0]["packets"][0]["timestamp"] = now
+    return result
 
 
 class HttpHandler(BaseHTTPRequestHandler):
@@ -1473,7 +1481,8 @@ class HttpHandler(BaseHTTPRequestHandler):
                 else:
                     assert query["filter"] == ["qualification-scope"]
                     Peer.generic_filtered_reads[port] += 1
-            self.send(json.dumps(generic_snapshot()).encode(), "application/json")
+            snapshot = generic_snapshot(timed=secondary and Peer.secondary_timed)
+            self.send(json.dumps(snapshot).encode(), "application/json")
             return
         assert request.path == "/cgi-bin/get_resol_device_information"
         serial = (
@@ -1511,7 +1520,8 @@ class HttpHandler(BaseHTTPRequestHandler):
                 if (
                     not Peer.owner.locked()
                     and not Peer.paced_acquiring.is_set()
-                    and time.monotonic() - Peer.paced_last_release >= 2.5
+                    and time.monotonic() - Peer.paced_last_release
+                    >= Peer.paced_renewal_gap
                     and now > Peer.packet_timestamp
                 ):
                     Peer.packet_timestamp = now
@@ -2495,7 +2505,14 @@ async def qualify_native_browser(
 
 
 async def native_generic_controller(
-    hass, primary, admin, product="KM2", *, browser_users=(), exercise_browser=False
+    hass,
+    primary,
+    admin,
+    product="KM2",
+    *,
+    browser_users=(),
+    exercise_browser=False,
+    exercise_automatic=False,
 ):
     """Exercise an unprofiled controller through an original gateway path."""
     from homeassistant.config_entries import ConfigEntryState
@@ -2509,7 +2526,9 @@ async def native_generic_controller(
     registry = er.async_get(hass)
     Peer.secondary_unknown = True
     Peer.secondary_product = product
+    Peer.secondary_timed = exercise_automatic
     dlx = product in ("DL2", "DL3")
+    assert not exercise_automatic or dlx
     filtered_before = Peer.secondary_filtered_reads
     second = None
     try:
@@ -2525,7 +2544,7 @@ async def native_generic_controller(
                 result["flow_id"], {"username": "admin", "password": "http-test"}
             )
         assert result["step_id"] == ("dl23options" if dlx else "options")
-        data = {"scan_interval": 60}
+        data = {"scan_interval": 0 if exercise_automatic else 60}
         if dlx:
             data["api_key"] = "qualification & scope"
         result = await flow.async_configure(result["flow_id"], data)
@@ -2542,17 +2561,20 @@ async def native_generic_controller(
         native_device = registry.async_get(sensor).device_id
         options = hass.config_entries.options
         result = await options.async_init(second.entry_id)
-        result = await options.async_configure(
-            result["flow_id"],
-            {
-                "vbus_password": "local-test",
-                "enable_dashboard": True,
-                "show_engineering": True,
-            },
-        )
+        preferences = {
+            "vbus_password": "local-test",
+            "enable_dashboard": True,
+            "show_engineering": True,
+        }
+        if exercise_automatic:
+            preferences["periodic_vbus_performance_test"] = False
+        result = await options.async_configure(result["flow_id"], preferences)
         assert result["type"] == "create_entry"
         await hass.async_block_till_done()
         await await_parameter_start(second)
+        measured = None
+        if exercise_automatic:
+            measured = await native_http_only_calibration(hass, second, registry)
         for reload in (False, True):
             if reload:
                 assert await hass.config_entries.async_reload(second.entry_id)
@@ -2565,6 +2587,12 @@ async def native_generic_controller(
                 assert relay is None
                 assert Peer.secondary_filtered_reads > filtered_before
                 filtered_before = Peer.secondary_filtered_reads
+                if exercise_automatic and reload:
+                    # Revalidate the actual persisted profile on the new
+                    # owner, not merely the existence of a retained report.
+                    current = await await_http_profile(runtime.coordinator, measured)
+                    assert current["context"] == measured["context"]
+                    assert not runtime.coordinator.http_timing.periodic
             else:
                 assert relay.last_update_success and relay.data.controller is None
                 assert not relay.data.capabilities and not relay.data.configuration
@@ -2618,7 +2646,7 @@ async def native_generic_controller(
             )
             assert filter_key.default() == data["api_key"]
             result = await flow.async_configure(
-                result["flow_id"], {"scan_interval": 60}
+                result["flow_id"], {"scan_interval": data["scan_interval"]}
             )
             assert (
                 result["type"] == "abort"
@@ -2668,6 +2696,80 @@ async def native_generic_controller(
             assert await hass.config_entries.async_remove(second.entry_id)
         Peer.secondary_unknown = False
         Peer.secondary_product = "KM2"
+        Peer.secondary_timed = False
+
+
+async def await_http_profile(telemetry, previous=None):
+    """Observe actual completed HTTP windows, not injected policy state."""
+    timing = telemetry.http_timing
+    try:
+        async with asyncio.timeout(90):
+            while (
+                not timing.latest
+                or timing.active
+                or timing.requested
+                or (previous and timing.latest["finished_at"] == previous["finished_at"])
+            ):
+                await asyncio.sleep(0.1)
+    except TimeoutError as error:
+        raise AssertionError(
+            "HTTP automatic profile not verified",
+            {
+                "status": timing.status,
+                "last_result": timing.last_result,
+                "current": timing.latest,
+                "polls": telemetry.http_statistics,
+            },
+        ) from error
+    profile = timing.latest
+    interval = profile["interval_seconds"]
+    samples = profile["samples"][-2:]
+    assert len(samples) == 2 and profile["route_count"] > 0
+    assert interval >= max(1, timing.minimum_interval)
+    for sample in samples:
+        assert sample["passed"] and sample["interval"] == interval, sample
+        assert sample["renewed"] == sample["compared"] == profile["route_count"]
+        assert 0.8 * interval <= sample["spacing"] <= 1.5 * interval
+        assert 0 <= sample["duration"] < 0.8 * interval
+        assert 0 <= sample["maximum_age"] <= interval
+    assert telemetry.update_interval.total_seconds() == interval
+    return profile
+
+
+async def native_http_only_calibration(hass, entry, registry):
+    """The native recalibration action also works with no parameter owner."""
+    runtime = entry.runtime_data
+    telemetry = runtime.coordinator
+    assert runtime.relay_coordinator is None
+    assert telemetry.http_timing.minimum_interval == 0
+    assert not telemetry.http_timing.periodic
+    before = (Peer.writes, Peer.saves, Peer.bulk_saves)
+    first = await await_http_profile(telemetry)
+    assert telemetry.http_timing.next_due() is None
+    button = registry.async_get_entity_id(
+        "button", "deltasol", f"{entry.entry_id}_vbus_performance_test"
+    )
+    sensor = registry.async_get_entity_id(
+        "sensor", "deltasol", f"{entry.entry_id}_http_communication"
+    )
+    assert button and sensor
+    await hass.services.async_call(
+        "button", "press", {"entity_id": button}, blocking=True
+    )
+    measured = await await_http_profile(telemetry, first)
+    attrs = hass.states.get(sensor).attributes
+    assert attrs["desired_poll_interval_seconds"] == 0
+    assert attrs["effective_poll_interval_seconds"] == measured["interval_seconds"]
+    assert attrs["last_verified_at"] == measured["finished_at"]
+    assert telemetry.http_timing.next_due() is None
+    assert (telemetry.api.parameter_transport_health() or {}).get("sessions", 0) == 0
+    assert (Peer.writes, Peer.saves, Peer.bulk_saves) == before
+    print(
+        "NATIVE_CONTRACT HTTP-only automatic/manual profile "
+        + json.dumps(measured, sort_keys=True),
+        flush=True,
+    )
+    return measured
 
 
 async def persisted_generic_lifecycle(
@@ -4259,6 +4361,7 @@ async def qualify(directory, phase):
                 product,
                 browser_users=(admin, resident),
                 exercise_browser=product == "KM2",
+                exercise_automatic=product == "DL3",
             )
         for user, ident in ((resident, entry.entry_id), (admin, "other-entry")):
             try:
@@ -5009,6 +5112,10 @@ async def qualify(directory, phase):
                 admin, "deltasol/dashboard/action", **payload
             )
 
+        # The native report/reload and configuration-journal regression is
+        # one journey: exercise it before the logging setting is changed
+        # below. No separate developer or final-upgrade repetition.
+        await native_vbus_performance_test(hass, entry, registry)
         with patch("custom_components.deltasol.parameters.SESSION_GAP_SECONDS", 0.05):
             await native_configuration_change_lifecycle(
                 hass, entry, registry, request=change_request
@@ -5836,7 +5943,6 @@ async def qualify(directory, phase):
             assert entry.runtime_data.relay_coordinator.last_update_success
 
         await native_priority_control_recovery(hass, entry, registry)
-        await native_vbus_performance_test(hass, entry, registry)
 
         # Preserve evidence that the peer actually persisted the commissioned
         # values before stopping. A restart failure must distinguish missing
@@ -6707,7 +6813,12 @@ async def field_paced_cadence(relay, ids, normal_read_gap):
         )
         assert metrics["traffic"]["grants"] > 0
         assert metrics["peer_http"]["polls"] >= 2
-        assert metrics["peer_http"].get("cached", 0) > 0, metrics["peer_http"]
+        # Zero cached responses is a valid improvement, not a failure of
+        # the delayed peer fixture. Count all actual peer responses.
+        assert metrics["peer_http"]["polls"] == (
+            metrics["peer_http"].get("cached", 0)
+            + metrics["peer_http"].get("renewed", 0)
+        ), metrics["peer_http"]
         # The predecessor may have no renewal opportunity; that is a
         # comparative result, not a reason to discard the observation.
         assert (Peer.writes, Peer.saves, Peer.bulk_saves) == before
@@ -7018,13 +7129,9 @@ async def representative_refresh(hass, entry, registry, directory, button):
             await native_monitoring_lifecycle(hass, entry, registry)
         async with asyncio.timeout(60):
             await native_hqm_fallback(hass, entry, registry)
-        # Uncertain weekly write/readback and the full connection-mode
-        # lifecycle belong to the exact packaged journey. Preserve the
-        # report/reload-to-configuration regression until it is consolidated
-        # with that journey; this is a distinct previously failing sequence.
-        await native_vbus_performance_test(hass, entry, registry)
-        async with asyncio.timeout(90):
-            await native_configuration_change_lifecycle(hass, entry, registry)
+        # Uncertain weekly writes, the complete report/reload-to-configuration
+        # regression and connection-mode lifecycle now execute once on the
+        # exact packaged candidate. The archive-specific paths above remain.
 
 
 async def native_configuration_change_lifecycle(hass, entry, registry, request=None):
@@ -7116,27 +7223,26 @@ async def native_configuration_change_lifecycle(hass, entry, registry, request=N
     stored = await entry.runtime_data.capture_store.async_load()
     assert stored["configuration_changes"][uid]["original"]["raw"] == cap.raw
 
-    if request is None:
-        # Exercise the same replacement-owner startup boundary as packaged
-        # qualification, in the existing journal persistence reload.
-        sensor = registry.async_get_entity_id(
-            "sensor", "deltasol", f"isolated-gateway_{SENSOR_UID}"
-        )
-        assert sensor
-        await native_reload_while_startup_waits(
-            hass,
-            entry,
-            sensor,
-            lambda: hass.config_entries.async_reload(entry.entry_id),
-        )
-        assert entry.runtime_data.relay_coordinator is not relay
-        runtime = await ready_configuration_owner()
-        persisted = stored["configuration_changes"][uid]
-        assert runtime.configuration_changes[uid] == persisted
-        assert registry.async_get_entity_id("number", "deltasol", uid) == entity_id
-        assert view()["original"] == original
-        assert view()["current"] == original + 2
-        assert Peer.saves == before + 2
+    # Combine the actual journal persistence reload with native dashboard
+    # authorization/Undo in the same packaged scenario.
+    sensor = registry.async_get_entity_id(
+        "sensor", "deltasol", f"isolated-gateway_{SENSOR_UID}"
+    )
+    assert sensor
+    await native_reload_while_startup_waits(
+        hass,
+        entry,
+        sensor,
+        lambda: hass.config_entries.async_reload(entry.entry_id),
+    )
+    assert entry.runtime_data.relay_coordinator is not relay
+    runtime = await ready_configuration_owner()
+    persisted = stored["configuration_changes"][uid]
+    assert runtime.configuration_changes[uid] == persisted
+    assert registry.async_get_entity_id("number", "deltasol", uid) == entity_id
+    assert view()["original"] == original
+    assert view()["current"] == original + 2
+    assert Peer.saves == before + 2
 
     # An external edit between display and command must be detected on
     # the live grant, not just against the cached token. No mutation.
@@ -9290,23 +9396,28 @@ async def native_vbus_performance_test(hass, entry, registry):
                     cap.current_option == "Auto"
                     for cap in relay.data.known_relays.values()
                 )
-                # Read-only benchmark must tolerate normal packet age across
-                # a long grant without borrowing write authority or polling.
+                # This scenario proves scalar workload, native manual/periodic
+                # entry points and report persistence without timed HTTP
+                # evidence. It must not be mistaken for an applied profile.
+                # Cached HTTP action safety is independently covered by the
+                # native source-fallback journey; real automatic timing has
+                # its own unaccelerated peer scenario.
                 telemetry = runtime.coordinator
-                Peer.all_packet_timestamps = True
-                Peer.packet_timestamp = int(time.time())
-                Peer.snapshot_timestamp = Peer.packet_timestamp
+                Peer.all_packet_timestamps = False
+                Peer.packet_timestamp = Peer.snapshot_timestamp = None
                 await telemetry.async_refresh()
-                Peer.snapshot_timestamp += 30
-                await telemetry.async_refresh()
-                assert telemetry.stale_http_keys
-                assert not telemetry.action_telemetry
+                assert telemetry.http_timing_evidence(telemetry.data or {})[0] is None
                 previous = test.latest
                 mutations = (Peer.writes, Peer.saves, Peer.bulk_saves)
                 reads_before = Peer.reads
                 await hass.services.async_call(
                     "button", "press", {"entity_id": button}, blocking=True
                 )
+                # Complete the combined button's HTTP attempt using the real
+                # HTTP owner, before driving the scalar read-only workload.
+                await telemetry.async_refresh()
+                assert not telemetry.http_timing.active
+                assert not telemetry.http_timing.requested
                 while test.latest is previous:
                     await relay.async_refresh()
                     if test.latest is previous:
@@ -9340,15 +9451,12 @@ async def native_vbus_performance_test(hass, entry, registry):
                     telemetry.update_interval.total_seconds()
                     >= telemetry.http_timing.minimum_interval
                 )
-                Peer.packet_timestamp = Peer.snapshot_timestamp + 1
-                Peer.snapshot_timestamp = Peer.packet_timestamp
-                await telemetry.async_refresh()
-                await relay.async_refresh()
+                assert not relay.api.parameter_timing().get("report")
+                assert not any(
+                    sample.get("timing", {}).get("renewal_revision") is not None
+                    for sample in report["samples"]
+                )
                 assert test.latest is report and not test.active
-                Peer.all_packet_timestamps = False
-                Peer.packet_timestamp = None
-                Peer.snapshot_timestamp = None
-                await telemetry.async_refresh()
                 print(
                     "NATIVE_CONTRACT bounded read-only VBus performance PASS",
                     flush=True,
@@ -10095,7 +10203,8 @@ async def paired_performance(
             ),
         ):
             metrics["cadence"] = await scheduled_cadence(relay, ids, 65)
-        assert not metrics["cadence"]["unrenewed"], metrics["cadence"]
+        # The same observation is recorded for the predecessor even when
+        # it fails a current acceptance criterion. Gate the candidate only.
         metrics["field_paced"] = await field_paced_cadence(relay, ids, normal_read_gap)
         assert Peer.writes == Peer.saves == Peer.bulk_saves == 0
     if phase == "restored":
@@ -10111,6 +10220,98 @@ async def paired_performance(
         json.dumps(metrics, sort_keys=True), encoding="utf-8"
     )
     print("DEVELOPER_PAIRED_PERFORMANCE " + json.dumps(metrics), flush=True)
+
+
+async def native_automatic_vbus_profile(hass, entry, registry):
+    """Prove applied timing on actual normal HA scheduling and real TCP/HTTP."""
+    runtime = entry.runtime_data
+    await await_parameter_start(entry)
+    before = (Peer.writes, Peer.saves, Peer.bulk_saves)
+    identity = registry.async_get_entity_id(
+        "sensor", "deltasol", f"isolated-gateway_{SENSOR_UID}"
+    )
+    assert identity
+    flow = hass.config_entries.options
+    result = await flow.async_init(entry.entry_id)
+    assert result["step_id"] == "init"
+    preferences = {
+        **entry.options,
+        "scan_interval": 0,
+        "vbus_maximum_load": 0,
+        "periodic_vbus_performance_test": False,
+        "keep_connected": False,
+    }
+    result = await flow.async_configure(result["flow_id"], preferences)
+    assert result["type"] == "create_entry", result
+    await hass.async_block_till_done()
+    await await_parameter_start(entry)
+    runtime = entry.runtime_data
+    telemetry, relay = runtime.coordinator, runtime.relay_coordinator
+    test = runtime.performance_test
+    assert relay and telemetry.http_timing.minimum_interval == 0
+    assert not test.periodic
+    assert registry.async_get_entity_id(
+        "sensor", "deltasol", f"isolated-gateway_{SENSOR_UID}"
+    ) == identity
+    http_profile = await await_http_profile(telemetry)
+    try:
+        async with asyncio.timeout(180):
+            while not relay.api.parameter_timing().get("report"):
+                # No forced refreshes, sample injection, patched timing,
+                # or presumed success from scalar benchmark completion.
+                await asyncio.sleep(0.1)
+    except TimeoutError as error:
+        raise AssertionError(
+            "Automatic VBus profile not applied",
+            {
+                "http": http_profile,
+                "peer_http": dict(Peer.paced_http),
+                "timing": relay.api.parameter_timing(),
+                "commissioning": test.commissioning_status,
+                "report": test.report(),
+                "transport": relay.api.parameter_transport_health(),
+            },
+        ) from error
+    effective = relay.api.parameter_timing()
+    report = next(
+        row
+        for row in (test.latest, *test.verified_reports, test.previous)
+        if row and row["finished_at"] == effective["report"]
+    )
+    gap = effective["background_gap_seconds"]
+    # The healthy independent peer requires no artificial inter-grant gap.
+    assert gap == 0, effective
+    verified = [
+        sample
+        for sample in report["samples"]
+        if sample["status"] == "passed"
+        and sample["sessions"] == sample["tcp_connections"] == 1
+        and not sample["failed_sessions"]
+        and not sample["release_failures"]
+        and not sample["read_resync_attempts"]
+        and sample.get("timing", {}).get("candidate") == gap
+        and gap <= sample["timing"]["actual_gap"] <= gap + 0.25
+    ]
+    assert len(verified) >= 3, report
+    renewals = {
+        sample["timing"]["renewal_revision"]
+        for sample in verified
+        if sample["timing"]["renewal_revision"] is not None
+    }
+    assert len(renewals) >= 2, report
+    assert Peer.paced_http["renewed"] >= 2
+    assert all(sample.get("occupied_seconds", 0) > 0 for sample in verified)
+    diagnostic = registry.async_get_entity_id(
+        "sensor", "deltasol", f"{entry.entry_id}_vbus_performance"
+    )
+    assert diagnostic
+    assert hass.states.get(diagnostic).attributes["last_verified_at"] == effective["report"]
+    assert (Peer.writes, Peer.saves, Peer.bulk_saves) == before
+    print(
+        "NATIVE_CONTRACT applied automatic VBus profile "
+        + json.dumps({"http": http_profile, "timing": effective, "report": report}),
+        flush=True,
+    )
 
 
 async def developer_smoke(directory, phase):
@@ -10168,6 +10369,7 @@ async def developer_smoke(directory, phase):
         "smoke-restart-stored",
         "smoke-archive-stored",
         "smoke-performance-restored",
+        "smoke-communication",
     ):
         config["http"] = {"server_host": "127.0.0.1", "server_port": 18123}
     sys.path.insert(0, str(directory))
@@ -10233,6 +10435,10 @@ async def developer_smoke(directory, phase):
             "sensor", "deltasol", f"isolated-gateway_{SENSOR_UID}"
         )
         assert sensor and float(hass.states.get(sensor).state) == 42
+
+        if phase == "smoke-communication":
+            await native_automatic_vbus_profile(hass, entry, registry)
+            return
 
         if performance:
             if cold:
@@ -10820,6 +11026,15 @@ def main():
     phase = sys.argv[2]
     additional_relays()
     additional_configuration()
+    if phase == "smoke-communication":
+        # A healthy timed loopback controller with no manual overrides.
+        # This is external peer behavior, never a modified integration clock.
+        Peer.mode = Peer.em_mode = 2
+        Peer.paced_wire = (0.05, 0.01, 0.05)
+        Peer.paced_renewal_gap = 0.0
+        Peer.all_packet_timestamps = True
+        Peer.packet_timestamp = int(time.time())
+        Peer.snapshot_timestamp = Peer.packet_timestamp
     Peer.persistent_file = directory / "qualification-peer-settings.json"
     Peer.weekly_file = directory / "qualification-peer-weekly.json"
     if Peer.weekly_file.exists():
