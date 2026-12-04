@@ -192,7 +192,7 @@
         "name": "Konfiguration erkennen (Start/Pause/Fortsetzen)"
       },
       "vbus_performance_test": {
-        "name": "VBus-Leistungstest starten"
+        "name": "Kommunikation neu kalibrieren"
       }
     },
     "text": {

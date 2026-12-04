@@ -192,7 +192,7 @@
         "name": "Discover configuration (start/pause/resume)"
       },
       "vbus_performance_test": {
-        "name": "Run VBus performance test"
+        "name": "Recalibrate communication"
       }
     },
     "text": {

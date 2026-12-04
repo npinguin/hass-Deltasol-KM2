@@ -192,7 +192,7 @@
         "name": "Configuratie detecteren (start/pauze/hervatten)"
       },
       "vbus_performance_test": {
-        "name": "VBus-performancetest uitvoeren"
+        "name": "Communicatie herkalibreren"
       }
     },
     "text": {

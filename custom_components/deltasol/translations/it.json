@@ -135,7 +135,7 @@
     },
     "button": {
       "vbus_performance_test": {
-        "name": "Avvia test delle prestazioni VBus"
+        "name": "Ricalibra la comunicazione"
       },
       "discover_configuration": {
         "name": "Rileva configurazione (avvia/pausa/riprendi)"
