@@ -36,6 +36,24 @@ if [[ "$phase" == browser-start || "$phase" == browser-stop ]]; then
   exit 1
 fi
 Q="${RUNNER_TEMP:?runner temp required}/deltasol-qualification"
+if [[ "$phase" == prepare || "$phase" == verify-inputs ]]; then
+  # Each independent runner verifies the same assembled candidate and the
+  # immutable predecessor selected by the repository's existing input pin.
+  (cd "$Q" && sha256sum -c inputs.sha256)
+  test "$(cat "$Q/source-tree")" = "$(git rev-parse HEAD^{tree})"
+  python tests/verify_qualified_package.py "$Q/deltasol.zip"
+  ROLLBACK_DIGEST=$(python -c 'import json; print(json.load(open("tests/qualification-inputs.json"))["rollback_sha256"])')
+  echo "$ROLLBACK_DIGEST  $Q/rollback/deltasol.zip" | sha256sum -c -
+  if [[ "$phase" == prepare ]]; then
+    # The vendor archive is acquired independently on each runner, never
+    # published or transferred as a CI artifact.
+    curl --fail --location --retry 2 --connect-timeout 10 --max-time 60 \
+      https://www.mastersolar.rs/wp-content/uploads/2021/02/BXPLUS_2.08.zip -o "$Q/BXPLUS_2.08.zip"
+    echo "1bcc59cac3d4176c68de255fced3b95840bada06db33b0bdae0cddb007a9f079  $Q/BXPLUS_2.08.zip" | sha256sum -c -
+    docker pull "$HA_IMAGE"
+  fi
+  exit 0
+fi
 config="$Q/config/custom_components/deltasol"
 phase_timeout=480
 case "$phase" in

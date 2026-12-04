@@ -263,8 +263,8 @@ jobs:
         with:
           category: integration
 
-  qualify-ha:
-    name: Qualify actual HA lifecycle and packaged bytes
+  qualify-package:
+    name: Assemble exact qualification inputs
     if: >-
       !cancelled() && needs.reuse.result == 'success' &&
       needs.reuse.outputs.verified != 'true' &&
@@ -276,10 +276,10 @@ jobs:
       startsWith(github.event.head_commit.message, 'release:')))
     needs: [reuse, source-lint, test-and-lint, validate-hassfest, validate-hacs]
     runs-on: ubuntu-latest
-    # Lifecycle phase caps total 54 minutes; comparative cold runs retain
-    # six minutes and restored runs include a separate 150s stress window.
-    # Preserve bounded phase limits and allow setup/cleanup margin.
-    timeout-minutes: 100
+    timeout-minutes: 10
+    outputs:
+      artifact_name: ${{ steps.assemble.outputs.artifact_name }}
+      ha_image: ${{ steps.assemble.outputs.ha_image }}
     env:
       GH_TOKEN: ${{ github.token }}
       HA_IMAGE: ghcr.io/home-assistant/home-assistant:2026.12.0
@@ -288,6 +288,7 @@ jobs:
         with:
           fetch-depth: 0
       - name: Assemble and verify candidate and predecessor artifacts
+        id: assemble
         shell: bash
         run: |
           set -euo pipefail
@@ -304,9 +305,42 @@ jobs:
           gh release download "$ROLLBACK_VERSION" --repo "$GITHUB_REPOSITORY" --pattern deltasol.zip --dir "$Q/rollback"
           echo "$ROLLBACK_DIGEST  $Q/rollback/deltasol.zip" | sha256sum -c -
           sha256sum "$PACKAGE" "$Q/rollback/deltasol.zip"
-          curl --fail --location --retry 2 --connect-timeout 10 --max-time 60 https://www.mastersolar.rs/wp-content/uploads/2021/02/BXPLUS_2.08.zip -o "$Q/BXPLUS_2.08.zip"
-          echo "1bcc59cac3d4176c68de255fced3b95840bada06db33b0bdae0cddb007a9f079  $Q/BXPLUS_2.08.zip" | sha256sum -c -
-          docker pull "$HA_IMAGE"
+          (cd "$Q" && sha256sum deltasol.zip rollback/deltasol.zip > inputs.sha256)
+          git rev-parse HEAD^{tree} > "$Q/source-tree"
+          echo "artifact_name=qualification-inputs-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+          echo "ha_image=$HA_IMAGE" >> "$GITHUB_OUTPUT"
+      # Only integration ZIPs and provenance; never redistribute the vendor archive.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.assemble.outputs.artifact_name }}
+          path: |
+            ${{ runner.temp }}/deltasol-qualification/deltasol.zip
+            ${{ runner.temp }}/deltasol-qualification/rollback/deltasol.zip
+            ${{ runner.temp }}/deltasol-qualification/inputs.sha256
+            ${{ runner.temp }}/deltasol-qualification/source-tree
+          if-no-files-found: error
+          retention-days: 7
+
+  qualify-lifecycle:
+    name: Exact packaged install, upgrade, restart and rollback
+    needs: qualify-package
+    runs-on: ubuntu-latest
+    # Keep one genuine persisted HA/peer lifecycle on this runner.
+    # The independent comparative workload no longer consumes this budget.
+    timeout-minutes: 65
+    env:
+      HA_IMAGE: ${{ needs.qualify-package.outputs.ha_image }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 0
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ needs.qualify-package.outputs.artifact_name }}
+          path: ${{ runner.temp }}/deltasol-qualification
+      - name: Verify identical package inputs and prepare isolated HA
+        shell: bash
+        run: bash tests/qualify_phase.sh prepare
       - name: Prepare isolated browser
         shell: bash
         run: |
@@ -325,6 +359,35 @@ jobs:
       - name: Rollback — exact published predecessor
         shell: bash
         run: bash tests/qualify_phase.sh rollback
+      - name: Stop isolated browser and containers
+        if: always()
+        shell: bash
+        run: |
+          Q="$RUNNER_TEMP/deltasol-qualification"
+          bash tests/qualify_phase.sh browser-stop "$Q"
+          for phase in baseline upgrade restart rollback; do
+            docker rm -f "deltasol-qualification-$phase" >/dev/null 2>&1 || true
+          done
+
+  qualify-performance:
+    name: Exact predecessor and candidate comparative performance
+    needs: qualify-package
+    runs-on: ubuntu-latest
+    # Independent clean directories, identical predecessor-derived cohort.
+    timeout-minutes: 36
+    env:
+      HA_IMAGE: ${{ needs.qualify-package.outputs.ha_image }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 0
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ needs.qualify-package.outputs.artifact_name }}
+          path: ${{ runner.temp }}/deltasol-qualification
+      - name: Verify identical package inputs and prepare isolated HA
+        shell: bash
+        run: bash tests/qualify_phase.sh prepare
       - name: Compare exact packaged predecessor and candidate performance
         shell: bash
         run: |
@@ -341,7 +404,10 @@ jobs:
             for phase in cold restored; do
               budget=360
               if [[ "$phase" == restored ]]; then budget=540; fi
-              timeout "$budget" docker run --rm --network host --entrypoint python3 \
+              container="deltasol-qualification-performance-$variant-$phase"
+              echo "QUALIFICATION_PERFORMANCE_PHASE $variant/$phase (limit ${budget}s)"
+              timeout --kill-after=15s "$budget" docker run --rm --name "$container" \
+                --network host --entrypoint python3 \
                 -e PYTHONDONTWRITEBYTECODE=1 \
                 -v "$P/$variant:/qualification" \
                 -v "$GITHUB_WORKSPACE/tests/qualify_ha.py:/qualify.py:ro" \
@@ -402,6 +468,36 @@ jobs:
                   assert not new["field_paced"]["end_unavailable"], comparison
                   assert new["field_paced"]["peer_http"].get("renewed", 0) > 0, comparison
           PY
+      - name: Stop comparative containers
+        if: always()
+        shell: bash
+        run: |
+          for variant in baseline candidate; do
+            for phase in cold restored; do
+              docker rm -f "deltasol-qualification-performance-$variant-$phase" >/dev/null 2>&1 || true
+            done
+          done
+
+  qualify-ha:
+    name: Seal complete exact-artifact qualification
+    needs: [qualify-package, qualify-lifecycle, qualify-performance]
+    if: >-
+      !cancelled() && needs.qualify-package.result == 'success' &&
+      needs.qualify-lifecycle.result == 'success' &&
+      needs.qualify-performance.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 0
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ needs.qualify-package.outputs.artifact_name }}
+          path: ${{ runner.temp }}/deltasol-qualification
+      - name: Verify the same exact candidate before sealing
+        shell: bash
+        run: bash tests/qualify_phase.sh verify-inputs
       - name: Seal qualified candidate checksum and exact PR provenance
         env:
           PR_HEAD: ${{ github.event.pull_request.head.sha }}
@@ -420,15 +516,6 @@ jobs:
           else
             jq -n --arg tree "$(git rev-parse HEAD^{tree})" --arg sha256 "$(sha256sum "$Q/deltasol.zip" | cut -d' ' -f1)" '{qualification:"full_packaged_lifecycle",tree:$tree,sha256:$sha256}' > "$Q/proof.json"
           fi
-      - name: Stop isolated browser and containers
-        if: always()
-        shell: bash
-        run: |
-          Q="$RUNNER_TEMP/deltasol-qualification"
-          bash tests/qualify_phase.sh browser-stop "$Q"
-          for phase in baseline upgrade restart rollback; do
-            docker rm -f "deltasol-qualification-$phase" >/dev/null 2>&1 || true
-          done
       - uses: actions/upload-artifact@v4
         with:
           name: qualified-deltasol-${{ github.run_attempt }}
