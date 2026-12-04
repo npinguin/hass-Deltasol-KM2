@@ -380,6 +380,8 @@ jobs:
   qualify-lifecycle:
     name: Exact packaged install, upgrade, restart and rollback
     needs: qualify-package
+    # Verified developer reuse deliberately skips upstream jobs.
+    if: ${{ !cancelled() && needs.qualify-package.result == 'success' }}
     runs-on: ubuntu-latest
     # Keep one genuine persisted HA/peer lifecycle on this runner.
     # The independent comparative workload no longer consumes this budget.
@@ -443,6 +445,7 @@ jobs:
   qualify-predecessor-performance:
     name: Exact predecessor comparative performance
     needs: qualify-package
+    if: ${{ !cancelled() && needs.qualify-package.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 18
     outputs:
@@ -488,6 +491,9 @@ jobs:
   qualify-performance:
     name: Exact candidate comparative performance and automatic policy
     needs: [qualify-package, qualify-predecessor-performance]
+    if: >-
+      !cancelled() && needs.qualify-package.result == 'success' &&
+      needs.qualify-predecessor-performance.result == 'success'
     runs-on: ubuntu-latest
     # The predecessor runs separately. Only its actual metrics and exact
     # input identity cross the runner boundary, never HA or vendor state.
@@ -612,13 +618,20 @@ jobs:
     name: Seal complete exact-artifact qualification
     needs: [qualify-package, qualify-lifecycle, qualify-predecessor-performance, qualify-performance]
     if: >-
-      !cancelled() && needs.qualify-package.result == 'success' &&
-      needs.qualify-lifecycle.result == 'success' &&
-      needs.qualify-predecessor-performance.result == 'success' &&
-      needs.qualify-performance.result == 'success'
+      !cancelled() && needs.qualify-package.result == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
+      - name: Require every exact qualification gate to pass
+        env:
+          LIFECYCLE: ${{ needs.qualify-lifecycle.result }}
+          PREDECESSOR: ${{ needs.qualify-predecessor-performance.result }}
+          CANDIDATE: ${{ needs.qualify-performance.result }}
+        run: |
+          set -euo pipefail
+          test "$LIFECYCLE" = success
+          test "$PREDECESSOR" = success
+          test "$CANDIDATE" = success
       - uses: actions/checkout@v7.0.1
         with:
           fetch-depth: 0
