@@ -1921,7 +1921,9 @@ async def qualify_native_browser(
 
     entry = hass.config_entries.async_get_entry(entry_id)
     require_browser_panel(entry, hass.data.get(DATA_PANELS, {}))
-    minimum_http = entry.options.get("scan_interval", entry.data.get("scan_interval", 0))
+    minimum_http = entry.options.get(
+        "scan_interval", entry.data.get("scan_interval", 0)
+    )
     origin = qualification_origin(hass)
     refresh = await hass.auth.async_create_refresh_token(user, client_id=origin + "/")
     token_data = {
@@ -2708,7 +2710,9 @@ async def await_http_profile(telemetry, previous=None):
                 not timing.latest
                 or timing.active
                 or timing.requested
-                or (previous and timing.latest["finished_at"] == previous["finished_at"])
+                or (
+                    previous and timing.latest["finished_at"] == previous["finished_at"]
+                )
             ):
                 await asyncio.sleep(0.1)
     except TimeoutError as error:
@@ -6985,7 +6989,9 @@ async def representative_refresh(hass, entry, registry, directory, button):
                 # Preserve the due normal refresh, irrespective of whether
                 # the current measured profile enables faster scheduling.
                 assert (
-                    0 < relay.update_interval.total_seconds() <= deltasol.MIN_SCAN_INTERVAL
+                    0
+                    < relay.update_interval.total_seconds()
+                    <= deltasol.MIN_SCAN_INTERVAL
                 )
             action_sessions = Peer.sessions - before
             assert hass.states.get(heating).state == "Day"
@@ -8472,7 +8478,8 @@ async def keep_connected_lifecycle(
                 reconnect = {
                     "grants": after["sessions"] - before["sessions"],
                     "connections": after["tcp_connections"] - before["tcp_connections"],
-                    "reused": after["reused_connections"] - before["reused_connections"],
+                    "reused": after["reused_connections"]
+                    - before["reused_connections"],
                 }
                 assert reconnect["grants"] > 0
                 assert reconnect["connections"] == reconnect["grants"]
@@ -10251,9 +10258,12 @@ async def native_automatic_vbus_profile(hass, entry, registry):
     test = runtime.performance_test
     assert relay and telemetry.http_timing.minimum_interval == 0
     assert not test.periodic
-    assert registry.async_get_entity_id(
-        "sensor", "deltasol", f"isolated-gateway_{SENSOR_UID}"
-    ) == identity
+    assert (
+        registry.async_get_entity_id(
+            "sensor", "deltasol", f"isolated-gateway_{SENSOR_UID}"
+        )
+        == identity
+    )
     http_profile = await await_http_profile(telemetry)
     try:
         async with asyncio.timeout(180):
@@ -10306,7 +10316,10 @@ async def native_automatic_vbus_profile(hass, entry, registry):
         "sensor", "deltasol", f"{entry.entry_id}_vbus_performance"
     )
     assert diagnostic
-    assert hass.states.get(diagnostic).attributes["last_verified_at"] == effective["report"]
+    assert (
+        hass.states.get(diagnostic).attributes["last_verified_at"]
+        == effective["report"]
+    )
     assert (Peer.writes, Peer.saves, Peer.bulk_saves) == before
     print(
         "NATIVE_CONTRACT applied automatic VBus profile "
