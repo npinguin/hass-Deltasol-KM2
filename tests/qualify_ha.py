@@ -10495,19 +10495,41 @@ async def native_automatic_vbus_profile(hass, entry, registry):
         == identity
     )
     print("COMMUNICATION_TIMED HTTP measurement start", flush=True)
-    http_profile = await await_http_profile(telemetry)
+    await await_http_profile(telemetry)
     print("COMMUNICATION_TIMED HTTP profile verified; VBus measurement", flush=True)
     try:
         async with asyncio.timeout(180):
-            while not relay.api.parameter_timing().get("report"):
-                # No forced refreshes, sample injection, patched timing,
-                # or presumed success from scalar benchmark completion.
+            joint = None
+            while True:
+                # Require the actual applied report and native HTTP profile
+                # to coexist during ordinary traffic, not just independently.
+                timing = telemetry.http_timing
+                report_id = relay.api.parameter_timing().get("report")
+                if (
+                    report_id
+                    and timing.latest
+                    and not timing.active
+                    and not timing.requested
+                ):
+                    profiles = (report_id, timing.latest["finished_at"])
+                    if joint is None or joint[:2] != profiles:
+                        joint = (*profiles, telemetry.http_revision)
+                    elif (
+                        telemetry.http_revision >= joint[2] + 2
+                        and telemetry.http_statistics["comparable_poll_windows"] >= 2
+                    ):
+                        break
+                else:
+                    joint = None
+                # No forced refreshes, sample injection or patched timing.
                 await asyncio.sleep(0.1)
     except TimeoutError as error:
         raise AssertionError(
-            "Automatic VBus profile not applied",
+            "Automatic communication profiles not jointly verified",
             {
-                "http": http_profile,
+                "http": telemetry.http_timing.last_result,
+                "http_current": telemetry.http_timing.latest,
+                "http_polls": telemetry.http_statistics,
                 "peer_http": dict(Peer.paced_http),
                 "timing": relay.api.parameter_timing(),
                 "commissioning": test.commissioning_status,
@@ -10515,6 +10537,7 @@ async def native_automatic_vbus_profile(hass, entry, registry):
                 "transport": relay.api.parameter_transport_health(),
             },
         ) from error
+    http_profile = await await_http_profile(telemetry)
     effective = relay.api.parameter_timing()
     report = next(
         row

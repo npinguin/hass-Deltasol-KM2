@@ -305,6 +305,7 @@ class HttpTimingTests(unittest.TestCase):
                 last_update_success=True,
                 data={},
                 http_timing_evidence=MagicMock(return_value=("gateway", 2, 1)),
+                http_poll_evidence={"sessions_before": 4, "sessions_after": 5},
                 update_interval=timedelta(seconds=5),
                 _normal_http_interval=None,
                 http_statistics={
@@ -333,6 +334,29 @@ class HttpTimingTests(unittest.TestCase):
         self.assertEqual(cold.update_interval, timedelta(seconds=6))
         self.assertIsNone(cold.http_timing.next_due())
         cold.async_refresh.assert_not_awaited()
+
+        # Actual coordinator continuation uses the same native poll and keeps
+        # the rejected evidence visible even after the wider trial starts.
+        converging = owner()
+        converging.http_timing.restore(cold.http_timing.checkpoint(), "gateway")
+        converging.update_interval = timedelta(seconds=6)
+        converging._http_runtime = runtime
+        for _ in range(3):
+            clock.now.return_value += timedelta(seconds=6)
+            converging.http_statistics.update(
+                last_spacing_seconds=6,
+                last_duration_seconds=0.1,
+                renewal_evidence={"compared_packets": 2, "renewed_packets": 0},
+            )
+            converging._observe_http_timing({})
+        self.assertTrue(converging.http_timing.active)
+        self.assertFalse(converging.http_startup_trial)
+        self.assertEqual(converging.update_interval, timedelta(seconds=12))
+        rejection = converging.http_statistics["last_timing_rejection"]
+        self.assertEqual(rejection["samples"][0]["renewed"], 0)
+        self.assertEqual(rejection["samples"][0]["interval"], 6)
+        self.assertEqual(rejection["poll"], converging.http_poll_evidence)
+        converging.async_refresh.assert_not_awaited()
 
         slow = owner(60)
         slow.prepare_http_timing(runtime)
@@ -670,7 +694,86 @@ class HttpTimingTests(unittest.TestCase):
             self.assertEqual(changed, index == 2)
         self.assertIsNone(timing.latest)
         self.assertEqual(timing.interval("gateway"), discovery.MIN_SCAN_INTERVAL)
-        self.assertEqual(timing.status, "rolled_back")
+        self.assertEqual(timing.status, "renewal_degraded")
+        self.assertIsNone(timing.recovery_at)
+        self.assertTrue(timing.due(self.now))
+
+    def test_healthy_renewal_continues_wider_with_periodic_opt_out(self):
+        timing = self.timing
+        timing.periodic = False
+        timing.start("gateway", 2, self.now, duration=0.1)
+        for spacing in (1, 1, 2, 2):
+            self.sample(timing, spacing)
+        self.assertEqual(timing.latest["interval_seconds"], 2)
+
+        for _ in range(3):
+            self.now += timedelta(seconds=2)
+            timing.check_health(
+                "gateway",
+                2,
+                {"compared_packets": 2, "renewed_packets": 0},
+                2,
+                0.1,
+                2,
+                self.now,
+            )
+        self.assertIsNone(timing.latest)
+        self.assertTrue(timing.continuation_pending)
+        self.assertTrue(timing.due(self.now))
+        self.assertEqual(timing.last_result["candidate"], 4)
+        self.assertEqual(timing.last_result["samples"][0]["interval"], 2)
+
+        restored = discovery.HttpTiming(minimum_interval=0, periodic=False)
+        restored.restore(timing.checkpoint(), "gateway")
+        self.assertTrue(restored.due(self.now))
+        self.assertTrue(restored.start("gateway", 2, self.now, revalidate=True))
+        self.assertEqual(restored.candidate, 4)
+        self.assertFalse(restored.confirming)
+        for spacing in (4, 4, 5, 5):
+            self.sample(restored, spacing)
+        self.assertEqual(restored.latest["interval_seconds"], 5)
+        self.assertEqual(restored.status, "measured")
+        self.assertFalse(restored.due(self.now))
+
+        changed = discovery.HttpTiming(minimum_interval=3, periodic=False)
+        changed.restore(timing.checkpoint(), "gateway")
+        self.assertFalse(changed.continuation_pending)
+        changed.start("gateway", 2, self.now, duration=0.1)
+        self.assertEqual(changed.candidate, 3)
+
+    def test_renewal_continuation_is_bounded_and_failed_margin_widens(self):
+        timing = self.timing
+        timing.periodic = False
+        timing.start("gateway", 2, self.now, duration=0.1)
+        self.sample(timing, 1)
+        self.sample(timing, 1)
+        self.assertEqual(timing.candidate, 2)
+        self.sample(timing, 2, renewed=0)
+        self.assertEqual(timing.candidate, 4)
+        self.sample(timing, 4, renewed=0)
+        self.assertEqual(timing.candidate, 8)
+        timing.finish(self.now, "probe_budget_exhausted")
+        self.assertIsNone(timing.latest)
+        self.assertFalse(timing.due(self.now))
+
+        timing.start("gateway", 2, self.now, duration=timing.search_limit)
+        for _ in range(2):
+            self.sample(timing, timing.search_limit)
+        self.assertEqual(timing.latest["interval_seconds"], timing.search_limit)
+        for _ in range(3):
+            self.now += timedelta(seconds=timing.search_limit)
+            timing.check_health(
+                "gateway",
+                2,
+                {"compared_packets": 2, "renewed_packets": 0},
+                timing.search_limit,
+                0.1,
+                timing.search_limit,
+                self.now,
+            )
+        self.assertIsNone(timing.latest)
+        self.assertEqual(timing.status, "no_supported_interval")
+        self.assertFalse(timing.due(self.now))
 
 
 class VBusPerformanceTests(unittest.TestCase):

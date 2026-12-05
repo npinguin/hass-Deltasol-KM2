@@ -2144,6 +2144,11 @@ class DeltasolHttpCoordinator(DataUpdateCoordinator):
             return
         startup = self.http_startup_trial or timing.status == "deferred"
         if timing.check_health(context, count, evidence, spacing, duration, age, now):
+            if timing.status in ("renewal_degraded", "no_supported_interval"):
+                stats["last_timing_rejection"] = {
+                    **timing.last_result,
+                    "poll": self.http_poll_evidence,
+                }
             self._apply_http_timing(context)
         runtime = self._http_runtime
         if (

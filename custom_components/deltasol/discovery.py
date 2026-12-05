@@ -126,12 +126,18 @@ class HttpTiming:
             and self.last_result["status"] == "startup_budget_exhausted"
         )
 
+    @property
+    def continuation_pending(self):
+        return self.startup_pending or bool(
+            self.last_result and self.last_result["status"] == "renewal_degraded"
+        )
+
     def next_due(self):
         if self.active or self.requested or self.status == "deferred":
             return None
         if self.recovery_at is not None:
             return self.recovery_at
-        if self.startup_pending:
+        if self.continuation_pending:
             return self.last_attempt
         if self.periodic and self.last_attempt:
             return self.last_attempt + PERFORMANCE_PERIOD
@@ -143,7 +149,11 @@ class HttpTiming:
             self.requested
             or self.status == "deferred"
             or (
-                (self.periodic or self.startup_pending or self.recovery_at is not None)
+                (
+                    self.periodic
+                    or self.continuation_pending
+                    or self.recovery_at is not None
+                )
                 and (deadline is None or now >= deadline)
             )
         )
@@ -171,15 +181,22 @@ class HttpTiming:
             self.minimum_interval,
             ceil(duration * 1.25) if duration is not None and isfinite(duration) else 1,
         )
-        self.confirming = bool(
-            revalidate and self.latest and self.latest["context"] == context
+        pending = (
+            self.last_result.get("candidate")
+            if self.continuation_pending and self.last_result["context"] == context
+            else None
         )
-        if self.confirming:
+        continuing = type(pending) is int and 0 < pending <= self.search_limit
+        self.confirming = bool(
+            not continuing
+            and revalidate
+            and self.latest
+            and self.latest["context"] == context
+        )
+        if continuing:
+            initial = max(initial, pending)
+        elif self.confirming:
             initial = max(initial, self.latest["interval_seconds"])
-        elif self.startup_pending and self.last_result["context"] == context:
-            pending = self.last_result.get("candidate")
-            if type(pending) is int and 0 < pending <= self.search_limit:
-                initial = max(initial, pending)
         self.base = self.candidate = min(initial, self.search_limit)
         self.consecutive = 0
         self.samples = []
@@ -286,8 +303,8 @@ class HttpTiming:
             return
         # A non-renewed window is not a transport fault. Increase spacing
         # within the independent probe budget, never below the user's minimum.
-        next_interval = min(self.search_limit, self.base * 2)
-        if next_interval <= self.base:
+        next_interval = min(self.search_limit, interval * 2)
+        if next_interval <= interval:
             self.finish(now, "no_supported_interval")
             return
         self.base = self.candidate = next_interval
@@ -342,7 +359,7 @@ class HttpTiming:
                 self.status = "restored"
                 return True
             return False
-        return self._degraded(context, now)
+        return self._degraded(context, now, sample=sample)
 
     def observe_failure(self, now):
         """Keep isolated request failures distinct from sustained degradation."""
@@ -355,15 +372,32 @@ class HttpTiming:
             return self._degraded(self.context, now) or stopped
         return stopped
 
-    def _degraded(self, context, now):
+    def _degraded(self, context, now, *, sample=None):
         self.degraded_windows += 1
         if self.degraded_windows < 3:
             return False
+        interval = self.latest["interval_seconds"]
         prior = self.previous
         self.latest = prior if prior and prior["context"] == context else None
         self.previous = None
         self.degraded_windows = 0
-        # Required recovery is independent of optional periodic tuning.
+        if sample is not None and self.recovery_at is None:
+            # A completed healthy request with inadequate renewal calls for
+            # a wider trial, not transport recovery or another fast search.
+            following = min(self.search_limit, interval * 2)
+            reason = (
+                "renewal_degraded" if following > interval else "no_supported_interval"
+            )
+            self.last_result = {
+                "finished_at": now.isoformat(),
+                "status": reason,
+                "context": context,
+                "candidate": following,
+                "samples": [{**sample, "interval": interval, "passed": False}],
+            }
+            self.status = reason
+            return True
+        # Actual request failure retains the existing conservative backoff.
         # Keep the actual last-attempt timestamp rather than inventing one.
         self.recovery_at = now + timedelta(minutes=5)
         self.status = "rolled_back"
@@ -440,7 +474,8 @@ class HttpTiming:
                     # An unfinished trial is policy-specific, not a measured profile.
                     # Legacy checkpoints lack the minimum that produced the candidate.
                     if (
-                        last_result["status"] != "startup_budget_exhausted"
+                        last_result["status"]
+                        not in ("startup_budget_exhausted", "renewal_degraded")
                         or same_preference
                     ):
                         self.last_result = last_result
