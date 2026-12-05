@@ -875,7 +875,9 @@ class RelayDiscovery:
             not in ("inactive", "monitoring_disabled", "layout_mismatch")
         }
 
-    def restoration_read_names(self, *, first_attempt=False, inventory=None, catalog=None):
+    def restoration_read_names(
+        self, *, first_attempt=False, inventory=None, catalog=None
+    ):
         """Keep missing controls P1; admit only structurally eligible reads."""
         names = self.recovery_inventory_names()
         if not first_attempt:
@@ -890,7 +892,8 @@ class RelayDiscovery:
         ):
             return set()
         contracts = {
-            setting.name for setting in self.profile.settings_for(self.changeset, catalog)
+            setting.name
+            for setting in self.profile.settings_for(self.changeset, catalog)
         }
         # A temporarily absent owner or unavailable binding did not receive a
         # property grant. Re-admit it when the exact structural evidence returns.

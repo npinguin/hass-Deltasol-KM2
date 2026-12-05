@@ -2550,7 +2550,8 @@ class ParameterTests(unittest.TestCase):
         self.assertEqual(objects, {("weekly", 1)})
         self.assertIn(day, retry)
         self.assertEqual(
-            refused.last_observation(cap.unique_id), restored.last_observation(cap.unique_id)
+            refused.last_observation(cap.unique_id),
+            restored.last_observation(cap.unique_id),
         )
         self.session.read_parameter_observations.side_effect = observe
         retried = self.api.discover(
@@ -8628,6 +8629,7 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
             controller=identity,
             changeset=123,
             selector_coverage={"pending": 0},
+            inventory_cursor=None,
             failed_objects=(),
             property_reasons={},
             configuration={},
@@ -8690,6 +8692,7 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
             "priority_partial",
             "priority_confirmed",
             "restored_controls",
+            "inventory_cursor_pending",
             "timed_startup",
             "timed_queued",
             "timed_active",
@@ -8984,6 +8987,26 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                     self.assertIsNone(owner._last_full_attempt)
                     owner._async_performance_cycle.assert_not_awaited()
                     continue
+                if phase == "inventory_cursor_pending":
+                    snapshot.incomplete = False
+                    snapshot.inventory_cursor = "remaining"
+                    health.return_value = {"consecutive_transport_failures": 0}
+                    owner._configuration_hints = Mock(return_value={})
+                    snapshot.due_scope.return_value = parameters.RefreshScope()
+                    owner.telemetry.update_interval = timedelta(seconds=60)
+
+                    async def finish_inventory(*_, **kwargs):
+                        self.assertTrue(kwargs["scope"].rotate_inventory)
+                        snapshot.inventory_cursor = None
+                        return snapshot
+
+                    namespace["refresh_relay_modes"] = AsyncMock(
+                        side_effect=finish_inventory
+                    )
+                    self.assertIs(await refresh(owner), snapshot)
+                    self.assertEqual(owner._last_full_attempt, 100)
+                    owner._async_refresh_missing_measurements.assert_awaited_once()
+                    continue
                 if phase.startswith("timed_"):
                     snapshot.incomplete = False
                     snapshot.known_relays = {
@@ -9022,7 +9045,7 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                         order = []
                         owner._due_measurement_plans.return_value = ({}, {"T": 1}, None)
 
-                        async def mixed_read(*_, **kwargs):
+                        async def mixed_read(*_, owner=owner, order=order, **kwargs):
                             selected = kwargs["scope"]
                             order.append("P3" if selected.rotate_inventory else "P1")
                             self.assertEqual(
@@ -9035,15 +9058,19 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                             )
                             return snapshot
 
-                        async def measurement(_identity):
+                        async def measurement(_identity, owner=owner, order=order):
                             order.append("P2")
                             self.assertTrue(owner.has_priority_control_work())
                             self.assertFalse(
                                 owner.has_priority_control_work(allow_measurements=True)
                             )
 
-                        namespace["refresh_relay_modes"] = AsyncMock(side_effect=mixed_read)
-                        owner._async_refresh_missing_measurements.side_effect = measurement
+                        namespace["refresh_relay_modes"] = AsyncMock(
+                            side_effect=mixed_read
+                        )
+                        owner._async_refresh_missing_measurements.side_effect = (
+                            measurement
+                        )
                         self.assertIs(await refresh(owner), snapshot)
                         self.assertEqual(order, ["P1", "P2", "P3"])
                         self.assertEqual(owner._last_full_attempt, 100)

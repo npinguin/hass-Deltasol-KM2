@@ -1574,12 +1574,17 @@ class StartupCommissioningTests(unittest.IsolatedAsyncioTestCase):
         result = SimpleNamespace(
             controller=object(),
             selector_coverage={"pending": 0},
+            inventory_cursor=None,
             operational_deadline=MagicMock(return_value=30),
         )
         interval = namespace["_next_refresh_interval"]
         for seconds in (1, 5, 60, 120):
             owner.telemetry.update_interval = timedelta(seconds=seconds)
             self.assertEqual(interval(owner, result), timedelta(seconds=10))
+        result.inventory_cursor = "remaining"
+        self.assertEqual(interval(owner, result), timedelta(seconds=5))
+        result.inventory_cursor = None
+        self.assertEqual(interval(owner, result), timedelta(seconds=10))
 
     async def test_optional_probe_repeats_respect_operational_deadline(self):
         path = (

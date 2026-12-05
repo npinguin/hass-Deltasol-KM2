@@ -2762,9 +2762,12 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
         interval = result.operational_deadline(
             datetime.now(UTC), self._operational_refresh_interval()
         )
-        if result.selector_coverage["pending"] > 0:
-            # Bootstrap bounded selector batches on ordinary polling. A
-            # completed property grant does not complete selector discovery.
+        if (
+            result.selector_coverage["pending"] > 0
+            or result.inventory_cursor is not None
+        ):
+            # Finish the admitted bounded inventory rotation even after the
+            # last selector was attempted. Do not wait another full interval.
             return timedelta(seconds=MIN_SCAN_INTERVAL)
         if self._last_full_attempt is not None:
             # A scoped read must not reset the full-scan deadline.
@@ -3158,7 +3161,9 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
     def _due_measurement_plans(self, identity, live, catalog, *, http_failed):
         """Use the same eligibility and retry decision for planning and reading."""
         telemetry = self.telemetry
-        plans = self._measurement_plans(identity, live, catalog, http_failed=http_failed)
+        plans = self._measurement_plans(
+            identity, live, catalog, http_failed=http_failed
+        )
         context = (
             identity,
             self.data.changeset,
@@ -3727,7 +3732,13 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             # retains its outstanding objects for targeted recovery.
             full_due = (
                 self._last_full_attempt is None
-                or (previous is not None and previous.selector_coverage["pending"] > 0)
+                or (
+                    previous is not None
+                    and (
+                        previous.selector_coverage["pending"] > 0
+                        or previous.inventory_cursor is not None
+                    )
+                )
                 or monotonic() - self._last_full_attempt
                 >= INVENTORY_REFRESH_INTERVAL.total_seconds()
             )
@@ -3919,8 +3930,8 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             fallback_first = bool(
                 scope and scope.routine and not (scope.names or due.relays)
             )
+            timing_scope = scope
             if scope and scope.routine:
-                self._routine_priority = "measurement" if fallback_first else "control"
                 if (
                     not fallback_first
                     and (scope.rotate_inventory or (scope.objects and not retry_names))
@@ -3945,6 +3956,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                         monitoring_disabled=scope.monitoring_disabled,
                         routine=True,
                     )
+                self._routine_priority = "measurement" if fallback_first else "control"
         expected_snapshot = previous
 
         def guard():
@@ -3970,6 +3982,8 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
         def publish_progress(snapshot):
             nonlocal expected_snapshot
             guard()
+            if snapshot.controller is None and self.data and self.data.controller:
+                raise VBusError("Controller parameter access is unavailable")
             self.data = snapshot.reconcile(expected_snapshot)
             expected_snapshot = self.data
             self.async_update_listeners()
@@ -3994,6 +4008,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                 "occupied_seconds": 0.0,
                 "faulted": False,
             }
+
             async def read_scope(active_scope, baseline):
                 return await refresh_relay_modes(
                     self.telemetry,
@@ -4066,7 +4081,9 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                 if result is not self.data:
                     result = result.reconcile(self.data)
                 health = self.api.parameter_transport_health() or {}
-                self._observe_operating_timing(previous, result, scope, grant_metrics)
+                self._observe_operating_timing(
+                    previous, result, timing_scope, grant_metrics
+                )
                 optional = (
                     not recovering_controls
                     and not restoring_controls
