@@ -11160,9 +11160,19 @@ async def developer_smoke(directory, phase):
             assert prior["next_phase"] == phase
             assert prior["entry_id"] == entry.entry_id and prior["sensor"] == sensor
             print("COMMUNICATION_TIMED fixed startup start", flush=True)
-            async with asyncio.timeout(30):
-                await await_parameter_start(entry)
             runtime = entry.runtime_data
+            # As for the Automatic reload below, prove native readiness
+            # independently of the optional commissioning/capture task.
+            # Keep the 30s native deadline and existing 60s capture budget.
+            async with asyncio.timeout(60):
+                await await_native_control_recovery(
+                    vbus_owner(runtime), {SELECT_UID}, timeout=30
+                )
+                assert runtime.coordinator.last_update_success
+                assert entry.runtime_data is runtime
+                print("COMMUNICATION_TIMED fixed native owner ready", flush=True)
+                if runtime.parameter_start_task is not None:
+                    await asyncio.shield(runtime.parameter_start_task)
             fixed = runtime.coordinator.http_timing
             assert fixed.minimum_interval == 60
             capture = runtime.capture
