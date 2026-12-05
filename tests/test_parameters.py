@@ -8703,6 +8703,7 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
             "timed_budget",
             "timed_verified",
             "timed_mixed_fallback",
+            "timed_mixed_fallback_verified",
             "timed_missing_context",
         ):
             with self.subTest(phase=phase):
@@ -9029,7 +9030,10 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                     test.commissioning_status = (
                         "not_started" if phase == "timed_startup" else "deferred"
                     )
-                    test.due = Mock(return_value=phase != "timed_verified")
+                    test.due = Mock(
+                        return_value=phase
+                        not in ("timed_verified", "timed_mixed_fallback_verified")
+                    )
                     test.wait_reason = (
                         "communication_load_limit" if phase == "timed_budget" else None
                     )
@@ -9043,7 +9047,10 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                     snapshot.due_scope.return_value = parameters.RefreshScope(
                         names=frozenset({"operating"})
                     )
-                    if phase == "timed_mixed_fallback":
+                    if phase.startswith("timed_mixed_fallback"):
+                        # No published fallback value yet: an admitted P2 read
+                        # must defeat a pending optional timing reservation.
+                        self.assertFalse(owner.telemetry.fallback_keys)
                         order = []
                         owner._due_measurement_plans.return_value = ({}, {"T": 1}, None)
 
@@ -9075,6 +9082,10 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                         )
                         self.assertIs(await refresh(owner), snapshot)
                         self.assertEqual(order, ["P1", "P2", "P3"])
+                        self.assertEqual(
+                            snapshot.due_scope.call_args.kwargs["lead"], timedelta(0)
+                        )
+                        owner._due_measurement_plans.assert_called_once()
                         self.assertEqual(owner._last_full_attempt, 100)
                         self.assertIsNone(owner._routine_priority)
                         owner._async_performance_cycle.assert_awaited_once()

@@ -3874,6 +3874,20 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                             )
                         )
                     )
+                    # A missing measurement can already have an eligible P2
+                    # read before fallback_keys contains a published result.
+                    # Only reserve P3 inventory for timing when no such read
+                    # is admitted; use the same retry-aware plan for splitting.
+                    measurement_due = bool(
+                        (reserve or full_due or previous.failed_objects)
+                        and self._due_measurement_plans(
+                            identity,
+                            self.telemetry.data or {},
+                            self._configuration_catalog(),
+                            http_failed=False,
+                        )[1]
+                    )
+                    reserve = reserve and not measurement_due
                     rotate = full_due and not reserve
                     disabled = disabled_static_setting_names(
                         previous,
@@ -3935,12 +3949,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                 if (
                     not fallback_first
                     and (scope.rotate_inventory or (scope.objects and not retry_names))
-                    and self._due_measurement_plans(
-                        identity,
-                        self.telemetry.data or {},
-                        self._configuration_catalog(),
-                        http_failed=False,
-                    )[1]
+                    and measurement_due
                 ):
                     optional_scope = RefreshScope(
                         objects=scope.objects if not retry_names else frozenset(),
