@@ -251,7 +251,8 @@ class PairedPerformanceTests(unittest.IsolatedAsyncioTestCase):
                 with (
                     patch("qualify_ha.vbus_owner", return_value=relay),
                     patch(
-                        "qualify_ha.qualification_fixture_names", return_value=["Schema"]
+                        "qualify_ha.qualification_fixture_names",
+                        return_value=["Schema"],
                     ),
                     patch("qualify_ha.refresh_external_inventory", refresh),
                     patch("qualify_ha.await_native_control_recovery", recovery),
