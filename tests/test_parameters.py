@@ -7382,10 +7382,14 @@ class ParameterTests(unittest.TestCase):
             self.assertFalse(suspended.restoration_read_names())
             self.assertFalse(suspended.unresolved_control_reads(again, {first.name}))
             self.assertEqual(suspended.failed_recovery_scope(), (set(), set()))
+            # Recovery of an entire native object may also renew its healthy
+            # sibling. It must not withdraw or penalize that sibling.
+            self.assertIn(sibling_uid, suspended.configuration)
             self.assertEqual(
-                suspended.last_observation(sibling_uid),
-                initial.last_observation(sibling_uid),
+                suspended.configuration[sibling_uid].raw,
+                initial.configuration[sibling_uid].raw,
             )
+            self.assertNotIn(sibling.name, suspended.retry_counts)
             self.session.read_parameter_observations.side_effect = (
                 self.observe_parameters
             )
