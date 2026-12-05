@@ -58,6 +58,7 @@ LOAD_WINDOW_SECONDS = 60
 RELAY_RETRY_DELAYS = (2, 5)
 SESSION_FAILURE_GAPS = (2, 5, 10, 20, 30)
 NO_REFRESH_LEAD = timedelta(0)
+PROPERTY_RETRY_LIMIT = 3
 
 MODE_VALUES = {"Auto": 2, "Off": 0, "On": 4, "Min": 1, "Max": 3}
 OBSERVED_MODES = {value: name for name, value in MODE_VALUES.items()}
@@ -820,6 +821,12 @@ class RelayDiscovery:
     # Unexecuted property names and the proposed next cursor of a paused turn.
     # This is scheduling evidence, never authority or persisted controller state.
     inventory_pending: tuple[frozenset[str], str | None] | None = None
+    # Runtime-only consecutive unresolved property observations. Transport
+    # failures and unattempted/deferred work have their own existing evidence.
+    retry_counts: dict[str, int] = field(default_factory=dict)
+
+    def discovery_suspended(self, name):
+        return self.retry_counts.get(name, 0) >= PROPERTY_RETRY_LIMIT
 
     @property
     def selector_coverage(self):
@@ -878,6 +885,7 @@ class RelayDiscovery:
             cap.setting.name
             for uid, (cap, _) in self.retained_settings.items()
             if uid not in self.configuration
+            and not self.discovery_suspended(cap.setting.name)
             and self.property_reasons.get(cap.setting.name)
             not in ("inactive", "monitoring_disabled", "layout_mismatch")
         }
@@ -947,7 +955,8 @@ class RelayDiscovery:
         return {
             name
             for name in set(names) - observed
-            if self.property_reasons.get(name) not in ("inactive", "layout_mismatch")
+            if not self.discovery_suspended(name)
+            and self.property_reasons.get(name) not in ("inactive", "layout_mismatch")
             and (
                 name in known
                 or self.property_reasons.get(name)
@@ -1257,6 +1266,15 @@ class RelayDiscovery:
             capabilities=capabilities,
             configuration=configuration,
             selector_hints=selector_hints,
+            retry_counts={
+                name: count
+                for name, count in self.retry_counts.items()
+                if name not in dependents
+                and (
+                    not isinstance(capability, ConfigurationCapability)
+                    or name != capability.setting.name
+                )
+            },
             property_reasons={
                 name: reason
                 for name, reason in self.property_reasons.items()
@@ -1297,7 +1315,23 @@ class RelayDiscovery:
                 f"{known.controller.address:04X}/{known.changeset & 0xFFFFFFFF:08X}/"
                 f"{setting.name}/{setting.index}"
             )
+        retry = {}
+        if isinstance(known, ConfigurationCapability):
+            name = known.setting.name
+            count = self.retry_counts.get(name, 0)
+            retry = {
+                "retry_count": count,
+                "discovery_status": (
+                    "suspended"
+                    if self.discovery_suspended(name)
+                    or self.property_reasons.get(name) == "inactive"
+                    else "retry"
+                    if count
+                    else "active"
+                ),
+            }
         return {
+            **retry,
             "source": "vbus",
             "source_mapping": mapping,
             "property_identity": property_identity,
@@ -3469,8 +3503,11 @@ class RelayParameters:
                 setting.name
                 for setting in contracts
                 if (
-                    setting.object_key(profile.address) in objects
-                    or setting.name in names
+                    setting.name in names
+                    or (
+                        setting.object_key(profile.address) in objects
+                        and not previous.discovery_suspended(setting.name)
+                    )
                 )
                 and setting.name in candidates
             }
@@ -3505,7 +3542,10 @@ class RelayParameters:
                 uid: cap
                 for uid, cap in previous.configuration.items()
                 if physical_owners.get(cap.device.address) == cap.device
-                and cap.setting.object_key(profile.address) not in objects
+                and (
+                    cap.setting.object_key(profile.address) not in objects
+                    or previous.discovery_suspended(cap.setting.name)
+                )
                 and cap.setting.name not in selected_names
                 and cap.setting.name not in invalidated
                 and cap.setting.name not in suspended
@@ -3532,6 +3572,11 @@ class RelayParameters:
                 inventory_pending=(
                     None if scope.rotate_inventory else previous.inventory_pending
                 ),
+                retry_counts={
+                    name: count
+                    for name, count in previous.retry_counts.items()
+                    if name not in invalidated
+                },
                 property_reasons={
                     **{
                         name: reason
@@ -3773,6 +3818,11 @@ class RelayParameters:
             and previous.changeset == changeset
             else set()
         )
+        retry_counts = dict(snapshot.retry_counts)
+        if not scoped and previous is not None and (
+            previous.controller == controller and previous.changeset == changeset
+        ):
+            retry_counts = dict(previous.retry_counts)
         selected = {setting.object_key(profile.address) for setting in settings}
         failed = dict.fromkeys(
             key
@@ -3789,11 +3839,40 @@ class RelayParameters:
             else None
         )
         invalidated = set()
+        attempted = set()
+        transport_failed = set()
+        known_by_object = {}
+        if previous is not None and known_names:
+            for cap in previous.known_settings.values():
+                key = cap.setting.object_key(profile.address)
+                known_by_object.setdefault(key, set()).add(cap.setting.name)
 
         def invalidate(changed):
             if changed:
                 dependents, _, _ = prior_live.affected_configuration(*changed)
                 invalidated.update(dependents | changed)
+                for name in dependents | changed:
+                    retry_counts.pop(name, None)
+
+        def settled(name):
+            return (
+                reasons.get(name)
+                in ("inactive", "monitoring_disabled", "layout_mismatch")
+                or retry_counts.get(name, 0) >= PROPERTY_RETRY_LIMIT
+            )
+
+        def remaining_failures():
+            live = {cap.setting.name for cap in configuration.values()}
+            return tuple(
+                key
+                for key in failed
+                if key in transport_failed
+                or not (known_by_object.get(key, set()) & attempted)
+                or any(
+                    name not in live and not settled(name)
+                    for name in known_by_object[key]
+                )
+            )
 
         if prior_live is not None:
             changed = set()
@@ -3830,7 +3909,7 @@ class RelayParameters:
             retained_failures = tuple(
                 dict.fromkeys(
                     [
-                        *failed,
+                        *remaining_failures(),
                         *(key for key in prior_failures if key in pending_failures),
                     ]
                 )
@@ -3843,7 +3922,8 @@ class RelayParameters:
                     **times,
                 },
                 incomplete=bool(retained_failures) if deferred else True,
-                failed_objects=retained_failures if deferred else tuple(failed),
+                failed_objects=retained_failures if deferred else remaining_failures(),
+                retry_counts=dict(retry_counts),
                 property_reasons=dict(reasons),
                 # A foreground action can supersede this scan between grants.
                 # Only the final result commits the background rotation cursor.
@@ -3878,6 +3958,7 @@ class RelayParameters:
                 pending_names.update(setting.name for setting in batch)
                 return checkpoint(deferred=True)
             except VBusTransientError as error:
+                transport_failed.update(grant_objects(batch))
                 # Keep completed observations; unread controls remain
                 # historical. Commissioned refreshes stop after the first
                 # channel fault instead of continuing optional grants.
@@ -3922,20 +4003,25 @@ class RelayParameters:
                 # An attempted known property without verified readback
                 # remains P1. Only a proven invalid contract ends that demand.
                 observed_names = {cap.setting.name for cap in observed.values()}
+                batch_names = {setting.name for setting in batch}
+                attempted.update(batch_names)
+                for name in batch_names & known_names:
+                    if name in observed_names or reasons.get(name) in (
+                        "inactive",
+                        "monitoring_disabled",
+                        "layout_mismatch",
+                    ):
+                        retry_counts.pop(name, None)
+                    else:
+                        retry_counts[name] = retry_counts.get(name, 0) + 1
                 for setting in batch:
                     if (
                         setting.name not in known_names
                         or setting.name in observed_names
                     ):
                         continue
-                    reason = reasons.setdefault(
-                        setting.name, "requirements_not_confirmed"
-                    )
-                    if reason not in (
-                        "inactive",
-                        "monitoring_disabled",
-                        "layout_mismatch",
-                    ):
+                    reasons.setdefault(setting.name, "requirements_not_confirmed")
+                    if not settled(setting.name):
                         failed.setdefault(setting.object_key(profile.address), None)
             if progressive and index + 1 < len(grants):
                 yield checkpoint()
@@ -3945,18 +4031,20 @@ class RelayParameters:
         live_names = {cap.setting.name for cap in configuration.values()}
         for setting in settings:
             if setting.name in known_names - live_names:
-                reason = reasons.setdefault(setting.name, "requirements_not_confirmed")
-                if reason not in ("inactive", "monitoring_disabled", "layout_mismatch"):
+                reasons.setdefault(setting.name, "requirements_not_confirmed")
+                if not settled(setting.name):
                     failed.setdefault(setting.object_key(profile.address), None)
         if scoped:
             for name in (scope.names & known_names) - live_names:
                 reasons.setdefault(name, "requirements_not_confirmed")
+        remaining = remaining_failures()
         return replace(
             snapshot,
             configuration=configuration,
             observation_times=times,
-            incomplete=bool(failed),
-            failed_objects=tuple(failed),
+            incomplete=bool(remaining),
+            failed_objects=remaining,
+            retry_counts=retry_counts,
             property_reasons=reasons,
         )
 

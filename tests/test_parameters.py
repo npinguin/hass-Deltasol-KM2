@@ -7360,13 +7360,46 @@ class ParameterTests(unittest.TestCase):
                 again.unresolved_control_reads(failed, {first.name}), {first.name}
             )
             self.assertIn(sibling_uid, again.configuration)
+            self.assertEqual(failed.retry_counts[first.name], 1)
+            self.assertEqual(again.retry_counts[first.name], 2)
+            suspended = self.api.discover(
+                telemetry(), previous=again, scope=scope
+            ).reconcile(again)
+            self.assertEqual(suspended.retry_counts[first.name], 3)
+            self.assertTrue(suspended.discovery_suspended(first.name))
+            self.assertEqual(suspended.property_quality(first_uid), "read_refused")
+            self.assertEqual(
+                suspended.source_attributes(first_uid, available=False)["retry_count"],
+                3,
+            )
+            self.assertEqual(
+                suspended.source_attributes(first_uid, available=False)[
+                    "discovery_status"
+                ],
+                "suspended",
+            )
+            self.assertFalse(suspended.failed_objects)
+            self.assertFalse(suspended.restoration_read_names())
+            self.assertFalse(suspended.unresolved_control_reads(again, {first.name}))
+            self.assertEqual(suspended.failed_recovery_scope(), (set(), set()))
+            self.assertEqual(
+                suspended.last_observation(sibling_uid),
+                initial.last_observation(sibling_uid),
+            )
             self.session.read_parameter_observations.side_effect = (
                 self.observe_parameters
             )
             self.values[first.name] = (100, 1)
+            # Periodic inventory, not immediate recovery, re-admits the property.
             recovered = self.api.discover(
-                telemetry(), previous=again, scope=scope
-            ).reconcile(again)
+                telemetry(),
+                previous=suspended,
+                scope=parameters.RefreshScope(rotate_inventory=True),
+            ).reconcile(suspended)
+            self.assertFalse(recovered.discovery_suspended(first.name))
+            self.assertEqual(
+                recovered.source_attributes(first_uid, available=True)["retry_count"], 0
+            )
             self.assertEqual(recovered.configuration[first_uid].raw, 1)
             self.assertFalse(recovered.failed_objects)
             self.assertFalse(recovered.restoration_read_names())
