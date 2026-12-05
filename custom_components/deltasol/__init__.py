@@ -2649,7 +2649,8 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             snapshot
             and snapshot.controller
             and self.telemetry.last_update_success
-            and find_profile(self.telemetry.observed_inventory)[1] == snapshot.controller
+            and find_profile(self.telemetry.observed_inventory)[1]
+            == snapshot.controller
             and not self._control_recovery
             and not self._pending_relay_recovery
         )
