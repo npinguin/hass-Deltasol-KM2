@@ -94,7 +94,6 @@ from .discovery import (
 )
 from .parameters import (
     FAILED_OBJECTS_PER_REFRESH,
-    MODE_VALUES,
     ConfigurationConstraintRejected,
     ConfigurationWriteUncertain,
     RefreshScope,

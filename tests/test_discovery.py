@@ -190,6 +190,57 @@ class HttpTimingTests(unittest.TestCase):
         owner._http_runtime = None
         self.assertFalse(allowed(owner))
 
+    def test_vbus_priority_is_independent_of_http_calibration(self):
+        path = (
+            Path(__file__).resolve().parents[1]
+            / "custom_components/deltasol/__init__.py"
+        )
+        methods = [
+            node
+            for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+            and node.name in ("has_priority_control_work", "_async_performance_step")
+        ]
+        namespace = {"datetime": datetime, "UTC": UTC}
+        exec(  # noqa: S102
+            compile(ast.Module(body=methods, type_ignores=[]), str(path), "exec"),
+            namespace,
+        )
+        owner = SimpleNamespace(
+            _control_recovery=False,
+            _pending_relay_recovery=set(),
+            _pending_names=set(),
+            _pending_weekly_owners=set(),
+        )
+        priority = namespace["has_priority_control_work"]
+        self.assertFalse(priority(owner))
+        for demand in (
+            owner._pending_relay_recovery,
+            owner._pending_names,
+            owner._pending_weekly_owners,
+        ):
+            demand.add("pending")
+            self.assertTrue(priority(owner))
+            demand.clear()
+        owner._control_recovery = True
+        self.assertTrue(priority(owner))
+        test = MagicMock()
+        test.due.return_value = True
+        owner.runtime = SimpleNamespace(closing=False, performance_test=test)
+        owner.telemetry = SimpleNamespace(
+            http_timing=SimpleNamespace(active=True, requested=True)
+        )
+        step = namespace["_async_performance_step"]
+        # An actually running HTTP trial suspends optional VBus probes;
+        # merely queued HTTP work cannot hide real VBus recovery.
+        asyncio.run(step(owner, None, None))
+        self.assertEqual(test.wait_reason, "http_calibration")
+        test.finish.assert_not_called()
+        owner.telemetry.http_timing.active = False
+        asyncio.run(step(owner, None, None))
+        test.finish.assert_called_once()
+        self.assertEqual(test.finish.call_args.args[0], "transport_fault")
+
     def test_startup_calibration_uses_native_poll_windows(self):
         path = (
             Path(__file__).resolve().parents[1]
