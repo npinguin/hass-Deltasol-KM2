@@ -48,7 +48,7 @@ function journey(){
     check(brandRequest?.startsWith("/api/brands/integration/deltasol/"),"HA brand source not used");
     check(panel.brandUrl,"Native brand not available");
     const logo=root.querySelector("header .brand");
-    check(logo.getBoundingClientRect().width>=60,"Brand still too small");
+    check(logo.getBoundingClientRect().width>=60&&logo.getBoundingClientRect().height>=60,"Brand still too small");
     const menu=root.querySelector("header [data-ha-menu]");
     check(menu?.getBoundingClientRect().width>=44&&menu.getAttribute("aria-label"),"Accessible menu target missing");
     let menuEvents=0;
