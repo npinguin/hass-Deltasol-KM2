@@ -4108,11 +4108,44 @@ async def qualify(directory, phase):
         # The native report/reload and configuration-journal regression is
         # one journey: exercise it before the logging setting is changed
         # below. No separate developer or final-upgrade repetition.
+        prior = vbus_owner(entry.runtime_data).data
+        cohort = set(prior.capabilities) | set(prior.configuration)
+        mixer = entity("Anlage_Wf1_Mischer_TZiel", "number")
+        assert mixer and hass.states.get(mixer).state not in (
+            "unknown",
+            "unavailable",
+        )
+        native_entities = {
+            row.unique_id: row.entity_id
+            for row in registry.entities.values()
+            if row.config_entry_id == entry.entry_id
+            and row.unique_id in cohort
+            and not row.disabled_by
+            and (state := hass.states.get(row.entity_id)) is not None
+            and state.state not in ("unknown", "unavailable")
+        }
         await native_vbus_performance_test(hass, entry, registry)
         with patch("custom_components.deltasol.parameters.SESSION_GAP_SECONDS", 0.05):
             await native_configuration_change_lifecycle(
                 hass, entry, registry, request=change_request
             )
+            # Journal readiness proves only its logging Number. Before the
+            # next semantic action, prove the complete earlier live cohort
+            # autonomously returned on the actual replacement owner.
+            restored = vbus_owner(entry.runtime_data)
+            mutations = (Peer.writes, Peer.saves, Peer.bulk_saves)
+            await await_native_control_recovery(restored, cohort)
+            await hass.async_block_till_done()
+            assert restored.data.controller == prior.controller
+            assert restored.data.changeset == prior.changeset
+            for uid, target in native_entities.items():
+                row = registry.async_get(target)
+                assert row and row.unique_id == uid, (uid, target)
+                state = hass.states.get(target)
+                assert state and state.state not in ("unknown", "unavailable"), target
+            assert entity("Anlage_Wf1_Mischer_TZiel", "number") == mixer
+            assert (Peer.writes, Peer.saves, Peer.bulk_saves) == mutations
+            print("NATIVE_CONTRACT configuration reload full cohort PASS", flush=True)
 
         before_cooling = Peer.saves
         await number("Anlage_Wf1_Mischer_TZiel", 158)
@@ -8986,15 +9019,39 @@ async def await_native_control_recovery(relay, expected=(), *, timeout=90):
     """Observe autonomous HA polling; do not trigger recovery from the test."""
     # The exact predecessor and candidate must regain the same positive
     # native capability set before the shared lifecycle continues.
-    async with asyncio.timeout(timeout):
-        while (
-            not relay.last_update_success
-            or getattr(relay, "_control_recovery", False)
-            or relay._pending_relay_recovery
-            or not set(expected)
-            <= (relay.data.capabilities.keys() | relay.data.configuration.keys())
-        ):
-            await asyncio.sleep(0.1)
+    expected = set(expected)
+    try:
+        async with asyncio.timeout(timeout):
+            while (
+                not relay.last_update_success
+                or getattr(relay, "_control_recovery", False)
+                or relay._pending_relay_recovery
+                or relay.data is None
+                or not expected
+                <= (relay.data.capabilities.keys() | relay.data.configuration.keys())
+            ):
+                await asyncio.sleep(0.1)
+    except TimeoutError as error:
+        snapshot = relay.data
+        live = (
+            snapshot.capabilities.keys() | snapshot.configuration.keys()
+            if snapshot is not None
+            else set()
+        )
+        raise AssertionError(
+            "Native control cohort did not recover autonomously",
+            {
+                "missing": sorted(expected - live),
+                "current": relay.last_update_success,
+                "control_recovery": getattr(relay, "_control_recovery", False),
+                "pending_relays": sorted(relay._pending_relay_recovery),
+                "pending_properties": sorted(relay._pending_names),
+                "inventory_deadline": relay._last_full_attempt,
+                "inventory_cursor": getattr(snapshot, "inventory_cursor", None),
+                "selectors": getattr(snapshot, "selector_coverage", None),
+                "transport": relay.api.parameter_transport_health(),
+            },
+        ) from error
 
 
 async def start_held_capture(hass, entry, button):
