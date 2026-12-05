@@ -3312,11 +3312,21 @@ class RelayParameters:
                 for cap in known_settings.values():
                     if cap.setting.weekly_slot and owner_names.intersection(cap.owners):
                         objects.add(("weekly", cap.setting.weekly_slot))
-            # Each selected property revalidates its own installed selector
-            # in the grant. Only shared weekly links need a planning read.
-            observed = {name: fresh[name] for name in owners if name in fresh}
+            # A restored day records its value, not live timer ownership.
+            # Resolve the current reference pool once for explicitly selected
+            # historical programs, before planning their normal verified reads.
+            reference_candidates = (
+                {owner.name: owner.index for owner in profile.weekly_owners}
+                if recover_weekly_owners
+                else owners
+            )
+            observed = {
+                name: fresh[name] for name in reference_candidates if name in fresh
+            }
             remaining_owners = {
-                name: index for name, index in owners.items() if name not in observed
+                name: index
+                for name, index in reference_candidates.items()
+                if name not in observed
             }
             if remaining_owners:
                 observed.update(
@@ -3514,6 +3524,15 @@ class RelayParameters:
         scoped = scope is not None and previous is not None
         if scoped and previous.controller != controller:
             raise VBusError("Controller identity changed during discovery")
+        recover_weekly_owners = scoped and any(
+            cap.setting.weekly_slot is not None
+            and not cap.owners
+            and (
+                cap.setting.name in scope.names
+                or ("weekly", cap.setting.weekly_slot) in scope.objects
+            )
+            for cap in previous.known_settings.values()
+        )
         local_plan = (
             scoped
             and scope.names
@@ -3522,6 +3541,7 @@ class RelayParameters:
             and not scope.objects
             and not scope.owners
             and not scope.recovery_relays
+            and not recover_weekly_owners
             and not previous.failed_objects
             and previous.profile == profile
             and previous.changeset is not None

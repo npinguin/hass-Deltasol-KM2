@@ -2434,6 +2434,34 @@ class ParameterTests(unittest.TestCase):
         prior = self.api.discover(telemetry(), hints, catalogue)
         scope = parameters.RefreshScope(objects=frozenset({("weekly", 1)}))
 
+        # Restart retains the day words but intentionally not live owner
+        # authority. A named restoration read must find the real link before
+        # any optional selector rotation, with no supplied capture hints.
+        restored = parameters.RelayDiscovery.restore_inventory(
+            json.loads(json.dumps(prior.inventory_checkpoint())),
+            prior.profile,
+            prior.controller,
+            prior.changeset,
+            catalogue,
+        )
+        self.assertIn(cap.unique_id, restored.known_settings)
+        self.assertFalse(restored.known_settings[cap.unique_id].owners)
+        self.assertFalse(restored.configuration)
+        named = parameters.RefreshScope(names=frozenset({day}))
+        recovered = self.api.discover(
+            telemetry(), {}, catalogue, restored, scope=named
+        ).reconcile(restored)
+        self.assertEqual(recovered.configuration[cap.unique_id], cap)
+        self.values[owner.name] = (owner.index, 0)
+        detached = self.api.discover(
+            telemetry(), {}, catalogue, restored, scope=named
+        ).reconcile(restored)
+        self.assertNotIn(cap.unique_id, detached.configuration)
+        self.assertIn(cap.unique_id, detached.known_settings)
+        self.values[owner.name] = (owner.index, 1)
+        self.session.write_verified.assert_not_called()
+        self.session.write_packed_verified.assert_not_called()
+
         # One real existing program, with actual grant reads counted. Once
         # detached, only its selector rotates; a new link restores the same
         # capability and does not rely on its historical packed value.
