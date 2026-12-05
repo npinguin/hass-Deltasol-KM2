@@ -10510,13 +10510,19 @@ async def native_automatic_vbus_profile(hass, entry, registry):
                     and timing.latest
                     and not timing.active
                     and not timing.requested
+                    and not timing.continuation_pending
+                    and timing.recovery_at is None
+                    and not telemetry.http_recovery_reason
+                    and telemetry.last_update_success
                 ):
                     profiles = (report_id, timing.latest["finished_at"])
+                    polls = telemetry.http_statistics["successful_polls"]
                     if joint is None or joint[:2] != profiles:
-                        joint = (*profiles, telemetry.http_revision)
+                        joint = (*profiles, polls)
                     elif (
-                        telemetry.http_revision >= joint[2] + 2
+                        polls >= joint[2] + 2
                         and telemetry.http_statistics["comparable_poll_windows"] >= 2
+                        and not timing.degraded_windows
                     ):
                         break
                 else:
