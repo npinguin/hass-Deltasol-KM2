@@ -10572,8 +10572,9 @@ async def developer_smoke(directory, phase):
     phase_started = time.time()
     performance = phase in ("smoke-performance-cold", "smoke-performance-restored")
     initial_smoke = phase in ("smoke", "smoke-browser")
-    cold = initial_smoke or phase == "smoke-performance-cold"
-    if phase == "smoke-performance-cold":
+    communication = phase == "smoke-communication"
+    cold = initial_smoke or phase == "smoke-performance-cold" or communication
+    if phase == "smoke-performance-cold" or communication:
         archive = directory / "deltasol" / "BXPLUS_2.08.zip"
         archive.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile("/reference/BXPLUS_2.08.zip", archive)
@@ -10614,7 +10615,6 @@ async def developer_smoke(directory, phase):
         "smoke-archive-stored",
         "smoke-monitoring-stored",
         "smoke-performance-restored",
-        "smoke-communication",
     ):
         config["http"] = {"server_host": "127.0.0.1", "server_port": 18123}
     sys.path.insert(0, str(directory))
@@ -10848,6 +10848,8 @@ async def developer_smoke(directory, phase):
         print("DEVELOPER_VBUS offline recovery and paused reload PASS", flush=True)
 
     try:
+        if communication:
+            pacing.enter_context(qualification_capture_filter())
         if performance or phase == "smoke-monitoring-stored":
             pacing.enter_context(qualification_capture_filter())
             pacing.enter_context(
@@ -10903,7 +10905,62 @@ async def developer_smoke(directory, phase):
         )
         assert sensor and float(hass.states.get(sensor).state) == 42
 
-        if phase == "smoke-communication":
+        if communication:
+            # Native onboarding and actual capture establish the restored
+            # fixed-interval state independently of the comparative workload.
+            with (
+                patch("custom_components.deltasol.parameters.SESSION_GAP_SECONDS", 0.05),
+                patch("custom_components.deltasol.DISCOVERY_BATCH_GAP_SECONDS", 0.02),
+            ):
+                options = hass.config_entries.options
+                result = await options.async_init(entry.entry_id)
+                assert result["step_id"] == "init"
+                result = await options.async_configure(
+                    result["flow_id"],
+                    {
+                        "vbus_password": "local-test",
+                        "keep_connected": False,
+                        "scan_interval": 60,
+                        "periodic_vbus_performance_test": False,
+                    },
+                )
+                assert result["type"] == "create_entry", result
+                await hass.async_block_till_done()
+                await await_parameter_start(entry)
+                runtime = entry.runtime_data
+                if runtime.auto_start_task:
+                    await runtime.auto_start_task
+                if runtime.capture_task:
+                    await runtime.capture_task
+                assert runtime.capture and runtime.capture.status == "complete"
+            telemetry = entry.runtime_data.coordinator
+            button = registry.async_get_entity_id(
+                "button", "deltasol", f"{entry.entry_id}_vbus_performance_test"
+            )
+            assert button and telemetry.last_update_success
+            assert telemetry.http_timing_evidence(telemetry.data or {})[0] is None
+            previous = telemetry.http_timing.last_result
+            mutations = (Peer.writes, Peer.saves, Peer.bulk_saves)
+            await hass.services.async_call(
+                "button", "press", {"entity_id": button}, blocking=True
+            )
+            await telemetry.async_refresh()
+            timing = telemetry.http_timing
+            assert timing.last_result is not previous
+            assert timing.status == "insufficient_timestamp_evidence", timing.last_result
+            assert not timing.active and not timing.requested
+            assert telemetry.update_interval.total_seconds() == 60
+            assert not vbus_owner(entry.runtime_data).api.parameter_timing().get("report")
+            assert (Peer.writes, Peer.saves, Peer.bulk_saves) == mutations
+            print("NATIVE_CONTRACT healthy untimed recalibration PASS", flush=True)
+
+            # No accelerated clocks or injected measurements in the actual
+            # Automatic test. Restore a real timed peer and use native reload.
+            Peer.paced_wire = (0.05, 0.01, 0.05)
+            Peer.paced_renewal_gap = 0.0
+            Peer.all_packet_timestamps = True
+            Peer.packet_timestamp = int(time.time())
+            Peer.snapshot_timestamp = Peer.packet_timestamp
             await native_automatic_vbus_profile(hass, entry, registry)
             return
 
@@ -11456,11 +11513,6 @@ def main():
         # A healthy timed loopback controller with no manual overrides.
         # This is external peer behavior, never a modified integration clock.
         Peer.mode = Peer.em_mode = 2
-        Peer.paced_wire = (0.05, 0.01, 0.05)
-        Peer.paced_renewal_gap = 0.0
-        Peer.all_packet_timestamps = True
-        Peer.packet_timestamp = int(time.time())
-        Peer.snapshot_timestamp = Peer.packet_timestamp
     Peer.persistent_file = directory / "qualification-peer-settings.json"
     Peer.weekly_file = directory / "qualification-peer-weekly.json"
     if Peer.weekly_file.exists():

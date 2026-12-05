@@ -190,6 +190,24 @@ with ZipFile(package) as archive:
         assert (installed / name).read_bytes() == archive.read(name), name
 PY
 }
+if [[ "$phase" == communication ]]; then
+  P="$Q/communication"
+  config="$P/custom_components/deltasol"
+  test ! -e "$config"
+  mkdir -p "$config"
+  unzip -q "$Q/deltasol.zip" -d "$config"
+  verify_installed_package "$Q/deltasol.zip" "$config"
+  container="deltasol-qualification-communication"
+  trap 'docker rm -f "$container" >/dev/null 2>&1 || true' EXIT
+  timeout --kill-after=15s 300 docker run --rm --name "$container" \
+    --network host --entrypoint python3 \
+    -e PYTHONDONTWRITEBYTECODE=1 \
+    -v "$P:/qualification" \
+    -v "$GITHUB_WORKSPACE/tests/qualify_ha.py:/qualify.py:ro" \
+    -v "$Q/BXPLUS_2.08.zip:/reference/BXPLUS_2.08.zip:ro" \
+    "$HA_IMAGE" /qualify.py /qualification smoke-communication
+  exit 0
+fi
 if [[ "$phase" == performance ]]; then
   variant="${2:?performance variant required}"
   scenario="${3:?performance scenario required}"

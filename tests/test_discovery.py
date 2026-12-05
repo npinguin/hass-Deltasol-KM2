@@ -414,6 +414,21 @@ class HttpTimingTests(unittest.TestCase):
         self.assertTrue(deferred.http_startup_trial)
         self.assertEqual(deferred.http_timing.samples, [])
 
+        untimed = owner()
+        untimed.http_timing_evidence.return_value = (None, 0, None)
+        untimed.prepare_http_timing(runtime)
+        untimed.http_timing.request()
+        untimed._observe_http_timing({})
+        self.assertFalse(untimed.http_timing.requested)
+        self.assertFalse(untimed.http_timing.active)
+        self.assertEqual(
+            untimed.http_timing.status, "insufficient_timestamp_evidence"
+        )
+        self.assertEqual(untimed.update_interval, timedelta(seconds=5))
+        untimed.http_timing_evidence.return_value = ("gateway", 2, 0)
+        untimed._observe_http_timing({})
+        self.assertTrue(untimed.http_timing.active)
+
         failed = owner()
         failed.prepare_http_timing(runtime)
         failed._stop_http_timing_on_failure()
@@ -1010,6 +1025,12 @@ class VBusPerformanceTests(unittest.TestCase):
             )
             self.observe(test, names)
         self.assertEqual(test.last_probe_http_revision, 10)
+        test.samples[-1]["timing"] = {
+            "candidate": 0,
+            "actual_gap": 0.05,
+            "http_context": context,
+            "renewal_revision": None,
+        }
         test.continue_renewal_workload(11, self.now, 20)
         self.assertFalse(test.renewal_ready(11, True, self.now))
         self.assertTrue(test.renewal_ready(12, True, self.now))
@@ -1019,6 +1040,87 @@ class VBusPerformanceTests(unittest.TestCase):
         self.assertEqual(test.latest["reason"], "http_renewal_timeout")
         self.assertEqual(test.commissioning_status, "insufficient_timing_evidence")
         self.assertFalse(test.due(self.now))
+
+    def test_first_and_final_timed_cohorts_reserve_real_renewal_windows(self):
+        test = discovery.VBusPerformanceTest(periodic=False, keep_connected=False)
+        context = "a" * 64
+        test.request()
+
+        def sample(revision):
+            names = test.plan(
+                self.snapshot,
+                self.inventory,
+                self.now,
+                http_context=context,
+                http_revision=revision,
+            )
+            self.observe(test, names)
+            test.last_probe_session = len(test.samples)
+            test.samples[-1]["timing"] = {
+                "candidate": 0,
+                "actual_gap": 0.001,
+                "http_context": context,
+                "renewal_revision": None,
+                "margin_confirmed": True,
+            }
+            test.samples[-1]["tcp_connections"] = 1
+            test.continue_renewal_workload(revision, self.now, 10)
+
+        for _ in range(3):
+            sample(10)
+        self.assertEqual(test.renewal_after_revision, 10)
+        self.assertIsNotNone(test.renewal_deadline)
+        self.assertFalse(test.renewal_ready(10, True, self.now))
+        test.observe_renewal_opportunity(
+            context, 11, {"sessions_before": 3, "sessions_after": 4}, True
+        )
+        self.assertEqual(test._renewal_count(), 0)
+        test.observe_renewal_opportunity(
+            context, 11, {"sessions_before": 3, "sessions_after": 3}, True
+        )
+        self.assertEqual(test._renewal_count(), 1)
+        self.assertTrue(test.renewal_ready(12, False, self.now))
+        for _ in range(3):
+            sample(12)
+        self.assertEqual(test.renewal_after_revision, 12)
+        test.observe_renewal_opportunity(
+            context, 13, {"sessions_before": 6, "sessions_after": 6}, True
+        )
+        self.assertEqual(test._renewal_count(), 2)
+        self.assertIsNone(test.renewal_deadline)
+        self.assertIsNone(test.renewal_after_revision)
+        while test.active:
+            self.observe(
+                test,
+                test.plan(self.snapshot, self.inventory, self.now, http_context=context),
+            )
+        self.assertEqual(test.latest["maximum_verified_batch"], 16)
+        self.assertIsNotNone(
+            test.measured_transport_profile(self.snapshot, context, 0, 10)
+        )
+
+        # A final scalar observation may be retained until its real HTTP
+        # window completes; never request an extra thirteenth scalar grant.
+        test.request()
+        for _ in range(12):
+            names = test.plan(
+                self.snapshot, self.inventory, self.now,
+                http_context=context, http_revision=20,
+            )
+            rows = {
+                name: vbus.ParameterObservation(index, 1, "read")
+                for name, index in names.items()
+            }
+            test.record(
+                names, rows, {}, {"sessions": 1}, 0.1,
+                (1, 0), (1, 0), defer_completion=True,
+            )
+        self.assertTrue(test.workload_complete)
+        self.assertFalse(
+            test.plan(self.snapshot, self.inventory, self.now, http_context=context)
+        )
+        test.finish(None, self.now)
+        self.assertEqual(len(test.latest["samples"]), 12)
 
     def test_quiet_http_renewal_is_attributed_to_the_prior_measured_gap(self):
         test = discovery.VBusPerformanceTest()
@@ -1369,6 +1471,7 @@ class StartupCommissioningTests(unittest.IsolatedAsyncioTestCase):
             namespace,
         )
         owner = SimpleNamespace(
+            runtime=SimpleNamespace(performance_test=discovery.VBusPerformanceTest()),
             telemetry=SimpleNamespace(update_interval=timedelta(seconds=5)),
             _last_full_attempt=50,
             _operating_timing_cycles=[],

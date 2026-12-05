@@ -800,9 +800,43 @@ class VBusPerformanceTest:
         if self.renewal_after_revision is not None and (
             revision <= self.renewal_after_revision or not renewed
         ):
-            self.wait_reason = "awaiting_http_renewal"
-            return False
+            # A previously attributed window remains valid even when a
+            # later ordinary poll is not itself comparable.
+            if (
+                self.last_probe_http_revision is None
+                or self.last_probe_http_revision <= self.renewal_after_revision
+            ):
+                self.wait_reason = "awaiting_http_renewal"
+                return False
         return True
+
+    def _quiet_sample(self):
+        if not self.samples:
+            return None
+        sample = self.samples[-1]
+        timing = sample.get("timing")
+        if (
+            verified_performance_sample(sample)
+            and timing
+            and timing["http_context"] == self.active_http_context
+            and timing["candidate"]
+            <= timing["actual_gap"]
+            <= timing["candidate"] + max(0.25, timing["candidate"] * 0.15)
+        ):
+            return timing
+        return None
+
+    def _renewal_count(self):
+        return len(
+            {
+                timing["renewal_revision"]
+                for sample in self.samples
+                if verified_performance_sample(sample)
+                and (timing := sample.get("timing"))
+                and timing["http_context"] == self.active_http_context
+                and timing["renewal_revision"] is not None
+            }
+        )
 
     def observe_renewal_opportunity(self, context, revision, poll, renewed):
         """Attribute a quiet HTTP renewal to the immediately preceding probe.
@@ -826,39 +860,26 @@ class VBusPerformanceTest:
             or poll.get("active_session_after") is not None
         ):
             return
-        sample = self.samples[-1]
-        timing = sample.get("timing")
-        if (
-            not verified_performance_sample(sample)
-            or not timing
-            or timing["http_context"] != context
-            or timing["renewal_revision"] is not None
-            or not (
-                timing["candidate"]
-                <= timing["actual_gap"]
-                <= timing["candidate"] + max(0.25, timing["candidate"] * 0.15)
-            )
-        ):
+        timing = self._quiet_sample()
+        if not timing or timing["renewal_revision"] is not None:
             return
         timing["renewal_revision"] = revision
         timing["renewal_basis"] = "quiet_after_probe"
         self.last_probe_http_revision = revision
+        if self._renewal_count() >= 2:
+            self.renewal_after_revision = self.renewal_deadline = None
 
     def continue_renewal_workload(self, revision, now, interval):
-        """Leave space between probe cohorts until two renewal windows exist."""
-        if (
-            self.active
-            and self.renewal_deadline is not None
-            and len(self.samples) % PERFORMANCE_REPEATS == 0
-            and len(
-                {
-                    sample["timing"]["renewal_revision"]
-                    for sample in self.samples
-                    if sample.get("timing", {}).get("renewal_revision") is not None
-                }
-            )
-            < 2
-        ):
+        """Reserve real renewal opportunities from the first eligible cohort."""
+        if not self.active or not self.active_http_context:
+            return
+        if self._renewal_count() >= 2:
+            self.renewal_after_revision = self.renewal_deadline = None
+            return
+        if len(self.samples) % PERFORMANCE_REPEATS:
+            return
+        timing = self._quiet_sample()
+        if timing and timing["renewal_revision"] is None:
             self.wait_for_renewal(revision, now, interval)
 
     def probe_candidate(self, snapshot, http_context, minimum, idle_limit):
@@ -1167,6 +1188,12 @@ class VBusPerformanceTest:
             {min(size, len(self.parameters)) for size in (1, 4, 8, BATCH_SIZE)}
         )
 
+    @property
+    def workload_complete(self):
+        return self.active and len(self.samples) == (
+            len(self.stages()) * PERFORMANCE_REPEATS
+        )
+
     def plan(self, snapshot, inventory, now, *, http_context=None, http_revision=None):
         """One cumulative, repeatable batch, never an unverified parameter scan."""
         current = performance_parameters(snapshot, inventory)
@@ -1221,6 +1248,8 @@ class VBusPerformanceTest:
         elif self.last_probe_http_revision is None:
             self.last_probe_http_revision = http_revision
         self.wait_reason = None
+        if self.workload_complete:
+            return {}
         size = self.stages()[len(self.samples) // PERFORMANCE_REPEATS]
         return dict(self.parameters[:size])
 
@@ -1236,6 +1265,7 @@ class VBusPerformanceTest:
         reason=None,
         *,
         timing=None,
+        defer_completion=False,
     ):
         """Attribute only the grant performed under the shared transport lock."""
         verified = sum(
@@ -1287,7 +1317,7 @@ class VBusPerformanceTest:
                 **({"timing": timing} if timing else {}),
             }
         )
-        if reason or len(self.samples) == len(self.stages()) * PERFORMANCE_REPEATS:
+        if reason or (self.workload_complete and not defer_completion):
             self.finish(reason, datetime.now(UTC))
 
     def finish(self, reason, now):

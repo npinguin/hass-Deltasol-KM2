@@ -2159,20 +2159,20 @@ class DeltasolHttpCoordinator(DataUpdateCoordinator):
                 coupled, self.http_revision, self.http_poll_evidence or {}, comparable
             )
         if (
-            context
-            and count
-            and self._http_timing_allowed()
+            self._http_timing_allowed()
             and not self.http_recovery_reason
             and timing.due(now)
-            and timing.start(
+        ):
+            # A healthy untimed source is a completed insufficient-evidence
+            # attempt, not an indefinitely queued request.
+            started = timing.start(
                 context,
                 count,
                 now,
                 duration=duration,
                 revalidate=startup and not timing.requested,
             )
-        ):
-            self.http_startup_trial = startup
+            self.http_startup_trial = startup and started
             self._bound_http_startup(now)
             self._apply_http_timing(context)
         elif startup:
@@ -2714,6 +2714,11 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                 monotonic() - self._last_full_attempt
             )
             interval = min(interval, remaining)
+        test = self.runtime.performance_test
+        if test.active and test.active_http_context:
+            # Progress the bounded optional measurement on the existing
+            # coordinator, without waiting for the next full inventory scan.
+            interval = min(interval, MIN_SCAN_INTERVAL)
         minimum = 1 if len(self._operating_timing_cycles) == 2 else MIN_SCAN_INTERVAL
         return timedelta(seconds=max(minimum, interval))
 
@@ -3318,7 +3323,10 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                     return
                 if test.latest is not previous:
                     return
-                if len(test.samples) <= before:
+                if (
+                    len(test.samples) <= before
+                    or test.renewal_after_revision is not None
+                ):
                     break
         finally:
             self._commissioning = False
@@ -3355,8 +3363,72 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             previous = test.latest
             before = len(test.samples)
             await self._async_performance_step(snapshot, expected_snapshot)
+            if test.active and test.renewal_after_revision is not None:
+                await self._async_performance_renewal_window(
+                    snapshot, expected_snapshot
+                )
+                break
             if test.latest is not previous or len(test.samples) <= before:
                 break
+
+    async def _async_performance_renewal_window(self, snapshot, expected_snapshot):
+        """Use only spare time on the existing refresh; hold no VBus lock."""
+        test = self.runtime.performance_test
+        timing = test._quiet_sample()
+        if (
+            not timing
+            or timing["renewal_revision"] is not None
+            or test.renewal_deadline is None
+        ):
+            return
+        now = datetime.now(UTC)
+        available = min(
+            snapshot.operational_deadline(now, self._operational_refresh_interval()),
+            (test.renewal_deadline - now).total_seconds(),
+            1.5 * self.telemetry.update_interval.total_seconds(),
+        )
+        until = monotonic() + max(0, available)
+        while test.active and timing["renewal_revision"] is None:
+            remaining = until - monotonic()
+            if (
+                remaining <= 0
+                or self.runtime.closing
+                or self.closing
+                or self.data is not expected_snapshot
+                or self.has_priority_control_work()
+                or self._lock.locked()
+                or self.telemetry.http_timing.active
+                or not self.telemetry.last_update_success
+            ):
+                return
+            health = self.api.parameter_transport_health() or {}
+            if (
+                health.get("sessions") != test.last_probe_session
+                or health.get("active_session_started_at") is not None
+            ):
+                return
+            # Only observe the existing HTTP owner's evidence; no HTTP
+            # request, VBus grant, lock retention or second scheduler.
+            await asyncio.sleep(min(0.1, remaining))
+
+    def _complete_performance(self, snapshot, context, candidate, transport):
+        test = self.runtime.performance_test
+        test.prepare_margin_confirmation(
+            snapshot,
+            context,
+            candidate,
+            transport.get("default_idle_seconds", 10),
+        )
+        self._sync_transport_timing(snapshot)
+        test.resolve_commissioning(self.api.parameter_timing(), context)
+        if test.requested and test.commissioning_status == "awaiting_renewal":
+            test.wait_for_renewal(
+                self.telemetry.http_revision,
+                datetime.now(UTC),
+                self.telemetry.update_interval.total_seconds(),
+            )
+        elif not test.requested:
+            test.clear_probe_retry()
 
     async def _async_performance_step(
         self, snapshot, expected_snapshot, *, commissioning=False
@@ -3452,6 +3524,12 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                 http_context=context,
                 http_revision=self.telemetry.http_revision,
             )
+            if test.workload_complete:
+                # The final cohort may have awaited a real renewal. Recheck
+                # the exact frozen workload above, then seal without a grant.
+                test.finish(None, now)
+                self._complete_performance(snapshot, context, candidate, transport)
+                return
             if not names:
                 return
             before = self.api.parameter_transport_health() or {}
@@ -3548,9 +3626,12 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                 (len(live_after), len(self.telemetry.stale_http_keys)),
                 reason,
                 timing=probe,
+                defer_completion=candidate is not None,
             )
             interval = self.telemetry.update_interval.total_seconds()
             test.continue_renewal_workload(revision, datetime.now(UTC), interval)
+            if test.workload_complete and test.renewal_after_revision is None:
+                test.finish(None, datetime.now(UTC))
             if not test.active:
                 if (
                     probe is not None
@@ -3567,23 +3648,9 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                     test.clear_probe_retry()
                     test.request()
                 elif test.latest and test.latest["status"] == "complete":
-                    test.prepare_margin_confirmation(
-                        snapshot,
-                        current_context,
-                        candidate,
-                        transport.get("default_idle_seconds", 10),
+                    self._complete_performance(
+                        snapshot, current_context, candidate, transport
                     )
-                    self._sync_transport_timing(snapshot)
-                    test.resolve_commissioning(
-                        self.api.parameter_timing(), current_context
-                    )
-                    if (
-                        test.requested
-                        and test.commissioning_status == "awaiting_renewal"
-                    ):
-                        test.wait_for_renewal(revision, datetime.now(UTC), interval)
-                    elif not test.requested:
-                        test.clear_probe_retry()
             if _parameter_grant_failed(error) or after.get(
                 "consecutive_transport_failures", 0
             ):

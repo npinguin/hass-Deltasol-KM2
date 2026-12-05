@@ -220,9 +220,12 @@ jobs:
 
   test-and-lint:
     name: Regression and native HA (Python ${{ matrix.python-version }})
-    needs: [reuse, source-lint]
+    needs: [reuse, source-lint, qualify-package]
     if: >-
-      needs.source-lint.result == 'success' &&
+      !cancelled() && needs.source-lint.result == 'success' &&
+      (needs.qualify-package.result == 'success' ||
+      (github.event_name == 'pull_request' && github.event.pull_request.draft) ||
+      (github.event_name == 'push' && !startsWith(github.event.head_commit.message, 'release:'))) &&
       needs.reuse.outputs.verified != 'true' &&
       needs.reuse.outputs.source_verified != 'true' &&
       needs.reuse.outputs.native_verified != 'true' &&
@@ -319,18 +322,17 @@ jobs:
           category: integration
 
   qualify-package:
-    name: Assemble exact qualification inputs
+    name: Assemble exact qualification inputs and verify communication first
     if: >-
       !cancelled() && needs.reuse.result == 'success' &&
       needs.reuse.outputs.verified != 'true' &&
       (needs.reuse.outputs.source_verified == 'true' ||
       (needs.source-lint.result == 'success' &&
-      (needs.test-and-lint.result == 'success' || needs.reuse.outputs.native_verified == 'true') &&
       needs.validate-hassfest.result == 'success' && needs.validate-hacs.result == 'success')) &&
       ((github.event_name == 'pull_request' && !github.event.pull_request.draft) ||
       (github.event_name == 'push' && github.ref == 'refs/heads/dev' &&
       startsWith(github.event.head_commit.message, 'release:')))
-    needs: [reuse, source-lint, test-and-lint, validate-hassfest, validate-hacs]
+    needs: [reuse, source-lint, validate-hassfest, validate-hacs]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     outputs:
@@ -365,6 +367,10 @@ jobs:
           git rev-parse HEAD^{tree} > "$Q/source-tree"
           echo "artifact_name=qualification-inputs-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
           echo "ha_image=$HA_IMAGE" >> "$GITHUB_OUTPUT"
+      - name: Verify the actual automatic and untimed communication policy once
+        run: |
+          bash tests/qualify_phase.sh prepare
+          bash tests/qualify_phase.sh communication
       # Only integration ZIPs and provenance; never redistribute the vendor archive.
       - uses: actions/upload-artifact@v4
         with:
@@ -379,9 +385,13 @@ jobs:
 
   qualify-lifecycle:
     name: Exact packaged install, upgrade, restart and rollback
-    needs: qualify-package
+    needs: [reuse, qualify-package, test-and-lint]
     # Verified developer reuse deliberately skips upstream jobs.
-    if: ${{ !cancelled() && needs.qualify-package.result == 'success' }}
+    if: >-
+      !cancelled() && needs.qualify-package.result == 'success' &&
+      (needs.test-and-lint.result == 'success' ||
+      needs.reuse.outputs.native_verified == 'true' ||
+      needs.reuse.outputs.source_verified == 'true')
     runs-on: ubuntu-latest
     # Keep one genuine persisted HA/peer lifecycle on this runner.
     # The independent comparative workload no longer consumes this budget.
@@ -444,8 +454,12 @@ jobs:
 
   qualify-predecessor-performance:
     name: Exact predecessor comparative performance
-    needs: qualify-package
-    if: ${{ !cancelled() && needs.qualify-package.result == 'success' }}
+    needs: [reuse, qualify-package, test-and-lint]
+    if: >-
+      !cancelled() && needs.qualify-package.result == 'success' &&
+      (needs.test-and-lint.result == 'success' ||
+      needs.reuse.outputs.native_verified == 'true' ||
+      needs.reuse.outputs.source_verified == 'true')
     runs-on: ubuntu-latest
     timeout-minutes: 18
     outputs:
@@ -489,7 +503,7 @@ jobs:
           retention-days: 7
 
   qualify-performance:
-    name: Exact candidate comparative performance and automatic policy
+    name: Exact candidate comparative performance
     needs: [qualify-package, qualify-predecessor-performance]
     if: >-
       !cancelled() && needs.qualify-package.result == 'success' &&
@@ -590,33 +604,17 @@ jobs:
                   assert not new["field_paced"]["end_unavailable"], comparison
                   assert new["field_paced"]["peer_http"].get("renewed", 0) > 0, comparison
           PY
-      - name: Verify the actual automatic communication policy once
-        shell: bash
-        run: |
-          set -euo pipefail
-          Q="$RUNNER_TEMP/deltasol-qualification"
-          # Reuse the exact candidate and genuine restored HA/peer state.
-          # The preceding equal-input comparison is not calibration proof.
-          timeout --kill-after=15s 300 docker run --rm \
-            --name deltasol-qualification-communication \
-            --network host --entrypoint python3 \
-            -e PYTHONDONTWRITEBYTECODE=1 \
-            -v "$Q/performance/candidate:/qualification" \
-            -v "$GITHUB_WORKSPACE/tests/qualify_ha.py:/qualify.py:ro" \
-            -v "$Q/BXPLUS_2.08.zip:/reference/BXPLUS_2.08.zip:ro" \
-            "$HA_IMAGE" /qualify.py /qualification smoke-communication
       - name: Stop comparative containers
         if: always()
         shell: bash
         run: |
-          docker rm -f deltasol-qualification-communication >/dev/null 2>&1 || true
           for phase in cold restored; do
             docker rm -f "deltasol-qualification-performance-candidate-$phase" >/dev/null 2>&1 || true
           done
 
   qualify-ha:
     name: Seal complete exact-artifact qualification
-    needs: [reuse, qualify-package, qualify-lifecycle, qualify-predecessor-performance, qualify-performance]
+    needs: [reuse, qualify-package, test-and-lint, qualify-lifecycle, qualify-predecessor-performance, qualify-performance]
     if: >-
       !cancelled() && needs.reuse.outputs.verified != 'true' &&
       ((github.event_name == 'pull_request' && !github.event.pull_request.draft) ||
@@ -628,12 +626,16 @@ jobs:
       - name: Require every exact qualification gate to pass
         env:
           PACKAGE: ${{ needs.qualify-package.result }}
+          NATIVE: ${{ needs.test-and-lint.result }}
+          NATIVE_REUSED: ${{ needs.reuse.outputs.native_verified }}
+          SOURCE_REUSED: ${{ needs.reuse.outputs.source_verified }}
           LIFECYCLE: ${{ needs.qualify-lifecycle.result }}
           PREDECESSOR: ${{ needs.qualify-predecessor-performance.result }}
           CANDIDATE: ${{ needs.qualify-performance.result }}
         run: |
           set -euo pipefail
           test "$PACKAGE" = success
+          test "$NATIVE" = success || test "$NATIVE_REUSED" = true || test "$SOURCE_REUSED" = true
           test "$LIFECYCLE" = success
           test "$PREDECESSOR" = success
           test "$CANDIDATE" = success
