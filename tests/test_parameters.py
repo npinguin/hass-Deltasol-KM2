@@ -5662,15 +5662,19 @@ class ParameterTests(unittest.TestCase):
                         self.assertEqual(names.count(setting.name), 1)
                 finally:
                     batches.close()
-                # A superseding action can stop after publication of the
-                # completed operating grant. The unattempted static property
-                # retains its old observation and remains due on the next cycle.
+                # A superseding action may stop after the oldest due grant.
+                # Its static property can lead; unread operating properties
+                # retain their original observations and remain due.
                 stale = replace(
                     initial,
                     observation_times={
                         **initial.observation_times,
                         by_name[sibling.name]: initial.observed_at
                         - timedelta(minutes=2),
+                        by_name[first.name]: initial.observed_at
+                        - timedelta(seconds=10),
+                        by_name[second.name]: initial.observed_at
+                        - timedelta(seconds=11),
                     },
                 )
                 batches = self.api.discovery_batches(
@@ -5681,12 +5685,20 @@ class ParameterTests(unittest.TestCase):
                     partial = batches.send(planning()).reconcile(stale)
                 finally:
                     batches.close()
-                self.assertEqual(
-                    partial.last_observation(by_name[sibling.name]),
-                    stale.last_observation(by_name[sibling.name]),
+                self.assertEqual(partial.configuration[by_name[sibling.name]].raw, 1)
+                self.assertGreater(
+                    partial.last_observation(by_name[sibling.name])[1],
+                    stale.last_observation(by_name[sibling.name])[1],
                 )
-                self.assertIn(
-                    sibling.name,
+                pending = {
+                    setting.name
+                    for setting in (first, second)
+                    if partial.last_observation(by_name[setting.name])
+                    == stale.last_observation(by_name[setting.name])
+                }
+                self.assertTrue(pending)
+                self.assertLessEqual(
+                    pending,
                     partial.due_scope(
                         datetime.now(UTC),
                         timedelta(seconds=5),
@@ -5703,10 +5715,11 @@ class ParameterTests(unittest.TestCase):
                 (first, second),
             )
             with patch.object(parameters, "SETTINGS_PER_GRANT", 12):
-                self.assertIsNone(
+                self.assertEqual(
                     parameters.routine_settings_batch(
                         scope, (first, second), initial, profile.address
-                    )
+                    ),
+                    (first,),
                 )
                 # Two separate due grants retain their native identities, but
                 # the oldest actual operating observation is attempted first.
@@ -6979,7 +6992,7 @@ class ParameterTests(unittest.TestCase):
             self.assertEqual(result.configuration[by_name[operating.name]].raw, 1)
             self.session.write_verified.assert_not_called()
 
-    def test_operating_grant_precedes_ordinary_static_grant(self):
+    def test_full_refresh_prioritizes_known_adaptable_observations(self):
         setting = parameters_configuration.Setting
         static = setting("Display", 100, "A", "switch", True)
         operating = replace(static, name="HC1_Betriebsart", index=200)
@@ -6992,20 +7005,35 @@ class ParameterTests(unittest.TestCase):
         ):
             initial = self.api.discover(telemetry())
             self.values.update({static.name: (100, 1), operating.name: (200, 1)})
-            batches = self.api.discovery_batches(
-                telemetry(), previous=initial, progressive=True
-            )
-            try:
-                planning = next(batches)
-                batches.send(planning())
-                operation = batches.send(None)
-                partial = batches.send(operation())
-                values = {
-                    cap.setting.name: cap.raw for cap in partial.configuration.values()
-                }
-                self.assertEqual(values, {static.name: 0, operating.name: 1})
-            finally:
-                batches.close()
+            for older, younger in ((static, operating), (operating, static)):
+                with self.subTest(older=older.name):
+                    uid = next(
+                        uid
+                        for uid, cap in initial.configuration.items()
+                        if cap.setting == older
+                    )
+                    prior = replace(
+                        initial,
+                        observation_times={
+                            **initial.observation_times,
+                            uid: initial.observed_at - timedelta(minutes=2),
+                        },
+                    )
+                    batches = self.api.discovery_batches(
+                        telemetry(), previous=prior, progressive=True
+                    )
+                    try:
+                        planning = next(batches)
+                        batches.send(planning())
+                        operation = batches.send(None)
+                        partial = batches.send(operation())
+                        values = {
+                            cap.setting.name: cap.raw
+                            for cap in partial.configuration.values()
+                        }
+                        self.assertEqual(values, {older.name: 1, younger.name: 0})
+                    finally:
+                        batches.close()
 
     def test_progressive_grants_publish_values_without_renewing_pending(self):
         setting = parameters_configuration.Setting

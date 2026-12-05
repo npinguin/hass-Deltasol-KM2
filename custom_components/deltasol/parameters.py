@@ -1655,7 +1655,11 @@ def planned_setting_grants(
     )
     priority = {key: index for index, key in enumerate(prior_failures)}
     due_stamps = {}
-    if scoped and scope.routine:
+    if (
+        previous is not None
+        and previous.controller == controller
+        and previous.changeset == changeset
+    ):
         for uid, cap in previous.known_settings.items():
             stamp = previous.last_observation(uid)[1]
             age = stamp.timestamp() if stamp is not None else float("-inf")
@@ -1667,6 +1671,11 @@ def planned_setting_grants(
         batch, _ = grant
         return (
             not (scoped and any(setting.name in scope.names for setting in batch)),
+            not any(
+                setting.name in due_stamps
+                and (not scoped or setting.object_key(profile.address) in scope.objects)
+                for setting in batch
+            ),
             min(
                 priority.get(setting.object_key(profile.address), len(priority))
                 for setting in batch
