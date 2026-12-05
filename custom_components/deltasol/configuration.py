@@ -976,9 +976,9 @@ class Setting:
                 )
             return False
 
-        return (
-            self.installed_by is not None and disproved(self.installed_by)
-        ) or any(disproved(dependency) for dependency in self.dependencies)
+        return (self.installed_by is not None and disproved(self.installed_by)) or any(
+            disproved(dependency) for dependency in self.dependencies
+        )
 
     def accepts(self, values, requested=None):
         raw = values.get(self.name) if requested is None else requested

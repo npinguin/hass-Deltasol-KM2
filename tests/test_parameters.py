@@ -4477,11 +4477,19 @@ class ParameterTests(unittest.TestCase):
                 unknown.unresolved_control_reads(initial, scope.names), scope.names
             )
             self.values["Assigned_Output"] = (3452, 0)
+            # First verify the external change from a healthy snapshot, then
+            # verify that the same evidence resolves an already queued demand.
             inactive = self.api.discover(
+                telemetry(), previous=initial, scope=scope
+            ).reconcile(initial)
+            self.assertEqual(inactive.property_reasons[setting.name], "inactive")
+            self.assertFalse(inactive.unresolved_control_reads(initial, scope.names))
+            after_refusal = self.api.discover(
                 telemetry(), previous=unknown, scope=scope
             ).reconcile(unknown)
-            self.assertEqual(inactive.property_reasons[setting.name], "inactive")
-            self.assertFalse(inactive.unresolved_control_reads(unknown, scope.names))
+            self.assertFalse(
+                after_refusal.unresolved_control_reads(unknown, scope.names)
+            )
             self.assertNotIn(uid, inactive.configuration)
             self.assertIn(uid, inactive.known_settings)
             self.assertFalse(inactive.failed_objects)
