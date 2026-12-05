@@ -2089,7 +2089,7 @@ class DeltasolHttpCoordinator(DataUpdateCoordinator):
                 count,
                 now,
                 duration=self.http_statistics["last_duration_seconds"],
-                revalidate=True,
+                revalidate=not timing.requested,
             )
             self._bound_http_startup(now)
         self._apply_http_timing(context)
@@ -2169,7 +2169,7 @@ class DeltasolHttpCoordinator(DataUpdateCoordinator):
                 count,
                 now,
                 duration=duration,
-                revalidate=startup,
+                revalidate=startup and not timing.requested,
             )
         ):
             self.http_startup_trial = startup
