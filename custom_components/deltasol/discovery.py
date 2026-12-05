@@ -71,6 +71,7 @@ PERFORMANCE_STOP_REASONS = frozenset(
         "entry_unloaded",
         "communication_load_limit",
         "http_renewal_timeout",
+        "http_calibration",
     }
 )
 

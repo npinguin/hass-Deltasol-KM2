@@ -101,7 +101,9 @@ class HttpTimingTests(unittest.TestCase):
         assess = namespace["coupled_http_evidence"]
         owner = SimpleNamespace(
             http_timing_evidence=MagicMock(return_value=("gateway", 2, 1)),
-            http_timing=SimpleNamespace(active=False),
+            http_timing=SimpleNamespace(
+                active=False, continuation_pending=False, latest=None
+            ),
             http_recovery_reason=None,
             update_interval=timedelta(seconds=5),
             http_statistics={
@@ -141,6 +143,10 @@ class HttpTimingTests(unittest.TestCase):
         owner.http_timing.active = True
         self.assertEqual(assess(owner, {}), (context, False, False))
         owner.http_timing.active = False
+        owner.http_timing.continuation_pending = True
+        self.assertEqual(assess(owner, {}), (context, False, False))
+        owner.http_timing.continuation_pending = False
+        self.assertEqual(assess(owner, {}), (context, True, True))
         owner.http_recovery_reason = "source_loss"
         self.assertEqual(assess(owner, {}), (None, False, False))
         owner.http_recovery_reason = None
@@ -225,12 +231,16 @@ class HttpTimingTests(unittest.TestCase):
         self.assertTrue(priority(owner))
         test = MagicMock()
         test.due.return_value = True
+        test.active = False
+        test.renewal_deadline = None
         test.renewal_ready.return_value = False
         owner.runtime = SimpleNamespace(
             closing=False, performance_test=test, capture_task=None
         )
         owner.telemetry = SimpleNamespace(
-            http_timing=SimpleNamespace(active=True, requested=True),
+            http_timing=SimpleNamespace(
+                active=True, requested=True, continuation_pending=False, latest=None
+            ),
             fallback_keys=set(),
             http_revision=3,
             data={},
@@ -257,6 +267,60 @@ class HttpTimingTests(unittest.TestCase):
         asyncio.run(step(owner, snapshot, snapshot))
         test.renewal_ready.assert_called_once()
         self.assertEqual(test.renewal_ready.call_args.args[:2], (3, True))
+
+        # Reproduce the failed release transition using the real workload
+        # state, including a deadline based on the provisional HTTP policy.
+        fixture = VBusPerformanceTests()
+        fixture.setUp()
+        timing = owner.telemetry.http_timing
+        context = "a" * 64
+        for phase in ("active", "continuation", "completed"):
+            with self.subTest(phase=phase):
+                interrupted = discovery.VBusPerformanceTest(periodic=False)
+                interrupted.request()
+                names = interrupted.plan(
+                    fixture.snapshot,
+                    fixture.inventory,
+                    fixture.now,
+                    http_context=context,
+                    http_revision=3,
+                )
+                fixture.observe(interrupted, names)
+                interrupted.wait_for_renewal(3, fixture.now, 5)
+                owner.runtime.performance_test = interrupted
+                timing.active = phase == "active"
+                timing.continuation_pending = phase == "continuation"
+                timing.latest = (
+                    {"finished_at": (fixture.now + timedelta(seconds=1)).isoformat()}
+                    if phase == "completed"
+                    else None
+                )
+                asyncio.run(step(owner, snapshot, snapshot))
+                self.assertFalse(interrupted.active)
+                self.assertTrue(interrupted.requested)
+                self.assertIsNone(interrupted.renewal_deadline)
+                self.assertIsNone(interrupted.renewal_after_revision)
+                self.assertEqual(interrupted.commissioning_status, "deferred")
+                self.assertEqual(interrupted.latest["reason"], "http_calibration")
+                self.assertEqual(len(interrupted.latest["samples"]), 1)
+                self.assertIsNotNone(
+                    discovery.restore_performance_report(interrupted.latest)
+                )
+                # The replacement workload can start under the final policy
+                # even after the original provisional deadline elapsed.
+                later = fixture.now + timedelta(seconds=60)
+                self.assertTrue(interrupted.renewal_ready(4, True, later))
+                self.assertTrue(
+                    interrupted.plan(
+                        fixture.snapshot,
+                        fixture.inventory,
+                        later,
+                        http_context=context,
+                        http_revision=4,
+                    )
+                )
+                self.assertEqual(interrupted.started_at, later)
+                self.assertEqual(interrupted.samples, [])
 
     def test_startup_calibration_uses_native_poll_windows(self):
         path = (
@@ -1405,7 +1469,9 @@ class VBusPerformanceTests(unittest.TestCase):
                     ),
                     telemetry=SimpleNamespace(
                         data={},
-                        http_timing=SimpleNamespace(active=False),
+                        http_timing=SimpleNamespace(
+                            active=False, continuation_pending=False, latest=None
+                        ),
                         last_update_success=True,
                         fallback_keys=set(),
                         stale_http_keys=set(),
@@ -1497,7 +1563,9 @@ class VBusPerformanceTests(unittest.TestCase):
             ),
             telemetry=SimpleNamespace(
                 data={},
-                http_timing=SimpleNamespace(active=False),
+                http_timing=SimpleNamespace(
+                    active=False, continuation_pending=False, latest=None
+                ),
                 fallback_keys=set(),
                 last_update_success=True,
                 http_revision=10,

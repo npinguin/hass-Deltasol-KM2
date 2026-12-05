@@ -2035,9 +2035,9 @@ class DeltasolHttpCoordinator(DataUpdateCoordinator):
         context, count, age = self.http_timing_evidence(data)
         if not context or self.http_recovery_reason:
             return None, False, False
-        # A trial cannot supply stable coupled evidence, but it does not
-        # change the physical source identity or invalidate a VBus profile.
-        if self.http_timing.active:
+        # An interrupted trial awaiting its required continuation is not
+        # a stable timing policy either. Keep the physical context unchanged.
+        if self.http_timing.active or self.http_timing.continuation_pending:
             return context, False, False
         interval = self.update_interval.total_seconds()
         evidence = self.http_statistics["renewal_evidence"] or {}
@@ -3436,6 +3436,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                 or self.has_priority_control_work()
                 or self._lock.locked()
                 or self.telemetry.http_timing.active
+                or self.telemetry.http_timing.continuation_pending
                 or not self.telemetry.last_update_success
             ):
                 return
@@ -3484,6 +3485,26 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
         if self._pending_names or self._pending_weekly_owners or self._lock.locked():
             test.wait_reason = "control_work_pending"
             return
+        # Only optional probes depend on comparable renewal evidence.
+        # A startup-budget continuation is still part of the HTTP trial.
+        # Never let its elapsed time consume an unfinished VBus renewal wait.
+        timing = self.telemetry.http_timing
+        if (
+            timing.active
+            or timing.continuation_pending
+            or (
+                test.active
+                and timing.latest
+                and datetime.fromisoformat(timing.latest["finished_at"]) > test.started_at
+            )
+        ):
+            if test.active or test.renewal_deadline is not None:
+                test.finish("http_calibration", now)
+                test.renewal_after_revision = test.renewal_deadline = None
+                test.commissioning_status = "deferred"
+                test.request()
+            test.wait_reason = "http_calibration"
+            return
         if snapshot.incomplete or snapshot.failed_objects:
             test.wait_reason = "unresolved_controls"
             return
@@ -3500,11 +3521,6 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             return
         if self.telemetry.fallback_keys:
             test.finish("http_not_current", now)
-            return
-        # Only optional probes need stable joint renewal evidence.
-        # Actual VBus faults and foreground demands take precedence.
-        if self.telemetry.http_timing.active:
-            test.wait_reason = "http_calibration"
             return
         context, _, comparable = self.telemetry.coupled_http_evidence(
             self.telemetry.data or {}
