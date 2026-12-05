@@ -29,7 +29,7 @@ from homeassistant.util.unit_conversion import (
 
 from . import (
     DeltasolConfigEntry,
-    DeltasolCoordinator,
+    DeltasolHttpCoordinator,
     measurement_value,
     normalized_unit,
     physical_identifier,
@@ -326,7 +326,7 @@ async def async_setup_entry(
         hw_version=product["build"],
     )
     diagnostic_kinds = ["http_communication"]
-    if config.runtime_data.relay_coordinator:
+    if config.runtime_data.vbus_coordinator:
         diagnostic_kinds.extend(("vbus_communication", "vbus_performance"))
     async_add_entities(
         [
@@ -603,7 +603,7 @@ class CommunicationDiagnosticSensor(SensorEntity):
         self.async_on_remove(
             self.runtime.coordinator.async_add_listener(self._publish_summary)
         )
-        relay = self.runtime.relay_coordinator
+        relay = self.runtime.vbus_coordinator
         if relay and self.kind != "http_communication":
             self.async_on_remove(relay.async_add_listener(self._publish_summary))
         if self.kind == "vbus_performance":
@@ -796,7 +796,7 @@ class DeltasolSensor(CoordinatorEntity, SensorEntity):
 
     def __init__(
         self,
-        coordinator: DeltasolCoordinator,
+        coordinator: DeltasolHttpCoordinator,
         unique_id: str,
         endpoint: DeltasolEndpoint,
         *,
@@ -808,7 +808,7 @@ class DeltasolSensor(CoordinatorEntity, SensorEntity):
         super().__init__(coordinator)
 
         # Set correct type for coordinator
-        self.coordinator: DeltasolCoordinator = coordinator
+        self.coordinator: DeltasolHttpCoordinator = coordinator
 
         self._attr_unique_id = unique_id
         self.data_key = data_key if data_key is not None else unique_id

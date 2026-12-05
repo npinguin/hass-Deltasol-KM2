@@ -112,7 +112,7 @@ class PerformanceTestButton(ButtonEntity):
         test = runtime.performance_test
         http = runtime.coordinator.http_timing
         http_due = http.next_due()
-        vbus_due = test.next_due() if runtime.relay_coordinator else None
+        vbus_due = test.next_due() if runtime.vbus_coordinator else None
         return {
             "http_status": http.status,
             "http_last_attempt": (
@@ -121,7 +121,7 @@ class PerformanceTestButton(ButtonEntity):
             "http_next_due": http_due.isoformat() if http_due else None,
             "vbus_next_due": vbus_due.isoformat() if vbus_due else None,
             "test_status": (
-                test.status if runtime.relay_coordinator else "not_configured"
+                test.status if runtime.vbus_coordinator else "not_configured"
             ),
             "periodic": test.periodic,
             "wait_reason": test.wait_reason,
@@ -137,9 +137,9 @@ class PerformanceTestButton(ButtonEntity):
         self.async_on_remove(
             runtime.coordinator.async_add_listener(self.async_write_ha_state)
         )
-        if runtime.relay_coordinator:
+        if runtime.vbus_coordinator:
             self.async_on_remove(
-                runtime.relay_coordinator.async_add_listener(self.async_write_ha_state)
+                runtime.vbus_coordinator.async_add_listener(self.async_write_ha_state)
             )
 
     async def async_press(self):

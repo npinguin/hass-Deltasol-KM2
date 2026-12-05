@@ -191,7 +191,7 @@ class HttpTimingTests(unittest.TestCase):
         runtime = SimpleNamespace(
             closing=False,
             capture_task=None,
-            relay_coordinator=relay,
+            vbus_coordinator=relay,
             performance_test=SimpleNamespace(active=False),
         )
         relay.runtime = runtime
@@ -233,7 +233,7 @@ class HttpTimingTests(unittest.TestCase):
         self.assertFalse(allowed(owner))
         runtime.capture_task.done.return_value = True
         self.assertTrue(allowed(owner))
-        runtime.relay_coordinator = None
+        runtime.vbus_coordinator = None
         self.assertTrue(allowed(owner))
         runtime.closing = True
         self.assertFalse(allowed(owner))
@@ -273,7 +273,7 @@ class HttpTimingTests(unittest.TestCase):
             _stop_http_timing_on_failure = namespace["_stop_http_timing_on_failure"]
             _apply_http_timing = namespace["_apply_http_timing"]
 
-        runtime = SimpleNamespace(closing=False, relay_coordinator=None)
+        runtime = SimpleNamespace(closing=False, vbus_coordinator=None)
 
         def owner(minimum=0):
             return HttpOwner(
@@ -1127,7 +1127,7 @@ class StartupCommissioningTests(unittest.IsolatedAsyncioTestCase):
         )
         runtime = SimpleNamespace(
             closing=False,
-            relay_coordinator=relay,
+            vbus_coordinator=relay,
             coordinator=SimpleNamespace(
                 http_startup_trial=True,
                 reserve_deferred_http_startup=MagicMock(return_value=False),
@@ -1188,7 +1188,7 @@ class StartupCommissioningTests(unittest.IsolatedAsyncioTestCase):
             _http_runtime=SimpleNamespace(
                 closing=False,
                 performance_test=SimpleNamespace(request_recalibration=MagicMock()),
-                relay_coordinator=SimpleNamespace(
+                vbus_coordinator=SimpleNamespace(
                     async_request_refresh=AsyncMock(side_effect=vbus_requested.set)
                 ),
             ),
@@ -1203,7 +1203,7 @@ class StartupCommissioningTests(unittest.IsolatedAsyncioTestCase):
         finally:
             http_release.set()
             await task
-        owner._http_runtime.relay_coordinator = None
+        owner._http_runtime.vbus_coordinator = None
         await request(owner)
         self.assertEqual(owner.async_request_refresh.await_count, 2)
         owner._http_runtime.closing = True
@@ -5107,7 +5107,7 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
             coordinator=SimpleNamespace(
                 observed_inventory={}, last_update_success=True
             ),
-            relay_coordinator=SimpleNamespace(
+            vbus_coordinator=SimpleNamespace(
                 data=None,
                 last_update_success=True,
                 async_update_listeners=MagicMock(),
@@ -5133,7 +5133,7 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
         hass = SimpleNamespace(async_add_executor_job=asyncio.to_thread)
         ns["_async_catalog"] = AsyncMock(side_effect=catalog.CatalogError("missing"))
         await ns["_async_restore_observations"](hass, runtime)
-        relay = runtime.relay_coordinator
+        relay = runtime.vbus_coordinator
         self.assertFalse(relay.last_update_success)
         self.assertFalse(relay.data.capabilities)
         # Restoring a real previously manual relay must not promote it to a
@@ -5181,7 +5181,7 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
             node
             for node in tree.body
             if isinstance(node, ast.ClassDef)
-            and node.name == "DeltasolRelayCoordinator"
+            and node.name == "DeltasolVBusCoordinator"
         )
         functions.extend(
             node
@@ -5198,7 +5198,7 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
             coordinator=SimpleNamespace(
                 api=SimpleNamespace(supports_parameter_access=True)
             ),
-            relay_coordinator=SimpleNamespace(
+            vbus_coordinator=SimpleNamespace(
                 invalidate_inventory_refresh=MagicMock(),
                 data=SimpleNamespace(inventory_cursor=None),
             ),
@@ -5239,7 +5239,7 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(runtime.capture)
         self.assertEqual(runtime.rejected_capture, {"identity": "old"})
         runtime.capture_store.async_save.assert_not_called()
-        runtime.relay_coordinator.invalidate_inventory_refresh.assert_called_once()
+        runtime.vbus_coordinator.invalidate_inventory_refresh.assert_called_once()
         runtime.capture_store.async_load.return_value = {
             "capture": {"changeset": source.changeset + 1}
         }
@@ -5248,7 +5248,7 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(runtime.rejected_capture, {"changeset": source.changeset + 1})
         runtime.capture_store.async_save.assert_not_called()
         # Identical verified catalogue must not restart the inventory plan.
-        runtime.relay_coordinator.invalidate_inventory_refresh.assert_called_once()
+        runtime.vbus_coordinator.invalidate_inventory_refresh.assert_called_once()
         coordinator = SimpleNamespace(
             runtime=runtime,
             telemetry=SimpleNamespace(observed_inventory={}),
@@ -5270,7 +5270,7 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
             "resume": False,
         }
         runtime.catalogue_identity = None
-        runtime.relay_coordinator.invalidate_inventory_refresh.reset_mock()
+        runtime.vbus_coordinator.invalidate_inventory_refresh.reset_mock()
         runtime.coordinator.last_update_success = True
         runtime.coordinator.data = {}
         self.assertTrue(
@@ -5279,7 +5279,7 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(runtime.capture_needs_confirmation)
         self.assertEqual(runtime.checkpoint_error, "checkpoint_waiting_for_controller")
         self.assertIsNone(runtime.catalogue_identity)
-        runtime.relay_coordinator.invalidate_inventory_refresh.assert_not_called()
+        runtime.vbus_coordinator.invalidate_inventory_refresh.assert_not_called()
         self.assertEqual(runtime.capture.started_at, historical.started_at)
         await ns["_async_save_capture"](runtime)
         runtime.capture_store.async_save.assert_not_called()
@@ -5287,7 +5287,7 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(runtime.capture_needs_confirmation)
         # Catalogue confirmation already requested full revalidation.
         # A completed capture must not replace that request with rotation.
-        invalidate = runtime.relay_coordinator.invalidate_inventory_refresh
+        invalidate = runtime.vbus_coordinator.invalidate_inventory_refresh
         invalidate.assert_called_once_with()
         self.assertIsNone(runtime.checkpoint_error)
         self.assertEqual(runtime.capture.started_at, historical.started_at)
@@ -5342,7 +5342,7 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
             notify_capture=lambda: None,
             coordinator=telemetry,
             performance_test=discovery.VBusPerformanceTest(),
-            relay_coordinator=SimpleNamespace(
+            vbus_coordinator=SimpleNamespace(
                 async_read_configuration_batch=read_batch
             ),
         )
@@ -5439,7 +5439,7 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
         async def read(capture, names):
             return self.observations_for(names)
 
-        runtime.relay_coordinator.async_read_configuration_batch = read
+        runtime.vbus_coordinator.async_read_configuration_batch = read
         await discovery.capture_batches(runtime)
         self.assertEqual(runtime.capture.status, "complete")
         self.assertEqual(runtime.capture.offset, 35)
@@ -5471,7 +5471,7 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
         runtime = self.runtime(
             lambda data, controller, names, changeset: self.observations_for(names)
         )
-        original = runtime.relay_coordinator.async_read_configuration_batch
+        original = runtime.vbus_coordinator.async_read_configuration_batch
 
         async def read(capture, names):
             if capture.offset:
@@ -5479,7 +5479,7 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
                 return None
             return await original(capture, names)
 
-        runtime.relay_coordinator.async_read_configuration_batch = read
+        runtime.vbus_coordinator.async_read_configuration_batch = read
         await discovery.capture_batches(runtime)
         self.assertEqual(runtime.capture.status, "paused")
         self.assertEqual(runtime.capture.offset, 16)
@@ -5527,7 +5527,7 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
             lambda data, controller, names, changeset: self.observations_for(names)
         )
         entered = asyncio.Event()
-        original = runtime.relay_coordinator.async_read_configuration_batch
+        original = runtime.vbus_coordinator.async_read_configuration_batch
 
         async def read(capture, names):
             if capture.offset:
@@ -5535,7 +5535,7 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
                 await asyncio.Event().wait()
             return await original(capture, names)
 
-        runtime.relay_coordinator.async_read_configuration_batch = read
+        runtime.vbus_coordinator.async_read_configuration_batch = read
         task = asyncio.create_task(discovery.capture_batches(runtime))
         await asyncio.wait_for(entered.wait(), timeout=1)
         task.cancel()

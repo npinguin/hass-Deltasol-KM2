@@ -163,7 +163,7 @@ class RuntimeData:
     """Class to hold your data."""
 
     coordinator: DataUpdateCoordinator
-    relay_coordinator: "DeltasolRelayCoordinator | None" = None
+    vbus_coordinator: "DeltasolVBusCoordinator | None" = None
     performance_test: VBusPerformanceTest = dataclass_field(
         default_factory=VBusPerformanceTest
     )
@@ -216,7 +216,7 @@ async def async_setup_entry(
     options = communication_options(config_entry.options)
     if options != config_entry.options:
         hass.config_entries.async_update_entry(config_entry, options=options)
-    coordinator = DeltasolCoordinator(hass, config_entry)
+    coordinator = DeltasolHttpCoordinator(hass, config_entry)
     try:
         return await _async_setup_coordinator(hass, config_entry, coordinator)
     except BaseException:
@@ -289,27 +289,27 @@ async def _async_setup_coordinator(hass, config_entry, coordinator):
     # This calls the async_setup method in each of your entity type files.
     runtime = config_entry.runtime_data
     if coordinator.api.supports_parameter_access:
-        runtime.relay_coordinator = DeltasolRelayCoordinator(hass, coordinator, runtime)
+        runtime.vbus_coordinator = DeltasolVBusCoordinator(hass, coordinator, runtime)
     # Restore history and select the HTTP owner's initial polling policy.
     # Completed native polls, not setup, own the actual calibration windows.
     await _async_restore_observations(hass, runtime, telemetry_only=True)
     coordinator.prepare_http_timing(runtime)
-    if runtime.relay_coordinator:
+    if runtime.vbus_coordinator:
         config_entry.async_on_unload(
             coordinator.async_add_listener(
-                runtime.relay_coordinator.async_update_listeners
+                runtime.vbus_coordinator.async_update_listeners
             )
         )
     reconcile_registered_routes(hass, config_entry.entry_id, coordinator)
     await hass.config_entries.async_forward_entry_setups(config_entry, PLATFORMS)
-    if not runtime.relay_coordinator:
+    if not runtime.vbus_coordinator:
         _listen_for_observation_saves(hass, config_entry, runtime)
     if config_entry.options.get(CONF_DASHBOARD, False):
         from .dashboard import async_setup_dashboard
 
         await async_setup_dashboard(hass, config_entry.entry_id)
         runtime.dashboard_registered = True
-    if runtime.relay_coordinator:
+    if runtime.vbus_coordinator:
         runtime.checkpoint_error = "checkpoint_waiting_for_controller"
         runtime.parameter_start_task = config_entry.async_create_background_task(
             hass,
@@ -323,7 +323,7 @@ async def _async_start_parameters(hass, entry, runtime):
     """Start the existing parameter coordinator without blocking HA setup."""
     if runtime.closing:
         return
-    relay = runtime.relay_coordinator
+    relay = runtime.vbus_coordinator
     # The first refresh owns history restoration, including when a native
     # listener schedules it before this background task runs.
     await relay.async_refresh()
@@ -486,9 +486,9 @@ async def async_unload_entry(
     # Unload platforms and return result
     runtime = config_entry.runtime_data
     runtime.closing = True
-    if runtime.relay_coordinator:
+    if runtime.vbus_coordinator:
         # Close admission before draining any existing operation or task.
-        runtime.relay_coordinator.closing = True
+        runtime.vbus_coordinator.closing = True
     # Signal discovery before waiting for startup/restore. A pending bus grant
     # may finish and commit, but unloading must not start another grant.
     if runtime.capture_task and not runtime.capture_task.done():
@@ -502,8 +502,8 @@ async def async_unload_entry(
             await runtime.capture_task
         if runtime.capture:
             await _async_save_capture(runtime)
-    if runtime.relay_coordinator:
-        await runtime.relay_coordinator.async_close()
+    if runtime.vbus_coordinator:
+        await runtime.vbus_coordinator.async_close()
         if runtime.performance_test.active:
             runtime.performance_test.finish("entry_unloaded", datetime.now(UTC))
     if runtime.observation_task and not runtime.observation_task.done():
@@ -512,8 +512,8 @@ async def async_unload_entry(
     unloaded = await hass.config_entries.async_unload_platforms(config_entry, PLATFORMS)
     if not unloaded:
         runtime.closing = False
-        if runtime.relay_coordinator:
-            runtime.relay_coordinator.closing = False
+        if runtime.vbus_coordinator:
+            runtime.vbus_coordinator.closing = False
     else:
         await run_parameter_job(hass, runtime.coordinator.api.close_http_connection)
         if runtime.dashboard_registered:
@@ -653,7 +653,7 @@ async def _async_save_observations(runtime):
                 telemetry.telemetry_observations, product["serial"]
             ),
         }
-        relay = runtime.relay_coordinator
+        relay = runtime.vbus_coordinator
         snapshot = relay.data if relay else None
         if relay:
             rejected = telemetry.api.parameter_timing().get("rejected_report")
@@ -706,8 +706,8 @@ def _listen_for_observation_saves(hass, entry, runtime):
         )
 
     entry.async_on_unload(runtime.coordinator.async_add_listener(save_if_due))
-    if runtime.relay_coordinator:
-        entry.async_on_unload(runtime.relay_coordinator.async_add_listener(save_if_due))
+    if runtime.vbus_coordinator:
+        entry.async_on_unload(runtime.vbus_coordinator.async_add_listener(save_if_due))
     save_if_due()
 
 
@@ -781,7 +781,7 @@ async def _async_restore_observations(hass, runtime, *, telemetry_only=False):
                     for row in rows
                 )
             return
-        relay = runtime.relay_coordinator
+        relay = runtime.vbus_coordinator
         inventory = (
             telemetry.observed_inventory
             if telemetry.last_update_success
@@ -894,7 +894,7 @@ async def _async_save_capture(runtime):
 
 
 def _catalog_identity(runtime):
-    relay = runtime.relay_coordinator
+    relay = runtime.vbus_coordinator
     controller = capture_identity(runtime.coordinator.data)
     if (
         not runtime.coordinator.last_update_success
@@ -943,7 +943,7 @@ def _remember_catalogue(runtime, controller, source, catalog):
         identity = (controller, source.changeset, catalog)
         if runtime.catalogue_identity != identity:
             runtime.catalogue_identity = identity
-            runtime.relay_coordinator.invalidate_inventory_refresh()
+            runtime.vbus_coordinator.invalidate_inventory_refresh()
             return True
     return False
 
@@ -1055,7 +1055,7 @@ async def _async_restore_capture(hass, runtime, *, catalog=None, historical=Fals
         if not historical and not catalogue_changed:
             # Even a complete capture is historical evidence. Revalidate
             # installed native controls before returning to routine rotation.
-            runtime.relay_coordinator.invalidate_inventory_refresh()
+            runtime.vbus_coordinator.invalidate_inventory_refresh()
         runtime.resume_on_load = (
             stored.get("resume") is True or capture.extension_pending
         )
@@ -1100,7 +1100,7 @@ async def _async_restore_and_resume(hass, entry, runtime):
         # The verified native bootstrap already established live identity and
         # scalar seed controls. Prefer real commissioning before optional
         # catalogue acquisition/resume, including first recovery from offline.
-        await runtime.relay_coordinator.async_commission()
+        await runtime.vbus_coordinator.async_commission()
         if runtime.closing:
             return
         runtime.discovery_retry_after = None
@@ -1166,7 +1166,7 @@ async def _async_start_initial_capture(hass, entry, runtime):
             controller, source = _catalog_identity(runtime)
         except (CatalogError, VBusError):
             runtime.checkpoint_error = "discovery_controller_unverified"
-            if not runtime.relay_coordinator.last_update_success:
+            if not runtime.vbus_coordinator.last_update_success:
                 runtime.discovery_retry_after = (
                     monotonic() + DISCOVERY_START_RETRY_SECONDS
                 )
@@ -1311,7 +1311,7 @@ async def _start_capture(hass, entry, runtime):
         if capture.status == "complete" and runtime.capture is capture:
             # A completed inventory may reveal properties absent from the
             # previous live snapshot. Due-only polling cannot discover them.
-            runtime.relay_coordinator.invalidate_inventory_refresh()
+            runtime.vbus_coordinator.invalidate_inventory_refresh()
 
     runtime.capture_task = entry.async_create_background_task(
         hass, capture_and_replan(), "deltasol_configuration_capture"
@@ -1932,7 +1932,7 @@ def reconcile_telemetry(previous, current, serial, observed_at, *, rebased=()):
     return observations
 
 
-class DeltasolCoordinator(DataUpdateCoordinator):
+class DeltasolHttpCoordinator(DataUpdateCoordinator):
     """Coordinator class."""
 
     data: dict[str, DeltasolEndpoint]
@@ -2090,7 +2090,7 @@ class DeltasolCoordinator(DataUpdateCoordinator):
         runtime = self._http_runtime
         if runtime is None or runtime.closing:
             return False
-        relay = runtime.relay_coordinator
+        relay = runtime.vbus_coordinator
         return relay is None or (
             not (self._http_retained_override and relay.initial_refresh)
             and relay.allows_http_calibration()
@@ -2157,11 +2157,11 @@ class DeltasolCoordinator(DataUpdateCoordinator):
         if runtime is None or runtime.closing:
             raise HomeAssistantError("Communication owner is unavailable")
         self.http_timing.request()
-        if runtime.relay_coordinator:
+        if runtime.vbus_coordinator:
             runtime.performance_test.request_recalibration()
             await asyncio.gather(
                 self.async_request_refresh(),
-                runtime.relay_coordinator.async_request_refresh(),
+                runtime.vbus_coordinator.async_request_refresh(),
             )
         else:
             await self.async_request_refresh()
@@ -2196,7 +2196,7 @@ class DeltasolCoordinator(DataUpdateCoordinator):
         if (
             runtime
             and not runtime.closing
-            and runtime.relay_coordinator
+            and runtime.vbus_coordinator
             and runtime.performance_test.active
         ):
             # Observe the actual completed HTTP window here, before another
@@ -2566,11 +2566,11 @@ class RefreshSuperseded(VBusError):
     """A newer verified action superseded an in-flight read sequence."""
 
 
-class DeltasolRelayCoordinator(DataUpdateCoordinator):
-    """Independent native refresh for the slower VBus parameter channel.
+class DeltasolVBusCoordinator(DataUpdateCoordinator):
+    """Native owner of every supported VBus parameter read and write.
 
-    Shares the existing API and observed telemetry identity. A parameter
-    outage must not delay or invalidate HTTP sensor updates.
+    Shares gateway identity with HTTP, not its polling or write ownership.
+    All parameter controls, discovery and recovery use one serialized owner.
     """
 
     def __init__(self, hass, telemetry, runtime):
@@ -2598,7 +2598,7 @@ class DeltasolRelayCoordinator(DataUpdateCoordinator):
         super().__init__(
             hass,
             _LOGGER,
-            name="deltasol_relay_modes",
+            name="deltasol_vbus",
             update_interval=timedelta(seconds=MIN_SCAN_INTERVAL),
         )
 

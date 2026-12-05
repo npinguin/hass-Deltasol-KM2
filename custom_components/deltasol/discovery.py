@@ -2379,7 +2379,7 @@ def capture_identity(telemetry):
 async def capture_batches(runtime, checkpoint=None):
     """Retry only uncommitted read batches through the existing session owner."""
     capture = runtime.capture
-    relay = runtime.relay_coordinator
+    relay = runtime.vbus_coordinator
     try:
         while not runtime.stop_capture:
             batch = capture.next_batch(

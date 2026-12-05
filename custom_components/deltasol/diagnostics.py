@@ -175,7 +175,7 @@ def http_communication_summary(telemetry):
 def vbus_communication_summary(runtime):
     """Read the existing immutable transport snapshot; do not open a grant."""
     health = runtime.coordinator.api.parameter_transport_health() or {}
-    relay = runtime.relay_coordinator
+    relay = runtime.vbus_coordinator
     total = health.get("sessions", 0)
     timings = {
         phase: {
@@ -815,7 +815,7 @@ async def async_get_config_entry_diagnostics(hass, entry):
 
     runtime = entry.runtime_data
     telemetry = runtime.coordinator
-    relay = runtime.relay_coordinator
+    relay = runtime.vbus_coordinator
     api = telemetry.api
     configured = bool(entry.options.get(CONF_VBUS_PASSWORD))
     inventory = device_inventory(telemetry.data)
