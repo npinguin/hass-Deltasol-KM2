@@ -3780,7 +3780,9 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
         # Due writable controls precede read-only VBus measurement fallback.
         # With no due control work, fallback still precedes optional inventory.
         fallback_first = bool(
-            scope and scope.routine and not (scope.names or scope.relays or scope.objects)
+            scope
+            and scope.routine
+            and not (scope.names or scope.relays or scope.objects)
         )
         expected_snapshot = previous
 
@@ -3932,8 +3934,10 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                         != "not_registered_or_present"
                     )
                     self.update_interval = self._recovery_interval()
-                elif scope and not scope.routine and (
-                    requested_names or requested_owners
+                elif (
+                    scope
+                    and not scope.routine
+                    and (requested_names or requested_owners)
                 ):
                     # The scoped read may return partial results rather than
                     # raise. Retain the exact unverified demand, not the write.

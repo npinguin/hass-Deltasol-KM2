@@ -900,7 +900,11 @@ class RelayDiscovery:
             and (
                 name in known
                 or self.property_reasons.get(name)
-                in ("parameter_unavailable", "read_refused", "requirements_not_confirmed")
+                in (
+                    "parameter_unavailable",
+                    "read_refused",
+                    "requirements_not_confirmed",
+                )
             )
         }
 

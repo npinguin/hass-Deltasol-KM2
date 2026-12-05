@@ -530,8 +530,7 @@ class ParameterTests(unittest.TestCase):
         now = datetime.now(UTC)
         names = ("Target", "Sibling", "Inactive", "ChangedLayout")
         caps = {
-            name: SimpleNamespace(setting=SimpleNamespace(name=name))
-            for name in names
+            name: SimpleNamespace(setting=SimpleNamespace(name=name)) for name in names
         }
         previous = parameters.RelayDiscovery(
             None,
@@ -568,7 +567,9 @@ class ParameterTests(unittest.TestCase):
             ),
             property_reasons={},
         ).reconcile(partial)
-        self.assertFalse(fresh.unresolved_control_reads(previous, ("Target", "Sibling")))
+        self.assertFalse(
+            fresh.unresolved_control_reads(previous, ("Target", "Sibling"))
+        )
         self.assertFalse(
             replace(partial, changeset=2).unresolved_control_reads(previous, names)
         )
@@ -8714,7 +8715,10 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                     owner._last_full_attempt = None
                     owner._configuration_hints = Mock(return_value={})
                     owner._recovery_interval = Mock(return_value=timedelta(seconds=1))
-                    snapshot.restoration_read_names.return_value = {"target", "disabled"}
+                    snapshot.restoration_read_names.return_value = {
+                        "target",
+                        "disabled",
+                    }
                     namespace["disabled_static_setting_names"].return_value = {
                         "disabled"
                     }
@@ -8734,9 +8738,9 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                     try:
                         self.assertIs(await refresh(owner), snapshot)
                     finally:
-                        namespace["disabled_static_setting_names"].return_value = (
-                            frozenset()
-                        )
+                        namespace[
+                            "disabled_static_setting_names"
+                        ].return_value = frozenset()
                     self.assertIsNone(owner._last_full_attempt)
                     owner._async_performance_cycle.assert_not_awaited()
                     continue
