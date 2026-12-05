@@ -151,91 +151,43 @@ class HttpTimingTests(unittest.TestCase):
         owner.http_timing_evidence.return_value = ("replacement", 2, 1)
         self.assertEqual(assess(owner, {}), ("replacement", True, True))
 
-    def test_http_calibration_is_not_blocked_by_vbus_unavailability(self):
+    def test_http_calibration_admission_has_no_vbus_dependency(self):
         path = (
             Path(__file__).resolve().parents[1]
             / "custom_components/deltasol/__init__.py"
         )
-        methods = [
+        method = next(
             node
             for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
             if isinstance(node, ast.FunctionDef)
-            and node.name
-            in (
-                "_http_timing_allowed",
-                "has_priority_control_work",
-                "allows_http_calibration",
-            )
-        ]
+            and node.name == "_http_timing_allowed"
+        )
         namespace = {}
         exec(  # noqa: S102
-            compile(ast.Module(body=methods, type_ignores=[]), str(path), "exec"),
+            compile(ast.Module(body=[method], type_ignores=[]), str(path), "exec"),
             namespace,
         )
-
-        class RelayOwner(SimpleNamespace):
-            has_priority_control_work = namespace["has_priority_control_work"]
-            allows_http_calibration = namespace["allows_http_calibration"]
-
         allowed = namespace["_http_timing_allowed"]
-        relay = RelayOwner(
+        # A runtime without any VBus attributes must be sufficient.
+        runtime = SimpleNamespace(closing=False)
+        owner = SimpleNamespace(_http_runtime=runtime)
+        self.assertTrue(allowed(owner))
+        runtime.vbus_coordinator = SimpleNamespace(
             last_update_success=False,
             initial_refresh=True,
-            data=None,
-            _commissioning=False,
-            _control_recovery=False,
-            _pending_relay_recovery=set(),
-            _pending_names=set(),
-            _pending_weekly_owners=set(),
+            data=SimpleNamespace(
+                known_relays={"R1": SimpleNamespace(current_option="Min")}
+            ),
+            _control_recovery=True,
+            _pending_names={"setting"},
+            _pending_weekly_owners={"schedule"},
         )
-        runtime = SimpleNamespace(
-            closing=False,
-            capture_task=None,
-            vbus_coordinator=relay,
-            performance_test=SimpleNamespace(active=False),
-        )
-        relay.runtime = runtime
-        owner = SimpleNamespace(_http_runtime=runtime, _http_retained_override=False)
-        self.assertTrue(allowed(owner))
-        owner._http_retained_override = True
-        self.assertFalse(allowed(owner))
-        relay.initial_refresh = False
-        self.assertTrue(allowed(owner))
-        owner._http_retained_override = False
-        self.assertFalse(relay.has_priority_control_work())
-        for demand in (
-            relay._pending_relay_recovery,
-            relay._pending_names,
-            relay._pending_weekly_owners,
-        ):
-            demand.add("pending")
-            self.assertTrue(relay.has_priority_control_work())
-            self.assertFalse(allowed(owner))
-            demand.clear()
-        relay._control_recovery = True
-        self.assertTrue(relay.has_priority_control_work())
-        self.assertFalse(allowed(owner))
-        relay._control_recovery = False
-        relay.data = SimpleNamespace(
-            known_relays={"R1": SimpleNamespace(current_option="Min")}
-        )
-        self.assertFalse(allowed(owner))
-        relay.data.known_relays["R1"].current_option = "Auto"
-        self.assertTrue(allowed(owner))
-        runtime.performance_test.active = True
-        self.assertFalse(allowed(owner))
-        runtime.performance_test.active = False
-        relay._commissioning = True
-        self.assertFalse(allowed(owner))
-        relay._commissioning = False
         runtime.capture_task = MagicMock()
-        runtime.capture_task.done.return_value = False
-        self.assertFalse(allowed(owner))
-        runtime.capture_task.done.return_value = True
-        self.assertTrue(allowed(owner))
-        runtime.vbus_coordinator = None
+        runtime.performance_test = SimpleNamespace(active=True)
         self.assertTrue(allowed(owner))
         runtime.closing = True
+        self.assertFalse(allowed(owner))
+        owner._http_runtime = None
         self.assertFalse(allowed(owner))
 
     def test_startup_calibration_uses_native_poll_windows(self):
@@ -250,7 +202,7 @@ class HttpTimingTests(unittest.TestCase):
             and node.name
             in (
                 "prepare_http_timing",
-                "reserve_deferred_http_startup",
+                "_http_timing_allowed",
                 "_bound_http_startup",
                 "_observe_http_timing",
                 "_stop_http_timing_on_failure",
@@ -267,7 +219,7 @@ class HttpTimingTests(unittest.TestCase):
 
         class HttpOwner(SimpleNamespace):
             prepare_http_timing = namespace["prepare_http_timing"]
-            reserve_deferred_http_startup = namespace["reserve_deferred_http_startup"]
+            _http_timing_allowed = namespace["_http_timing_allowed"]
             _bound_http_startup = namespace["_bound_http_startup"]
             _observe_http_timing = namespace["_observe_http_timing"]
             _stop_http_timing_on_failure = namespace["_stop_http_timing_on_failure"]
@@ -285,7 +237,8 @@ class HttpTimingTests(unittest.TestCase):
                 last_update_success=True,
                 data={},
                 http_timing_evidence=MagicMock(return_value=("gateway", 2, 1)),
-                _http_timing_allowed=MagicMock(return_value=True),
+                update_interval=timedelta(seconds=5),
+                _normal_http_interval=None,
                 http_statistics={
                     "last_duration_seconds": 4,
                     "last_spacing_seconds": None,
@@ -322,30 +275,26 @@ class HttpTimingTests(unittest.TestCase):
 
         interrupted = owner()
         interrupted.prepare_http_timing(runtime)
-        interrupted._http_timing_allowed.return_value = False
+        interrupted.http_recovery_reason = "http_error"
         interrupted._observe_http_timing({})
         self.assertFalse(interrupted.http_startup_trial)
         self.assertTrue(interrupted.http_timing.requested)
         self.assertEqual(
-            interrupted.http_timing.last_result["status"], "control_or_source_recovery"
+            interrupted.http_timing.last_result["status"], "source_recovery"
         )
 
-        # A retained profile still needs startup verification after control
-        # recovery, even when the user opted out of periodic recalibration.
+        # A retained profile still needs verification after HTTP recovery,
+        # even when the user opted out of periodic recalibration.
         warm = owner()
         warm.http_timing.restore(cold.http_timing.checkpoint(), "gateway")
-        warm._http_timing_allowed.return_value = False
+        warm.http_recovery_reason = "http_error"
         warm.prepare_http_timing(runtime)
         self.assertEqual(warm.http_timing.status, "deferred")
         self.assertIsNotNone(warm.http_timing.last_attempt)
-        self.assertEqual(warm.update_interval, timedelta(seconds=6))
+        self.assertEqual(warm._normal_http_interval, timedelta(seconds=6))
         warm._observe_http_timing({})
         self.assertFalse(warm.http_timing.active)
-        self.assertFalse(warm.reserve_deferred_http_startup())
-        warm._http_timing_allowed.return_value = True
-        self.assertTrue(warm.reserve_deferred_http_startup())
-        self.assertFalse(warm.reserve_deferred_http_startup())
-        self.assertTrue(warm.http_startup_trial)
+        warm.http_recovery_reason = None
         warm._observe_http_timing({})
         self.assertTrue(warm.http_timing.active)
         self.assertTrue(warm.http_timing.confirming)
@@ -366,22 +315,23 @@ class HttpTimingTests(unittest.TestCase):
         warm.async_refresh.assert_not_awaited()
 
         deferred = owner()
-        deferred._http_timing_allowed.return_value = False
+        deferred.last_update_success = False
+        deferred.http_recovery_reason = "http_error"
         deferred.prepare_http_timing(runtime)
-        self.assertEqual(
-            deferred.update_interval,
-            timedelta(seconds=discovery.DEFAULT_SCAN_INTERVAL),
-        )
-        self.assertFalse(deferred.reserve_deferred_http_startup())
-        deferred._observe_http_timing({})
         self.assertEqual(deferred.http_timing.status, "deferred")
-        deferred._http_timing_allowed.return_value = True
-        self.assertTrue(deferred.reserve_deferred_http_startup())
-        self.assertFalse(deferred.reserve_deferred_http_startup())
+        self.assertFalse(deferred.http_startup_trial)
+        deferred._observe_http_timing({})
+        self.assertFalse(deferred.http_timing.active)
+        # The HTTP owner's first healthy poll resumes startup independently.
+        deferred.last_update_success = True
+        deferred.http_recovery_reason = None
+        deferred._observe_http_timing({})
+        self.assertTrue(deferred.http_timing.active)
+        self.assertTrue(deferred.http_startup_trial)
+        self.assertEqual(deferred.http_timing.samples, [])
         deferred._stop_http_timing_on_failure()
         self.assertFalse(deferred.http_startup_trial)
         self.assertEqual(deferred.http_timing.status, "deferred")
-        self.assertTrue(deferred.reserve_deferred_http_startup())
         deferred._observe_http_timing({})
         self.assertTrue(deferred.http_timing.active)
         self.assertTrue(deferred.http_startup_trial)
@@ -1130,7 +1080,6 @@ class StartupCommissioningTests(unittest.IsolatedAsyncioTestCase):
             vbus_coordinator=relay,
             coordinator=SimpleNamespace(
                 http_startup_trial=True,
-                reserve_deferred_http_startup=MagicMock(return_value=False),
             ),
             checkpoint_error="checkpoint_waiting_for_controller",
             capture=None,

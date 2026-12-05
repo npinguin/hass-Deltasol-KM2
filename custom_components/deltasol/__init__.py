@@ -340,17 +340,6 @@ async def _async_start_parameters(hass, entry, runtime):
         await relay.async_refresh()
         if runtime.closing:
             return
-    @callback
-    def resume_http_startup():
-        # Recovery releases deferred HTTP commissioning, not a second poller.
-        if runtime.coordinator.reserve_deferred_http_startup():
-            entry.async_create_background_task(
-                hass,
-                runtime.coordinator.async_request_refresh(),
-                "deltasol_resume_http_timing",
-            )
-
-    resume_http_startup()
     restore_pending = not (
         relay.last_update_success and relay.data and relay.data.controller
     )
@@ -398,7 +387,6 @@ async def _async_start_parameters(hass, entry, runtime):
         nonlocal restore_pending
         if runtime.closing:
             return
-        resume_http_startup()
         if (
             not relay.last_update_success
             or not relay.data
@@ -769,17 +757,6 @@ async def _async_restore_observations(hass, runtime, *, telemetry_only=False):
             context, _, _ = telemetry.http_timing_evidence(telemetry.data or {})
             if telemetry.last_update_success and context:
                 telemetry.http_timing.restore(stored.get("http_timing"), context)
-            # A retained override must be checked before optional commissioning.
-            native = stored.get("native_observations")
-            inventory = native.get("inventory", {}) if isinstance(native, dict) else {}
-            if not isinstance(inventory, dict):
-                inventory = {}
-            rows = inventory.get("relays", [])
-            if isinstance(rows, list):
-                telemetry._http_retained_override = any(
-                    isinstance(row, dict) and row.get("value") != MODE_VALUES["Auto"]
-                    for row in rows
-                )
             return
         relay = runtime.vbus_coordinator
         inventory = (
@@ -1991,7 +1968,6 @@ class DeltasolHttpCoordinator(DataUpdateCoordinator):
             ),
             periodic=config.options.get(CONF_VBUS_PERFORMANCE, True),
         )
-        self._http_retained_override = False
         self.http_startup_trial = False
         self._http_runtime = None
         # Ephemeral evidence only; never restore a pending lower clock epoch.
@@ -2087,14 +2063,9 @@ class DeltasolHttpCoordinator(DataUpdateCoordinator):
             self.update_interval = interval
 
     def _http_timing_allowed(self):
+        """HTTP measurement admission depends only on its own lifecycle."""
         runtime = self._http_runtime
-        if runtime is None or runtime.closing:
-            return False
-        relay = runtime.vbus_coordinator
-        return relay is None or (
-            not (self._http_retained_override and relay.initial_refresh)
-            and relay.allows_http_calibration()
-        )
+        return runtime is not None and not runtime.closing
 
     def prepare_http_timing(self, runtime):
         """Prepare a bounded startup trial on the existing native poller."""
@@ -2120,26 +2091,6 @@ class DeltasolHttpCoordinator(DataUpdateCoordinator):
             )
             self._bound_http_startup(now)
         self._apply_http_timing(context)
-
-    def reserve_deferred_http_startup(self):
-        """Reserve one native refresh when deferred commissioning is safe."""
-        timing = self.http_timing
-        if (
-            self.http_startup_trial
-            or timing.active
-            or timing.status != "deferred"
-            or not self.last_update_success
-            or self.http_recovery_reason
-            or not self._http_timing_allowed()
-            or (
-                timing.recovery_at is not None
-                and datetime.now(UTC) < timing.recovery_at
-            )
-        ):
-            return False
-        # Reserve before scheduling so repeated relay notifications coalesce.
-        self.http_startup_trial = True
-        return True
 
     def _bound_http_startup(self, now):
         """Retain the existing startup budget without a separate refresh loop."""
@@ -2179,7 +2130,7 @@ class DeltasolHttpCoordinator(DataUpdateCoordinator):
         duration = stats["last_duration_seconds"]
         if timing.active:
             if not self._http_timing_allowed() or self.http_recovery_reason:
-                timing.finish(now, "control_or_source_recovery")
+                timing.finish(now, "source_recovery")
                 if self.http_startup_trial:
                     # Required startup verification is not a periodic preference.
                     timing.request()
@@ -2609,23 +2560,6 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             or self._pending_relay_recovery
             or self._pending_names
             or self._pending_weekly_owners
-        )
-
-    def allows_http_calibration(self):
-        """Expose only whether optional HTTP measurement can be attributed."""
-        runtime = self.runtime
-        return not (
-            (runtime.capture_task and not runtime.capture_task.done())
-            or self._commissioning
-            or runtime.performance_test.active
-            or self.has_priority_control_work()
-            or (
-                self.data
-                and any(
-                    cap.current_option != "Auto"
-                    for cap in self.data.known_relays.values()
-                )
-            )
         )
 
     def _check_open(self):
@@ -3405,7 +3339,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
         if self.runtime.closing:
             return
         http = self.telemetry.http_timing
-        if http.active or (http.requested and not test.active):
+        if http.active:
             test.wait_reason = "http_calibration"
             return
         if self._control_recovery or self._pending_relay_recovery:
