@@ -3337,10 +3337,6 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             return
         if self.runtime.closing:
             return
-        http = self.telemetry.http_timing
-        if http.active:
-            test.wait_reason = "http_calibration"
-            return
         if self._control_recovery or self._pending_relay_recovery:
             test.finish("transport_fault", now)
             return
@@ -3358,6 +3354,11 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             return
         if self.telemetry.fallback_keys:
             test.finish("http_not_current", now)
+            return
+        # Only optional probes need stable joint renewal evidence.
+        # Actual VBus faults and foreground demands take precedence.
+        if self.telemetry.http_timing.active:
+            test.wait_reason = "http_calibration"
             return
         context, _, comparable = self.telemetry.coupled_http_evidence(
             self.telemetry.data or {}

@@ -225,20 +225,39 @@ class HttpTimingTests(unittest.TestCase):
         self.assertTrue(priority(owner))
         test = MagicMock()
         test.due.return_value = True
-        owner.runtime = SimpleNamespace(closing=False, performance_test=test)
+        test.renewal_ready.return_value = False
+        owner.runtime = SimpleNamespace(
+            closing=False, performance_test=test, capture_task=None
+        )
         owner.telemetry = SimpleNamespace(
-            http_timing=SimpleNamespace(active=True, requested=True)
+            http_timing=SimpleNamespace(active=True, requested=True),
+            fallback_keys=set(),
+            http_revision=3,
+            coupled_http_evidence=MagicMock(return_value=("gateway", True, True)),
+        )
+        owner.api = SimpleNamespace(parameter_timing=MagicMock())
+        owner._lock = MagicMock()
+        owner._lock.locked.return_value = False
+        snapshot = SimpleNamespace(
+            incomplete=False, failed_objects=(), known_relays={}
         )
         step = namespace["_async_performance_step"]
-        # An actually running HTTP trial suspends optional VBus probes;
-        # merely queued HTTP work cannot hide real VBus recovery.
-        asyncio.run(step(owner, None, None))
-        self.assertEqual(test.wait_reason, "http_calibration")
-        test.finish.assert_not_called()
-        owner.telemetry.http_timing.active = False
-        asyncio.run(step(owner, None, None))
+        # Real VBus recovery precedes measurement attribution.
+        asyncio.run(step(owner, snapshot, snapshot))
         test.finish.assert_called_once()
         self.assertEqual(test.finish.call_args.args[0], "transport_fault")
+        owner._control_recovery = False
+        test.finish.reset_mock()
+        # An actually running HTTP trial suspends optional VBus probes;
+        # merely queued HTTP work cannot stop the independent VBus owner.
+        asyncio.run(step(owner, snapshot, snapshot))
+        self.assertEqual(test.wait_reason, "http_calibration")
+        test.renewal_ready.assert_not_called()
+        test.finish.assert_not_called()
+        owner.telemetry.http_timing.active = False
+        asyncio.run(step(owner, snapshot, snapshot))
+        test.renewal_ready.assert_called_once()
+        self.assertEqual(test.renewal_ready.call_args.args[:2], (3, True))
 
     def test_startup_calibration_uses_native_poll_windows(self):
         path = (
