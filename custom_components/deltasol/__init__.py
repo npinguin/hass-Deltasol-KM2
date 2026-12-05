@@ -2517,6 +2517,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             or self._pending_relay_recovery
             or self._pending_names
             or self._pending_weekly_owners
+            or (self.data and self.data.restoration_read_names())
         )
 
     def _check_open(self):
@@ -3589,6 +3590,8 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             inventory_revision = self._inventory_revision
             names = self._pending_names.copy()
             owners = self._pending_weekly_owners.copy()
+            requested_names = names.copy()
+            requested_owners = owners.copy()
             self._pending_names.clear()
             self._pending_weekly_owners.clear()
             was_current = self.last_update_success
@@ -3621,12 +3624,15 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                     # the original owner's pending configuration demands.
                     names.clear()
                     owners.clear()
+                    requested_names.clear()
+                    requested_owners.clear()
             recovery = self._pending_relay_recovery.copy()
             self._pending_relay_recovery.clear()
             if self._control_recovery and not was_current and not recovery:
                 # No retained relay scope: require normal live revalidation.
                 self._control_recovery = False
             recovering_controls = False
+            restoring_controls = False
             if previous and previous.controller == identity and recovery:
                 # An uncertain action is recovered before any broad scan. Do not
                 # restore unrelated stale capabilities from the old snapshot.
@@ -3638,6 +3644,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                 )
                 self._pending_names.update(names)
                 self._pending_weekly_owners.update(owners)
+                self._pending_relay_recovery.update(recovery)
                 names = set()
                 owners = set()
             elif (
@@ -3662,6 +3669,26 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                 if names or owners:
                     scope = RefreshScope(
                         owners=frozenset(owners), names=frozenset(names)
+                    )
+                    # Keep admitted P0 visible to optional capture at every grant.
+                    self._pending_names.update(names)
+                    self._pending_weekly_owners.update(owners)
+                elif previous.restoration_read_names():
+                    # Known, previously live controls are recovery work, not
+                    # optional alphabetic inventory rotation. The existing
+                    # scoped planner still verifies every live contract.
+                    restoring_controls = True
+                    disabled = disabled_static_setting_names(
+                        previous,
+                        er.async_entries_for_config_entry(
+                            er.async_get(self.hass), self.telemetry.entry_id
+                        ),
+                        dr.async_get(self.hass),
+                        self.telemetry.entry_id,
+                    )
+                    scope = RefreshScope(
+                        names=frozenset(previous.restoration_read_names() - disabled),
+                        monitoring_disabled=disabled,
                     )
                 elif (
                     self._last_full_attempt is not None
@@ -3748,9 +3775,11 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                         )
                     )
 
-        # Recovery scopes are not routine; their controls precede optional
-        # fallback. Keep the existing missing-data priority in healthy polling.
-        fallback_first = bool(scope and scope.routine)
+        # Due writable controls precede read-only VBus measurement fallback.
+        # With no due control work, fallback still precedes optional inventory.
+        fallback_first = bool(
+            scope and scope.routine and not (scope.names or scope.relays or scope.objects)
+        )
         expected_snapshot = previous
 
         def guard():
@@ -3819,6 +3848,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                         if was_current
                         and not self.initial_refresh
                         and not recovering_controls
+                        and not restoring_controls
                         and not names
                         and not owners
                         else None
@@ -3839,11 +3869,15 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                     result = result.reconcile(self.data)
                 health = self.api.parameter_transport_health() or {}
                 self._observe_operating_timing(previous, result, scope, grant_metrics)
-                optional = not recovering_controls and not health.get(
-                    "consecutive_transport_failures", 0
+                optional = (
+                    not recovering_controls
+                    and not restoring_controls
+                    and not health.get("consecutive_transport_failures", 0)
                 )
             if optional:
-                if fallback_first:
+                if scope and scope.routine:
+                    if not fallback_first:
+                        await self._async_refresh_missing_measurements(identity)
                     # Startup may still own the same benchmark while due
                     # operational reads proceed. Never run two probe loops.
                     if not self._commissioning:
@@ -3885,26 +3919,49 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                 ):
                     self._last_full_attempt = monotonic()
                 if scope and scope.recovery_relays:
-                    # A targeted success does not renew or invalidate the
-                    # inventory deadline. The operating cohort still follows.
+                    # Do not consume an uncertain relay demand on an empty
+                    # or partially successful read. Positive removal is final.
+                    self._pending_relay_recovery.difference_update(recovery)
+                    self._pending_relay_recovery.update(
+                        uid
+                        for uid in recovery - result.capabilities.keys()
+                        if (cap := previous.known_relays.get(uid)) is not None
+                        and result.group_status.get(cap.group.key)
+                        != "not_registered_or_present"
+                    )
                     self.update_interval = self._recovery_interval()
+                elif scope and not scope.routine and (
+                    requested_names or requested_owners
+                ):
+                    # The scoped read may return partial results rather than
+                    # raise. Retain the exact unverified demand, not the write.
+                    self._pending_names.difference_update(requested_names)
+                    self._pending_weekly_owners.difference_update(requested_owners)
+                    unresolved = result.unresolved_control_reads(
+                        previous, requested_names
+                    )
+                    self._pending_names.update(unresolved)
+                    if (
+                        result.controller == previous.controller
+                        and result.changeset == previous.changeset
+                        and (unresolved or result.incomplete)
+                    ):
+                        self._pending_weekly_owners.update(requested_owners)
+                    if recovering_controls:
+                        self._control_recovery = False
+                    self.update_interval = (
+                        self._recovery_interval()
+                        if self.has_priority_control_work()
+                        else self._next_refresh_interval(result)
+                    )
                 elif recovering_controls:
                     health = self.api.parameter_transport_health() or {}
                     if health.get("consecutive_transport_failures", 0):
                         self._prioritize_control_recovery()
                     else:
-                        # Any correlated local refusal stays in failed_objects;
-                        # a healthy transport must not create an endless P0 loop.
+                        # Known missing controls are now P1 restoration
+                        # work derived from retained evidence, not P0 commands.
                         self._control_recovery = False
-                        if self._last_full_attempt is not None:
-                            # Same-owner recovery withdrew live observations,
-                            # not the verified catalogue. Revalidate only the
-                            # missing known settings via explicit read demand.
-                            # A real startup/invalidation still has a None
-                            # deadline and keeps its complete discovery plan.
-                            self._pending_names.update(
-                                result.recovery_inventory_names()
-                            )
                     self.update_interval = self._recovery_interval()
                 else:
                     # A partial routine refresh can report completed observations
@@ -3952,6 +4009,12 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                         )
                     ):
                         self._pending_relay_recovery.update(recovery)
+                elif self.data is expected_snapshot:
+                    # An in-flight old-owner read must not follow a positively
+                    # different controller. Never clear a newer action's demand.
+                    self._pending_names.difference_update(requested_names)
+                    self._pending_weekly_owners.difference_update(requested_owners)
+                    self._pending_relay_recovery.difference_update(recovery)
                 if isinstance(error, RefreshSuperseded):
                     if self.last_update_success and self.data is not expected_snapshot:
                         # A successful newer action is not a transport failure.
@@ -4003,8 +4066,8 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                 raise VBusTransientError(
                     "Controller telemetry is unavailable", "telemetry"
                 )
-            if self._control_recovery or self._pending_relay_recovery:
-                # Wait only for recovery, not again before every healthy
+            if self.has_priority_control_work():
+                # Wait only for control work, not again before every healthy
                 # grant. The existing read slot already enforces the gap.
                 try:
                     await asyncio.wait_for(
@@ -4039,7 +4102,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                     raise VBusTransientError(
                         "Controller telemetry is unavailable", "telemetry"
                     )
-                if self._control_recovery or self._pending_relay_recovery:
+                if self.has_priority_control_work():
                     continue
                 try:
                     return await run_parameter_job(

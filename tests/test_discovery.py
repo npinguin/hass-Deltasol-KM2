@@ -141,6 +141,7 @@ class HttpTimingTests(unittest.TestCase):
             _pending_relay_recovery=set(),
             _pending_names=set(),
             _pending_weekly_owners=set(),
+            data=None,
         )
         priority = namespace["has_priority_control_work"]
         self.assertFalse(priority(owner))
@@ -1091,6 +1092,7 @@ class VBusPerformanceTests(unittest.TestCase):
                 snapshot = self.snapshot
                 snapshot.incomplete = False
                 snapshot.failed_objects = ()
+                snapshot.restoration_read_names = MagicMock(return_value=set())
                 snapshot.known_relays = {}
                 transport = {
                     "minimum_cooldown_seconds": 0,
@@ -1666,6 +1668,7 @@ class StartupCommissioningTests(unittest.IsolatedAsyncioTestCase):
                 snapshot = fixture.snapshot
                 snapshot.incomplete = False
                 snapshot.failed_objects = ()
+                snapshot.restoration_read_names = MagicMock(return_value=set())
                 snapshot.known_relays = {
                     "relay": SimpleNamespace(
                         current_option="Min" if condition == "manual" else "Auto"

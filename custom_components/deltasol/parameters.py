@@ -875,6 +875,35 @@ class RelayDiscovery:
             not in ("inactive", "monitoring_disabled")
         }
 
+    def restoration_read_names(self):
+        """Prioritize known controls not yet revalidated in this live inventory."""
+        return self.recovery_inventory_names() - self.property_reasons.keys()
+
+    def unresolved_control_reads(self, previous, names):
+        """Retain explicit demand until fresh readback or a proven invalid contract."""
+        if (
+            self.controller != previous.controller
+            or self.changeset != previous.changeset
+        ):
+            return set()
+        observed = {
+            cap.setting.name
+            for uid, cap in self.configuration.items()
+            if (stamp := self.last_observation(uid)[1]) is not None
+            and stamp != previous.last_observation(uid)[1]
+        }
+        known = {cap.setting.name for cap in previous.known_settings.values()}
+        return {
+            name
+            for name in set(names) - observed
+            if self.property_reasons.get(name) not in ("inactive", "layout_mismatch")
+            and (
+                name in known
+                or self.property_reasons.get(name)
+                in ("parameter_unavailable", "read_refused", "requirements_not_confirmed")
+            )
+        }
+
     def affected_configuration(self, *names, timer_owner=None):
         """Find affected properties once for a set of changed native names."""
         changed = set(names)
@@ -1611,6 +1640,7 @@ def planned_setting_grants(
     def rank(grant):
         batch, _ = grant
         return (
+            not (scoped and any(setting.name in scope.names for setting in batch)),
             min(
                 priority.get(setting.object_key(profile.address), len(priority))
                 for setting in batch
@@ -3733,6 +3763,13 @@ class RelayParameters:
                         failed.setdefault(setting.object_key(profile.address), None)
             if progressive and index + 1 < len(grants):
                 yield checkpoint()
+        # A known property selected for restoration must get a real attempt,
+        # not continually block unrelated reads when its requirements are absent.
+        # Explicit action demand separately retains unresolved readback.
+        if scoped:
+            live_names = {cap.setting.name for cap in configuration.values()}
+            for name in (scope.names & known_names) - live_names:
+                reasons.setdefault(name, "requirements_not_confirmed")
         return replace(
             snapshot,
             configuration=configuration,

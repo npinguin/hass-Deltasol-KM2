@@ -526,6 +526,55 @@ class ParameterTests(unittest.TestCase):
         self.assertEqual(set(snapshot.configuration), {"Live"})
         self.assertEqual(set(snapshot.retained_settings), set(names))
 
+    def test_control_priority_keeps_unverified_demand_and_restores_known_settings(self):
+        now = datetime.now(UTC)
+        names = ("Target", "Sibling", "Inactive", "ChangedLayout")
+        caps = {
+            name: SimpleNamespace(setting=SimpleNamespace(name=name))
+            for name in names
+        }
+        previous = parameters.RelayDiscovery(
+            None,
+            {},
+            {},
+            controller="same",
+            changeset=1,
+            configuration=caps,
+            observation_times=dict.fromkeys(names, now),
+        )
+        partial = parameters.RelayDiscovery(
+            None,
+            {},
+            {},
+            controller="same",
+            changeset=1,
+            configuration={"Sibling": caps["Sibling"]},
+            observation_times={"Sibling": now},
+            property_reasons={
+                "Target": "read_refused",
+                "Inactive": "inactive",
+                "ChangedLayout": "layout_mismatch",
+            },
+        ).reconcile(previous)
+        self.assertEqual(
+            partial.unresolved_control_reads(previous, names), {"Target", "Sibling"}
+        )
+        self.assertFalse(partial.restoration_read_names())
+        fresh = replace(
+            partial,
+            configuration={"Target": caps["Target"], "Sibling": caps["Sibling"]},
+            observation_times=dict.fromkeys(
+                ("Target", "Sibling"), now + timedelta(seconds=1)
+            ),
+            property_reasons={},
+        ).reconcile(partial)
+        self.assertFalse(fresh.unresolved_control_reads(previous, ("Target", "Sibling")))
+        self.assertFalse(
+            replace(partial, changeset=2).unresolved_control_reads(previous, names)
+        )
+        restored = replace(previous, configuration={}).reconcile(previous)
+        self.assertEqual(restored.restoration_read_names(), set(names))
+
     def test_due_scope_preserves_fairness_and_recent_observations(self):
         now = datetime.now(UTC)
         interval = timedelta(seconds=5)
@@ -8341,6 +8390,10 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
             failed_objects=(),
             property_reasons={},
             configuration={},
+            capabilities={},
+            known_relays={},
+            group_status={},
+            restoration_read_names=Mock(return_value=set()),
             due_scope=Mock(return_value=parameters.RefreshScope()),
         )
         snapshot.reconcile = Mock(return_value=snapshot)
@@ -8599,13 +8652,9 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                         owner._last_full_attempt,
                         None if phase == "recovered_startup" else 99,
                     )
-                    if phase == "recovered_inventory":
-                        self.assertEqual(owner._pending_names, {"missing"})
-                        self.assertFalse(owner._control_recovery)
-                        snapshot.recovery_inventory_names.assert_called_once()
-                    else:
-                        self.assertFalse(owner._pending_names)
-                        snapshot.recovery_inventory_names.assert_not_called()
+                    # Broad restoration is P1, not a queued P0 command.
+                    self.assertFalse(owner._pending_names)
+                    snapshot.recovery_inventory_names.assert_not_called()
                     if phase == "recovered_relay":
                         self.assertEqual(
                             read.call_args.kwargs["scope"].recovery_relays,
@@ -9098,6 +9147,7 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
             telemetry=telemetry,
             _control_recovery=True,
             _pending_relay_recovery={"manual"},
+            has_priority_control_work=Mock(return_value=True),
             async_refresh=AsyncMock(),
         )
         with self.assertRaisesRegex(
