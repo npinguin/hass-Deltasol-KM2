@@ -3365,7 +3365,9 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             before = len(test.samples)
             await self._async_performance_step(snapshot, expected_snapshot)
             if test.active and test.renewal_after_revision is not None:
-                await self._async_performance_renewal_window(snapshot, expected_snapshot)
+                await self._async_performance_renewal_window(
+                    snapshot, expected_snapshot
+                )
                 break
             if test.latest is not previous or len(test.samples) <= before:
                 break
