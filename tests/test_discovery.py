@@ -1491,7 +1491,9 @@ class VBusPerformanceTests(unittest.TestCase):
         )
         owner = SimpleNamespace(
             runtime=SimpleNamespace(
-                closing=False, capture_task=None, performance_test=test
+                closing=False,
+                capture_task=MagicMock(),
+                performance_test=test,
             ),
             telemetry=SimpleNamespace(
                 data={},
@@ -1511,6 +1513,7 @@ class VBusPerformanceTests(unittest.TestCase):
             has_priority_control_work=MagicMock(return_value=False),
             _complete_performance=MagicMock(),
         )
+        owner.runtime.capture_task.done.return_value = False
         read = AsyncMock()
         namespace = {
             "datetime": datetime,

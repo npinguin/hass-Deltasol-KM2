@@ -8362,6 +8362,7 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
             "UpdateFailed": RuntimeError,
             "find_profile": Mock(return_value=(None, identity)),
             "disabled_static_setting_names": Mock(return_value=frozenset()),
+            "performance_parameters": Mock(return_value=(("Schema", 86),)),
             "er": Mock(),
             "dr": Mock(),
         }
@@ -8390,13 +8391,25 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
             "recovered_relay",
             "recovered_parameter_only",
             "recovered_changed_layout",
+            "timed_startup",
+            "timed_queued",
+            "timed_active",
+            "timed_capture",
+            "timed_manual",
+            "timed_budget",
+            "timed_verified",
+            "timed_missing_context",
         ):
             with self.subTest(phase=phase):
                 owner = RelayOwner(
                     _lock=asyncio.Lock(),
                     closing=False,
                     runtime=SimpleNamespace(
-                        closing=False, performance_test=SimpleNamespace(active=False)
+                        closing=False,
+                        capture_task=None,
+                        performance_test=SimpleNamespace(
+                            active=False, live_timing_context=None
+                        ),
                     ),
                     telemetry=SimpleNamespace(
                         last_update_success=True,
@@ -8601,6 +8614,71 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                         self.assertTrue(owner._control_recovery)
                     else:
                         self.assertTrue(read.call_args.kwargs["scope"].control_recovery)
+                    continue
+                if phase.startswith("timed_"):
+                    snapshot.incomplete = False
+                    snapshot.known_relays = {
+                        "relay": SimpleNamespace(
+                            current_option="Min" if phase == "timed_manual" else "Auto"
+                        )
+                    }
+                    snapshot.inventory_cursor = None
+                    snapshot.due_scope.reset_mock()
+                    owner._last_full_attempt = None
+                    owner._configuration_hints = Mock(return_value={})
+                    owner.telemetry.data = {}
+                    owner.telemetry.update_interval = timedelta(seconds=10)
+                    owner.telemetry.coupled_http_evidence = Mock(
+                        return_value=(
+                            None if phase == "timed_missing_context" else "http",
+                            True,
+                            True,
+                        )
+                    )
+                    test = owner.runtime.performance_test
+                    test.live_timing_context = ("owner", "http")
+                    test.commissioning_status = (
+                        "not_started" if phase == "timed_startup" else "deferred"
+                    )
+                    test.due = Mock(return_value=phase != "timed_verified")
+                    test.wait_reason = (
+                        "communication_load_limit" if phase == "timed_budget" else None
+                    )
+                    if phase == "timed_capture":
+                        owner.runtime.capture_task = Mock()
+                        owner.runtime.capture_task.done.return_value = False
+                    owner._commissioning = phase == "timed_active"
+                    snapshot.operational_deadline = Mock(return_value=0)
+                    health.return_value = {"consecutive_transport_failures": 0}
+                    # A necessary due read must survive the optional reservation.
+                    snapshot.due_scope.return_value = parameters.RefreshScope(
+                        names=frozenset({"operating"})
+                    )
+                    read = AsyncMock(return_value=snapshot)
+                    namespace["refresh_relay_modes"] = read
+                    self.assertIs(await refresh(owner), snapshot)
+                    scope = read.call_args.kwargs["scope"]
+                    if phase == "timed_missing_context":
+                        self.assertIsNone(scope)
+                        owner._async_performance_cycle.assert_not_awaited()
+                    else:
+                        reserve = phase in (
+                            "timed_startup", "timed_queued", "timed_active"
+                        )
+                        self.assertTrue(scope.routine)
+                        self.assertEqual(scope.rotate_inventory, not reserve)
+                        self.assertEqual(scope.names, {"operating"})
+                        self.assertEqual(
+                            snapshot.due_scope.call_args.kwargs["lead"],
+                            timedelta(seconds=10 if reserve else 0),
+                        )
+                        self.assertEqual(
+                            owner._last_full_attempt, None if reserve else 100
+                        )
+                        if phase == "timed_active":
+                            owner._async_performance_cycle.assert_not_awaited()
+                        else:
+                            owner._async_performance_cycle.assert_awaited_once()
                     continue
                 if phase == "real_fault":
                     with self.assertRaisesRegex(RuntimeError, "parameter access"):

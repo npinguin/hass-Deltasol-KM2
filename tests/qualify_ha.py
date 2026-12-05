@@ -10550,8 +10550,17 @@ async def native_automatic_vbus_profile(hass, entry, registry):
     print("COMMUNICATION_TIMED HTTP profile verified; VBus measurement", flush=True)
     try:
         async with asyncio.timeout(180):
-            joint = None
+            joint = last_state = None
             while True:
+                state = (
+                    test.commissioning_status,
+                    test.wait_reason,
+                    len(test.samples),
+                    relay.api.parameter_timing().get("report"),
+                )
+                if state != last_state:
+                    print("COMMUNICATION_VBUS " + repr(state), flush=True)
+                    last_state = state
                 # Require the actual applied report and native HTTP profile
                 # to coexist during ordinary traffic, not just independently.
                 timing = telemetry.http_timing
@@ -10590,6 +10599,19 @@ async def native_automatic_vbus_profile(hass, entry, registry):
                 "peer_http": dict(Peer.paced_http),
                 "timing": relay.api.parameter_timing(),
                 "commissioning": test.commissioning_status,
+                "owner": {
+                    "startup_commissioning": relay._commissioning,
+                    "last_full_attempt": relay._last_full_attempt,
+                    "priority_work": relay.has_priority_control_work(),
+                    "capture": runtime.capture.status if runtime.capture else None,
+                    "incomplete": relay.data.incomplete,
+                    "failed_objects": relay.data.failed_objects,
+                    "inventory_cursor": relay.data.inventory_cursor,
+                    "selectors": relay.data.selector_coverage,
+                    "operational_remaining": relay.data.operational_deadline(
+                        datetime.now(UTC), relay._operational_refresh_interval()
+                    ),
+                },
                 "report": test.report(),
                 "transport": relay.api.parameter_transport_health(),
             },

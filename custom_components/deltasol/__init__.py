@@ -2720,9 +2720,13 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             )
             interval = min(interval, remaining)
         test = self.runtime.performance_test
-        if test.active and test.active_http_context:
-            # Progress the bounded optional measurement on the existing
-            # coordinator, without waiting for the next full inventory scan.
+        if test.live_timing_context and (
+            self._last_full_attempt is None
+            or test.commissioning_status == "not_started"
+            or test.due(datetime.now(UTC))
+        ):
+            # Queued commissioning and unfinished timed inventory both
+            # advance on the existing coordinator, not another poller.
             interval = min(interval, MIN_SCAN_INTERVAL)
         minimum = 1 if len(self._operating_timing_cycles) == 2 else MIN_SCAN_INTERVAL
         return timedelta(seconds=max(minimum, interval))
@@ -3313,7 +3317,10 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             for _ in range(limit):
                 if self.runtime.closing or self.closing:
                     break
-                if self.api.parameter_load_wait(probe=True) > 0:
+                if (
+                    not test.workload_complete
+                    and self.api.parameter_load_wait(probe=True) > 0
+                ):
                     test.wait_reason = "communication_load_limit"
                     return
                 before = len(test.samples)
@@ -3342,6 +3349,12 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                         <= test.renewal_after_revision
                     ):
                         break
+            if test.workload_complete:
+                # The last measured cohort may already have its renewal.
+                # Finalization does not consume another grant.
+                await self._async_performance_step(
+                    snapshot, snapshot, commissioning=True
+                )
         finally:
             self._commissioning = False
             if test.commissioning_status == "running":
@@ -3474,7 +3487,12 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
         if snapshot.incomplete or snapshot.failed_objects:
             test.wait_reason = "unresolved_controls"
             return
-        if self.runtime.capture_task and not self.runtime.capture_task.done():
+        completed = test.workload_complete
+        if (
+            not completed
+            and self.runtime.capture_task
+            and not self.runtime.capture_task.done()
+        ):
             test.wait_reason = "capture_active"
             return
         if any(cap.current_option != "Auto" for cap in snapshot.known_relays.values()):
@@ -3506,7 +3524,6 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             )
         # Finalizing an already observed workload is not a wire grant.
         # Keep the owner lock and live identity checks, not transport admission.
-        completed = test.workload_complete
         async with parameter_read_slot(
             self._lock,
             self.api,
@@ -3562,7 +3579,9 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                 test.finish(None, now)
                 self._complete_performance(snapshot, context, candidate, transport)
                 return
-            if not names:
+            if completed or not names:
+                # A changed context must not turn a seal-only admission
+                # into a physical grant outside ordinary admission.
                 return
             before = self.api.parameter_transport_health() or {}
             http_before = (len(live), len(self.telemetry.stale_http_keys))
@@ -3859,17 +3878,53 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                     control_recovery=True,
                 )
             elif previous and was_current and previous.controller == identity:
+                # A timed source needs bounded ordinary work even after
+                # inventory invalidation. An unscoped full scan does not
+                # provide a commissioning turn between its grants.
+                timed = bool(
+                    test.live_timing_context
+                    and self.telemetry.coupled_http_evidence(self.telemetry.data or {})[
+                        0
+                    ]
+                )
                 # An explicit action demand is not replaced by an overdue scan.
                 # Keep failed-object recovery separate from the action's properties.
                 if names or owners:
                     scope = RefreshScope(
                         owners=frozenset(owners), names=frozenset(names)
                     )
-                elif self._last_full_attempt is not None or previous.failed_objects:
-                    # Existing bounded failed objects retain priority after a
-                    # partial recovery; do not jump straight to a broad scan.
-                    # Once startup/invalidation has been fully revalidated, periodic
-                    # discovery rotates one background grant alongside due work.
+                elif (
+                    self._last_full_attempt is not None or previous.failed_objects or timed
+                ):
+                    # Keep due control work and bounded inventory rotation on
+                    # the same owner. Reserve only the optional rotation while
+                    # a genuinely eligible timed workload needs its turn.
+                    now = datetime.now(UTC)
+                    operating_interval = self._operational_refresh_interval()
+                    reserve = (
+                        timed
+                        and (
+                            test.commissioning_status == "not_started" or test.due(now)
+                        )
+                        and not previous.incomplete
+                        and not previous.failed_objects
+                        and not self.telemetry.fallback_keys
+                        and not any(
+                            cap.current_option != "Auto"
+                            for cap in previous.known_relays.values()
+                        )
+                        and (
+                            self.runtime.capture_task is None
+                            or self.runtime.capture_task.done()
+                        )
+                        and test.wait_reason != "communication_load_limit"
+                        and bool(
+                            performance_parameters(
+                                previous, self.telemetry.observed_inventory
+                            )
+                        )
+                    )
+                    rotate = full_due and not reserve
                     disabled = disabled_static_setting_names(
                         previous,
                         er.async_entries_for_config_entry(
@@ -3884,9 +3939,14 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                         if reason == "monitoring_disabled" and name not in disabled
                     }
                     due = previous.due_scope(
-                        datetime.now(UTC),
-                        self._operational_refresh_interval(),
+                        now,
+                        operating_interval,
                         INVENTORY_REFRESH_INTERVAL,
+                        lead=(
+                            min(operating_interval / 2, self.telemetry.update_interval)
+                            if reserve
+                            else timedelta(0)
+                        ),
                         excluded_names=disabled,
                     )
                     # Recover failed objects alongside ordinary due observations.
@@ -3897,8 +3957,8 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                         ),
                         names=due.names | frozenset(resumed),
                         relays=due.relays
-                        or (full_due and previous.inventory_cursor is None),
-                        rotate_inventory=full_due,
+                        or (rotate and previous.inventory_cursor is None),
+                        rotate_inventory=rotate,
                         monitoring_disabled=disabled,
                         routine=True,
                     )
@@ -4009,7 +4069,10 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                 )
             if optional:
                 if fallback_first:
-                    await self._async_performance_cycle(result, expected_snapshot)
+                    # Startup may still own the same benchmark while due
+                    # operational reads proceed. Never run two probe loops.
+                    if not self._commissioning:
+                        await self._async_performance_cycle(result, expected_snapshot)
                 elif not names and not owners and not recovery:
                     await self._async_refresh_missing_measurements(identity)
 
