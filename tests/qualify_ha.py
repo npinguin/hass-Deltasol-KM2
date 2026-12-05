@@ -3848,11 +3848,7 @@ async def qualify(directory, phase):
         assert solar and float(hass.states.get(solar).state) == 12
         await number(solar_name, 14)
         assert Peer.settings[3579] == 70 and Peer.saves == 22
-        Peer.extra_values[3452] = 0
-        await refresh_external_inventory(vbus_owner(entry.runtime_data), 3452)
-        assert hass.states.get(solar).state == "unavailable"
-        Peer.extra_values[3452] = 1
-        await refresh_external_inventory(vbus_owner(entry.runtime_data), 3452)
+        await native_solar_assignment_dependencies(hass, registry, entry)
         assert entity(solar_name, "number") == solar
         assert float(await observed_state(solar, 14)) == 14
 
@@ -6306,6 +6302,40 @@ async def independent_inventory_recovery(hass, entry):
     )
 
 
+async def native_solar_assignment_dependencies(hass, registry, entry):
+    """External assignment removal is a resolved inactive read, not a fault."""
+    name = "Solar_Sp1_dTein"
+    uid = f"isolated-gateway_7112_{name}_configuration"
+    entity = registry.async_get_entity_id("number", "deltasol", uid)
+    assert entity
+    previous = float(hass.states.get(entity).state)
+    relay = vbus_owner(entry.runtime_data)
+    assignment = Peer.extra_values[3452]
+    assert assignment > 0
+    before = (Peer.writes, Peer.saves, Peer.bulk_saves)
+    started = time.monotonic()
+    sessions = Peer.sessions
+    try:
+        Peer.extra_values[3452] = 0
+        await refresh_external_inventory(relay, 3452)
+        assert hass.states.get(entity).state == "unavailable"
+        assert relay.data.property_reasons[name] == "inactive"
+        assert uid in relay.data.known_settings
+        assert not relay._pending_names
+    finally:
+        Peer.extra_values[3452] = assignment
+    await refresh_external_inventory(relay, 3452)
+    assert registry.async_get_entity_id("number", "deltasol", uid) == entity
+    assert float(hass.states.get(entity).state) == previous
+    assert not relay._pending_names
+    assert (Peer.writes, Peer.saves, Peer.bulk_saves) == before
+    print(
+        f"NATIVE_CONTRACT external solar assignment removal/restore PASS "
+        f"seconds={time.monotonic() - started:.2f} grants={Peer.sessions - sessions}",
+        flush=True,
+    )
+
+
 async def native_hqm_dependencies(hass, registry, *, restore=False):
     """DS-PAR-03/04/05: enable, immediately use both dependent native controls."""
 
@@ -7252,6 +7282,7 @@ async def representative_refresh(hass, entry, registry, directory, button):
             )
             # Archive-specific restoration and production-pacing checks.
             # The general partial-readback journey runs on the packaged upgrade.
+            await native_solar_assignment_dependencies(hass, registry, entry)
             await native_hqm_dependencies(hass, registry, restore=True)
             await native_unit_dependencies(hass, registry, restore=True)
             await native_weekly_dependencies(hass, registry, restore=True)

@@ -955,6 +955,31 @@ class Setting:
             result[self.optional_role.name] = self.optional_role.index
         return result
 
+    def inactive(self, values):
+        """A current read contract is positively disproved, not merely unknown."""
+
+        def disproved(dependency):
+            if isinstance(dependency, (Dependency, RangeDependency)):
+                return type(values.get(dependency.name)) is int and not (
+                    dependency.matches(values)
+                )
+            if isinstance(dependency, ActorReferences):
+                # Native actor zero is an explicit absent assignment. A
+                # missing/refused role or registry read is not such evidence.
+                return type(values.get(dependency.name)) is int and (
+                    values[dependency.name] == 0
+                )
+            if isinstance(dependency, AnyDependencies):
+                return all(
+                    any(disproved(condition) for condition in group)
+                    for group in dependency.groups
+                )
+            return False
+
+        return (
+            self.installed_by is not None and disproved(self.installed_by)
+        ) or any(disproved(dependency) for dependency in self.dependencies)
+
     def accepts(self, values, requested=None):
         raw = values.get(self.name) if requested is None else requested
         return (

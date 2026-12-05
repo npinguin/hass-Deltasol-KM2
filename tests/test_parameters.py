@@ -423,6 +423,39 @@ class ParameterTests(unittest.TestCase):
                 inactive(contracts, {"Native_Type": observation}, reasons), set()
             )
 
+    def test_inactivity_requires_positive_dependency_evidence_for_every_variant(self):
+        c = parameters_configuration
+        output = c.RangeDependency("Output", 90, 1, 100)
+        actor = c.ActorReferences("Output", 90, ())
+        first = c.Setting(
+            "Control", 100, "Control", "switch", True, dependencies=(output,)
+        )
+        second = replace(first, dependencies=(actor,))
+        fallback = replace(first, dependencies=(c.Dependency("Fallback", 91, (1,)),))
+        inactive = parameters.inactive_contracts
+        self.assertEqual(inactive((first, second), {"Output": 0}), {"Control"})
+        self.assertFalse(inactive((first, second), {}))
+        self.assertFalse(inactive((first, second), {"Output": None}))
+        self.assertFalse(inactive((first, second), {"Output": 1}))
+        self.assertFalse(inactive((first, fallback), {"Output": 0}))
+        self.assertEqual(
+            inactive((first, fallback), {"Output": 0, "Fallback": 0}), {"Control"}
+        )
+        alternative = replace(
+            first, dependencies=(c.AnyDependencies(((output,), fallback.dependencies)),)
+        )
+        self.assertFalse(alternative.inactive({"Output": 0}))
+        self.assertTrue(alternative.inactive({"Output": 0, "Fallback": 0}))
+        self.assertFalse(alternative.inactive({"Output": 0, "Fallback": 1}))
+        # An action-only prerequisite cannot withdraw the current activity
+        # control: deactivation remains an ordinary native operation.
+        activity = replace(
+            first,
+            dependencies=(),
+            requested_conditions=(c.RequestedCondition(1, (output,)),),
+        )
+        self.assertFalse(activity.inactive({"Output": 0}))
+
     def test_weekly_rotation_drops_only_positively_detached_history(self):
         owner = SimpleNamespace(name="Owner", index=90)
         other = SimpleNamespace(name="Other", index=91)
@@ -4420,6 +4453,46 @@ class ParameterTests(unittest.TestCase):
         with self.assertRaises(parameters.VBusError):
             self.api.set_configuration(telemetry(), cap, 8)
         self.session.write_verified.assert_called_once()
+
+    def test_live_negative_assignment_ends_read_demand_and_restores_identity(self):
+        c = parameters_configuration
+        output = c.RangeDependency("Assigned_Output", 3452, 1, 100)
+        setting = c.Setting(
+            "Dependent", 3579, "Dependent", "switch", True, dependencies=(output,)
+        )
+        profile = replace(parameters.PROFILES[0], settings=(setting,))
+        self.session.read.return_value = profile.configuration_changeset
+        self.values.update({"Assigned_Output": (3452, 1), "Dependent": (3579, 1)})
+        scope = parameters.RefreshScope(names=frozenset({setting.name}))
+        with patch.object(parameters, "PROFILES", (profile,)):
+            initial = self.api.discover(telemetry())
+            uid = next(iter(initial.configuration))
+            # Refusal/absence must not be interpreted as positive removal.
+            del self.values["Assigned_Output"]
+            unknown = self.api.discover(
+                telemetry(), previous=initial, scope=scope
+            ).reconcile(initial)
+            self.assertNotIn(uid, unknown.configuration)
+            self.assertEqual(
+                unknown.unresolved_control_reads(initial, scope.names), scope.names
+            )
+            self.values["Assigned_Output"] = (3452, 0)
+            inactive = self.api.discover(
+                telemetry(), previous=unknown, scope=scope
+            ).reconcile(unknown)
+            self.assertEqual(inactive.property_reasons[setting.name], "inactive")
+            self.assertFalse(inactive.unresolved_control_reads(unknown, scope.names))
+            self.assertNotIn(uid, inactive.configuration)
+            self.assertIn(uid, inactive.known_settings)
+            self.assertFalse(inactive.failed_objects)
+            self.values["Assigned_Output"] = (3452, 1)
+            restored = self.api.discover(
+                telemetry(), previous=inactive, scope=scope
+            ).reconcile(inactive)
+            self.assertIn(uid, restored.configuration)
+            self.assertEqual(restored.configuration[uid].raw, 1)
+            self.assertNotIn(setting.name, restored.property_reasons)
+        self.session.write_verified.assert_not_called()
 
     def test_solar_priority_uses_native_store_count(self):
         settings = {

@@ -1878,19 +1878,14 @@ def _read_actor_dependencies(
 
 
 def inactive_contracts(settings, values):
-    """Only classify inactive when every variant has a disproved live selector."""
+    """Only classify inactive when every variant has a disproved live contract."""
     variants = {}
     for setting in settings:
         variants.setdefault(setting.name, []).append(setting)
     return {
         name
         for name, candidates in variants.items()
-        if all(
-            (selector := setting.installed_by) is not None
-            and type(values.get(selector.name)) is int
-            and not selector.matches(values)
-            for setting in candidates
-        )
+        if all(setting.inactive(values) for setting in candidates)
     }
 
 
