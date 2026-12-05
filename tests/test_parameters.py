@@ -8406,6 +8406,7 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
         snapshot.reconcile = Mock(return_value=snapshot)
         newer = SimpleNamespace(controller=identity)
         namespace = {
+            "asyncio": asyncio,
             "datetime": datetime,
             "UTC": UTC,
             "timedelta": timedelta,
