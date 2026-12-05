@@ -2083,6 +2083,39 @@ async def qualify_native_browser(
                         "return p.shadowRoot.querySelector('main').scrollWidth"
                         "<=p.getBoundingClientRect().width+2;"
                     ), f"Native HA panel overflows at width {width}"
+                    if width == 390:
+                        assert await panel(
+                            "const b=p.shadowRoot.querySelector('[data-ha-menu]');"
+                            "return !!b&&b.getBoundingClientRect().width>=44"
+                            "&&!!b.getAttribute('aria-label');"
+                        ), "Mobile HA navigation is missing"
+                        # Exercise the actual HA shell, not a local mock menu.
+                        await panel(
+                            "p.dispatchEvent(new CustomEvent('hass-toggle-menu',"
+                            "{bubbles:true,composed:true,detail:{open:false}}));"
+                            "return true;"
+                        )
+                        await ready(
+                            "const d=find(document,'ha-drawer,app-drawer');"
+                            "return !!d&&!d.open;"
+                        )
+                        await panel(
+                            "p.shadowRoot.querySelector('[data-ha-menu]').click();"
+                            "return true;"
+                        )
+                        await ready(
+                            "const d=find(document,'ha-drawer,app-drawer');"
+                            "return !!d&&d.open;"
+                        )
+                        await panel(
+                            "p.dispatchEvent(new CustomEvent('hass-toggle-menu',"
+                            "{bubbles:true,composed:true,detail:{open:false}}));"
+                            "return true;"
+                        )
+                        await ready(
+                            "const d=find(document,'ha-drawer,app-drawer');"
+                            "return !!d&&!d.open;"
+                        )
                 if generic:
                     from homeassistant.helpers import entity_registry as er
 
@@ -10482,7 +10515,25 @@ async def native_automatic_vbus_profile(hass, entry, registry):
         result = await flow.async_configure(result["flow_id"], preferences)
         assert result["type"] == "create_entry", result
         await hass.async_block_till_done()
-        await await_parameter_start(entry)
+        # The background startup task also performs optional commissioning
+        # and restores capture. Native readiness is the actual refreshed
+        # controller and relay observations, not completion of that task.
+        # Do not cancel that task when the readiness deadline expires.
+        while True:
+            current = getattr(entry, "runtime_data", None)
+            owner = vbus_owner(current) if current is not None else None
+            if (
+                current is not runtime
+                and owner is not None
+                and not current.closing
+                and current.coordinator.last_update_success
+                and owner.last_update_success
+                and owner.data
+                and owner.data.controller
+                and owner.data.known_relays
+            ):
+                break
+            await asyncio.sleep(0.1)
     runtime = entry.runtime_data
     telemetry, relay = runtime.coordinator, vbus_owner(runtime)
     test = runtime.performance_test
