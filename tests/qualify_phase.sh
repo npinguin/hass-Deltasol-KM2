@@ -225,8 +225,17 @@ fi
 if [[ "$phase" == performance ]]; then
   variant="${2:?performance variant required}"
   scenario="${3:?performance scenario required}"
+  accept_timeout=false
   case "$variant" in
-    baseline) package="$Q/rollback/deltasol.zip" ;;
+    baseline)
+      package="$Q/rollback/deltasol.zip"
+      version="$(jq -er .version custom_components/deltasol/manifest.json)"
+      if jq -e --arg version "$version" \
+        '.accept_predecessor_inventory_timeout_for_test == $version' \
+        tests/qualification-inputs.json >/dev/null; then
+        accept_timeout=true
+      fi
+      ;;
     candidate) package="$Q/deltasol.zip" ;;
     *) echo "::error::Unknown performance variant: $variant"; exit 2 ;;
   esac
@@ -253,6 +262,7 @@ if [[ "$phase" == performance ]]; then
   timeout --kill-after=15s "$budget" docker run --rm --name "$container" \
     --network host --entrypoint python3 \
     -e PYTHONDONTWRITEBYTECODE=1 \
+    -e DELTASOL_ACCEPT_PREDECESSOR_INVENTORY_TIMEOUT="$accept_timeout" \
     -v "$P:/qualification" \
     -v "$GITHUB_WORKSPACE/tests/qualify_ha.py:/qualify.py:ro" \
     -v "$Q/BXPLUS_2.08.zip:/reference/BXPLUS_2.08.zip:ro" \

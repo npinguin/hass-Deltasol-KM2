@@ -13,6 +13,7 @@ from zipfile import ZipFile
 from qualify_ha import (
     QUALIFICATION_PEER_FIELDS,
     Peer,
+    accepted_predecessor_timeout,
     qualification_peer_state,
     restore_qualification_peer,
 )
@@ -20,6 +21,47 @@ from verify_qualified_package import ROOT, verify
 
 
 class PackageProofTests(unittest.TestCase):
+    def test_predecessor_timeout_exception_is_narrow_and_explicit(self):
+        evidence = {
+            "changed_indices": (),
+            "sessions_since_request": 359,
+            "live_controls": 184,
+            "known_controls": 184,
+            "inventory_cursor": "pending",
+            "last_full_attempt": 1,
+            "selectors": {"pending": 0},
+            "failed_objects": (),
+            "pending_names": [],
+            "pending_weekly_owners": [],
+            "transport": {
+                "failed_sessions": 0,
+                "release_failures": 0,
+                "consecutive_transport_failures": 0,
+            },
+        }
+        self.assertTrue(accepted_predecessor_timeout(evidence, True))
+        self.assertFalse(accepted_predecessor_timeout(evidence, False))
+        for field, value in (
+            ("changed_indices", (1,)),
+            ("sessions_since_request", 0),
+            ("live_controls", 183),
+            ("known_controls", 185),
+            ("inventory_cursor", None),
+            ("last_full_attempt", None),
+            ("selectors", {"pending": 1}),
+            ("failed_objects", ("object",)),
+            ("pending_names", ["control"]),
+            ("pending_weekly_owners", ["weekly"]),
+        ):
+            with self.subTest(field=field):
+                self.assertFalse(
+                    accepted_predecessor_timeout({**evidence, field: value}, True)
+                )
+        for field in evidence["transport"]:
+            failed = deepcopy(evidence)
+            failed["transport"][field] = 1
+            self.assertFalse(accepted_predecessor_timeout(failed, True))
+
     def test_upgrade_boundary_preserves_observed_peer_and_rejects_wrong_phase(self):
         original = {
             name: deepcopy(getattr(Peer, name)) for name in QUALIFICATION_PEER_FIELDS

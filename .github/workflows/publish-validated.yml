@@ -464,6 +464,7 @@ jobs:
     timeout-minutes: 18
     outputs:
       artifact_name: ${{ steps.receipt.outputs.artifact_name }}
+      archive_comparison: ${{ steps.receipt.outputs.archive_comparison }}
     env:
       HA_IMAGE: ${{ needs.qualify-package.outputs.ha_image }}
     steps:
@@ -489,6 +490,13 @@ jobs:
           B="$Q/performance/baseline"
           test -s "$B/performance-cold.json"
           test -s "$B/performance-restored.json"
+          comparison=complete
+          if jq -es 'any(.[]; .archive_status == "deadline_exceeded")' \
+            "$B/performance-cold.json" "$B/performance-restored.json" >/dev/null; then
+            comparison=predecessor_timeout_accepted
+            echo "Predecessor full archive deadline exceeded; owner-authorized TEST exception. No completion-cost comparison." >> "$GITHUB_STEP_SUMMARY"
+          fi
+          echo "archive_comparison=$comparison" >> "$GITHUB_OUTPUT"
           cp "$Q/source-tree" "$Q/inputs.sha256" "$B/"
           echo "artifact_name=qualification-predecessor-performance-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@v4
@@ -558,15 +566,22 @@ jobs:
                   for variant in ("baseline", "candidate")
               )
               assert set(old["controls"]) <= set(new["controls"])
-              comparison = {"phase": phase, "pacing": new["pacing"]}
+              assert new["archive_status"] == "complete", new
+              assert old["archive_status"] in ("complete", "deadline_exceeded"), old
+              comparison = {"phase": phase, "pacing": new["pacing"],
+                            "predecessor_archive_status": old["archive_status"],
+                            "predecessor_archive_timeout": old["archive_timeout"]}
               for stage in ("startup", "capture_ready", "archive", "initialized"):
                   comparison[stage] = {
                       "baseline": old[stage],
                       "candidate": new[stage],
-                      "reduction": {
-                          key: 1 - new[stage][key] / value if value else None
-                          for key, value in old[stage].items()
-                      },
+                      "reduction": (
+                          None if old["archive_status"] == "deadline_exceeded"
+                          and stage in ("archive", "initialized") else {
+                              key: 1 - new[stage][key] / value if value else None
+                              for key, value in old[stage].items()
+                          }
+                      ),
                   }
               if phase == "restored":
                   assert old["cadence"]["ids"] == new["cadence"]["ids"]
@@ -651,6 +666,7 @@ jobs:
         run: bash tests/qualify_phase.sh verify-inputs
       - name: Seal qualified candidate checksum and exact PR provenance
         env:
+          ARCHIVE_COMPARISON: ${{ needs.qualify-predecessor-performance.outputs.archive_comparison }}
           PR_HEAD: ${{ github.event.pull_request.head.sha }}
           PR_BASE: ${{ github.event.pull_request.base.sha }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
@@ -659,6 +675,10 @@ jobs:
           set -euo pipefail
           Q="$RUNNER_TEMP/deltasol-qualification"
           (cd "$Q" && sha256sum deltasol.zip > deltasol.zip.sha256)
+          case "$ARCHIVE_COMPARISON" in
+            complete|predecessor_timeout_accepted) ;;
+            *) exit 1 ;;
+          esac
           if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
             git fetch --no-tags origin "$PR_BASE" "$PR_HEAD"
             tree=$(git rev-parse HEAD^{tree})
@@ -667,6 +687,8 @@ jobs:
           else
             jq -n --arg tree "$(git rev-parse HEAD^{tree})" --arg sha256 "$(sha256sum "$Q/deltasol.zip" | cut -d' ' -f1)" '{qualification:"full_packaged_lifecycle",tree:$tree,sha256:$sha256}' > "$Q/proof.json"
           fi
+          jq --arg status "$ARCHIVE_COMPARISON" '.archive_comparison=$status' "$Q/proof.json" > "$Q/proof.tmp"
+          mv "$Q/proof.tmp" "$Q/proof.json"
       - uses: actions/upload-artifact@v4
         with:
           name: qualified-deltasol-${{ github.run_attempt }}
@@ -792,6 +814,16 @@ jobs:
           RELEASE_NOTES="$(git show -s --format=%b "$RELEASE_SHA")"
           if [[ -z "$RELEASE_NOTES" ]]; then
             RELEASE_NOTES="Qualified DeltaSol $VERSION TEST. Isolated Home Assistant install, upgrade, restart and rollback passed; physical installation acceptance is separate."
+          fi
+
+          if [[ "$(jq -r '.archive_comparison // "complete"' "$Q/proof.json")" == predecessor_timeout_accepted ]]; then
+            RELEASE_NOTES="$RELEASE_NOTES"            --repo "$GITHUB_REPOSITORY" \
+            --target "$RELEASE_SHA" \
+            --title "DeltaSol $VERSION TEST" \
+            --prerelease \
+            --notes "$RELEASE_NOTES"
+          echo "Published $VERSION with deltasol.zip for HACS."
+\n\nTEST limitation: the published predecessor did not complete the full inventory scan within the comparison deadline. Owner accepted that baseline limitation for this TEST. Candidate lifecycle, communication and performance gates remain mandatory; complete predecessor archive timing comparison is unavailable. Physical acceptance remains separate.'
           fi
 
           gh release create "$VERSION" "$PACKAGE" \

@@ -10,6 +10,7 @@ import base64
 import gzip
 import json
 import logging
+import os
 import select
 import shutil
 import socketserver
@@ -8965,6 +8966,10 @@ async def rejected_authentication_action(hass, entry, select, sensor):
     print("DEVELOPER_VBUS concurrent authentication rejection PASS", flush=True)
 
 
+class InventoryRefreshTimeout(AssertionError):
+    """Retain measured deadline failure, distinct from other assertions."""
+
+
 async def refresh_external_inventory(relay, *changed_indices):
     """Observe real fixture changes through the existing scoped read owner.
 
@@ -9013,7 +9018,7 @@ async def refresh_external_inventory(relay, *changed_indices):
                 await asyncio.sleep(0.1)
     except TimeoutError as error:
         snapshot = relay.data
-        raise AssertionError(
+        raise InventoryRefreshTimeout(
             "Inventory refresh timed out",
             {
                 "changed_indices": changed_indices,
@@ -10520,6 +10525,26 @@ def archive_wire_summary(trace, finished):
     }
 
 
+def accepted_predecessor_timeout(evidence, authorized):
+    """Owner-approved TEST exception only for the observed healthy partial scan."""
+    return (
+        authorized
+        and not evidence["changed_indices"]
+        and evidence["sessions_since_request"] > 0
+        and evidence["live_controls"] >= 184
+        and evidence["live_controls"] == evidence["known_controls"]
+        and evidence["inventory_cursor"] is not None
+        and evidence["last_full_attempt"] is not None
+        and evidence["selectors"]["pending"] == 0
+        and not evidence["failed_objects"]
+        and not evidence["pending_names"]
+        and not evidence["pending_weekly_owners"]
+        and evidence["transport"]["failed_sessions"] == 0
+        and evidence["transport"]["release_failures"] == 0
+        and evidence["transport"]["consecutive_transport_failures"] == 0
+    )
+
+
 async def paired_performance(
     hass, entry, directory, phase, started, before, normal_read_gap
 ):
@@ -10543,9 +10568,21 @@ async def paired_performance(
     initial_grant_active = Peer.owner.locked()
     assert Peer.cadence_trace is None
     Peer.cadence_trace = trace
+    archive_timeout = None
     try:
         await refresh_external_inventory(relay)
         await hass.async_block_till_done()
+    except InventoryRefreshTimeout as error:
+        evidence = error.args[1]
+        authorized = (
+            os.environ.get("DELTASOL_ACCEPT_PREDECESSOR_INVENTORY_TIMEOUT") == "true"
+        )
+        if not accepted_predecessor_timeout(evidence, authorized):
+            raise
+        # The observed predecessor failed the deadline. Do not retry the
+        # scan or invent a completion cost; continue unaffected comparisons.
+        archive_timeout = evidence
+        print("PREDECESSOR_ARCHIVE_TIMEOUT " + json.dumps(evidence), flush=True)
     finally:
         Peer.cadence_trace = None
     finished = time.monotonic()
@@ -10565,6 +10602,8 @@ async def paired_performance(
         "startup": startup,
         "capture_ready": capture_ready,
         "archive": archive,
+        "archive_status": "deadline_exceeded" if archive_timeout else "complete",
+        "archive_timeout": archive_timeout,
         "archive_wire": archive_wire,
         "initialized": initialized,
         "controls": sorted(controls),
