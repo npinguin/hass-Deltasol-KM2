@@ -2580,6 +2580,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
         self.closing = False
         self.initial_refresh = True
         self._observations_restored = False
+        self._routine_priority = None
         self._pending_names = set()
         self._pending_relay_recovery = set()
         self._control_recovery = False
@@ -2601,10 +2602,12 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             update_interval=timedelta(seconds=MIN_SCAN_INTERVAL),
         )
 
-    def has_priority_control_work(self):
-        """Keep pending control and recovery demand ahead of optional reads."""
+    def has_priority_control_work(self, *, allow_measurements=False):
+        """Keep admitted controls and measurements ahead of optional reads."""
         return bool(
-            self._control_recovery
+            self._routine_priority == "control"
+            or (self._routine_priority == "measurement" and not allow_measurements)
+            or self._control_recovery
             or self._pending_relay_recovery
             or self._pending_names
             or self._pending_weekly_owners
@@ -2612,7 +2615,11 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                 self.data
                 and (
                     not self._observations_restored
-                    or self.data.restoration_read_names(first_attempt=True)
+                    or self.data.restoration_read_names(
+                        first_attempt=True,
+                        inventory=self.telemetry.observed_inventory,
+                        catalog=self._configuration_catalog(),
+                    )
                 )
             )
         )
@@ -3148,6 +3155,25 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                 missing[key] = binding
         return missing
 
+    def _due_measurement_plans(self, identity, live, catalog, *, http_failed):
+        """Use the same eligibility and retry decision for planning and reading."""
+        telemetry = self.telemetry
+        plans = self._measurement_plans(identity, live, catalog, http_failed=http_failed)
+        context = (
+            identity,
+            self.data.changeset,
+            http_failed,
+            getattr(catalog, "digest", None),
+        )
+        due = measurement_read_due(
+            plans,
+            self._measurement_retries,
+            context,
+            telemetry.telemetry_observations,
+            monotonic(),
+        )
+        return plans, due, context
+
     async def _async_refresh_missing_measurements(self, identity, *, http_failed=False):
         """Use one read-only grant for missing or invalid mapped HTTP fields."""
         telemetry = self.telemetry
@@ -3156,7 +3182,10 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             or telemetry.last_update_success == http_failed
             or not self.data
             or self.data.controller != identity
-            or (not http_failed and self.has_priority_control_work())
+            or (
+                not http_failed
+                and self.has_priority_control_work(allow_measurements=True)
+            )
         ):
             return
         revision = telemetry.http_revision
@@ -3172,26 +3201,13 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
         else:
             catalog = self._configuration_catalog()
             live = telemetry.data or {}
-        missing = self._measurement_plans(
+        plans, missing, context = self._due_measurement_plans(
             identity, live, catalog, http_failed=http_failed
         )
-        obsolete = telemetry.fallback_keys.difference(missing)
+        obsolete = telemetry.fallback_keys.difference(plans)
         if obsolete:
             telemetry.fallback_keys.difference_update(obsolete)
             telemetry.async_update_listeners()
-        context = (
-            identity,
-            self.data.changeset,
-            http_failed,
-            getattr(catalog, "digest", None),
-        )
-        missing = measurement_read_due(
-            missing,
-            self._measurement_retries,
-            context,
-            telemetry.telemetry_observations,
-            monotonic(),
-        )
         if not missing:
             return
         changeset = self.data.changeset
@@ -3230,7 +3246,10 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                     or self.data.controller != identity
                     or self.data.changeset != changeset
                     or (http_failed and telemetry.http_revision != revision)
-                    or (not http_failed and self.has_priority_control_work())
+                    or (
+                        not http_failed
+                        and self.has_priority_control_work(allow_measurements=True)
+                    )
                 ):
                     return
                 if not http_failed:
@@ -3713,6 +3732,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                 >= INVENTORY_REFRESH_INTERVAL.total_seconds()
             )
             scope = None
+            optional_scope = None
             skip_discovery = False
             if previous and previous.controller == identity:
                 if self.initial_refresh:
@@ -3790,7 +3810,9 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                     self._pending_names.update(names)
                     self._pending_weekly_owners.update(owners)
                 elif restored_names := previous.restoration_read_names(
-                    first_attempt=True
+                    first_attempt=True,
+                    inventory=self.telemetry.observed_inventory,
+                    catalog=self._configuration_catalog(),
                 ):
                     # Known, previously live controls are recovery work, not
                     # optional alphabetic inventory rotation. The existing
@@ -3892,11 +3914,37 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                         )
                     )
 
-        # Due writable controls precede read-only VBus measurement fallback.
-        # With no due control work, fallback still precedes optional inventory.
-        fallback_first = bool(
-            scope and scope.routine and not (scope.names or due.relays)
-        )
+            # Only split a mixed turn when a real, currently admitted P2 read
+            # would otherwise wait behind P3. Preserve normal grant packing.
+            fallback_first = bool(
+                scope and scope.routine and not (scope.names or due.relays)
+            )
+            if scope and scope.routine:
+                self._routine_priority = "measurement" if fallback_first else "control"
+                if (
+                    not fallback_first
+                    and (scope.rotate_inventory or (scope.objects and not retry_names))
+                    and self._due_measurement_plans(
+                        identity,
+                        self.telemetry.data or {},
+                        self._configuration_catalog(),
+                        http_failed=False,
+                    )[1]
+                ):
+                    optional_scope = RefreshScope(
+                        objects=scope.objects if not retry_names else frozenset(),
+                        relays=scope.relays and not due.relays,
+                        rotate_inventory=scope.rotate_inventory,
+                        monitoring_disabled=scope.monitoring_disabled,
+                        routine=True,
+                    )
+                    scope = RefreshScope(
+                        objects=scope.objects if retry_names else frozenset(),
+                        names=scope.names,
+                        relays=due.relays,
+                        monitoring_disabled=scope.monitoring_disabled,
+                        routine=True,
+                    )
         expected_snapshot = previous
 
         def guard():
@@ -3933,6 +3981,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                 await self._async_refresh_missing_measurements(identity)
                 async with self._lock:
                     guard()
+                    self._routine_priority = None
                     health = self.api.parameter_transport_health() or {}
                     if health.get("consecutive_transport_failures", 0):
                         # No action is in flight: this is an unresolved fault.
@@ -3945,10 +3994,8 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                 "occupied_seconds": 0.0,
                 "faulted": False,
             }
-            if skip_discovery:
-                result = self.data
-            else:
-                result = await refresh_relay_modes(
+            async def read_scope(active_scope, baseline):
+                return await refresh_relay_modes(
                     self.telemetry,
                     self._lock,
                     guard=guard,
@@ -3958,8 +4005,8 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                     ),
                     configuration_hints=self._configuration_hints(),
                     catalog=self._configuration_catalog(),
-                    previous=previous,
-                    scope=scope,
+                    previous=baseline,
+                    scope=active_scope,
                     background_gap=(
                         self._background_read_gap()
                         if was_current
@@ -3975,10 +4022,44 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                         if was_current and not self.initial_refresh
                         else None
                     ),
-                    grant_metrics=grant_metrics if scope and scope.routine else None,
+                    grant_metrics=(
+                        grant_metrics if active_scope and active_scope.routine else None
+                    ),
                 )
+
+            result = self.data if skip_discovery else await read_scope(scope, previous)
+            if optional_scope:
+                async with self._lock:
+                    guard()
+                    health = self.api.parameter_transport_health() or {}
+                    if not health.get("consecutive_transport_failures", 0):
+                        # Publish completed P1 evidence before yielding to P2.
+                        publish_progress(result)
+                        result = self.data
+                        self._routine_priority = "measurement"
+                    else:
+                        optional_scope = None
+                if optional_scope:
+                    await self._async_refresh_missing_measurements(identity)
+                    fallback_first = True
+                    async with self._lock:
+                        guard()
+                        self._routine_priority = None
+                        health = self.api.parameter_transport_health() or {}
+                        if health.get("consecutive_transport_failures", 0):
+                            raise VBusTransientError(
+                                "Controller parameter access is unavailable",
+                                "availability",
+                            )
+                        if self.has_priority_control_work():
+                            optional_scope = None
+                    if optional_scope:
+                        scope = optional_scope
+                        result = await read_scope(scope, expected_snapshot)
+
             async with self._lock:
                 guard()
+                self._routine_priority = None
                 if result.controller is None and self.data and self.data.controller:
                     # Missing/ambiguous telemetry is not a new empty installation.
                     raise VBusError("Controller parameter access is unavailable")
@@ -3994,7 +4075,11 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             if optional:
                 if scope and scope.routine:
                     if not fallback_first:
-                        await self._async_refresh_missing_measurements(identity)
+                        self._routine_priority = "measurement"
+                        try:
+                            await self._async_refresh_missing_measurements(identity)
+                        finally:
+                            self._routine_priority = None
                     # Startup may still own the same benchmark while due
                     # operational reads proceed. Never run two probe loops.
                     if not self._commissioning:
@@ -4195,6 +4280,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                 # Retry read-only recovery, never replay the command.
                 raise UpdateFailed(str(error)) from error
         finally:
+            self._routine_priority = None
             self.initial_refresh = False
 
     async def async_read_configuration_batch(self, capture, names):

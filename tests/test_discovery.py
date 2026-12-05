@@ -139,6 +139,7 @@ class HttpTimingTests(unittest.TestCase):
         )
         owner = SimpleNamespace(
             _control_recovery=False,
+            _routine_priority=None,
             _pending_relay_recovery=set(),
             _pending_names=set(),
             _pending_weekly_owners=set(),
@@ -1686,7 +1687,9 @@ class StartupCommissioningTests(unittest.IsolatedAsyncioTestCase):
                         last_update_success=True,
                         fallback_keys=set(),
                         data={},
+                        observed_inventory=(),
                     ),
+                    _configuration_catalog=MagicMock(return_value=None),
                     api=SimpleNamespace(
                         parameter_timing=MagicMock(
                             return_value=(
@@ -1702,6 +1705,7 @@ class StartupCommissioningTests(unittest.IsolatedAsyncioTestCase):
                     _sync_transport_timing=MagicMock(),
                     _control_recovery=False,
                     _observations_restored=True,
+                    _routine_priority=None,
                     _pending_relay_recovery=set(),
                     _pending_names={"pending"} if condition == "pending" else set(),
                     _pending_weekly_owners=set(),

@@ -2528,7 +2528,40 @@ class ParameterTests(unittest.TestCase):
         ).reconcile(restored)
         self.assertNotIn(cap.unique_id, detached.configuration)
         self.assertIn(cap.unique_id, detached.known_settings)
+        self.assertEqual(detached.property_quality(cap.unique_id), "inactive")
+        self.assertNotIn(day, detached.restoration_read_names())
         self.values[owner.name] = (owner.index, 1)
+
+        def refuse_reference(address, names, changeset, **kwargs):
+            rows = observe(address, names, changeset, **kwargs)
+            if owner.name in rows:
+                rows[owner.name] = parameters.ParameterObservation(
+                    owner.index, None, "read_refused"
+                )
+            return rows
+
+        self.session.read_parameter_observations.side_effect = refuse_reference
+        refused = self.api.discover(
+            telemetry(), {}, catalogue, restored, scope=named
+        ).reconcile(restored)
+        self.assertNotIn(cap.unique_id, refused.configuration)
+        self.assertIn(day, refused.restoration_read_names())
+        objects, retry = refused.failed_recovery_scope()
+        self.assertEqual(objects, {("weekly", 1)})
+        self.assertIn(day, retry)
+        self.assertEqual(
+            refused.last_observation(cap.unique_id), restored.last_observation(cap.unique_id)
+        )
+        self.session.read_parameter_observations.side_effect = observe
+        retried = self.api.discover(
+            telemetry(),
+            {},
+            catalogue,
+            refused,
+            scope=parameters.RefreshScope(objects=objects, names=retry),
+        ).reconcile(refused)
+        self.assertEqual(retried.configuration[cap.unique_id], cap)
+        self.assertNotIn(day, retried.restoration_read_names())
         self.session.write_verified.assert_not_called()
         self.session.write_packed_verified.assert_not_called()
 
@@ -6027,7 +6060,29 @@ class ParameterTests(unittest.TestCase):
                     ).reconcile(failed)
                     self.assertFalse(recovered_queue.failed_objects)
                     self.assertNotIn(meter.name, read_names())
+                    self.assertIn(meter.name, recovered_queue.restoration_read_names())
+                    self.assertNotIn(
+                        meter.name,
+                        recovered_queue.restoration_read_names(
+                            first_attempt=True, inventory=parameters.device_inventory(data)
+                        ),
+                    )
+                    admitted = recovered_queue.restoration_read_names(
+                        first_attempt=True, inventory=parameters.device_inventory(present)
+                    )
+                    self.assertEqual(admitted, {meter.name})
                     self.values[meter.name] = (100, 1)
+                    self.session.read_parameter_observations.reset_mock()
+                    priority = self.api.discover(
+                        present,
+                        previous=recovered_queue,
+                        scope=parameters.RefreshScope(names=frozenset(admitted)),
+                    ).reconcile(recovered_queue)
+                    self.assertEqual(priority.configuration[meter_uid].raw, 1)
+                    self.assertEqual(
+                        priority.last_observation(main_uid),
+                        initial.last_observation(main_uid),
+                    )
                     self.session.read_parameter_observations.reset_mock()
                     returned = self.api.discover(
                         present,
@@ -8642,6 +8697,7 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
             "timed_manual",
             "timed_budget",
             "timed_verified",
+            "timed_mixed_fallback",
             "timed_missing_context",
         ):
             with self.subTest(phase=phase):
@@ -8660,6 +8716,7 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                         observed_inventory=(),
                         entry_id="test",
                         fallback_keys=set(),
+                        data={},
                     ),
                     api=SimpleNamespace(parameter_transport_health=Mock()),
                     hass=object(),
@@ -8668,6 +8725,7 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                     last_exception=None,
                     initial_refresh=False,
                     _observations_restored=True,
+                    _routine_priority=None,
                     _commissioning=False,
                     _inventory_revision=0,
                     _last_full_attempt=99,
@@ -8676,6 +8734,8 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                     _pending_relay_recovery=set(),
                     _control_recovery=False,
                     _configuration_catalog=Mock(return_value=object()),
+                    _due_measurement_plans=Mock(return_value=({}, {}, None)),
+                    async_update_listeners=Mock(),
                     _async_restore_initial_observations=AsyncMock(),
                     _async_performance_step=AsyncMock(),
                     _async_performance_cycle=AsyncMock(),
@@ -8958,6 +9018,38 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                     snapshot.due_scope.return_value = parameters.RefreshScope(
                         names=frozenset({"operating"})
                     )
+                    if phase == "timed_mixed_fallback":
+                        order = []
+                        owner._due_measurement_plans.return_value = ({}, {"T": 1}, None)
+
+                        async def mixed_read(*_, **kwargs):
+                            selected = kwargs["scope"]
+                            order.append("P3" if selected.rotate_inventory else "P1")
+                            self.assertEqual(
+                                selected.names,
+                                set() if selected.rotate_inventory else {"operating"},
+                            )
+                            self.assertEqual(
+                                owner.has_priority_control_work(),
+                                not selected.rotate_inventory,
+                            )
+                            return snapshot
+
+                        async def measurement(_identity):
+                            order.append("P2")
+                            self.assertTrue(owner.has_priority_control_work())
+                            self.assertFalse(
+                                owner.has_priority_control_work(allow_measurements=True)
+                            )
+
+                        namespace["refresh_relay_modes"] = AsyncMock(side_effect=mixed_read)
+                        owner._async_refresh_missing_measurements.side_effect = measurement
+                        self.assertIs(await refresh(owner), snapshot)
+                        self.assertEqual(order, ["P1", "P2", "P3"])
+                        self.assertEqual(owner._last_full_attempt, 100)
+                        self.assertIsNone(owner._routine_priority)
+                        owner._async_performance_cycle.assert_awaited_once()
+                        continue
                     read = AsyncMock(return_value=snapshot)
                     namespace["refresh_relay_modes"] = read
                     self.assertIs(await refresh(owner), snapshot)

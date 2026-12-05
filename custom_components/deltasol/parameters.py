@@ -875,13 +875,34 @@ class RelayDiscovery:
             not in ("inactive", "monitoring_disabled", "layout_mismatch")
         }
 
-    def restoration_read_names(self, *, first_attempt=False):
-        """Known missing controls remain P1, including temporary failures."""
+    def restoration_read_names(self, *, first_attempt=False, inventory=None, catalog=None):
+        """Keep missing controls P1; admit only structurally eligible reads."""
         names = self.recovery_inventory_names()
-        if first_attempt:
-            # Failed attempts retain P1 in the bounded failed-object planner.
+        if not first_attempt:
+            return names
+        if inventory is None:
             return names - self.property_reasons.keys()
-        return names
+        if (
+            not names
+            or self.profile is None
+            or self.controller is None
+            or find_device(inventory, self.controller.address) != self.controller
+        ):
+            return set()
+        contracts = {
+            setting.name for setting in self.profile.settings_for(self.changeset, catalog)
+        }
+        # A temporarily absent owner or unavailable binding did not receive a
+        # property grant. Re-admit it when the exact structural evidence returns.
+        # Actual failed grants remain in the existing bounded object rotation.
+        return {
+            cap.setting.name
+            for uid, (cap, _) in self.retained_settings.items()
+            if uid not in self.configuration
+            and cap.setting.name in names & contracts
+            and cap.setting.object_key(self.controller.address) not in self.failed_objects
+            and find_device(inventory, cap.device.address) == cap.device
+        }
 
     def failed_recovery_scope(self, excluded_names=()):
         """Admit known adaptable recovery before optional failed objects."""
@@ -3439,6 +3460,25 @@ class RelayParameters:
             settings = tuple(
                 setting for setting in contracts if setting.name in selected_names
             )
+            detached = set()
+            if recover_weekly_owners and reference_candidates:
+                references = {
+                    weekly_reference(observed, name, index)
+                    for name, index in reference_candidates.items()
+                }
+                if None not in references:
+                    known_links = {
+                        cap.setting.weekly_slot
+                        for cap in known_settings.values()
+                        if cap.owners
+                    }
+                    detached = {
+                        setting.name
+                        for setting in settings
+                        if setting.weekly_slot is not None
+                        and setting.weekly_slot not in references
+                        and setting.weekly_slot not in known_links
+                    }
             # Explicit dependency/recovery demand always wins over optional
             # monitoring. Suspended leaves retain history, not live authority.
             suspended = scope.monitoring_disabled - selected_names
@@ -3486,6 +3526,7 @@ class RelayParameters:
                         unobserved_names & known_names,
                         "requirements_not_confirmed",
                     ),
+                    **dict.fromkeys(detached, "inactive"),
                 },
             )
             completed = None
@@ -3704,6 +3745,8 @@ class RelayParameters:
         known_names = (
             {cap.setting.name for cap in previous.known_settings.values()}
             if previous is not None
+            and previous.controller == controller
+            and previous.changeset == changeset
             else set()
         )
         selected = {setting.object_key(profile.address) for setting in settings}
@@ -3849,11 +3892,16 @@ class RelayParameters:
                         failed.setdefault(setting.object_key(profile.address), None)
             if progressive and index + 1 < len(grants):
                 yield checkpoint()
-        # A known property selected for restoration must get a real attempt,
-        # not continually block unrelated reads when its requirements are absent.
-        # Explicit action demand separately retains unresolved readback.
+        # Selection may not produce a weekly grant when its owner references
+        # were refused or unresolved. Keep that admitted property in the same
+        # bounded failed-object rotation, rather than losing its P1 demand.
+        live_names = {cap.setting.name for cap in configuration.values()}
+        for setting in settings:
+            if setting.name in known_names - live_names:
+                reason = reasons.setdefault(setting.name, "requirements_not_confirmed")
+                if reason not in ("inactive", "monitoring_disabled", "layout_mismatch"):
+                    failed.setdefault(setting.object_key(profile.address), None)
         if scoped:
-            live_names = {cap.setting.name for cap in configuration.values()}
             for name in (scope.names & known_names) - live_names:
                 reasons.setdefault(name, "requirements_not_confirmed")
         return replace(
