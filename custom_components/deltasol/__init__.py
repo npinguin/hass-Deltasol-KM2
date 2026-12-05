@@ -3872,9 +3872,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
         # Due writable controls precede read-only VBus measurement fallback.
         # With no due control work, fallback still precedes optional inventory.
         fallback_first = bool(
-            scope
-            and scope.routine
-            and not (scope.names or due.relays)
+            scope and scope.routine and not (scope.names or due.relays)
         )
         expected_snapshot = previous
 

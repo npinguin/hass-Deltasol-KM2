@@ -1043,7 +1043,12 @@ class DeltasolSensor(CoordinatorEntity, SensorEntity):
         if stamp is not None:
             attr["Last Updated"] = stamp
         retained_mapping = getattr(observed, "parameter_mapping", None)
-        if available and not mapping and retained_mapping and observed_stamp is not None:
+        if (
+            available
+            and not mapping
+            and retained_mapping
+            and observed_stamp is not None
+        ):
             # Cached HTTP can be displayable without renewing the verified
             # VBus observation. Keep its value, provenance and time together.
             attr.update(

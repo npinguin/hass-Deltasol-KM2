@@ -524,7 +524,9 @@ class ParameterTests(unittest.TestCase):
         )
         self.assertEqual(snapshot.recovery_inventory_names(), {"Missing", "Refused"})
         self.assertEqual(snapshot.restoration_read_names(), {"Missing", "Refused"})
-        self.assertEqual(snapshot.restoration_read_names(first_attempt=True), {"Missing"})
+        self.assertEqual(
+            snapshot.restoration_read_names(first_attempt=True), {"Missing"}
+        )
         self.assertEqual(set(snapshot.configuration), {"Live"})
         self.assertEqual(set(snapshot.retained_settings), set(names))
 
@@ -5739,7 +5741,9 @@ class ParameterTests(unittest.TestCase):
         with patch.object(parameters, "PROFILES", (profile,)):
             initial = self.api.discover(telemetry())
             uid = next(
-                uid for uid, cap in initial.configuration.items() if cap.setting == static
+                uid
+                for uid, cap in initial.configuration.items()
+                if cap.setting == static
             )
             prior = replace(
                 initial,
