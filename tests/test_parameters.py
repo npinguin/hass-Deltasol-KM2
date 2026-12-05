@@ -8563,7 +8563,8 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                         {"weekly"} if same_layout else set(),
                     )
                     self.assertEqual(
-                        owner.update_interval, timedelta(seconds=1 if same_layout else 5)
+                        owner.update_interval,
+                        timedelta(seconds=1 if same_layout else 5),
                     )
                     self.assertFalse(owner._control_recovery)
                     continue
