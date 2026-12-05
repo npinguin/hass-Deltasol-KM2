@@ -5,6 +5,7 @@ DEFAULT_NAME = "Resol KM1/KM2, DL2/DL2Plus/DL3, VBus/LAN, VBus/USB"
 DEFAULT_TIMEOUT = 60
 
 DEFAULT_SCAN_INTERVAL = 300
+DEFAULT_HTTP_MINIMUM_INTERVAL = 0
 MIN_SCAN_INTERVAL = 5
 
 DEFAULT_PORT = 80
@@ -13,6 +14,34 @@ DEFAULT_USERNAME = "admin"
 CONF_VBUS_PASSWORD = "vbus_password"
 CONF_KEEP_CONNECTED = "keep_connected"
 CONF_VBUS_PERFORMANCE = "periodic_vbus_performance_test"
+CONF_VBUS_MAX_LOAD = "vbus_maximum_load"
 
 CONF_DASHBOARD = "enable_dashboard"
 CONF_ENGINEERING = "show_engineering"
+
+# Zero selects automatic load management. Explicit limits only restrict
+# ordinary/background work, never necessary control verification or recovery.
+VBUS_LOAD_LIMITS = (0, 10, 20, 30, 50)
+_OBSOLETE_TIMING_OPTIONS = frozenset(
+    {
+        "automatic_timing",
+        "vbus_minimum_cooldown",
+        "vbus_background_gap",
+        "vbus_idle_timeout",
+        "operational_refresh_interval",
+    }
+)
+
+
+def communication_options(options):
+    """Normalize stored preferences without materializing absent defaults."""
+    result = {
+        key: value
+        for key, value in options.items()
+        if key not in _OBSOLETE_TIMING_OPTIONS
+    }
+    if CONF_VBUS_MAX_LOAD in result:
+        limit = result[CONF_VBUS_MAX_LOAD]
+        if type(limit) is not int or limit not in VBUS_LOAD_LIMITS:
+            result[CONF_VBUS_MAX_LOAD] = 0
+    return result

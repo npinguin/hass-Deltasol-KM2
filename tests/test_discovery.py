@@ -19,7 +19,7 @@ import xml.etree.ElementTree as ET
 import zipfile
 import zlib
 from collections import Counter
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -36,6 +36,7 @@ sys.modules[PACKAGE] = package
 bx_plus = importlib.import_module(f"{PACKAGE}.bx_plus")
 catalog = importlib.import_module(f"{PACKAGE}.catalog")
 discovery = importlib.import_module(f"{PACKAGE}.discovery")
+diagnostics = importlib.import_module(f"{PACKAGE}.diagnostics")
 vbus = importlib.import_module(f"{PACKAGE}.vbus")
 
 
@@ -58,11 +59,627 @@ def menu():
     </root>""".encode()
 
 
+class CommunicationDiagnosticsTests(unittest.TestCase):
+    def test_error_rates_require_completed_evidence(self):
+        empty = diagnostics.communication_error_rates(0, 0, ())
+        self.assertIsNone(empty["error_rate_percent"])
+        self.assertIsNone(empty["recent_error_rate_percent"])
+        self.assertIsNone(empty["recent_error_rate_from"])
+
+    def test_recent_window_is_distinct_from_runtime_rate(self):
+        recent = (
+            ("2026-12-04T10:00:00+00:00", False),
+            ("2026-12-04T10:00:10+00:00", True),
+        )
+        result = diagnostics.communication_error_rates(97, 3, recent)
+        self.assertEqual(result["error_rate_percent"], 3)
+        self.assertEqual(result["error_rate_attempts"], 100)
+        self.assertEqual(result["recent_error_rate_percent"], 50)
+        self.assertEqual(result["recent_error_rate_failures"], 1)
+        self.assertEqual(result["recent_error_rate_attempts"], 2)
+        self.assertEqual(result["recent_error_rate_from"], recent[0][0])
+        self.assertEqual(result["recent_error_rate_to"], recent[-1][0])
+
+
+class HttpTimingTests(unittest.TestCase):
+    def test_coupled_renewal_has_one_source_owner(self):
+        path = (
+            Path(__file__).resolve().parents[1]
+            / "custom_components/deltasol/__init__.py"
+        )
+        method = next(
+            node
+            for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
+            if isinstance(node, ast.FunctionDef)
+            and node.name == "coupled_http_evidence"
+        )
+        namespace = {}
+        exec(  # noqa: S102
+            compile(ast.Module(body=[method], type_ignores=[]), str(path), "exec"),
+            namespace,
+        )
+        assess = namespace["coupled_http_evidence"]
+        owner = SimpleNamespace(
+            http_timing_evidence=MagicMock(return_value=("gateway", 2, 1)),
+            http_timing=SimpleNamespace(active=False),
+            http_recovery_reason=None,
+            update_interval=timedelta(seconds=5),
+            http_statistics={
+                "renewal_evidence": {"compared_packets": 2, "renewed_packets": 2},
+                "last_spacing_seconds": 5,
+            },
+            http_poll_evidence={"sessions_before": 1, "sessions_after": 1},
+        )
+        context = "gateway"
+        self.assertEqual(assess(owner, {}), (context, True, True))
+        # An adjacent-grant sample may renew outside a comparable quiet window.
+        owner.http_statistics["last_spacing_seconds"] = 2
+        self.assertEqual(assess(owner, {}), (context, True, False))
+        owner.http_statistics["last_spacing_seconds"] = 5
+        owner.http_poll_evidence = None
+        self.assertEqual(assess(owner, {}), (context, True, False))
+        owner.http_poll_evidence = {"sessions_before": 1, "sessions_after": 1}
+        for count, age, compared, renewed in (
+            (2, 6, 2, 2),
+            (2, 1, 2, 1),
+            (2, 1, 1, 1),
+            (0, 1, 0, 0),
+            (2, None, 2, 2),
+        ):
+            with self.subTest(count=count, age=age, compared=compared, renewed=renewed):
+                owner.http_timing_evidence.return_value = ("gateway", count, age)
+                owner.http_statistics["renewal_evidence"] = {
+                    "compared_packets": compared,
+                    "renewed_packets": renewed,
+                }
+                self.assertEqual(assess(owner, {}), (context, False, False))
+        owner.http_timing_evidence.return_value = ("gateway", 2, 1)
+        owner.http_statistics["renewal_evidence"] = {
+            "compared_packets": 2,
+            "renewed_packets": 2,
+        }
+        owner.http_timing.active = True
+        self.assertEqual(assess(owner, {}), (context, False, False))
+        owner.http_timing.active = False
+        owner.http_recovery_reason = "source_loss"
+        self.assertEqual(assess(owner, {}), (None, False, False))
+        owner.http_recovery_reason = None
+        owner.update_interval = timedelta(seconds=10)
+        self.assertEqual(assess(owner, {}), (context, True, False))
+        owner.http_statistics["last_spacing_seconds"] = 10
+        self.assertEqual(assess(owner, {}), (context, True, True))
+        owner.http_timing_evidence.return_value = ("replacement", 2, 1)
+        self.assertEqual(assess(owner, {}), ("replacement", True, True))
+
+    def test_http_calibration_admission_has_no_vbus_dependency(self):
+        path = (
+            Path(__file__).resolve().parents[1]
+            / "custom_components/deltasol/__init__.py"
+        )
+        method = next(
+            node
+            for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
+            if isinstance(node, ast.FunctionDef) and node.name == "_http_timing_allowed"
+        )
+        namespace = {}
+        exec(  # noqa: S102
+            compile(ast.Module(body=[method], type_ignores=[]), str(path), "exec"),
+            namespace,
+        )
+        allowed = namespace["_http_timing_allowed"]
+        # A runtime without any VBus attributes must be sufficient.
+        runtime = SimpleNamespace(closing=False)
+        owner = SimpleNamespace(_http_runtime=runtime)
+        self.assertTrue(allowed(owner))
+        runtime.vbus_coordinator = SimpleNamespace(
+            last_update_success=False,
+            initial_refresh=True,
+            data=SimpleNamespace(
+                known_relays={"R1": SimpleNamespace(current_option="Min")}
+            ),
+            _control_recovery=True,
+            _pending_names={"setting"},
+            _pending_weekly_owners={"schedule"},
+        )
+        runtime.capture_task = MagicMock()
+        runtime.performance_test = SimpleNamespace(active=True)
+        self.assertTrue(allowed(owner))
+        runtime.closing = True
+        self.assertFalse(allowed(owner))
+        owner._http_runtime = None
+        self.assertFalse(allowed(owner))
+
+    def test_vbus_priority_is_independent_of_http_calibration(self):
+        path = (
+            Path(__file__).resolve().parents[1]
+            / "custom_components/deltasol/__init__.py"
+        )
+        methods = [
+            node
+            for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+            and node.name in ("has_priority_control_work", "_async_performance_step")
+        ]
+        namespace = {"datetime": datetime, "UTC": UTC}
+        exec(  # noqa: S102
+            compile(ast.Module(body=methods, type_ignores=[]), str(path), "exec"),
+            namespace,
+        )
+        owner = SimpleNamespace(
+            _control_recovery=False,
+            _pending_relay_recovery=set(),
+            _pending_names=set(),
+            _pending_weekly_owners=set(),
+        )
+        priority = namespace["has_priority_control_work"]
+        self.assertFalse(priority(owner))
+        for demand in (
+            owner._pending_relay_recovery,
+            owner._pending_names,
+            owner._pending_weekly_owners,
+        ):
+            demand.add("pending")
+            self.assertTrue(priority(owner))
+            demand.clear()
+        owner._control_recovery = True
+        self.assertTrue(priority(owner))
+        test = MagicMock()
+        test.due.return_value = True
+        test.renewal_ready.return_value = False
+        owner.runtime = SimpleNamespace(
+            closing=False, performance_test=test, capture_task=None
+        )
+        owner.telemetry = SimpleNamespace(
+            http_timing=SimpleNamespace(active=True, requested=True),
+            fallback_keys=set(),
+            http_revision=3,
+            data={},
+            coupled_http_evidence=MagicMock(return_value=("gateway", True, True)),
+        )
+        owner.api = SimpleNamespace(parameter_timing=MagicMock())
+        owner._lock = MagicMock()
+        owner._lock.locked.return_value = False
+        snapshot = SimpleNamespace(incomplete=False, failed_objects=(), known_relays={})
+        step = namespace["_async_performance_step"]
+        # Real VBus recovery precedes measurement attribution.
+        asyncio.run(step(owner, snapshot, snapshot))
+        test.finish.assert_called_once()
+        self.assertEqual(test.finish.call_args.args[0], "transport_fault")
+        owner._control_recovery = False
+        test.finish.reset_mock()
+        # An actually running HTTP trial suspends optional VBus probes;
+        # merely queued HTTP work cannot stop the independent VBus owner.
+        asyncio.run(step(owner, snapshot, snapshot))
+        self.assertEqual(test.wait_reason, "http_calibration")
+        test.renewal_ready.assert_not_called()
+        test.finish.assert_not_called()
+        owner.telemetry.http_timing.active = False
+        asyncio.run(step(owner, snapshot, snapshot))
+        test.renewal_ready.assert_called_once()
+        self.assertEqual(test.renewal_ready.call_args.args[:2], (3, True))
+
+    def test_startup_calibration_uses_native_poll_windows(self):
+        path = (
+            Path(__file__).resolve().parents[1]
+            / "custom_components/deltasol/__init__.py"
+        )
+        methods = [
+            node
+            for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
+            if isinstance(node, ast.FunctionDef)
+            and node.name
+            in (
+                "prepare_http_timing",
+                "_http_timing_allowed",
+                "_bound_http_startup",
+                "_observe_http_timing",
+                "_stop_http_timing_on_failure",
+                "_apply_http_timing",
+            )
+        ]
+        clock = MagicMock(wraps=datetime)
+        clock.now.return_value = self.now
+        namespace = {"datetime": clock, "UTC": UTC, "timedelta": timedelta}
+        exec(  # noqa: S102
+            compile(ast.Module(body=methods, type_ignores=[]), str(path), "exec"),
+            namespace,
+        )
+
+        class HttpOwner(SimpleNamespace):
+            prepare_http_timing = namespace["prepare_http_timing"]
+            _http_timing_allowed = namespace["_http_timing_allowed"]
+            _bound_http_startup = namespace["_bound_http_startup"]
+            _observe_http_timing = namespace["_observe_http_timing"]
+            _stop_http_timing_on_failure = namespace["_stop_http_timing_on_failure"]
+            _apply_http_timing = namespace["_apply_http_timing"]
+
+        runtime = SimpleNamespace(closing=False, vbus_coordinator=None)
+
+        def owner(minimum=0):
+            return HttpOwner(
+                http_timing=discovery.HttpTiming(
+                    minimum_interval=minimum, periodic=False
+                ),
+                http_startup_trial=False,
+                http_recovery_reason=None,
+                last_update_success=True,
+                data={},
+                http_timing_evidence=MagicMock(return_value=("gateway", 2, 1)),
+                update_interval=timedelta(seconds=5),
+                _normal_http_interval=None,
+                http_statistics={
+                    "last_duration_seconds": 4,
+                    "last_spacing_seconds": None,
+                    "renewal_evidence": None,
+                },
+                async_refresh=AsyncMock(),
+            )
+
+        cold = owner()
+        cold.prepare_http_timing(runtime)
+        self.assertTrue(cold.http_startup_trial)
+        self.assertEqual(cold.update_interval, timedelta(seconds=5))
+        cold.async_refresh.assert_not_awaited()
+        for spacing in (5, 5, 6, 6):
+            clock.now.return_value += timedelta(seconds=spacing)
+            cold.http_statistics.update(
+                last_spacing_seconds=spacing,
+                last_duration_seconds=0.1,
+                renewal_evidence={"compared_packets": 2, "renewed_packets": 2},
+            )
+            cold._observe_http_timing({})
+        self.assertFalse(cold.http_startup_trial)
+        self.assertEqual(cold.http_timing.latest["interval_seconds"], 6)
+        self.assertEqual(cold.update_interval, timedelta(seconds=6))
+        self.assertIsNone(cold.http_timing.next_due())
+        cold.async_refresh.assert_not_awaited()
+
+        slow = owner(60)
+        slow.prepare_http_timing(runtime)
+        self.assertFalse(slow.http_startup_trial)
+        self.assertEqual(slow.update_interval, timedelta(seconds=60))
+        self.assertTrue(slow.http_timing.startup_pending)
+        slow.async_refresh.assert_not_awaited()
+
+        # The same-policy deferred trial resumes on an ordinary poll, not
+        # under the already exhausted startup budget or a second poller.
+        clock.now.return_value += timedelta(seconds=60)
+        slow._observe_http_timing({})
+        self.assertTrue(slow.http_timing.active)
+        self.assertFalse(slow.http_startup_trial)
+        self.assertEqual(slow.http_timing.candidate, 60)
+        slow.async_refresh.assert_not_awaited()
+
+        interrupted = owner()
+        interrupted.prepare_http_timing(runtime)
+        interrupted.http_recovery_reason = "http_error"
+        interrupted._observe_http_timing({})
+        self.assertFalse(interrupted.http_startup_trial)
+        self.assertTrue(interrupted.http_timing.requested)
+        self.assertEqual(
+            interrupted.http_timing.last_result["status"], "source_recovery"
+        )
+
+        # A retained profile still needs verification after HTTP recovery,
+        # even when the user opted out of periodic recalibration.
+        warm = owner()
+        warm.http_timing.restore(cold.http_timing.checkpoint(), "gateway")
+        warm.http_recovery_reason = "http_error"
+        warm.prepare_http_timing(runtime)
+        self.assertEqual(warm.http_timing.status, "deferred")
+        self.assertIsNotNone(warm.http_timing.last_attempt)
+        self.assertEqual(warm._normal_http_interval, timedelta(seconds=6))
+        warm._observe_http_timing({})
+        self.assertFalse(warm.http_timing.active)
+        warm.http_recovery_reason = None
+        warm._observe_http_timing({})
+        self.assertTrue(warm.http_timing.active)
+        self.assertTrue(warm.http_timing.confirming)
+        self.assertEqual(warm.http_timing.candidate, 6)
+        self.assertTrue(warm.http_startup_trial)
+        self.assertEqual(warm.http_timing.samples, [])
+        for _ in range(2):
+            clock.now.return_value += timedelta(seconds=6)
+            warm.http_statistics.update(
+                last_spacing_seconds=6,
+                last_duration_seconds=0.1,
+                renewal_evidence={"compared_packets": 2, "renewed_packets": 2},
+            )
+            warm._observe_http_timing({})
+        self.assertFalse(warm.http_timing.active)
+        self.assertEqual(warm.http_timing.status, "measured")
+        self.assertIsNone(warm.http_timing.next_due())
+        warm.async_refresh.assert_not_awaited()
+
+        deferred = owner()
+        deferred.last_update_success = False
+        deferred.http_recovery_reason = "http_error"
+        deferred.prepare_http_timing(runtime)
+        self.assertEqual(deferred.http_timing.status, "deferred")
+        self.assertFalse(deferred.http_startup_trial)
+        deferred._observe_http_timing({})
+        self.assertFalse(deferred.http_timing.active)
+        # The HTTP owner's first healthy poll resumes startup independently.
+        deferred.last_update_success = True
+        deferred.http_recovery_reason = None
+        deferred._observe_http_timing({})
+        self.assertTrue(deferred.http_timing.active)
+        self.assertTrue(deferred.http_startup_trial)
+        self.assertEqual(deferred.http_timing.samples, [])
+        deferred._stop_http_timing_on_failure()
+        self.assertFalse(deferred.http_startup_trial)
+        self.assertEqual(deferred.http_timing.status, "deferred")
+        deferred._observe_http_timing({})
+        self.assertTrue(deferred.http_timing.active)
+        self.assertTrue(deferred.http_startup_trial)
+        self.assertEqual(deferred.http_timing.samples, [])
+
+        untimed = owner()
+        untimed.http_timing_evidence.return_value = (None, 0, None)
+        untimed.prepare_http_timing(runtime)
+        untimed.http_timing.request()
+        untimed._observe_http_timing({})
+        self.assertFalse(untimed.http_timing.requested)
+        self.assertFalse(untimed.http_timing.active)
+        self.assertEqual(untimed.http_timing.status, "insufficient_timestamp_evidence")
+        self.assertEqual(untimed.update_interval, timedelta(seconds=5))
+        untimed.http_timing_evidence.return_value = ("gateway", 2, 0)
+        untimed._observe_http_timing({})
+        self.assertTrue(untimed.http_timing.active)
+
+        failed = owner()
+        failed.prepare_http_timing(runtime)
+        failed._stop_http_timing_on_failure()
+        self.assertFalse(failed.http_startup_trial)
+        self.assertTrue(failed.http_timing.requested)
+        self.assertEqual(failed.http_timing.last_result["status"], "http_failure")
+
+    def setUp(self):
+        self.now = datetime.now(UTC)
+        self.timing = discovery.HttpTiming(minimum_interval=0)
+
+    def sample(self, timing, spacing, *, renewed=2, context="gateway"):
+        self.now += timedelta(seconds=spacing)
+        timing.observe(
+            context,
+            2,
+            {"compared_packets": 2, "renewed_packets": renewed},
+            spacing,
+            0.1,
+            0.5,
+            self.now,
+        )
+
+    def measured(self):
+        timing = self.timing
+        self.assertTrue(timing.start("gateway", 2, self.now, duration=4))
+        self.sample(timing, 5)
+        self.sample(timing, 5)
+        self.assertEqual(timing.candidate, 6)
+        self.assertIsNone(timing.latest)
+        self.sample(timing, 6)
+        self.sample(timing, 6)
+        self.assertFalse(timing.active)
+        self.assertEqual(timing.interval("gateway"), 6)
+        return timing
+
+    def test_commission_measures_and_confirms_margin(self):
+        timing = self.measured()
+        self.assertEqual(timing.status, "measured")
+        self.assertEqual(len(timing.latest["samples"]), 4)
+        self.assertEqual(timing.interval("different"), discovery.MIN_SCAN_INTERVAL)
+
+    def test_recalibration_result_is_distinct_from_verified_profile(self):
+        timing = self.measured()
+        verified_at = timing.latest["finished_at"]
+        self.assertEqual(timing.last_result["status"], "measured")
+        self.now += timedelta(days=7)
+        self.assertTrue(timing.due(self.now))
+        timing.start("gateway", 2, self.now)
+        timing.finish(self.now, "http_failure")
+        self.assertEqual(timing.last_result["status"], "http_failure")
+        self.assertEqual(timing.latest["finished_at"], verified_at)
+        self.assertEqual(timing.next_due(), self.now + timedelta(days=7))
+        restored = discovery.HttpTiming(minimum_interval=0)
+        restored.restore(timing.checkpoint(), "gateway")
+        self.assertEqual(restored.last_result, timing.last_result)
+        self.assertEqual(restored.latest["finished_at"], verified_at)
+        self.assertEqual(restored.next_due(), timing.next_due())
+
+    def test_cache_widens_without_fabricating_success(self):
+        timing = self.timing
+        timing.start("gateway", 2, self.now, duration=4)
+        self.sample(timing, 5, renewed=0)
+        self.assertEqual(timing.candidate, 10)
+        self.sample(timing, 10, renewed=1)
+        self.assertEqual(timing.candidate, 20)
+        self.sample(timing, 20, renewed=0)
+        self.assertFalse(
+            timing.budget_available(self.now, include_next=True, startup=True)
+        )
+        timing.finish(self.now, "probe_budget_exhausted")
+        self.assertIsNone(timing.latest)
+        self.assertEqual(timing.interval("gateway"), discovery.MIN_SCAN_INTERVAL)
+
+    def test_changed_minimum_discards_only_unfinished_trial(self):
+        slow = discovery.HttpTiming(minimum_interval=60, periodic=False)
+        self.assertTrue(slow.start("gateway", 2, self.now, duration=0.1))
+        slow.finish(self.now, "startup_budget_exhausted")
+        checkpoint = slow.checkpoint()
+
+        same = discovery.HttpTiming(minimum_interval=60, periodic=False)
+        same.restore(checkpoint, "gateway")
+        self.assertTrue(same.startup_pending)
+        self.assertTrue(same.due(self.now))
+        same.start("gateway", 2, self.now, duration=0.1)
+        self.assertEqual(same.candidate, 60)
+
+        for stored in (
+            checkpoint,
+            {k: v for k, v in checkpoint.items() if k != "minimum_interval"},
+        ):
+            auto = discovery.HttpTiming(minimum_interval=0, periodic=False)
+            auto.restore(stored, "gateway")
+            self.assertFalse(auto.startup_pending)
+            self.assertEqual(auto.interval("gateway"), 5)
+            auto.start("gateway", 2, self.now, duration=0.1, revalidate=True)
+            self.assertEqual(auto.candidate, 1)
+            self.assertTrue(
+                auto.budget_available(self.now, include_next=True, startup=True)
+            )
+            self.sample(auto, 1, renewed=0)
+            self.assertEqual(auto.candidate, 2)
+            self.sample(auto, 2, renewed=0)
+            self.assertEqual(auto.candidate, 4)
+            self.sample(auto, 4)
+            self.sample(auto, 4)
+            self.assertEqual(auto.candidate, 5)
+            self.sample(auto, 5)
+            self.sample(auto, 5)
+            self.assertEqual(auto.interval("gateway"), 5)
+            self.assertEqual(auto.status, "measured")
+            self.assertIsNone(auto.next_due())
+
+    def test_changed_minimum_preserves_compatible_verified_fallback(self):
+        slow = discovery.HttpTiming(minimum_interval=60, periodic=False)
+        slow.start("gateway", 2, self.now, duration=0.1)
+        self.sample(slow, 60)
+        self.sample(slow, 60)
+        self.sample(slow, 69)
+        self.sample(slow, 69)
+        self.assertEqual(slow.latest["interval_seconds"], 69)
+        auto = discovery.HttpTiming(minimum_interval=0, periodic=False)
+        auto.restore(slow.checkpoint(), "gateway")
+        self.assertEqual(auto.interval("gateway"), 69)
+        self.assertTrue(auto.requested)
+        auto.start("gateway", 2, self.now, duration=0.1)
+        self.assertEqual(auto.candidate, 1)
+        self.assertEqual(auto.latest, slow.latest)
+
+    def test_early_foreground_reads_are_not_probe_windows(self):
+        timing = self.timing
+        timing.start("gateway", 2, self.now, duration=4)
+        self.sample(timing, 1)
+        self.assertEqual(timing.samples, [])
+        self.sample(timing, 5, context="changed")
+        self.assertFalse(timing.active)
+        self.assertEqual(timing.last_result["status"], "context_changed")
+        self.assertTrue(timing.requested)
+
+    def test_restore_requires_same_verified_context(self):
+        timing = self.measured()
+        restored = discovery.HttpTiming(minimum_interval=0)
+        restored.restore(timing.checkpoint(), "gateway")
+        self.assertEqual(restored.interval("gateway"), 6)
+        self.assertEqual(restored.status, "restored")
+        restored.restore(timing.checkpoint(), "different")
+        self.assertIsNone(restored.latest)
+        self.assertEqual(restored.interval("different"), discovery.MIN_SCAN_INTERVAL)
+
+    def test_user_minimum_and_missing_evidence_preserve_safe_interval(self):
+        timing = discovery.HttpTiming(minimum_interval=60, periodic=False)
+        self.assertTrue(timing.start("gateway", 2, self.now))
+        self.assertEqual(timing.candidate, 60)
+        self.assertEqual(timing.interval("gateway"), 60)
+        self.assertFalse(self.timing.start(None, 0, self.now))
+        self.assertEqual(self.timing.interval(None), discovery.MIN_SCAN_INTERVAL)
+
+    def test_context_change_recommissions_with_periodic_opt_out(self):
+        timing = self.measured()
+        timing.periodic = False
+        self.assertTrue(timing.check_health(None, 0, None, None, None, None, self.now))
+        self.assertIsNotNone(timing.latest)
+        self.assertFalse(timing.requested)
+        self.assertTrue(
+            timing.check_health("replacement", 2, None, None, None, None, self.now)
+        )
+        self.assertIsNone(timing.latest)
+        self.assertTrue(timing.due(self.now))
+        self.assertEqual(timing.interval("replacement"), discovery.MIN_SCAN_INTERVAL)
+
+    def test_untimed_recovery_consumes_deadline_and_retains_history(self):
+        timing = self.measured()
+        timing.periodic = False
+        previous = timing.latest
+        timing.recovery_at = self.now
+        self.assertTrue(timing.due(self.now))
+        self.assertFalse(timing.start(None, 0, self.now))
+        self.assertIsNone(timing.recovery_at)
+        self.assertFalse(timing.due(self.now))
+        for _ in range(2):
+            timing.check_health(None, 0, None, None, None, None, self.now)
+            self.assertEqual(timing.status, "insufficient_timestamp_evidence")
+            self.assertIs(timing.latest, previous)
+            self.assertEqual(timing.interval(None), discovery.MIN_SCAN_INTERVAL)
+            self.assertFalse(timing.due(self.now))
+        self.assertTrue(
+            timing.check_health("gateway", 2, None, None, None, None, self.now)
+        )
+        self.assertTrue(timing.requested)
+        self.assertTrue(timing.start("gateway", 2, self.now, duration=0.1))
+        self.assertEqual(timing.candidate, 1)
+        self.assertIs(timing.latest, previous)
+
+    def test_sustained_request_failure_retains_previous_working_interval(self):
+        timing = self.measured()
+        prior = {**timing.latest, "interval_seconds": 10}
+        timing.previous = prior
+        self.assertFalse(timing.observe_failure(self.now))
+        self.assertEqual(timing.interval("gateway"), 6)
+        self.assertFalse(timing.observe_failure(self.now))
+        self.assertTrue(timing.observe_failure(self.now))
+        self.assertEqual(timing.interval("gateway"), 10)
+        self.assertEqual(timing.status, "rolled_back")
+        self.assertIsNone(timing.previous)
+        self.assertEqual(timing.last_result["status"], "measured")
+
+    def test_required_rollback_recalibration_survives_opt_out_and_restart(self):
+        timing = self.measured()
+        timing.periodic = False
+        actual_attempt = timing.last_attempt
+        for _ in range(3):
+            timing.observe_failure(self.now)
+        due = self.now + timedelta(minutes=5)
+        self.assertEqual(timing.last_attempt, actual_attempt)
+        self.assertEqual(timing.next_due(), due)
+        self.assertFalse(timing.due(self.now))
+        restored = discovery.HttpTiming(minimum_interval=0, periodic=False)
+        restored.restore(timing.checkpoint(), "gateway")
+        self.assertEqual(restored.status, "rolled_back")
+        self.assertEqual(restored.last_attempt, actual_attempt)
+        self.assertEqual(restored.next_due(), due)
+        self.assertTrue(restored.due(due))
+        self.assertTrue(restored.start("gateway", 2, due))
+        self.assertIsNone(restored.recovery_at)
+        self.assertIsNone(restored.next_due())
+        restored.finish(due, "http_failure")
+        self.assertFalse(restored.due(due))
+
+    def test_repeated_degradation_rolls_back_not_one_cached_poll(self):
+        timing = self.measured()
+        for index in range(3):
+            changed = timing.check_health(
+                "gateway",
+                2,
+                {"compared_packets": 2, "renewed_packets": 0},
+                6,
+                0.1,
+                6,
+                self.now,
+            )
+            self.assertEqual(changed, index == 2)
+        self.assertIsNone(timing.latest)
+        self.assertEqual(timing.interval("gateway"), discovery.MIN_SCAN_INTERVAL)
+        self.assertEqual(timing.status, "rolled_back")
+
+
 class VBusPerformanceTests(unittest.TestCase):
     def setUp(self):
         self.now = datetime.now(UTC)
         self.snapshot = SimpleNamespace(
-            controller=SimpleNamespace(address=0x7112, channel=0),
+            controller=SimpleNamespace(
+                address=0x7112, channel=0, serial="gateway", source="BX Plus"
+            ),
             changeset=123,
             capabilities={
                 str(index): SimpleNamespace(
@@ -87,10 +704,11 @@ class VBusPerformanceTests(unittest.TestCase):
         test.record(
             names,
             rows,
-            {},
+            {"occupied_grant_seconds": 0.0},
             {
                 "sessions": 1,
                 "read_requests": len(names),
+                "occupied_grant_seconds": 0.8,
                 "phase_timings": {"acquire": {"count": 1, "total_seconds": 2.0}},
             },
             2.5,
@@ -131,6 +749,742 @@ class VBusPerformanceTests(unittest.TestCase):
         self.assertEqual(restored.report()["comparison_status"], "comparable")
         self.assertEqual(len(report["workload_digest"]), 64)
 
+    def test_active_workload_survives_growth_beyond_batch_limit(self):
+        test = discovery.VBusPerformanceTest(periodic=False)
+        test.request()
+        names = test.plan(self.snapshot, self.inventory, self.now)
+        frozen = test.parameters
+        self.assertEqual(len(frozen), discovery.BATCH_SIZE)
+        self.observe(test, names)
+
+        # A newly verified earlier-sorting relay displaces a still-valid
+        # member of the initial top 16, not the underlying live mapping.
+        self.snapshot.capabilities["new"] = SimpleNamespace(
+            name="additional", index=99, matches=lambda inventory: bool(inventory)
+        )
+        eligible = discovery.performance_parameters(self.snapshot, self.inventory)
+        self.assertEqual(len(eligible), discovery.BATCH_SIZE + 1)
+        self.assertNotEqual(eligible[: discovery.BATCH_SIZE], frozen)
+        self.assertTrue(set(frozen) <= set(eligible))
+        while test.active:
+            names = test.plan(self.snapshot, self.inventory, self.now)
+            self.assertTrue(names)
+            self.assertEqual(test.parameters, frozen)
+            self.observe(test, names)
+        self.assertEqual(test.latest["status"], "complete")
+        self.assertEqual(test.latest["maximum_verified_batch"], discovery.BATCH_SIZE)
+
+    def test_active_workload_rejects_removed_remapped_or_conflicting_parameter(self):
+        for change in ("removed", "remapped", "conflict"):
+            with self.subTest(change=change):
+                self.setUp()
+                test = discovery.VBusPerformanceTest(periodic=False)
+                test.request()
+                self.observe(test, test.plan(self.snapshot, self.inventory, self.now))
+                capability = self.snapshot.capabilities["0"]
+                if change == "removed":
+                    del self.snapshot.capabilities["0"]
+                elif change == "remapped":
+                    capability.index = 99
+                else:
+                    self.snapshot.capabilities["conflict"] = SimpleNamespace(
+                        name=capability.name,
+                        index=99,
+                        matches=lambda inventory: bool(inventory),
+                    )
+                self.assertFalse(test.plan(self.snapshot, self.inventory, self.now))
+                self.assertEqual(test.latest["reason"], "context_changed")
+                self.assertFalse(test.active)
+                self.assertTrue(test.requested)
+
+    def test_commissioning_reuses_only_complete_matching_measurement(self):
+        test = discovery.VBusPerformanceTest()
+        self.assertFalse(test.compatible_measurement(self.snapshot))
+        test.request()
+        while test.due(self.now):
+            self.observe(test, test.plan(self.snapshot, self.inventory, self.now))
+        self.assertTrue(test.compatible_measurement(self.snapshot))
+        restored = discovery.VBusPerformanceTest()
+        restored.restore(test.checkpoint("gateway"), "gateway")
+        self.assertTrue(restored.compatible_measurement(self.snapshot))
+        restored.keep_connected = False
+        self.assertFalse(restored.compatible_measurement(self.snapshot))
+        restored.keep_connected = True
+        self.snapshot.changeset += 1
+        self.assertFalse(restored.compatible_measurement(self.snapshot))
+        self.snapshot.changeset -= 1
+        restored.latest = {**restored.latest, "status": "stopped"}
+        self.assertFalse(restored.compatible_measurement(self.snapshot))
+
+    def test_capture_batch_uses_verified_throughput_and_exact_context(self):
+        test = discovery.VBusPerformanceTest(gateway_revision=("km2", "1", "2"))
+        test.request()
+        while test.due(self.now):
+            self.observe(test, test.plan(self.snapshot, self.inventory, self.now))
+        controller = self.snapshot.controller
+        changeset = self.snapshot.changeset
+        self.assertEqual(test.capture_batch_limit(controller, changeset), 16)
+        # Three genuine repeated measurements per size: a smaller grant
+        # can outperform the largest verified batch without losing coverage.
+        for sample in test.latest["samples"]:
+            if sample["requested"] == 16:
+                sample["elapsed_seconds"] = 6.0
+        self.assertEqual(test.capture_batch_limit(controller, changeset), 8)
+        restored = discovery.VBusPerformanceTest(gateway_revision=("km2", "1", "2"))
+        restored.restore(test.checkpoint("gateway"), "gateway")
+        self.assertEqual(restored.capture_batch_limit(controller, changeset), 8)
+        self.assertIsNone(restored.measured_capture_batch(controller, changeset + 1))
+        controller.source = "Replacement"
+        self.assertIsNone(restored.measured_capture_batch(controller, changeset))
+        controller.source = "BX Plus"
+        restored.keep_connected = False
+        self.assertIsNone(restored.measured_capture_batch(controller, changeset))
+        restored.keep_connected = True
+        restored.gateway_revision = ("km2", "1", "3")
+        self.assertIsNone(restored.measured_capture_batch(controller, changeset))
+        restored.gateway_revision = ("km2", "1", "2")
+        # A matching hash is not sufficient when the report metadata disagrees.
+        for key, invalid in (
+            ("controller_address", controller.address ^ 1),
+            ("changeset", changeset + 1),
+            ("keep_connected", False),
+            ("workload_digest", None),
+            ("maximum_verified_batch", 0),
+        ):
+            original = restored.latest[key]
+            restored.latest[key] = invalid
+            self.assertFalse(restored.compatible_measurement(self.snapshot))
+            self.assertIsNone(restored.measured_capture_batch(controller, changeset))
+            restored.latest[key] = original
+        self.assertEqual(restored.measured_capture_batch(controller, changeset), 8)
+        restored.latest["status"] = "stopped"
+        self.assertIsNone(restored.measured_capture_batch(controller, changeset))
+
+    def test_transport_timing_requires_repeated_coupled_windows(self):
+        test = discovery.VBusPerformanceTest()
+        test.request()
+        while test.due(self.now):
+            self.observe(test, test.plan(self.snapshot, self.inventory, self.now))
+        context = "a" * 64
+        self.assertIsNone(
+            test.measured_transport_profile(self.snapshot, context, 1.5, 10)
+        )
+        for index, sample in enumerate(test.latest["samples"][:3]):
+            sample["timing"] = {
+                "candidate": 1.8,
+                "actual_gap": 1.85,
+                "http_context": context,
+                "renewal_revision": index + 1 if index < 2 else None,
+                "margin_confirmed": True,
+            }
+            sample["reused_connections"] = 1
+            if index < 2:
+                sample["timing"]["renewal_basis"] = "quiet_after_probe"
+        profile = test.measured_transport_profile(self.snapshot, context, 1.5, 10)
+        self.assertEqual(profile["gap"], 1.8)
+        self.assertEqual(profile["idle"], 3)
+        self.assertEqual(profile["renewal_windows"], 2)
+        self.assertAlmostEqual(profile["load_fraction"], 0.8 / (2.5 + 1.85))
+        restored = discovery.VBusPerformanceTest()
+        restored.restore(test.checkpoint("gateway"), "gateway")
+        self.assertEqual(
+            restored.measured_transport_profile(self.snapshot, context, 1.5, 10),
+            profile,
+        )
+        self.assertIsNone(
+            restored.measured_transport_profile(self.snapshot, "b" * 64, 1.5, 10)
+        )
+        self.assertEqual(
+            restored.latest["samples"][0]["timing"]["renewal_basis"],
+            "quiet_after_probe",
+        )
+        restored.latest["samples"][1]["timing"]["renewal_revision"] = 1
+        self.assertIsNone(
+            restored.measured_transport_profile(self.snapshot, context, 1.5, 10)
+        )
+        legacy = test.checkpoint("gateway")
+        legacy["rejected_timing"] = profile["report"]
+        restored.restore(legacy, "gateway")
+        self.assertIsNone(
+            restored.measured_transport_profile(self.snapshot, context, 1.5, 10)
+        )
+        checkpoint = restored.checkpoint("gateway")
+        self.assertNotIn("rejected_timing", checkpoint)
+        self.assertIn(profile["report"], checkpoint["rejected_reports"])
+        restored.restore(checkpoint, "gateway")
+        self.assertIsNone(
+            restored.measured_transport_profile(self.snapshot, context, 1.5, 10)
+        )
+
+    def test_invalid_grants_cannot_support_batch_or_timing_evidence(self):
+        test = discovery.VBusPerformanceTest()
+        test.request()
+        while test.due(self.now):
+            self.observe(test, test.plan(self.snapshot, self.inventory, self.now))
+        context = "a" * 64
+        samples = test.latest["samples"][:3]
+        for index, sample in enumerate(samples):
+            sample["timing"] = {
+                "candidate": 0,
+                "actual_gap": 0.1,
+                "http_context": context,
+                "renewal_revision": index + 1,
+            }
+            sample["reused_connections"] = 1
+        self.assertIsNotNone(
+            test.measured_transport_profile(self.snapshot, context, 0, 10)
+        )
+        for key, invalid in (
+            ("verified", 0),
+            ("sessions", 2),
+            ("failed_sessions", 1),
+            ("release_failures", 1),
+            ("read_resync_attempts", 1),
+            ("elapsed_seconds", 0),
+        ):
+            with self.subTest(key=key):
+                sample = samples[0]
+                original = sample[key]
+                sample[key] = invalid
+                self.assertFalse(discovery.verified_performance_sample(sample))
+                self.assertIsNone(
+                    test.measured_transport_profile(self.snapshot, context, 0, 10)
+                )
+                report = discovery.performance_report(
+                    self.now, self.now, 0x7112, 123, True, samples, None
+                )
+                self.assertEqual(report["maximum_verified_batch"], 0)
+                sample[key] = original
+
+    def test_timing_rollback_retains_working_report_after_failed_retunes(self):
+        test = discovery.VBusPerformanceTest()
+        test.request()
+        while test.due(self.now):
+            self.observe(test, test.plan(self.snapshot, self.inventory, self.now))
+        context = "a" * 64
+        for index, sample in enumerate(test.latest["samples"][:3]):
+            sample["timing"] = {
+                "candidate": 1.8,
+                "actual_gap": 1.85,
+                "http_context": context,
+                "renewal_revision": index + 1,
+                "margin_confirmed": True,
+            }
+            sample["reused_connections"] = 1
+        working = test.measured_transport_profile(self.snapshot, context, 1.5, 10)
+        self.assertIsNotNone(working)
+        # Later incomplete retunes must not discard the accepted evidence.
+        for _ in range(2):
+            test.request()
+            test.plan(self.snapshot, self.inventory, self.now)
+            test.finish("transport_fault", self.now + timedelta(seconds=1))
+        restored = discovery.VBusPerformanceTest()
+        restored.restore(test.checkpoint("gateway"), "gateway")
+        self.assertEqual(
+            restored.measured_transport_profile(self.snapshot, context, 1.5, 10),
+            working,
+        )
+        # A fault on the active profile rejects it for this exact report.
+        restored.reject_timing(working["report"])
+        self.assertIsNone(
+            restored.measured_transport_profile(self.snapshot, context, 1.5, 10)
+        )
+        self.assertIsNone(
+            restored.measured_transport_profile(self.snapshot, "b" * 64, 1.5, 10)
+        )
+
+    def test_warm_verification_and_bounded_renewal_retry(self):
+        test = discovery.VBusPerformanceTest()
+        test.request()
+        while test.due(self.now):
+            self.observe(test, test.plan(self.snapshot, self.inventory, self.now))
+        context = "a" * 64
+        for index, sample in enumerate(test.latest["samples"][:3]):
+            sample["timing"] = {
+                "candidate": 0,
+                "actual_gap": 0.05,
+                "http_context": context,
+                "renewal_revision": index + 1,
+                "margin_confirmed": True,
+            }
+            sample["reused_connections"] = 1
+        profile = test.measured_transport_profile(self.snapshot, context, 0, 10)
+        self.assertIsNotNone(profile)
+        timing = {
+            "report": profile["report"],
+            "background_gap_seconds": profile["gap"],
+        }
+        self.assertTrue(test.prepare_warm_verification(self.snapshot, context, timing))
+        self.assertEqual(test.probe_candidate(self.snapshot, context, 0, 10), 0)
+        self.assertTrue(test.margin_confirmed(0))
+        test.commissioning_status = "running"
+        # A retained profile is not evidence that the new attempt passed.
+        test.latest = {**test.latest, "finished_at": "new attempt"}
+        test.resolve_commissioning(timing, context)
+        self.assertTrue(test.requested)
+        self.assertEqual(test.commissioning_status, "awaiting_renewal")
+        test.requested = False
+        test.resolve_commissioning(timing, context)
+        self.assertFalse(test.requested)
+        self.assertEqual(test.commissioning_status, "retained_profile")
+
+    def test_renewal_followup_uses_new_completed_windows_and_expires(self):
+        test = discovery.VBusPerformanceTest(periodic=False)
+        test.request()
+        test.wait_for_renewal(10, self.now, 20)
+        self.assertFalse(test.renewal_ready(10, True, self.now))
+        self.assertFalse(test.renewal_ready(11, False, self.now))
+        self.assertTrue(test.renewal_ready(11, True, self.now))
+        context = "a" * 64
+        for _ in range(discovery.PERFORMANCE_REPEATS):
+            names = test.plan(
+                self.snapshot,
+                self.inventory,
+                self.now,
+                http_context=context,
+                http_revision=11,
+            )
+            self.observe(test, names)
+        self.assertEqual(test.last_probe_http_revision, 10)
+        test.samples[-1]["reused_connections"] = 1
+        test.samples[-1]["timing"] = {
+            "candidate": 0,
+            "actual_gap": 0.05,
+            "http_context": context,
+            "renewal_revision": None,
+        }
+        test.continue_renewal_workload(11, self.now, 20)
+        self.assertFalse(test.renewal_ready(11, True, self.now))
+        self.assertTrue(test.renewal_ready(12, True, self.now))
+        self.assertFalse(
+            test.renewal_ready(12, True, self.now + timedelta(seconds=101))
+        )
+        self.assertEqual(test.latest["reason"], "http_renewal_timeout")
+        self.assertEqual(test.commissioning_status, "insufficient_timing_evidence")
+        self.assertFalse(test.due(self.now))
+
+    def test_first_and_final_timed_cohorts_reserve_real_renewal_windows(self):
+        test = discovery.VBusPerformanceTest(periodic=False, keep_connected=False)
+        context = "a" * 64
+        test.request()
+
+        def sample(revision):
+            names = test.plan(
+                self.snapshot,
+                self.inventory,
+                self.now,
+                http_context=context,
+                http_revision=revision,
+            )
+            self.observe(test, names)
+            test.last_probe_session = len(test.samples)
+            test.samples[-1]["timing"] = {
+                "candidate": 0,
+                "actual_gap": 0.001,
+                "http_context": context,
+                "renewal_revision": None,
+                "margin_confirmed": True,
+            }
+            test.samples[-1]["tcp_connections"] = 1
+            test.continue_renewal_workload(revision, self.now, 10)
+
+        for _ in range(3):
+            sample(10)
+        self.assertEqual(test.renewal_after_revision, 10)
+        self.assertIsNotNone(test.renewal_deadline)
+        self.assertFalse(test.renewal_ready(10, True, self.now))
+        test.observe_renewal_opportunity(
+            context, 11, {"sessions_before": 3, "sessions_after": 4}, True
+        )
+        self.assertEqual(test._renewal_count(), 0)
+        test.observe_renewal_opportunity(
+            context, 11, {"sessions_before": 3, "sessions_after": 3}, True
+        )
+        self.assertEqual(test._renewal_count(), 1)
+        self.assertTrue(test.renewal_ready(12, False, self.now))
+        for _ in range(3):
+            sample(12)
+        self.assertEqual(test.renewal_after_revision, 12)
+        test.observe_renewal_opportunity(
+            context, 13, {"sessions_before": 6, "sessions_after": 6}, True
+        )
+        self.assertEqual(test._renewal_count(), 2)
+        self.assertIsNone(test.renewal_deadline)
+        self.assertIsNone(test.renewal_after_revision)
+        while test.active:
+            self.observe(
+                test,
+                test.plan(
+                    self.snapshot, self.inventory, self.now, http_context=context
+                ),
+            )
+        self.assertEqual(test.latest["maximum_verified_batch"], 16)
+        self.assertIsNotNone(
+            test.measured_transport_profile(self.snapshot, context, 0, 10)
+        )
+
+        # A final scalar observation may be retained until its real HTTP
+        # window completes; never request an extra thirteenth scalar grant.
+        test.request()
+        for _ in range(12):
+            names = test.plan(
+                self.snapshot,
+                self.inventory,
+                self.now,
+                http_context=context,
+                http_revision=20,
+            )
+            rows = {
+                name: vbus.ParameterObservation(index, 1, "read")
+                for name, index in names.items()
+            }
+            test.record(
+                names,
+                rows,
+                {},
+                {"sessions": 1, "tcp_connections": 1},
+                0.1,
+                (1, 0),
+                (1, 0),
+                timing={
+                    "candidate": 0,
+                    "actual_gap": 0.001,
+                    "http_context": context,
+                    "renewal_revision": None,
+                    "margin_confirmed": True,
+                },
+                defer_completion=True,
+            )
+        test.last_probe_session = 12
+        test.continue_renewal_workload(20, self.now, 10)
+        self.assertEqual(test.renewal_after_revision, 20)
+        self.assertFalse(test.renewal_ready(20, True, self.now))
+        test.observe_renewal_opportunity(
+            context, 21, {"sessions_before": 12, "sessions_after": 12}, True
+        )
+        self.assertTrue(test.renewal_ready(21, True, self.now))
+        self.assertEqual(test.samples[-1]["timing"]["renewal_revision"], 21)
+        self.assertTrue(test.workload_complete)
+        self.assertFalse(
+            test.plan(self.snapshot, self.inventory, self.now, http_context=context)
+        )
+        test.finish(None, self.now)
+        self.assertEqual(len(test.latest["samples"]), 12)
+
+    def test_quiet_http_renewal_is_attributed_to_the_prior_measured_gap(self):
+        test = discovery.VBusPerformanceTest()
+        test.request()
+        context = "a" * 64
+        names = test.plan(
+            self.snapshot,
+            self.inventory,
+            self.now,
+            http_context=context,
+            http_revision=10,
+        )
+        self.observe(test, names)
+        test.last_probe_session = 3
+        timing = {
+            "candidate": 0,
+            "actual_gap": 0.05,
+            "http_context": context,
+            "renewal_revision": None,
+        }
+        test.samples[-1]["timing"] = timing
+        test.samples[-1]["reused_connections"] = 1
+        poll = {"sessions_before": 3, "sessions_after": 3}
+        for invalid, renewed in (
+            ({**poll, "sessions_before": 2}, True),
+            ({**poll, "sessions_after": 4}, True),
+            ({**poll, "active_session_before": "active"}, True),
+            ({**poll, "active_session_after": "active"}, True),
+            (poll, False),
+        ):
+            test.observe_renewal_opportunity(context, 11, invalid, renewed)
+            self.assertIsNone(timing["renewal_revision"])
+        test.observe_renewal_opportunity("b" * 64, 11, poll, True)
+        test.observe_renewal_opportunity(context, 10, poll, True)
+        self.assertIsNone(timing["renewal_revision"])
+        test.wait_for_renewal(10, self.now, 5)
+        test.observe_renewal_opportunity(context, 11, poll, True)
+        self.assertEqual(timing["renewal_revision"], 11)
+        self.assertEqual(timing["renewal_basis"], "quiet_after_probe")
+        test.observe_renewal_opportunity(context, 12, poll, True)
+        self.assertEqual(timing["renewal_revision"], 11)
+        test.plan(
+            self.snapshot,
+            self.inventory,
+            self.now,
+            http_context=context,
+            http_revision=11,
+        )
+        self.assertEqual(test.last_probe_http_revision, 11)
+
+    def test_later_manual_and_periodic_calibrations_reset_attempt_budget(self):
+        for periodic in (False, True):
+            with self.subTest(periodic=periodic):
+                test = discovery.VBusPerformanceTest(periodic=periodic)
+                test.commissioning_status = "profile_verified"
+                test.commissioning_retry_used = True
+                test.retry_probe_gap = 1.0
+                if not periodic:
+                    test.request_recalibration()
+                    self.assertTrue(test.requested)
+                    self.assertEqual(test.commissioning_status, "deferred")
+                test.plan(self.snapshot, self.inventory, self.now)
+                self.assertTrue(test.active)
+                self.assertFalse(test.commissioning_retry_used)
+                self.assertIsNone(test.retry_probe_gap)
+                test.request_recalibration()
+                self.assertFalse(test.requested)
+                self.assertTrue(test.active)
+
+    def test_transport_rejection_preserves_the_measured_wider_retry(self):
+        test = discovery.VBusPerformanceTest(periodic=False)
+        context = "a" * 64
+        test.reconcile_live_context(self.snapshot, context, None, self.now)
+        test.retry_after_timing_fault(self.snapshot, context, 0)
+        self.assertEqual(test.probe_candidate(self.snapshot, context, 0, 10), 0.05)
+        test.reconcile_live_context(self.snapshot, context, "prior", self.now)
+        self.assertEqual(test.probe_candidate(self.snapshot, context, 0, 10), 0.05)
+        test.reconcile_live_context(self.snapshot, "b" * 64, "prior", self.now)
+        self.assertEqual(test.probe_candidate(self.snapshot, "b" * 64, 0, 10), 0)
+
+    def test_failed_timed_grant_without_sample_widens_after_recovery(self):
+        # Exercise the actual coordinator's fault branch, not only the gap
+        # ladder in isolation. No completed adjacent grant is available.
+        path = (
+            Path(__file__).resolve().parents[1]
+            / "custom_components/deltasol/__init__.py"
+        )
+        method = next(
+            node
+            for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
+            if isinstance(node, ast.AsyncFunctionDef)
+            and node.name == "_async_performance_step"
+        )
+        parameters = importlib.import_module(f"{PACKAGE}.parameters")
+        context = "a" * 64
+        for phase, current, widen in (
+            ("acquire", context, True),
+            ("response", context, True),
+            ("release", context, True),
+            ("connect", context, False),
+            ("response", "b" * 64, False),
+        ):
+            with self.subTest(phase=phase, current=current):
+                test = discovery.VBusPerformanceTest(periodic=False)
+                test.request_recalibration()
+                snapshot = self.snapshot
+                snapshot.incomplete = False
+                snapshot.failed_objects = ()
+                snapshot.known_relays = {}
+                transport = {
+                    "minimum_cooldown_seconds": 0,
+                    "default_idle_seconds": 10,
+                }
+                read = AsyncMock(side_effect=vbus.VBusTransientError("fault", phase))
+                api = SimpleNamespace(
+                    parameter_timing=MagicMock(return_value=transport),
+                    parameter_cooldown_remaining=MagicMock(return_value=0),
+                    parameter_load_wait=MagicMock(return_value=0),
+                    parameter_transport_health=MagicMock(
+                        side_effect=[
+                            {},
+                            {"failed_sessions": 1, "consecutive_transport_failures": 1},
+                        ]
+                    ),
+                    read_configuration_batch=MagicMock(),
+                )
+                owner = SimpleNamespace(
+                    runtime=SimpleNamespace(
+                        closing=False, capture_task=None, performance_test=test
+                    ),
+                    telemetry=SimpleNamespace(
+                        data={},
+                        http_timing=SimpleNamespace(active=False),
+                        last_update_success=True,
+                        fallback_keys=set(),
+                        stale_http_keys=set(),
+                        http_revision=1,
+                        http_poll_evidence={},
+                        update_interval=timedelta(seconds=5),
+                        coupled_http_evidence=MagicMock(
+                            side_effect=[
+                                (context, True, True),
+                                (context, True, True),
+                                (current, True, True),
+                            ]
+                        ),
+                    ),
+                    api=api,
+                    hass=object(),
+                    data=snapshot,
+                    _lock=asyncio.Lock(),
+                    _control_recovery=False,
+                    _pending_relay_recovery=set(),
+                    _pending_names=set(),
+                    _pending_weekly_owners=set(),
+                    has_priority_control_work=MagicMock(return_value=False),
+                    _background_read_gap=MagicMock(return_value=5),
+                    _prioritize_control_recovery=MagicMock(),
+                )
+                namespace = {
+                    "datetime": datetime,
+                    "UTC": UTC,
+                    "monotonic": perf_counter,
+                    "parameter_read_slot": parameters.parameter_read_slot,
+                    "device_inventory": lambda data: self.inventory,
+                    "find_profile": MagicMock(return_value=(None, snapshot.controller)),
+                    "performance_parameters": discovery.performance_parameters,
+                    "run_parameter_job": read,
+                    "VBusTransientError": vbus.VBusTransientError,
+                    "VBusError": vbus.VBusError,
+                    "_parameter_grant_failed": lambda error: True,
+                    "_LOGGER": logging.getLogger(__name__),
+                }
+                exec(  # noqa: S102
+                    compile(
+                        ast.Module(body=[method], type_ignores=[]), str(path), "exec"
+                    ),
+                    namespace,
+                )
+                asyncio.run(
+                    namespace["_async_performance_step"](owner, snapshot, snapshot)
+                )
+                self.assertFalse(test.active)
+                self.assertNotIn("timing", test.latest["samples"][0])
+                self.assertEqual(test.requested, widen)
+                self.assertEqual(test.retry_probe_gap, 0.05 if widen else None)
+                owner._prioritize_control_recovery.assert_called_once()
+                read.assert_awaited_once()
+
+    def test_completed_workload_seals_without_transport_admission(self):
+        path = (
+            Path(__file__).resolve().parents[1]
+            / "custom_components/deltasol/__init__.py"
+        )
+        method = next(
+            node
+            for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
+            if isinstance(node, ast.AsyncFunctionDef)
+            and node.name == "_async_performance_step"
+        )
+        parameters = importlib.import_module(f"{PACKAGE}.parameters")
+        context = "a" * 64
+        snapshot = self.snapshot
+        snapshot.incomplete = False
+        snapshot.failed_objects = ()
+        snapshot.known_relays = {}
+        test = MagicMock(spec=discovery.VBusPerformanceTest)
+        test.workload_complete = True
+        test.probe_candidate.return_value = 0
+        test.plan.return_value = {}
+        transport = {"minimum_cooldown_seconds": 0, "default_idle_seconds": 10}
+        api = SimpleNamespace(
+            parameter_timing=MagicMock(return_value=transport),
+            parameter_cooldown_remaining=MagicMock(return_value=100),
+            parameter_load_wait=MagicMock(return_value=100),
+        )
+        owner = SimpleNamespace(
+            runtime=SimpleNamespace(
+                closing=False, capture_task=None, performance_test=test
+            ),
+            telemetry=SimpleNamespace(
+                data={},
+                http_timing=SimpleNamespace(active=False),
+                fallback_keys=set(),
+                last_update_success=True,
+                http_revision=10,
+                coupled_http_evidence=MagicMock(return_value=(context, True, True)),
+            ),
+            api=api,
+            data=snapshot,
+            _lock=asyncio.Lock(),
+            _control_recovery=False,
+            _pending_relay_recovery=set(),
+            _pending_names=set(),
+            _pending_weekly_owners=set(),
+            has_priority_control_work=MagicMock(return_value=False),
+            _complete_performance=MagicMock(),
+        )
+        read = AsyncMock()
+        namespace = {
+            "datetime": datetime,
+            "UTC": UTC,
+            "parameter_read_slot": parameters.parameter_read_slot,
+            "device_inventory": lambda data: self.inventory,
+            "find_profile": MagicMock(return_value=(None, snapshot.controller)),
+            "run_parameter_job": read,
+        }
+        exec(  # noqa: S102
+            compile(ast.Module(body=[method], type_ignores=[]), str(path), "exec"),
+            namespace,
+        )
+        asyncio.run(namespace["_async_performance_step"](owner, snapshot, snapshot))
+        test.finish.assert_called_once()
+        self.assertIsNone(test.finish.call_args.args[0])
+        owner._complete_performance.assert_called_once_with(
+            snapshot, context, 0, transport
+        )
+        api.parameter_cooldown_remaining.assert_not_called()
+        api.parameter_load_wait.assert_not_called()
+        read.assert_not_awaited()
+
+    def test_timing_fault_ladder_is_bounded(self):
+        test = discovery.VBusPerformanceTest(periodic=False)
+        context = "a" * 64
+        for gap, expected in zip(
+            (0, 0.05, 0.1, 0.25, 0.5, 1, 1.5, 2, 3),
+            (0.05, 0.1, 0.25, 0.5, 1, 1.5, 2, 3, None),
+            strict=True,
+        ):
+            test.requested = False
+            test.retry_after_timing_fault(self.snapshot, context, gap)
+            self.assertEqual(test.retry_probe_gap, expected)
+            self.assertEqual(test.requested, expected is not None)
+        self.assertEqual(test.commissioning_status, "insufficient_timing_evidence")
+
+    def test_live_context_change_recommissions_without_periodic_schedule(self):
+        test = discovery.VBusPerformanceTest(periodic=False)
+        first = "a" * 64
+        test.reconcile_live_context(self.snapshot, first, None, self.now)
+        self.assertFalse(test.due(self.now))
+        test.request()
+        names = test.plan(self.snapshot, self.inventory, self.now, http_context=first)
+        self.observe(test, names)
+        test.reconcile_live_context(self.snapshot, None, None, self.now)
+        self.assertTrue(test.active)
+        second = "b" * 64
+        test.reconcile_live_context(self.snapshot, second, None, self.now)
+        self.assertEqual(test.latest["reason"], "context_changed")
+        self.assertTrue(test.requested)
+        self.assertFalse(test.active)
+        test.plan(self.snapshot, self.inventory, self.now, http_context=second)
+        self.assertFalse(
+            test.plan(self.snapshot, self.inventory, self.now, http_context=first)
+        )
+        self.assertEqual(test.latest["reason"], "context_changed")
+        self.assertTrue(test.requested)
+
+    def test_diagnostics_distinguish_attempt_and_applied_profile(self):
+        diagnostics = importlib.import_module(f"{PACKAGE}.diagnostics")
+        test = discovery.VBusPerformanceTest()
+        test.request()
+        while test.due(self.now):
+            self.observe(test, test.plan(self.snapshot, self.inventory, self.now))
+        first = test.latest["finished_at"]
+        test.request()
+        self.observe(test, test.plan(self.snapshot, self.inventory, self.now))
+        test.finish("transport_fault", self.now + timedelta(seconds=1))
+        summary = diagnostics.performance_summary(test, {"report": first})
+        self.assertEqual(summary["last_verified_at"], first)
+        self.assertEqual(summary["last_recalibration_result"], "stopped")
+        self.assertFalse(summary["last_recalibration_applied"])
+        summary = diagnostics.performance_summary(test, {"rejected_report": first})
+        self.assertIsNone(summary["last_verified_at"])
+        self.assertEqual(summary["rejected_timing_at"], first)
+
     def test_comparison_requires_exact_workload_and_keeps_legacy_reports(self):
         test = discovery.VBusPerformanceTest(release_version="1.3.2")
 
@@ -152,7 +1506,9 @@ class VBusPerformanceTests(unittest.TestCase):
         self.assertEqual(test.report()["comparison_status"], "context_changed")
         run()
         self.assertTrue(test.report()["comparable"])
-        self.snapshot.controller = SimpleNamespace(address=0x7112, channel=1)
+        self.snapshot.controller = SimpleNamespace(
+            address=0x7112, channel=1, serial="gateway", source="BX Plus"
+        )
         run()
         self.assertFalse(test.report()["comparable"])
         legacy = {
@@ -168,6 +1524,20 @@ class VBusPerformanceTests(unittest.TestCase):
         self.assertEqual(
             restored.report()["comparison_status"], "workload_not_recorded"
         )
+
+    def test_active_measurement_cannot_mix_gateway_revisions(self):
+        test = discovery.VBusPerformanceTest(gateway_revision=("km2", "1", "2"))
+        test.request()
+        names = test.plan(self.snapshot, self.inventory, self.now)
+        context = test.profile_context(
+            self.snapshot.controller, self.snapshot.changeset
+        )
+        self.observe(test, names)
+        test.gateway_revision = ("km2", "1", "3")
+        self.assertFalse(test.plan(self.snapshot, self.inventory, self.now))
+        self.assertEqual(test.latest["reason"], "context_changed")
+        self.assertEqual(test.latest["profile_context"], context)
+        self.assertFalse(test.compatible_measurement(self.snapshot))
 
     def test_refusal_stops_without_promoting_partial_stage(self):
         test = discovery.VBusPerformanceTest(periodic=True)
@@ -193,6 +1563,414 @@ class VBusPerformanceTests(unittest.TestCase):
         restored = discovery.VBusPerformanceTest()
         restored.restore(test.checkpoint("foreign"), "gateway")
         self.assertIsNone(restored.latest)
+
+
+class StartupCommissioningTests(unittest.IsolatedAsyncioTestCase):
+    async def test_native_vbus_start_does_not_wait_for_http_trial(self):
+        path = (
+            Path(__file__).resolve().parents[1]
+            / "custom_components/deltasol/__init__.py"
+        )
+        method = next(
+            node
+            for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
+            if isinstance(node, ast.AsyncFunctionDef)
+            and node.name == "_async_start_parameters"
+        )
+        restore = AsyncMock()
+        unsubscribe = MagicMock()
+        namespace = {
+            "callback": lambda fn: fn,
+            "monotonic": lambda: 100,
+            "_async_restore_and_resume": restore,
+            "_async_restore_capture": AsyncMock(),
+            "_listen_for_observation_saves": MagicMock(),
+        }
+        exec(  # noqa: S102
+            compile(ast.Module(body=[method], type_ignores=[]), str(path), "exec"),
+            namespace,
+        )
+        relay = SimpleNamespace(
+            async_refresh=AsyncMock(),
+            last_update_success=True,
+            data=SimpleNamespace(controller=object()),
+            _control_recovery=False,
+            _pending_relay_recovery=set(),
+            async_add_listener=MagicMock(return_value=unsubscribe),
+        )
+        runtime = SimpleNamespace(
+            closing=False,
+            vbus_coordinator=relay,
+            coordinator=SimpleNamespace(
+                http_startup_trial=True,
+            ),
+            checkpoint_error="checkpoint_waiting_for_controller",
+            capture=None,
+            discovery_retry_after=None,
+            parameter_start_task=None,
+        )
+
+        def schedule(hass, coroutine, name):
+            return asyncio.create_task(coroutine)
+
+        entry = SimpleNamespace(
+            async_on_unload=MagicMock(),
+            async_create_background_task=MagicMock(side_effect=schedule),
+        )
+        await namespace["_async_start_parameters"](None, entry, runtime)
+        relay.async_refresh.assert_awaited_once()
+        restore.assert_not_awaited()
+        entry.async_create_background_task.assert_not_called()
+        listener = relay.async_add_listener.call_args.args[0]
+        listener()
+        entry.async_create_background_task.assert_not_called()
+        runtime.coordinator.http_startup_trial = False
+        listener()
+        listener()
+        await runtime.parameter_start_task
+        restore.assert_awaited_once_with(None, entry, runtime)
+        entry.async_create_background_task.assert_called_once()
+        remove = entry.async_on_unload.call_args.args[0]
+        remove()
+        remove()
+        unsubscribe.assert_called_once()
+
+    async def test_manual_recalibration_does_not_wait_for_http_refresh(self):
+        path = (
+            Path(__file__).resolve().parents[1]
+            / "custom_components/deltasol/__init__.py"
+        )
+        method = next(
+            node
+            for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
+            if isinstance(node, ast.AsyncFunctionDef)
+            and node.name == "async_request_communication_recalibration"
+        )
+        namespace = {"asyncio": asyncio, "HomeAssistantError": RuntimeError}
+        exec(  # noqa: S102
+            compile(ast.Module(body=[method], type_ignores=[]), str(path), "exec"),
+            namespace,
+        )
+        request = namespace["async_request_communication_recalibration"]
+        http_release = asyncio.Event()
+        vbus_requested = asyncio.Event()
+        owner = SimpleNamespace(
+            http_timing=SimpleNamespace(request=MagicMock()),
+            async_request_refresh=AsyncMock(side_effect=http_release.wait),
+            _http_runtime=SimpleNamespace(
+                closing=False,
+                performance_test=SimpleNamespace(request_recalibration=MagicMock()),
+                vbus_coordinator=SimpleNamespace(
+                    async_request_refresh=AsyncMock(side_effect=vbus_requested.set)
+                ),
+            ),
+        )
+        task = asyncio.create_task(request(owner))
+        try:
+            await asyncio.wait_for(vbus_requested.wait(), timeout=1)
+            self.assertFalse(task.done())
+            owner.http_timing.request.assert_called_once_with()
+            performance_test = owner._http_runtime.performance_test
+            performance_test.request_recalibration.assert_called_once_with()
+        finally:
+            http_release.set()
+            await task
+        owner._http_runtime.vbus_coordinator = None
+        await request(owner)
+        self.assertEqual(owner.async_request_refresh.await_count, 2)
+        owner._http_runtime.closing = True
+        with self.assertRaises(RuntimeError):
+            await request(owner)
+
+    def test_vbus_inventory_deadline_is_independent_of_http_cadence(self):
+        path = (
+            Path(__file__).resolve().parents[1]
+            / "custom_components/deltasol/__init__.py"
+        )
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        nodes = [
+            node
+            for node in ast.walk(tree)
+            if (
+                isinstance(node, ast.FunctionDef)
+                and node.name == "_next_refresh_interval"
+            )
+            or (
+                isinstance(node, ast.Assign)
+                and any(
+                    isinstance(target, ast.Name)
+                    and target.id == "INVENTORY_REFRESH_INTERVAL"
+                    for target in node.targets
+                )
+            )
+        ]
+        namespace = {
+            "datetime": datetime,
+            "UTC": UTC,
+            "timedelta": timedelta,
+            "monotonic": lambda: 100,
+            "MIN_SCAN_INTERVAL": 5,
+        }
+        exec(  # noqa: S102
+            compile(ast.Module(body=nodes, type_ignores=[]), str(path), "exec"),
+            namespace,
+        )
+        owner = SimpleNamespace(
+            runtime=SimpleNamespace(performance_test=discovery.VBusPerformanceTest()),
+            telemetry=SimpleNamespace(update_interval=timedelta(seconds=5)),
+            _last_full_attempt=50,
+            _operating_timing_cycles=[],
+            _operational_refresh_interval=MagicMock(return_value=timedelta(seconds=30)),
+        )
+        result = SimpleNamespace(
+            controller=object(),
+            selector_coverage={"pending": 0},
+            operational_deadline=MagicMock(return_value=30),
+        )
+        interval = namespace["_next_refresh_interval"]
+        for seconds in (1, 5, 60, 120):
+            owner.telemetry.update_interval = timedelta(seconds=seconds)
+            self.assertEqual(interval(owner, result), timedelta(seconds=10))
+
+    async def test_optional_probe_repeats_respect_operational_deadline(self):
+        path = (
+            Path(__file__).resolve().parents[1]
+            / "custom_components/deltasol/__init__.py"
+        )
+        method = next(
+            node
+            for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
+            if isinstance(node, ast.AsyncFunctionDef)
+            and node.name == "_async_performance_cycle"
+        )
+        from datetime import timedelta
+
+        namespace = {
+            "datetime": datetime,
+            "UTC": UTC,
+            "asyncio": asyncio,
+            "PERFORMANCE_REPEATS": discovery.PERFORMANCE_REPEATS,
+            "OPERATIONAL_REFRESH_INTERVAL": timedelta(seconds=30),
+        }
+        exec(  # noqa: S102
+            compile(ast.Module(body=[method], type_ignores=[]), str(path), "exec"),
+            namespace,
+        )
+        for remaining, context, expected in (
+            (30, "http", 3),
+            (2, "http", 1),
+            (30, None, 1),
+        ):
+            with self.subTest(remaining=remaining, context=context):
+                fixture = VBusPerformanceTests()
+                fixture.setUp()
+                snapshot = fixture.snapshot
+                snapshot.operational_deadline = MagicMock(return_value=remaining)
+                test = discovery.VBusPerformanceTest()
+                test.request()
+
+                async def step(observed, expected_snapshot, test=test, fixture=fixture):
+                    names = test.plan(observed, fixture.inventory, fixture.now)
+                    fixture.observe(test, names)
+
+                owner = SimpleNamespace(
+                    runtime=SimpleNamespace(performance_test=test),
+                    telemetry=SimpleNamespace(
+                        data={},
+                        coupled_http_evidence=MagicMock(
+                            return_value=(context, True, True)
+                        ),
+                    ),
+                    _background_read_gap=MagicMock(return_value=5),
+                    _operational_refresh_interval=MagicMock(
+                        return_value=timedelta(seconds=30)
+                    ),
+                    _async_performance_step=AsyncMock(side_effect=step),
+                )
+                await namespace["_async_performance_cycle"](owner, snapshot, snapshot)
+                self.assertEqual(owner._async_performance_step.await_count, expected)
+
+    async def test_quiet_window_skips_poll_beyond_operational_deadline(self):
+        path = (
+            Path(__file__).resolve().parents[1]
+            / "custom_components/deltasol/__init__.py"
+        )
+        method = next(
+            node
+            for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
+            if isinstance(node, ast.AsyncFunctionDef)
+            and node.name == "_async_performance_renewal_window"
+        )
+        sleep = AsyncMock()
+        namespace = {
+            "datetime": datetime,
+            "UTC": UTC,
+            "monotonic": perf_counter,
+            "asyncio": SimpleNamespace(sleep=sleep),
+        }
+        exec(  # noqa: S102
+            compile(ast.Module(body=[method], type_ignores=[]), str(path), "exec"),
+            namespace,
+        )
+        now = datetime.now(UTC)
+        timing = {"renewal_revision": None}
+        test = SimpleNamespace(
+            active=True,
+            renewal_deadline=now + timedelta(seconds=300),
+            _quiet_sample=MagicMock(return_value=timing),
+        )
+        snapshot = SimpleNamespace(operational_deadline=MagicMock(return_value=30))
+        owner = SimpleNamespace(
+            runtime=SimpleNamespace(performance_test=test),
+            telemetry=SimpleNamespace(
+                update_interval=timedelta(seconds=60),
+                http_statistics={"last_success_at": now.isoformat()},
+            ),
+            _operational_refresh_interval=MagicMock(return_value=timedelta(seconds=30)),
+        )
+        await namespace["_async_performance_renewal_window"](owner, snapshot, snapshot)
+        sleep.assert_not_awaited()
+        self.assertIsNone(timing["renewal_revision"])
+
+    async def test_real_startup_path_prioritizes_existing_probe(self):
+        path = (
+            Path(__file__).resolve().parents[1]
+            / "custom_components/deltasol/__init__.py"
+        )
+        methods = [
+            node
+            for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
+            if isinstance(node, (ast.AsyncFunctionDef, ast.FunctionDef))
+            and node.name in ("async_commission", "has_priority_control_work")
+        ]
+        namespace = {
+            "datetime": datetime,
+            "UTC": UTC,
+            "PERFORMANCE_REPEATS": discovery.PERFORMANCE_REPEATS,
+            "UpdateFailed": RuntimeError,
+        }
+        exec(  # noqa: S102
+            compile(ast.Module(body=methods, type_ignores=[]), str(path), "exec"),
+            namespace,
+        )
+        run = namespace["async_commission"]
+
+        class RelayOwner(SimpleNamespace):
+            has_priority_control_work = namespace["has_priority_control_work"]
+
+        for condition in (
+            "clean",
+            "warm",
+            "renewed",
+            "unrenewed",
+            "limited",
+            "manual",
+            "pending",
+            "offline",
+        ):
+            with self.subTest(condition=condition):
+                fixture = VBusPerformanceTests()
+                fixture.setUp()
+                snapshot = fixture.snapshot
+                snapshot.incomplete = False
+                snapshot.failed_objects = ()
+                snapshot.known_relays = {
+                    "relay": SimpleNamespace(
+                        current_option="Min" if condition == "manual" else "Auto"
+                    )
+                }
+                test = discovery.VBusPerformanceTest(periodic=False)
+                owner = RelayOwner(
+                    _lock=asyncio.Lock(),
+                    _commissioning=False,
+                    runtime=SimpleNamespace(closing=False, performance_test=test),
+                    closing=False,
+                    data=snapshot,
+                    last_update_success=condition != "offline",
+                    telemetry=SimpleNamespace(
+                        last_update_success=True,
+                        fallback_keys=set(),
+                        data={},
+                        coupled_http_evidence=MagicMock(
+                            return_value=("http", True, True)
+                        ),
+                    ),
+                    api=SimpleNamespace(
+                        parameter_timing=MagicMock(
+                            return_value=(
+                                {"report": "retained", "background_gap_seconds": 0}
+                                if condition == "warm"
+                                else {}
+                            )
+                        ),
+                        parameter_load_wait=MagicMock(
+                            return_value=1 if condition == "limited" else 0
+                        ),
+                    ),
+                    _sync_transport_timing=MagicMock(),
+                    _control_recovery=False,
+                    _pending_relay_recovery=set(),
+                    _pending_names={"pending"} if condition == "pending" else set(),
+                    _pending_weekly_owners=set(),
+                )
+
+                async def step(
+                    observed,
+                    expected,
+                    *,
+                    commissioning,
+                    owner=owner,
+                    test=test,
+                    snapshot=snapshot,
+                    fixture=fixture,
+                    condition=condition,
+                ):
+                    self.assertTrue(commissioning and owner._commissioning)
+                    self.assertFalse(owner._lock.locked())
+                    self.assertIs(observed, expected)
+                    names = test.plan(snapshot, fixture.inventory, fixture.now)
+                    fixture.observe(test, names)
+                    if condition in ("renewed", "unrenewed") and len(test.samples) == 3:
+                        test.wait_for_renewal(10, fixture.now, 5)
+                    if not test.active:
+                        test.resolve_commissioning({}, "http")
+
+                async def renewal(
+                    observed, expected, owner=owner, test=test, condition=condition
+                ):
+                    self.assertIs(observed, expected)
+                    self.assertFalse(owner._lock.locked())
+                    if condition == "renewed":
+                        # The HTTP owner's separate evidence tests prove the
+                        # attribution; this exercises its startup continuation.
+                        test.last_probe_http_revision = 11
+
+                owner._async_performance_step = AsyncMock(side_effect=step)
+                owner._async_performance_renewal_window = AsyncMock(side_effect=renewal)
+                await run(owner)
+                self.assertFalse(owner._commissioning)
+                if condition in ("clean", "renewed"):
+                    self.assertEqual(
+                        owner._async_performance_renewal_window.await_count,
+                        int(condition == "renewed"),
+                    )
+                    self.assertEqual(test.commissioning_status, "awaiting_renewal")
+                    self.assertEqual(owner._async_performance_step.await_count, 12)
+                    self.assertEqual(test.latest["maximum_verified_batch"], 16)
+                    self.assertTrue(test.requested)
+                elif condition in ("warm", "unrenewed"):
+                    self.assertEqual(test.commissioning_status, "deferred")
+                    self.assertEqual(owner._async_performance_step.await_count, 3)
+                    self.assertTrue(test.active)
+                    self.assertEqual(len(test.samples), 3)
+                    self.assertEqual(
+                        owner._async_performance_renewal_window.await_count,
+                        int(condition == "unrenewed"),
+                    )
+                else:
+                    self.assertEqual(test.commissioning_status, "deferred")
+                    self.assertTrue(test.requested)
+                    owner._async_performance_step.assert_not_awaited()
 
 
 class DiscoveryTests(unittest.TestCase):
@@ -235,6 +2013,83 @@ class DiscoveryTests(unittest.TestCase):
         )
         self.assertEqual(fields[0]["vbus_candidates"], [])
         self.assertNotIn("private-", json.dumps(fields))
+
+    def test_stale_identity_preserves_mapping_evidence_without_runtime_eligibility(
+        self,
+    ):
+        diagnostics = importlib.import_module(f"{PACKAGE}.diagnostics")
+        key = "00_0010_7112_0100__000_2_0"
+        endpoint = SimpleNamespace(
+            product_details={"serial": "gateway"},
+            bus_src="Controller",
+            unit="°C",
+            value=20,
+        )
+        stamp = datetime.now(UTC)
+        identity = diagnostics.find_profile(
+            diagnostics.device_inventory({key: endpoint})
+        )[1]
+        profile = diagnostics.find_profile(
+            diagnostics.device_inventory({key: endpoint})
+        )[0]
+        changeset = profile.configuration_changeset
+        catalogue = SimpleNamespace(
+            matches=lambda address, layout: (
+                (address, layout) == (identity.address, changeset)
+            ),
+            by_name={
+                "Sensor_Regler_S1_Wert_C": SimpleNamespace(
+                    index=225,
+                    excluded=None,
+                    metadata={
+                        "rpt_storage": "volatile",
+                        "compound_ref": "Sensor_Regler_S1_Wert",
+                        "storeFactor": "0.1",
+                        "type_chain": ("TemperatureCelsiusSensor",),
+                    },
+                )
+            },
+        )
+        capture = SimpleNamespace(
+            controller=identity,
+            changeset=changeset,
+            catalog=catalogue,
+            results={
+                "Sensor_Regler_S1_Wert_C": vbus.ParameterObservation(225, 200, "read")
+            },
+        )
+        snapshot = SimpleNamespace(
+            controller=identity, profile=profile, changeset=changeset
+        )
+        telemetry = SimpleNamespace(
+            data={key: endpoint},
+            last_update_success=True,
+            telemetry_observations={key: (endpoint, stamp)},
+            fallback_keys=set(),
+            stale_http_keys=set(),
+            http_packet_times={key: (stamp, stamp)},
+            equivalent_sensor_routes={},
+        )
+        for stale in (False, True):
+            with self.subTest(stale=stale):
+                telemetry.stale_http_keys = {key} if stale else set()
+                row = diagnostics.telemetry_field_inventory(
+                    telemetry, snapshot, capture, (identity, changeset, catalogue)
+                )[0]
+                candidate = row["vbus_candidates"][0]
+                self.assertEqual(candidate["status"], "capture_readable")
+                self.assertEqual(
+                    candidate["identity_context"], "historical" if stale else "fresh"
+                )
+                self.assertEqual(candidate["runtime_eligible"], not stale)
+                self.assertEqual("parameter_binding" in row, not stale)
+                self.assertEqual(row["last_observed_at"], stamp.isoformat())
+                self.assertNotIn("live_read", candidate)
+        telemetry.telemetry_observations.clear()
+        row = diagnostics.telemetry_field_inventory(
+            telemetry, snapshot, capture, (identity, changeset, catalogue)
+        )[0]
+        self.assertFalse(row["vbus_candidates"])
 
     def test_candidate_read_evidence_requires_every_exact_component(self):
         diagnostics = importlib.import_module(f"{PACKAGE}.diagnostics")
@@ -3798,7 +5653,7 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
             coordinator=SimpleNamespace(
                 observed_inventory={}, last_update_success=True
             ),
-            relay_coordinator=SimpleNamespace(
+            vbus_coordinator=SimpleNamespace(
                 data=None,
                 last_update_success=True,
                 async_update_listeners=MagicMock(),
@@ -3824,7 +5679,7 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
         hass = SimpleNamespace(async_add_executor_job=asyncio.to_thread)
         ns["_async_catalog"] = AsyncMock(side_effect=catalog.CatalogError("missing"))
         await ns["_async_restore_observations"](hass, runtime)
-        relay = runtime.relay_coordinator
+        relay = runtime.vbus_coordinator
         self.assertFalse(relay.last_update_success)
         self.assertFalse(relay.data.capabilities)
         # Restoring a real previously manual relay must not promote it to a
@@ -3871,8 +5726,7 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
         relay = next(
             node
             for node in tree.body
-            if isinstance(node, ast.ClassDef)
-            and node.name == "DeltasolRelayCoordinator"
+            if isinstance(node, ast.ClassDef) and node.name == "DeltasolVBusCoordinator"
         )
         functions.extend(
             node
@@ -3889,7 +5743,7 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
             coordinator=SimpleNamespace(
                 api=SimpleNamespace(supports_parameter_access=True)
             ),
-            relay_coordinator=SimpleNamespace(
+            vbus_coordinator=SimpleNamespace(
                 invalidate_inventory_refresh=MagicMock(),
                 data=SimpleNamespace(inventory_cursor=None),
             ),
@@ -3930,7 +5784,7 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(runtime.capture)
         self.assertEqual(runtime.rejected_capture, {"identity": "old"})
         runtime.capture_store.async_save.assert_not_called()
-        runtime.relay_coordinator.invalidate_inventory_refresh.assert_called_once()
+        runtime.vbus_coordinator.invalidate_inventory_refresh.assert_called_once()
         runtime.capture_store.async_load.return_value = {
             "capture": {"changeset": source.changeset + 1}
         }
@@ -3939,7 +5793,7 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(runtime.rejected_capture, {"changeset": source.changeset + 1})
         runtime.capture_store.async_save.assert_not_called()
         # Identical verified catalogue must not restart the inventory plan.
-        runtime.relay_coordinator.invalidate_inventory_refresh.assert_called_once()
+        runtime.vbus_coordinator.invalidate_inventory_refresh.assert_called_once()
         coordinator = SimpleNamespace(
             runtime=runtime,
             telemetry=SimpleNamespace(observed_inventory={}),
@@ -3961,7 +5815,7 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
             "resume": False,
         }
         runtime.catalogue_identity = None
-        runtime.relay_coordinator.invalidate_inventory_refresh.reset_mock()
+        runtime.vbus_coordinator.invalidate_inventory_refresh.reset_mock()
         runtime.coordinator.last_update_success = True
         runtime.coordinator.data = {}
         self.assertTrue(
@@ -3970,7 +5824,7 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(runtime.capture_needs_confirmation)
         self.assertEqual(runtime.checkpoint_error, "checkpoint_waiting_for_controller")
         self.assertIsNone(runtime.catalogue_identity)
-        runtime.relay_coordinator.invalidate_inventory_refresh.assert_not_called()
+        runtime.vbus_coordinator.invalidate_inventory_refresh.assert_not_called()
         self.assertEqual(runtime.capture.started_at, historical.started_at)
         await ns["_async_save_capture"](runtime)
         runtime.capture_store.async_save.assert_not_called()
@@ -3978,7 +5832,7 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(runtime.capture_needs_confirmation)
         # Catalogue confirmation already requested full revalidation.
         # A completed capture must not replace that request with rotation.
-        invalidate = runtime.relay_coordinator.invalidate_inventory_refresh
+        invalidate = runtime.vbus_coordinator.invalidate_inventory_refresh
         invalidate.assert_called_once_with()
         self.assertIsNone(runtime.checkpoint_error)
         self.assertEqual(runtime.capture.started_at, historical.started_at)
@@ -4032,9 +5886,8 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
             capture_wakeup=asyncio.Event(),
             notify_capture=lambda: None,
             coordinator=telemetry,
-            relay_coordinator=SimpleNamespace(
-                async_read_configuration_batch=read_batch
-            ),
+            performance_test=discovery.VBusPerformanceTest(),
+            vbus_coordinator=SimpleNamespace(async_read_configuration_batch=read_batch),
         )
 
     def observations_for(self, names):
@@ -4129,7 +5982,7 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
         async def read(capture, names):
             return self.observations_for(names)
 
-        runtime.relay_coordinator.async_read_configuration_batch = read
+        runtime.vbus_coordinator.async_read_configuration_batch = read
         await discovery.capture_batches(runtime)
         self.assertEqual(runtime.capture.status, "complete")
         self.assertEqual(runtime.capture.offset, 35)
@@ -4161,7 +6014,7 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
         runtime = self.runtime(
             lambda data, controller, names, changeset: self.observations_for(names)
         )
-        original = runtime.relay_coordinator.async_read_configuration_batch
+        original = runtime.vbus_coordinator.async_read_configuration_batch
 
         async def read(capture, names):
             if capture.offset:
@@ -4169,7 +6022,7 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
                 return None
             return await original(capture, names)
 
-        runtime.relay_coordinator.async_read_configuration_batch = read
+        runtime.vbus_coordinator.async_read_configuration_batch = read
         await discovery.capture_batches(runtime)
         self.assertEqual(runtime.capture.status, "paused")
         self.assertEqual(runtime.capture.offset, 16)
@@ -4217,7 +6070,7 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
             lambda data, controller, names, changeset: self.observations_for(names)
         )
         entered = asyncio.Event()
-        original = runtime.relay_coordinator.async_read_configuration_batch
+        original = runtime.vbus_coordinator.async_read_configuration_batch
 
         async def read(capture, names):
             if capture.offset:
@@ -4225,7 +6078,7 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
                 await asyncio.Event().wait()
             return await original(capture, names)
 
-        runtime.relay_coordinator.async_read_configuration_batch = read
+        runtime.vbus_coordinator.async_read_configuration_batch = read
         task = asyncio.create_task(discovery.capture_batches(runtime))
         await asyncio.wait_for(entered.wait(), timeout=1)
         task.cancel()

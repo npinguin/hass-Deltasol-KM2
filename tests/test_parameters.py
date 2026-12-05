@@ -99,6 +99,22 @@ class QualificationFixtureTests(unittest.TestCase):
                         asyncio.run(wait(relay, {"relay", "setting"}))
                         sleep.assert_not_awaited()
 
+    def test_browser_preflight_requires_enabled_registered_panel(self):
+        require = self.fixture["require_browser_panel"]
+        entry = SimpleNamespace(
+            options={"enable_dashboard": False},
+            runtime_data=SimpleNamespace(dashboard_registered=False),
+        )
+        with self.assertRaisesRegex(AssertionError, "enabled installation"):
+            require(entry, {"resol": object()})
+        entry.options["enable_dashboard"] = True
+        with self.assertRaisesRegex(AssertionError, "not registered"):
+            require(entry, {})
+        entry.runtime_data.dashboard_registered = True
+        with self.assertRaisesRegex(AssertionError, "absent from native HA"):
+            require(entry, {})
+        require(entry, {"resol": object()})
+
     def test_http_trial_is_confirmed_once_and_later_boots_require_stable(self):
         config = {"server_port": 18123, "server_host": ["127.0.0.1"], "error": None}
         store = SimpleNamespace(
@@ -488,6 +504,27 @@ class ParameterTests(unittest.TestCase):
         )
         self.assertFalse(snapshot.configuration)
         self.assertFalse(snapshot.capabilities)
+
+    def test_recovery_inventory_demand_excludes_live_and_inactive_settings(self):
+        names = ("Missing", "Live", "Disabled", "Inactive", "Refused")
+        caps = {
+            name: SimpleNamespace(setting=SimpleNamespace(name=name)) for name in names
+        }
+        snapshot = parameters.RelayDiscovery(
+            None,
+            {},
+            {},
+            configuration={"Live": caps["Live"]},
+            retained_settings={name: (cap, None) for name, cap in caps.items()},
+            property_reasons={
+                "Disabled": "monitoring_disabled",
+                "Inactive": "inactive",
+                "Refused": "read_refused",
+            },
+        )
+        self.assertEqual(snapshot.recovery_inventory_names(), {"Missing", "Refused"})
+        self.assertEqual(set(snapshot.configuration), {"Live"})
+        self.assertEqual(set(snapshot.retained_settings), set(names))
 
     def test_due_scope_preserves_fairness_and_recent_observations(self):
         now = datetime.now(UTC)
@@ -5861,7 +5898,9 @@ class ParameterTests(unittest.TestCase):
             recovered = self.api.discover(
                 telemetry(),
                 previous=initial,
-                scope=parameters.RefreshScope(recovery_relays=frozenset({UID})),
+                scope=parameters.RefreshScope(
+                    recovery_relays=frozenset({UID}), control_recovery=True
+                ),
             ).reconcile(initial)
             self.assertEqual(self.api.transport_health()["sessions"], before + 1)
             self.assertEqual(set(recovered.capabilities), {UID})
@@ -5878,6 +5917,43 @@ class ParameterTests(unittest.TestCase):
             }
             self.assertIn(NAME, read_names)
             self.assertNotIn(setting.name, read_names)
+            self.session.write_verified.assert_not_called()
+
+    def test_local_relay_recovery_preserves_independent_observations(self):
+        setting = parameters_configuration.Setting("Test_A", 100, "A", "switch", True)
+        profile = replace(parameters.PROFILES[0], settings=(setting,))
+        self.session.read.return_value = profile.configuration_changeset
+        self.values[setting.name] = (100, 0)
+        self.values["Relais_Regler_R1_Handbetrieb"] = (1977, 2)
+        self.values["Relais_Regler_R1_ODrehzahl"] = (1973, 0)
+        with patch.object(parameters, "PROFILES", (profile,)):
+            initial = self.api.discover(telemetry())
+            (setting_uid,) = initial.configuration
+            sibling = next(uid for uid in initial.capabilities if uid != UID)
+            self.values[NAME] = (2019, 0)
+            self.session.read_parameter_observations.reset_mock()
+            recovered = self.api.discover(
+                telemetry(),
+                previous=initial,
+                scope=parameters.RefreshScope(recovery_relays=frozenset({UID})),
+            ).reconcile(initial)
+            self.assertEqual(recovered.capabilities[UID].current_option, "Off")
+            self.assertEqual(
+                recovered.last_observation(sibling), initial.last_observation(sibling)
+            )
+            self.assertEqual(
+                recovered.last_observation(setting_uid),
+                initial.last_observation(setting_uid),
+            )
+            self.assertIn(sibling, recovered.capabilities)
+            self.assertIn(setting_uid, recovered.configuration)
+            read_names = {
+                name
+                for call in self.session.read_parameter_observations.call_args_list
+                for name in call.args[1]
+            }
+            self.assertIn(NAME, read_names)
+            self.assertNotIn("Relais_Regler_R1_Handbetrieb", read_names)
             self.session.write_verified.assert_not_called()
 
     def test_discovery_missing_controller_is_transient_not_replacement(self):
@@ -7557,6 +7633,54 @@ class ParameterTests(unittest.TestCase):
         self.assertEqual(finished["sessions"], before["sessions"] + 1)
         self.assertIsNone(before["active_session_started_at"])
 
+    def test_measured_timing_preserves_existing_cooldown_and_rejects_fault(self):
+        profile = {"gap": 1.8, "idle": 3, "report": "verified"}
+        self.api.configure_timing(profile)
+        self.assertEqual(self.api.timing()["background_gap_seconds"], 1.8)
+        with self.api._session(0x7112):
+            pass
+        self.assertAlmostEqual(self.api.cooldown_remaining(), 1.8)
+        self.api.configure_timing(None)
+        self.assertAlmostEqual(self.api.cooldown_remaining(), 1.8)
+        self.api.configure_timing(profile)
+        self.ctx.__enter__.side_effect = parameters.VBusTransientError(
+            "VBus bus acquisition failed", "acquire"
+        )
+        with (
+            self.assertRaises(parameters.VBusTransientError),
+            self.api._session(0x7112),
+        ):
+            pass
+        self.assertEqual(self.api.timing()["rejected_report"], "verified")
+        self.assertIsNone(self.api.timing()["background_gap_seconds"])
+        self.assertEqual(self.api.timing()["cooldown_seconds"], 2)
+        self.api.configure_timing(profile)
+        self.assertIsNone(self.api.timing()["background_gap_seconds"])
+        self.api.configure_timing({**profile, "report": "new-verified"})
+        self.assertEqual(self.api.timing()["background_gap_seconds"], 1.8)
+        self.assertEqual(self.api.timing()["cooldown_seconds"], 2)
+
+    def test_measured_timing_and_user_load_cap_preserve_transport_safety(self):
+        owner = parameters.RelayParameters(
+            "gateway", "password", keep_connected=True, maximum_load=50
+        )
+        owner.configure_timing(
+            {"report": "verified", "gap": 0, "idle": 2, "load_fraction": 0.8}
+        )
+        timing = owner.timing()
+        self.assertEqual(timing["cooldown_seconds"], 0)
+        self.assertEqual(timing["background_gap_seconds"], 0)
+        self.assertEqual(timing["idle_seconds"], 2)
+        self.assertEqual(timing["communication_load"]["target_percent"], 50)
+        owner._failure_streak = 3
+        self.assertEqual(owner.timing()["cooldown_seconds"], 10)
+        owner.configure_timing(None)
+        self.assertIsNone(owner.timing()["background_gap_seconds"])
+        self.assertEqual(owner.timing()["communication_load"]["target_percent"], 50)
+        owner._failure_streak = 0
+        self.assertEqual(owner.timing()["cooldown_seconds"], 1.5)
+        self.assertEqual(owner.timing()["idle_seconds"], 10)
+
     def test_transport_phase_totals_preserve_previous_snapshot(self):
         self.api._record_session(None, None, 1.25, 0.25, 0.5)
         previous = self.api.transport_health()
@@ -7807,14 +7931,17 @@ class ActionCompletionTests(unittest.IsolatedAsyncioTestCase):
             changeset=123,
             configuration={uid: capability, sibling.unique_id: sibling},
         )
-        for success, observed, current, streak in (
-            (True, confirmed, True, 0),
-            (False, confirmed, True, 0),
-            (False, confirmed, False, 0),
-            (False, None, True, 0),
-            (False, None, True, 1),
+        for success, observed, current, streak, cancelled in (
+            (True, confirmed, True, 0, False),
+            (False, confirmed, True, 0, False),
+            (False, confirmed, False, 0, False),
+            (False, None, True, 0, False),
+            (False, None, True, 1, False),
+            (False, None, True, 0, True),
         ):
-            with self.subTest(success=success, current=current, streak=streak):
+            with self.subTest(
+                success=success, current=current, streak=streak, cancelled=cancelled
+            ):
                 error = parameters.ConfigurationWriteUncertain(
                     "partial" if observed else "unavailable", observed
                 )
@@ -7822,7 +7949,14 @@ class ActionCompletionTests(unittest.IsolatedAsyncioTestCase):
                 if not observed and not streak:
                     error.__cause__ = parameters.VBusError("Local rejection")
                 run = AsyncMock(
-                    return_value=confirmed, side_effect=None if success else error
+                    return_value=confirmed,
+                    side_effect=(
+                        asyncio.CancelledError()
+                        if cancelled
+                        else None
+                        if success
+                        else error
+                    ),
                 )
                 namespace = {
                     "asyncio": asyncio,
@@ -7867,7 +8001,9 @@ class ActionCompletionTests(unittest.IsolatedAsyncioTestCase):
                     _pending_names=set(),
                     _pending_weekly_owners=set(),
                     _prioritize_control_recovery=Mock(),
+                    _request_control_recovery=Mock(),
                     async_set_update_error=Mock(),
+                    async_update_listeners=Mock(),
                     async_refresh=AsyncMock(),
                 )
                 for name in names - {"_parameter_grant_failed"}:
@@ -7878,6 +8014,9 @@ class ActionCompletionTests(unittest.IsolatedAsyncioTestCase):
                     )
                 if success:
                     await coordinator.async_set_configuration(uid, True)
+                elif cancelled:
+                    with self.assertRaises(asyncio.CancelledError):
+                        await coordinator.async_set_configuration(uid, True)
                 else:
                     with self.assertRaisesRegex(ValueError, str(error)):
                         await coordinator.async_set_configuration(uid, True)
@@ -7894,14 +8033,41 @@ class ActionCompletionTests(unittest.IsolatedAsyncioTestCase):
                     coordinator._async_confirm_action_dependencies.assert_awaited_once()
                 else:
                     coordinator._publish_action.assert_not_called()
-                    coordinator.async_set_update_error.assert_called_once_with(error)
+                    if cancelled:
+                        coordinator.async_set_update_error.assert_called_once()
+                        self.assertEqual(
+                            str(coordinator.async_set_update_error.call_args.args[0]),
+                            "Configuration outcome uncertain",
+                        )
+                    else:
+                        coordinator.async_set_update_error.assert_called_once_with(
+                            error
+                        )
                     coordinator._async_confirm_action_dependencies.assert_not_called()
                 self.assertEqual(
-                    coordinator.async_refresh.await_count, int(not observed)
+                    coordinator.async_refresh.await_count,
+                    int(not observed and not cancelled),
                 )
                 self.assertEqual(
-                    coordinator._prioritize_control_recovery.call_count, streak
+                    coordinator._prioritize_control_recovery.call_count,
+                    int(not observed and not cancelled),
                 )
+                self.assertEqual(
+                    coordinator._request_control_recovery.call_count,
+                    int(cancelled or not current),
+                )
+                self.assertEqual(
+                    coordinator._pending_names,
+                    {"Example"} if not observed or not current else set(),
+                )
+                if not current:
+                    # Same canonical property/UID, retained readback only.
+                    self.assertEqual(
+                        coordinator.data.last_observation(uid)[0], confirmed
+                    )
+                    coordinator.async_update_listeners.assert_called_once()
+                else:
+                    coordinator.async_update_listeners.assert_not_called()
 
     async def test_relay_readback_uses_same_current_owner_boundary(self):
         path = (
@@ -7924,7 +8090,15 @@ class ActionCompletionTests(unittest.IsolatedAsyncioTestCase):
         snapshot = parameters.RelayDiscovery(
             None, {uid: capability}, {}, controller=identity, changeset=123
         )
-        for fault in (None, "identity", "closing", "layout", "telemetry"):
+        for fault in (
+            None,
+            "identity",
+            "closing",
+            "layout",
+            "telemetry",
+            "preflight",
+            "cancel",
+        ):
             with self.subTest(fault=fault):
                 live = telemetry()
                 owner = SimpleNamespace(
@@ -7943,7 +8117,16 @@ class ActionCompletionTests(unittest.IsolatedAsyncioTestCase):
                     hass=object(),
                     _publish_action=Mock(),
                     async_set_update_error=Mock(),
+                    async_update_listeners=Mock(),
+                    _pending_names=set(),
+                    _pending_weekly_owners=set(),
+                    _pending_relay_recovery=set(),
+                    _request_control_recovery=Mock(),
                 )
+                if fault == "preflight":
+                    owner.telemetry.async_action_telemetry.side_effect = ValueError(
+                        "Controller telemetry is unavailable"
+                    )
 
                 async def run(*_, fault=fault, owner=owner):
                     if fault == "identity":
@@ -7954,10 +8137,13 @@ class ActionCompletionTests(unittest.IsolatedAsyncioTestCase):
                         owner.data = replace(snapshot, changeset=124)
                     elif fault == "telemetry":
                         owner.telemetry.last_update_success = False
+                    elif fault == "cancel":
+                        raise asyncio.CancelledError
                     return verified
 
                 job = AsyncMock(side_effect=run)
                 namespace = {
+                    "asyncio": asyncio,
                     "HomeAssistantError": ValueError,
                     "VBusError": parameters.VBusError,
                     "run_parameter_job": job,
@@ -7976,6 +8162,22 @@ class ActionCompletionTests(unittest.IsolatedAsyncioTestCase):
                     published = owner._publish_action.call_args.args[0]
                     self.assertEqual(published.capabilities[uid], verified)
                     owner.async_set_update_error.assert_not_called()
+                elif fault == "preflight":
+                    with self.assertRaisesRegex(ValueError, "telemetry is unavailable"):
+                        await owner._async_set_mode(uid, "On")
+                    owner._publish_action.assert_not_called()
+                    owner.async_set_update_error.assert_not_called()
+                    self.assertEqual(owner._pending_relay_recovery, {uid})
+                    owner._request_control_recovery.assert_called_once()
+                    job.assert_not_awaited()
+                    continue
+                elif fault == "cancel":
+                    with self.assertRaises(asyncio.CancelledError):
+                        await owner._async_set_mode(uid, "On")
+                    owner._publish_action.assert_not_called()
+                    owner.async_set_update_error.assert_called_once()
+                    self.assertEqual(owner._pending_relay_recovery, {uid})
+                    owner._request_control_recovery.assert_called_once()
                 else:
                     with self.assertRaisesRegex(
                         ValueError, "identity no longer current"
@@ -7983,6 +8185,13 @@ class ActionCompletionTests(unittest.IsolatedAsyncioTestCase):
                         await owner._async_set_mode(uid, "On")
                     owner._publish_action.assert_not_called()
                     owner.async_set_update_error.assert_called_once()
+                    if fault in ("identity", "telemetry"):
+                        self.assertEqual(owner.data.last_observation(uid)[0], verified)
+                        self.assertEqual(owner._pending_relay_recovery, {uid})
+                        owner._request_control_recovery.assert_called_once()
+                    else:
+                        self.assertFalse(owner._pending_relay_recovery)
+                        owner._request_control_recovery.assert_not_called()
                 job.assert_awaited_once()
 
     async def test_verified_mutation_reports_failed_dependency_read(self):
@@ -7999,41 +8208,94 @@ class ActionCompletionTests(unittest.IsolatedAsyncioTestCase):
         identity = object()
         snapshot = SimpleNamespace(controller=identity, changeset=123)
         refresh = AsyncMock(side_effect=parameters.VBusError("read failed"))
+        observed = Mock(return_value=(None, identity))
         namespace = {
+            "asyncio": asyncio,
             "HomeAssistantError": ValueError,
             "VBusError": parameters.VBusError,
             "VBusTransientError": parameters.VBusTransientError,
             "RefreshScope": parameters.RefreshScope,
-            "find_profile": lambda inventory: (None, identity),
+            "find_profile": observed,
             "refresh_relay_modes": refresh,
         }
         exec(  # noqa: S102
             compile(ast.Module(body=[method], type_ignores=[]), str(path), "exec"),
             namespace,
         )
-        coordinator = SimpleNamespace(
-            data=snapshot,
-            telemetry=SimpleNamespace(last_update_success=True, observed_inventory={}),
-            runtime=SimpleNamespace(closing=False),
-            last_update_success=True,
-            _check_open=Mock(),
-            _configuration_hints=Mock(return_value={}),
-            _configuration_catalog=Mock(return_value=None),
-            _pending_names=set(),
-            _pending_weekly_owners=set(),
-            async_set_update_error=Mock(),
-            _publish_action=Mock(),
-        )
-        with self.assertRaisesRegex(ValueError, "Mutation verified"):
-            await namespace["_async_confirm_action_dependencies"](
-                coordinator, {"dependent"}, {"weekly"}
-            )
-        self.assertEqual(coordinator._pending_names, {"dependent"})
-        self.assertEqual(coordinator._pending_weekly_owners, {"weekly"})
-        self.assertIs(coordinator.data, snapshot)
-        coordinator.async_set_update_error.assert_called_once()
-        coordinator._publish_action.assert_not_called()
-        refresh.assert_awaited_once()
+        for fault in (
+            "same",
+            "missing",
+            "http_lost",
+            "replacement",
+            "transient",
+            "cancelled",
+        ):
+            with self.subTest(fault=fault):
+                current = identity
+                if fault == "missing":
+                    current = None
+                elif fault == "replacement":
+                    current = object()
+                observed.return_value = (None, current)
+                refresh.reset_mock()
+                refresh.side_effect = (
+                    parameters.VBusTransientError("read failed", "read")
+                    if fault == "transient"
+                    else parameters.VBusError("read failed")
+                )
+                if fault == "cancelled":
+                    refresh.side_effect = asyncio.CancelledError()
+                coordinator = SimpleNamespace(
+                    closing=False,
+                    hass=SimpleNamespace(async_create_task=asyncio.create_task),
+                    async_request_refresh=AsyncMock(),
+                    data=snapshot,
+                    telemetry=SimpleNamespace(
+                        last_update_success=fault != "http_lost", observed_inventory={}
+                    ),
+                    runtime=SimpleNamespace(closing=False),
+                    last_update_success=True,
+                    _check_open=Mock(),
+                    _configuration_hints=Mock(return_value={}),
+                    _configuration_catalog=Mock(return_value=None),
+                    _pending_names=set(),
+                    _pending_weekly_owners=set(),
+                    _request_control_recovery=Mock(),
+                    async_set_update_error=Mock(),
+                    _publish_action=Mock(),
+                )
+                if fault == "cancelled":
+                    with self.assertRaises(asyncio.CancelledError):
+                        await namespace["_async_confirm_action_dependencies"](
+                            coordinator, {"dependent"}, {"weekly"}
+                        )
+                    await asyncio.sleep(0)
+                    coordinator.async_request_refresh.assert_awaited_once()
+                else:
+                    with self.assertRaisesRegex(ValueError, "Mutation verified"):
+                        await namespace["_async_confirm_action_dependencies"](
+                            coordinator, {"dependent"}, {"weekly"}
+                        )
+                    coordinator.async_request_refresh.assert_not_called()
+                self.assertEqual(
+                    coordinator._pending_names,
+                    set() if fault == "replacement" else {"dependent"},
+                )
+                self.assertEqual(
+                    coordinator._pending_weekly_owners,
+                    set() if fault == "replacement" else {"weekly"},
+                )
+                self.assertIs(coordinator.data, snapshot)
+                self.assertEqual(
+                    coordinator.async_set_update_error.call_count,
+                    int(fault not in ("transient", "cancelled")),
+                )
+                self.assertEqual(
+                    coordinator._request_control_recovery.call_count,
+                    int(fault in ("missing", "http_lost", "transient")),
+                )
+                coordinator._publish_action.assert_not_called()
+                refresh.assert_awaited_once()
 
 
 class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
@@ -8048,7 +8310,10 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
             last_update_success=True,
             data=telemetry(),
             hass=SimpleNamespace(async_add_executor_job=execute),
-            api=SimpleNamespace(relay_discovery_batches=batches),
+            api=SimpleNamespace(
+                relay_discovery_batches=batches,
+                parameter_cooldown_remaining=Mock(return_value=0.0),
+            ),
         )
 
     async def test_refresh_uses_completed_action_health(self):
@@ -8059,6 +8324,7 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
         names = {
             "_async_update_data",
             "_parameter_grant_failed",
+            "has_priority_control_work",
             "RefreshSuperseded",
         }
         methods = [
@@ -8070,6 +8336,7 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
         identity = parameters.DeviceIdentity(0, 0x7112, "controller", "gateway")
         snapshot = SimpleNamespace(
             controller=identity,
+            changeset=123,
             selector_coverage={"pending": 0},
             failed_objects=(),
             property_reasons={},
@@ -8084,7 +8351,9 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
             "timedelta": timedelta,
             "monotonic": lambda: 100,
             "MIN_SCAN_INTERVAL": 5,
-            "OPERATIONAL_REFRESH_LEAD": timedelta(0),
+            "OPERATIONAL_REFRESH_INTERVAL": timedelta(seconds=30),
+            "INVENTORY_REFRESH_INTERVAL": timedelta(seconds=60),
+            "DISCOVERY_BATCH_GAP_SECONDS": 5,
             "FAILED_OBJECTS_PER_REFRESH": 1,
             "RefreshScope": parameters.RefreshScope,
             "VBusError": parameters.VBusError,
@@ -8101,9 +8370,29 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
             namespace,
         )
         refresh = namespace["_async_update_data"]
-        for phase in ("planning", "after_fallback", "real_fault"):
+
+        class RelayOwner(SimpleNamespace):
+            has_priority_control_work = namespace["has_priority_control_work"]
+
+        for phase in (
+            "planning",
+            "after_fallback",
+            "real_fault",
+            "http_outage_idle",
+            "http_outage_relay",
+            "http_outage_dependencies",
+            "http_outage_no_owner",
+            "identity_missing",
+            "identity_lost_during_recovery",
+            "replacement",
+            "recovered_inventory",
+            "recovered_startup",
+            "recovered_relay",
+            "recovered_parameter_only",
+            "recovered_changed_layout",
+        ):
             with self.subTest(phase=phase):
-                owner = SimpleNamespace(
+                owner = RelayOwner(
                     _lock=asyncio.Lock(),
                     closing=False,
                     runtime=SimpleNamespace(
@@ -8121,6 +8410,7 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                     last_update_success=True,
                     last_exception=None,
                     initial_refresh=False,
+                    _commissioning=False,
                     _inventory_revision=0,
                     _last_full_attempt=99,
                     _pending_names=set(),
@@ -8128,16 +8418,190 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                     _pending_relay_recovery=set(),
                     _control_recovery=False,
                     _configuration_catalog=Mock(return_value=object()),
-                    _full_refresh_interval=Mock(return_value=timedelta(seconds=60)),
                     _async_restore_initial_observations=AsyncMock(),
                     _async_performance_step=AsyncMock(),
+                    _async_performance_cycle=AsyncMock(),
                     _check_open=Mock(),
                     _prioritize_control_recovery=Mock(),
                     _next_refresh_interval=Mock(return_value=timedelta(seconds=5)),
+                    _sync_transport_timing=Mock(),
+                    _observe_operating_timing=Mock(),
+                    _background_read_gap=Mock(return_value=5),
+                    _operational_refresh_interval=Mock(
+                        return_value=timedelta(seconds=30)
+                    ),
                 )
                 health = owner.api.parameter_transport_health
                 health.return_value = {"consecutive_transport_failures": 1}
                 owner._async_refresh_missing_measurements = AsyncMock()
+                if phase.startswith("http_outage"):
+                    owner.telemetry.last_update_success = False
+                    owner.telemetry.async_refresh = AsyncMock()
+                    if phase in ("http_outage_relay", "http_outage_dependencies"):
+                        owner._control_recovery = True
+                    if phase == "http_outage_relay":
+                        owner._pending_relay_recovery.add("relay")
+                    if phase == "http_outage_dependencies":
+                        owner._pending_names.add("dependent")
+                        owner._pending_weekly_owners.add("weekly")
+                    if phase == "http_outage_no_owner":
+                        owner.data = None
+                    demand = (
+                        owner._control_recovery,
+                        set(owner._pending_relay_recovery),
+                        set(owner._pending_names),
+                        set(owner._pending_weekly_owners),
+                    )
+
+                    async def observe_outage(_identity, *, http_failed, owner=owner):
+                        self.assertTrue(http_failed)
+                        self.assertFalse(owner._lock.locked())
+
+                    fallback = owner._async_refresh_missing_measurements
+                    fallback.side_effect = observe_outage
+                    with self.assertRaisesRegex(RuntimeError, "telemetry"):
+                        await refresh(owner)
+                    if owner.data is None:
+                        fallback.assert_not_awaited()
+                    else:
+                        fallback.assert_awaited_once_with(identity, http_failed=True)
+                    owner.telemetry.async_refresh.assert_not_awaited()
+                    self.assertEqual(
+                        demand,
+                        (
+                            owner._control_recovery,
+                            owner._pending_relay_recovery,
+                            owner._pending_names,
+                            owner._pending_weekly_owners,
+                        ),
+                    )
+                    self.assertEqual(owner.update_interval, timedelta(seconds=5))
+                    owner._prioritize_control_recovery.assert_not_called()
+                    continue
+                if phase in (
+                    "identity_missing",
+                    "identity_lost_during_recovery",
+                    "replacement",
+                ):
+                    owner._pending_names.add("dependent")
+                    owner._pending_weekly_owners.add("weekly")
+                    owner._pending_relay_recovery.add("relay")
+                    owner._control_recovery = True
+                    owner._configuration_hints = Mock(return_value={})
+                    owner._recovery_interval = Mock(return_value=timedelta(seconds=1))
+                    observed = namespace["find_profile"]
+
+                    async def interrupted(*args, observed=observed, **kwargs):
+                        observed.return_value = (None, None)
+                        kwargs["guard"]()
+                        self.fail("A missing identity must stop the read plan")
+
+                    read = AsyncMock(side_effect=interrupted)
+                    namespace["refresh_relay_modes"] = read
+                    try:
+                        if phase == "identity_missing":
+                            observed.return_value = (None, None)
+                        elif phase == "replacement":
+                            other = replace(identity, serial="other")
+                            observed.return_value = (None, other)
+
+                            async def replaced(*args, owner=owner, **kwargs):
+                                self.assertIsNone(kwargs["scope"])
+                                self.assertFalse(owner._pending_relay_recovery)
+                                self.assertFalse(owner._pending_names)
+                                self.assertFalse(owner._pending_weekly_owners)
+                                raise parameters.VBusError("Replacement observed")
+
+                            read.side_effect = replaced
+                        with self.assertRaises(RuntimeError):
+                            await refresh(owner)
+                        if phase == "replacement":
+                            self.assertFalse(owner._pending_relay_recovery)
+                            self.assertFalse(owner._pending_names)
+                            self.assertFalse(owner._pending_weekly_owners)
+                        else:
+                            self.assertEqual(owner._pending_relay_recovery, {"relay"})
+                            self.assertEqual(owner._pending_names, {"dependent"})
+                            self.assertEqual(owner._pending_weekly_owners, {"weekly"})
+                            owner._prioritize_control_recovery.assert_called()
+                            self.assertEqual(
+                                owner.update_interval, timedelta(seconds=5)
+                            )
+                            if phase == "identity_missing":
+                                read.assert_not_awaited()
+                            else:
+                                self.assertEqual(
+                                    read.call_args.kwargs["scope"].recovery_relays,
+                                    frozenset({"relay"}),
+                                )
+                    finally:
+                        observed.return_value = (None, identity)
+                    continue
+                if phase in ("recovered_parameter_only", "recovered_changed_layout"):
+                    owner.last_update_success = False
+                    owner._control_recovery = True
+                    owner._pending_names.add("dependent")
+                    owner._pending_weekly_owners.add("weekly")
+                    owner._configuration_hints = Mock(return_value={})
+                    owner._recovery_interval = Mock(return_value=timedelta(seconds=1))
+                    health.return_value = {"consecutive_transport_failures": 0}
+                    result = snapshot
+                    if phase == "recovered_changed_layout":
+                        result = SimpleNamespace(controller=identity, changeset=124)
+                        result.reconcile = Mock(return_value=result)
+                    read = AsyncMock(return_value=result)
+                    namespace["refresh_relay_modes"] = read
+                    self.assertIs(await refresh(owner), result)
+                    # No stale scoped authorization while the channel is down.
+                    self.assertIsNone(read.call_args.kwargs["scope"])
+                    same_layout = phase == "recovered_parameter_only"
+                    self.assertEqual(
+                        owner._pending_names, {"dependent"} if same_layout else set()
+                    )
+                    self.assertEqual(
+                        owner._pending_weekly_owners,
+                        {"weekly"} if same_layout else set(),
+                    )
+                    self.assertEqual(
+                        owner.update_interval,
+                        timedelta(seconds=1 if same_layout else 5),
+                    )
+                    self.assertFalse(owner._control_recovery)
+                    continue
+                if phase.startswith("recovered_"):
+                    owner._control_recovery = True
+                    owner._configuration_hints = Mock(return_value={})
+                    owner._recovery_interval = Mock(return_value=timedelta(seconds=1))
+                    snapshot.recovery_setting_names = Mock(return_value={"operating"})
+                    snapshot.recovery_inventory_names = Mock(return_value={"missing"})
+                    if phase == "recovered_startup":
+                        owner._last_full_attempt = None
+                    if phase == "recovered_relay":
+                        owner._pending_relay_recovery.add("relay")
+                    health.return_value = {"consecutive_transport_failures": 0}
+                    read = AsyncMock(return_value=snapshot)
+                    namespace["refresh_relay_modes"] = read
+                    self.assertIs(await refresh(owner), snapshot)
+                    self.assertEqual(
+                        owner._last_full_attempt,
+                        None if phase == "recovered_startup" else 99,
+                    )
+                    if phase == "recovered_inventory":
+                        self.assertEqual(owner._pending_names, {"missing"})
+                        self.assertFalse(owner._control_recovery)
+                        snapshot.recovery_inventory_names.assert_called_once()
+                    else:
+                        self.assertFalse(owner._pending_names)
+                        snapshot.recovery_inventory_names.assert_not_called()
+                    if phase == "recovered_relay":
+                        self.assertEqual(
+                            read.call_args.kwargs["scope"].recovery_relays,
+                            frozenset({"relay"}),
+                        )
+                        self.assertTrue(owner._control_recovery)
+                    else:
+                        self.assertTrue(read.call_args.kwargs["scope"].control_recovery)
+                    continue
                 if phase == "real_fault":
                     with self.assertRaisesRegex(RuntimeError, "parameter access"):
                         await refresh(owner)
@@ -8362,6 +8826,14 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
         namespace = {
             "CONF_VBUS_PASSWORD": "vbus_password",
             "CONF_KEEP_CONNECTED": "keep_connected",
+            "CONF_VBUS_MAX_LOAD": "vbus_maximum_load",
+            "CONF_SCAN_INTERVAL": "scan_interval",
+            "DEFAULT_HTTP_MINIMUM_INTERVAL": 0,
+            "communication_options": importlib.import_module(
+                f"{PACKAGE}.const"
+            ).communication_options,
+            "datetime": datetime,
+            "UTC": UTC,
             "CONF_DASHBOARD": "enable_dashboard",
             "CONF_VBUS_PERFORMANCE": "periodic_vbus_performance_test",
             "CONF_ENGINEERING": "show_engineering",
@@ -8371,7 +8843,31 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
             namespace,
         )
         reload_config = namespace["_reload_config"]
+        normalize = namespace["communication_options"]
         listener = namespace["_async_reload_entry"]
+        # Published 1.3.3 options must survive startup without new keys.
+        legacy = {
+            "vbus_password": "local-test",
+            "keep_connected": True,
+            "enable_dashboard": False,
+            "show_engineering": False,
+            "periodic_vbus_performance_test": False,
+        }
+        self.assertEqual(normalize(legacy), legacy)
+        self.assertEqual(normalize({}), {})
+        explicit = {**legacy, "vbus_maximum_load": 20}
+        self.assertEqual(normalize(explicit), explicit)
+        self.assertEqual(
+            normalize({**legacy, "vbus_maximum_load": 99}),
+            {**legacy, "vbus_maximum_load": 0},
+        )
+        self.assertEqual(normalize({**legacy, "automatic_timing": True}), legacy)
+        # Missing and explicit automatic load are the same effective config.
+        base = SimpleNamespace(data={"scan_interval": 60}, options=legacy)
+        automatic = SimpleNamespace(
+            data=base.data, options={**legacy, "vbus_maximum_load": 0}
+        )
+        self.assertEqual(reload_config(base), reload_config(automatic))
         reload_entry = AsyncMock()
         hass = SimpleNamespace(
             config_entries=SimpleNamespace(async_reload=reload_entry)
@@ -8383,7 +8879,17 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
         )
         report = {"status": "complete"}
         performance = SimpleNamespace(periodic=False, latest=report, active=True)
+        discovery = importlib.import_module(f"{PACKAGE}.discovery")
+        http_timing = discovery.HttpTiming(minimum_interval=60)
+        http_timing.start("gateway", 2, datetime.now(UTC))
+        telemetry = SimpleNamespace(
+            http_timing=http_timing,
+            data={},
+            http_timing_evidence=Mock(return_value=("gateway", 2, 0)),
+            _apply_http_timing=Mock(),
+        )
         runtime = SimpleNamespace(
+            coordinator=telemetry,
             closing=False,
             reload_config=reload_config(entry),
             performance_test=performance,
@@ -8396,6 +8902,7 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
             "enable_dashboard": False,
             "show_engineering": True,
             "periodic_vbus_performance_test": True,
+            "automatic_timing": True,
         }
         await listener(hass, entry)
         self.assertIs(entry.runtime_data, runtime)
@@ -8403,16 +8910,36 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertIs(performance.latest, report)
         self.assertTrue(performance.active)
         self.assertTrue(performance.periodic)
+        self.assertTrue(http_timing.periodic)
+        self.assertTrue(http_timing.active)
         runtime.notify_capture.assert_called_once()
         reload_entry.assert_not_awaited()
         entry.options["periodic_vbus_performance_test"] = False
         await listener(hass, entry)
         self.assertFalse(performance.periodic)
         self.assertTrue(performance.active)
+        self.assertFalse(http_timing.periodic)
+        self.assertTrue(http_timing.active)
+        self.assertEqual(http_timing.interval("gateway"), 60)
+        telemetry._apply_http_timing.assert_not_called()
         reload_entry.assert_not_awaited()
+        for key, value in (
+            ("automatic_timing", False),
+            ("vbus_minimum_cooldown", 2),
+            ("vbus_background_gap", 6),
+            ("vbus_idle_timeout", 20),
+            ("operational_refresh_interval", 45),
+        ):
+            with self.subTest(obsolete=key):
+                entry.options = {key: value}
+                reload_entry.reset_mock()
+                await listener(hass, entry)
+                reload_entry.assert_not_awaited()
         for key, value in (
             ("vbus_password", "changed"),
             ("keep_connected", False),
+            ("vbus_maximum_load", 20),
+            ("scan_interval", 90),
             ("enable_dashboard", True),
             ("future_option", True),
         ):
@@ -8528,6 +9055,123 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(asyncio.CancelledError):
             await task
 
+    async def test_background_slot_waits_without_holding_foreground_lock(self):
+        lock = asyncio.Lock()
+        api = SimpleNamespace(parameter_cooldown_remaining=Mock(side_effect=(5, 3, 0)))
+        waits = []
+
+        async def normal_traffic(delay):
+            self.assertFalse(lock.locked())
+            async with lock:
+                waits.append(delay)
+
+        with patch.object(parameters.asyncio, "sleep", side_effect=normal_traffic):
+            async with parameters.parameter_read_slot(lock, api, 5):
+                self.assertTrue(lock.locked())
+                self.assertEqual(waits, [5, 3])
+        self.assertFalse(lock.locked())
+        self.assertEqual(api.parameter_cooldown_remaining.call_count, 3)
+        async with parameters.parameter_read_slot(lock, api):
+            self.assertTrue(lock.locked())
+        self.assertEqual(api.parameter_cooldown_remaining.call_count, 3)
+
+    async def test_optional_read_slot_can_stop_without_consuming_grant(self):
+        lock = asyncio.Lock()
+        wakeup = asyncio.Event()
+        waiting = asyncio.Event()
+        api = SimpleNamespace(parameter_cooldown_remaining=Mock(return_value=30))
+
+        original_wait = wakeup.wait
+
+        async def wait_for_stop():
+            waiting.set()
+            await original_wait()
+
+        async def capture():
+            async with parameters.parameter_read_slot(
+                lock, api, 5, wakeup=wakeup
+            ) as admitted:
+                self.assertFalse(admitted)
+
+        with patch.object(wakeup, "wait", side_effect=wait_for_stop):
+            task = asyncio.create_task(capture())
+            await asyncio.wait_for(waiting.wait(), timeout=1)
+            async with lock:
+                wakeup.set()
+            await asyncio.wait_for(task, timeout=1)
+        api.parameter_cooldown_remaining.assert_called_once_with(5)
+        self.assertFalse(lock.locked())
+
+    def test_background_gap_preserves_transport_failure_backoff(self):
+        owner = parameters.RelayParameters("gateway", "password")
+        with (
+            patch.object(parameters, "monotonic", return_value=100),
+            patch.object(parameters, "SESSION_GAP_SECONDS", 1.5),
+        ):
+            self.assertEqual(owner.cooldown_remaining(5), 0)
+            owner._next_session = 101.5
+            self.assertEqual(owner.cooldown_remaining(), 1.5)
+            self.assertEqual(owner.cooldown_remaining(5), 5)
+            owner._failure_streak = 3
+            owner._next_session = 110
+            self.assertEqual(owner.cooldown_remaining(5), 10)
+
+    async def test_command_preflight_allows_one_renewal_not_wrong_identity(self):
+        path = (
+            Path(__file__).resolve().parents[1]
+            / "custom_components/deltasol/__init__.py"
+        )
+        method = next(
+            node
+            for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
+            if isinstance(node, ast.AsyncFunctionDef)
+            and node.name == "async_action_telemetry"
+        )
+        identity = object()
+        fresh = object()
+        capability = SimpleNamespace(controller=identity)
+        observed = Mock(return_value=(None, identity))
+        namespace = {
+            "asyncio": asyncio,
+            "MIN_SCAN_INTERVAL": 5,
+            "HomeAssistantError": ValueError,
+            "find_profile": observed,
+        }
+        exec(  # noqa: S102
+            compile(ast.Module(body=[method], type_ignores=[]), str(path), "exec"),
+            namespace,
+        )
+        for replacement in (False, True):
+            with self.subTest(replacement=replacement):
+                owner = SimpleNamespace(
+                    action_telemetry={},
+                    observed_inventory={},
+                    last_update_success=True,
+                    has_action_identity=lambda _cap, live: live is fresh,
+                )
+                observed.return_value = (None, object() if replacement else identity)
+                refreshes = []
+
+                async def refresh(owner=owner, refreshes=refreshes):
+                    refreshes.append(True)
+                    if len(refreshes) == 2:
+                        owner.action_telemetry = fresh
+
+                owner.async_refresh = AsyncMock(side_effect=refresh)
+                with patch.object(asyncio, "sleep", new_callable=AsyncMock) as wait:
+                    if replacement:
+                        with self.assertRaisesRegex(ValueError, "unavailable"):
+                            await namespace["async_action_telemetry"](owner, capability)
+                        wait.assert_not_awaited()
+                        owner.async_refresh.assert_awaited_once()
+                    else:
+                        result = await namespace["async_action_telemetry"](
+                            owner, capability
+                        )
+                        self.assertIs(result, fresh)
+                        wait.assert_awaited_once_with(5)
+                        self.assertEqual(owner.async_refresh.await_count, 2)
+
     async def test_foreground_action_runs_between_discovery_grants(self):
         lock = asyncio.Lock()
         first_started = asyncio.Event()
@@ -8540,20 +9184,37 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                 await finish_first.wait()
             return function(*args)
 
-        def batches(*args):
-            yield lambda: order.append("first")
-            yield lambda: order.append("second")
-            return "verified"
-
         source = self.coordinator(Mock())
         source.hass.async_add_executor_job = execute
-        source.api.relay_discovery_batches = batches
+        health = {"sessions": 0, "occupied_grant_seconds": 0.0}
+
+        def measured_batches(*args):
+            def read(name):
+                order.append(name)
+                health["sessions"] += 1
+                health["occupied_grant_seconds"] += 2
+
+            yield lambda: read("first")
+            yield lambda: read("second")
+            return "verified"
+
+        source.api.relay_discovery_batches = measured_batches
+        source.api.parameter_transport_health = lambda: dict(health)
+        metrics = {
+            "elapsed_seconds": 0.0,
+            "occupied_seconds": 0.0,
+            "faulted": False,
+        }
 
         async def action():
             async with lock:
                 order.append("action")
+                health["sessions"] += 1
+                health["occupied_grant_seconds"] += 10
 
-        refresh = asyncio.create_task(parameters.refresh_relay_modes(source, lock))
+        refresh = asyncio.create_task(
+            parameters.refresh_relay_modes(source, lock, grant_metrics=metrics)
+        )
         await first_started.wait()
         foreground = asyncio.create_task(action())
         await asyncio.sleep(0)
@@ -8561,6 +9222,9 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await refresh, "verified")
         await foreground
         self.assertEqual(order, ["first", "action", "second"])
+        self.assertEqual(metrics["occupied_seconds"], 4)
+        self.assertEqual(health["occupied_grant_seconds"], 14)
+        self.assertFalse(metrics["faulted"])
 
     async def test_read_plan_cannot_commit_during_foreground_action(self):
         async def exercise(checkpoint):
@@ -8707,6 +9371,7 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(parameters.VBusTransientError):
             await parameters.refresh_relay_modes(source, interrupt_on_failure=True)
         operation.assert_called_once()
+        source.api.parameter_cooldown_remaining.assert_called_once_with()
 
     async def test_initial_refresh_attempts_only_once(self):
         operation = Mock(

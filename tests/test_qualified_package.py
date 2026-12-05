@@ -1,16 +1,108 @@
 """Regression for exact source-to-HACS artifact verification."""
 
+import json
 import subprocess
 import tempfile
 import unittest
 import warnings
+from copy import deepcopy
 from pathlib import Path
+from unittest.mock import patch
 from zipfile import ZipFile
 
+from qualify_ha import (
+    QUALIFICATION_PEER_FIELDS,
+    Peer,
+    qualification_peer_state,
+    restore_qualification_peer,
+)
 from verify_qualified_package import ROOT, verify
 
 
 class PackageProofTests(unittest.TestCase):
+    def test_upgrade_boundary_preserves_observed_peer_and_rejects_wrong_phase(self):
+        original = {
+            name: deepcopy(getattr(Peer, name)) for name in QUALIFICATION_PEER_FIELDS
+        }
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            patch.multiple(Peer, **original),
+        ):
+            root = Path(directory)
+            Peer.mode = 2
+            Peer.settings[60] = 1
+            Peer.extra_values[1977] = 1
+            Peer.weekly_words[18419] = [0x50482822, -1, -1]
+            Peer.temperature = (41.5, "°C")
+            Peer.module_temperature_packets["7E61"] = (31.0, "°C")
+            Peer.writes, Peer.saves, Peer.bulk_saves = 7, 4, 3
+            expected = deepcopy(qualification_peer_state())
+            (root / "qualification-upgrade-boundary.json").write_text(
+                json.dumps({"next_phase": "upgrade-native", "peer": expected}),
+                encoding="utf-8",
+            )
+            Peer.mode = 4
+            Peer.settings[60] = 0
+            Peer.extra_values.clear()
+            Peer.weekly_words.clear()
+            Peer.temperature = (42.0, "°C")
+            Peer.module_temperature_packets.clear()
+            Peer.writes = Peer.saves = Peer.bulk_saves = 0
+            with self.assertRaises(AssertionError):
+                restore_qualification_peer(root, "upgrade-recovery")
+            self.assertEqual(Peer.mode, 4)
+            restore_qualification_peer(root, "upgrade-native")
+            self.assertEqual(qualification_peer_state(), expected)
+            with (
+                patch.object(Peer, "drop_next_offer", True),
+                self.assertRaises(AssertionError),
+            ):
+                qualification_peer_state()
+            self.assertFalse((root / ".storage").exists())
+
+    def test_native_proof_depends_on_actual_execution_inputs(self):
+        script = Path(__file__).with_name("qualify_phase.sh").resolve()
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            subprocess.run(["git", "init", "-q"], cwd=root, check=True)
+            names = (
+                "README.md",
+                "docs/RESOL_BX_PLUS_RESEARCH.md",
+                "custom_components/deltasol/__init__.py",
+                "tests/test_parameters.py",
+                "tests/qualification-inputs.json",
+                ".github/workflows/publish-validated.yml",
+                "hacs.json",
+            )
+            for name in names:
+                path = root / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text("original", encoding="utf-8")
+
+            def fingerprint():
+                subprocess.run(["git", "add", "."], cwd=root, check=True)
+                tree = subprocess.check_output(
+                    ["git", "write-tree"], cwd=root, text=True
+                ).strip()
+                return subprocess.check_output(
+                    ["bash", str(script), "native-inputs", tree],
+                    cwd=root,
+                    text=True,
+                ).strip()
+
+            baseline = fingerprint()
+            self.assertRegex(baseline, r"^[0-9a-f]{64}$")
+            for name in names[:2]:
+                (root / name).write_text("documentation changed", encoding="utf-8")
+                self.assertEqual(fingerprint(), baseline)
+            for name in names[2:]:
+                with self.subTest(input=name):
+                    path = root / name
+                    path.write_text("input changed", encoding="utf-8")
+                    self.assertNotEqual(fingerprint(), baseline)
+                    path.write_text("original", encoding="utf-8")
+                    self.assertEqual(fingerprint(), baseline)
+
     def test_exact_and_rejected_archive_members(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

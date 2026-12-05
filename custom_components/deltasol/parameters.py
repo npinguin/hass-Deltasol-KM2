@@ -11,7 +11,7 @@ import asyncio
 import struct
 from collections import Counter
 from collections.abc import Callable
-from contextlib import contextmanager, nullcontext
+from contextlib import asynccontextmanager, contextmanager, nullcontext
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from functools import cached_property, partial
@@ -42,6 +42,7 @@ from .configuration import (
     is_operating_control,
     observed_function_assignments,
 )
+from .const import VBUS_LOAD_LIMITS
 from .vbus import (
     ERROR_CODES,
     ParameterObservation,
@@ -53,6 +54,7 @@ from .vbus import (
 # Initial conservative reconnect guard; tune against physical KM2 evidence.
 SESSION_GAP_SECONDS = 1.5
 SESSION_IDLE_SECONDS = 10
+LOAD_WINDOW_SECONDS = 60
 RELAY_RETRY_DELAYS = (2, 5)
 SESSION_FAILURE_GAPS = (2, 5, 10, 20, 30)
 NO_REFRESH_LEAD = timedelta(0)
@@ -862,6 +864,16 @@ class RelayDiscovery:
             and len(setting.expected) == 1
         )
         return names & {setting.name for setting in settings}
+
+    def recovery_inventory_names(self):
+        """Schedule missing known settings after operational recovery, not a rescan."""
+        return {
+            cap.setting.name
+            for uid, (cap, _) in self.retained_settings.items()
+            if uid not in self.configuration
+            and self.property_reasons.get(cap.setting.name)
+            not in ("inactive", "monitoring_disabled")
+        }
 
     def affected_configuration(self, *names, timer_owner=None):
         """Find affected properties once for a set of changed native names."""
@@ -2279,6 +2291,54 @@ async def run_parameter_job(hass, function, *args):
         raise
 
 
+@asynccontextmanager
+async def parameter_read_slot(
+    owner,
+    api,
+    minimum_gap=0,
+    *,
+    wakeup=None,
+    probe_gap=None,
+    budgeted=False,
+    defer_budget=False,
+):
+    """Wait for normal traffic outside the owner; allow capture to stop."""
+    while True:
+        if wakeup is not None and wakeup.is_set():
+            yield False
+            return
+        async with owner:
+            if wakeup is not None and wakeup.is_set():
+                yield False
+                return
+            if probe_gap is not None:
+                delay = api.parameter_cooldown_remaining(probe_gap=probe_gap)
+            elif minimum_gap is None:
+                # A prioritized read still waits for the transport's base
+                # cooldown/backoff, without the optional background gap.
+                delay = api.parameter_cooldown_remaining()
+            else:
+                delay = (
+                    api.parameter_cooldown_remaining(minimum_gap) if minimum_gap else 0
+                )
+            if budgeted:
+                budget_delay = api.parameter_load_wait(probe=probe_gap is not None)
+                if defer_budget and budget_delay > 0:
+                    yield False
+                    return
+                delay = max(delay, budget_delay)
+            if delay <= 0:
+                yield True
+                return
+        if wakeup is None:
+            await asyncio.sleep(delay)
+        else:
+            try:
+                await asyncio.wait_for(wakeup.wait(), timeout=delay)
+            except TimeoutError:
+                pass
+
+
 async def refresh_relay_modes(
     telemetry,
     lock=None,
@@ -2291,6 +2351,8 @@ async def refresh_relay_modes(
     scope=None,
     progress=None,
     interrupt_on_failure=False,
+    background_gap=None,
+    grant_metrics=None,
 ):
     """Serialize each read and its observation commit, yielding between grants."""
     owner = lock if lock is not None else nullcontext()
@@ -2300,14 +2362,45 @@ async def refresh_relay_modes(
             (None,) if initial or interrupt_on_failure else (*RELAY_RETRY_DELAYS, None)
         ):
             try:
-                async with owner:
+                async with parameter_read_slot(
+                    owner,
+                    telemetry.api,
+                    background_gap,
+                    budgeted=background_gap is not None,
+                ):
                     if guard is not None:
                         guard()
                     if not telemetry.last_update_success:
                         raise VBusTransientError(
                             "Controller telemetry is unavailable", "telemetry"
                         )
-                    return await run_parameter_job(telemetry.hass, operation)
+                    if grant_metrics is not None:
+                        before = telemetry.api.parameter_transport_health() or {}
+                        started = monotonic()
+                    try:
+                        return await run_parameter_job(telemetry.hass, operation)
+                    finally:
+                        if grant_metrics is not None:
+                            after = telemetry.api.parameter_transport_health() or {}
+                            # The owner is still held: unrelated capture and
+                            # foreground grants cannot enter these deltas.
+                            if after.get("sessions", 0) > before.get("sessions", 0):
+                                grant_metrics["elapsed_seconds"] += (
+                                    monotonic() - started
+                                )
+                                grant_metrics["occupied_seconds"] += max(
+                                    0,
+                                    after.get("occupied_grant_seconds", 0)
+                                    - before.get("occupied_grant_seconds", 0),
+                                )
+                            grant_metrics["faulted"] |= any(
+                                after.get(key, 0) != before.get(key, 0)
+                                for key in (
+                                    "failed_sessions",
+                                    "release_failures",
+                                    "read_resync_attempts",
+                                )
+                            )
             except VBusTransientError:
                 if delay is None:
                     raise
@@ -2365,7 +2458,7 @@ async def refresh_relay_modes(
 class RelayParameters:
     """One serialized owner for all relay groups on the controller."""
 
-    def __init__(self, host, password, *, keep_connected=False):
+    def __init__(self, host, password, *, keep_connected=False, maximum_load=0):
         self.host = host
         self.password = password
         self.keep_connected = keep_connected
@@ -2375,6 +2468,17 @@ class RelayParameters:
         self._idle_deadline = 0.0
         self._idle_timer = None
         self._next_session = 0.0
+        self._last_session_end = None
+        self._last_read_released = False
+        self._timing_profile = None
+        self.maximum_load = (
+            maximum_load
+            if type(maximum_load) is int and maximum_load in VBUS_LOAD_LIMITS
+            else 0
+        )
+        self._load_started = monotonic()
+        self._load_observation = ((), 0.0)
+        self._rejected_timing = None
         self._failure_streak = 0
         self._health = {
             "sessions": 0,
@@ -2387,6 +2491,7 @@ class RelayParameters:
             "failed_sessions": 0,
             "release_attempts": 0,
             "release_failures": 0,
+            "occupied_grant_seconds": 0.0,
             "read_resync_attempts": 0,
             "read_resync_successes": 0,
             "other_live_packets": 0,
@@ -2406,15 +2511,135 @@ class RelayParameters:
         """Return an immutable snapshot without blocking the event loop."""
         return self._health
 
-    def cooldown_remaining(self):
-        return max(0, self._next_session - monotonic())
+    def timing(self):
+        """Effective timing, without acquiring a transport grant."""
+        profile = self._timing_profile
+        return {
+            "communication_load": self.communication_load(),
+            "minimum_cooldown_seconds": 0,
+            "default_idle_seconds": SESSION_IDLE_SECONDS,
+            "cooldown_seconds": self._cooldown(),
+            "background_gap_seconds": profile["gap"] if profile else None,
+            "idle_seconds": self._idle_seconds(),
+            "report": profile["report"] if profile else None,
+            "rejected_report": self._rejected_timing,
+        }
+
+    def configure_timing(self, profile):
+        """Apply verified timing only at the existing serialized grant boundary."""
+        if profile and (
+            profile["report"] == self._rejected_timing
+            or not 0 <= profile["gap"] <= 5
+            or not profile["gap"] < profile["idle"] <= SESSION_IDLE_SECONDS
+        ):
+            profile = None
+        self._timing_profile = dict(profile) if profile else None
+
+    def _idle_seconds(self):
+        profile = self._timing_profile
+        return (
+            profile["idle"] if profile and self.keep_connected else SESSION_IDLE_SECONDS
+        )
+
+    @staticmethod
+    def _occupied_seconds(intervals, now):
+        """Own grant time including release verification, not total bus traffic."""
+        return sum(
+            max(0, min(end, now) - max(start, now - LOAD_WINDOW_SECONDS))
+            for start, end in intervals
+        )
+
+    def _load_target(self, *, probe=False):
+        user_limit = self.maximum_load / 100 if self.maximum_load else None
+        measured = (
+            self._timing_profile.get("load_fraction")
+            if self._timing_profile and not probe
+            else None
+        )
+        limits = [
+            limit
+            for limit in (user_limit, measured)
+            if type(limit) in (int, float) and 0 < limit <= 1
+        ]
+        return min(limits, default=None)
+
+    def communication_load(self):
+        intervals, _ = self._load_observation
+        now = monotonic()
+        window = min(LOAD_WINDOW_SECONDS, max(0, now - self._load_started))
+        occupied = self._occupied_seconds(intervals, now)
+        target = self._load_target()
+        return {
+            "maximum_percent": self.maximum_load or None,
+            "target_percent": round(target * 100, 2) if target is not None else None,
+            "window_seconds": round(window, 3),
+            "occupied_seconds": round(occupied, 3),
+            "observed_percent": (
+                round(100 * occupied / window, 2)
+                if self._health["sessions"] and window > 0
+                else None
+            ),
+            "basis": "own_grants_including_release_verification",
+        }
+
+    def load_wait(self, *, probe=False):
+        """Admit ordinary work when a measured grant fits the rolling budget.
+
+        Necessary control and recovery bypass admission. An individual grant
+        may exceed the target; allow it once the previous budget has drained.
+        """
+        intervals, last_cost = self._load_observation
+        target = self._load_target(probe=probe)
+        if target is None or not intervals:
+            return 0
+        now = monotonic()
+        budget = LOAD_WINDOW_SECONDS * target
+        available = max(0, budget - min(last_cost, budget))
+        if self._occupied_seconds(intervals, now) <= available:
+            return 0
+        low, high = now, now + LOAD_WINDOW_SECONDS
+        # The completed intervals only lose occupancy as time advances.
+        for _ in range(24):
+            middle = (low + high) / 2
+            if self._occupied_seconds(intervals, middle) > available:
+                low = middle
+            else:
+                high = middle
+        return max(0.01, high - now)
+
+    def cooldown_remaining(self, minimum_gap=0, *, probe_gap=None):
+        # Only a successful, positively released read may bypass its
+        # conservative healthy guard for a controlled read-only trial.
+        # An outstanding failure or write guard remains authoritative.
+        if (
+            probe_gap is not None
+            and self._last_read_released
+            and not self._failure_streak
+            and self._last_session_end is not None
+        ):
+            gap = max(probe_gap, minimum_gap)
+            return max(0, self._last_session_end + gap - monotonic())
+        if not self._next_session:
+            return 0
+        if self._last_session_end is not None:
+            deadline = max(
+                self._next_session,
+                self._last_session_end + max(minimum_gap, self._cooldown()),
+            )
+        else:
+            deadline = self._next_session + max(0, minimum_gap - self._cooldown())
+        return max(0, deadline - monotonic())
 
     def _cooldown(self):
         if not self._failure_streak:
-            return SESSION_GAP_SECONDS
-        return SESSION_FAILURE_GAPS[
-            min(self._failure_streak, len(SESSION_FAILURE_GAPS)) - 1
-        ]
+            profile = self._timing_profile
+            return profile["gap"] if profile else SESSION_GAP_SECONDS
+        return max(
+            SESSION_GAP_SECONDS,
+            SESSION_FAILURE_GAPS[
+                min(self._failure_streak, len(SESSION_FAILURE_GAPS)) - 1
+            ],
+        )
 
     def _close_connection(self):
         """Close only under the existing owner lock."""
@@ -2449,9 +2674,10 @@ class RelayParameters:
         self._idle_timer.start()
 
     def _retain_connection(self):
-        self._idle_deadline = monotonic() + SESSION_IDLE_SECONDS
+        idle = self._idle_seconds()
+        self._idle_deadline = monotonic() + idle
         if self._idle_timer is None:
-            self._schedule_idle_close(self._connection_context, SESSION_IDLE_SECONDS)
+            self._schedule_idle_close(self._connection_context, idle)
 
     def _record_session(
         self, session, error, elapsed, connect_seconds, cooldown_wait, *, reused=False
@@ -2463,8 +2689,21 @@ class RelayParameters:
             "cooldown_wait": cooldown_wait,
         }
         real_session = session is not None and isinstance(session.phase_seconds, dict)
+        occupied = 0.0
         if real_session:
             phases.update(session.phase_seconds)
+            grants = tuple(getattr(session, "grant_intervals", ()))
+            intervals, last_cost = self._load_observation
+            now = monotonic()
+            intervals = tuple(
+                (start, end)
+                for start, end in (*intervals, *grants)
+                if end > now - LOAD_WINDOW_SECONDS
+            )
+            if grants:
+                occupied = sum(end - start for start, end in grants)
+                last_cost = occupied
+            self._load_observation = intervals, last_cost
         timings = dict(previous["phase_timings"])
         for phase, seconds in phases.items():
             old = timings.get(phase, {})
@@ -2484,6 +2723,7 @@ class RelayParameters:
                 "phase": getattr(error, "phase", None),
                 "observed_at": datetime.now(UTC).isoformat(),
             }
+        finished_at = datetime.now(UTC).isoformat()
         acquisition = (
             session.acquisition_stats
             if real_session and isinstance(session.acquisition_stats, dict)
@@ -2493,7 +2733,11 @@ class RelayParameters:
             **previous,
             "active_session_started_at": None,
             "last_session_started_at": previous["active_session_started_at"],
-            "last_session_finished_at": datetime.now(UTC).isoformat(),
+            "last_session_finished_at": finished_at,
+            "recent_outcomes": (
+                *previous.get("recent_outcomes", ())[-99:],
+                (finished_at, error is not None),
+            ),
             "last_acquisition": acquisition or previous["last_acquisition"],
             "last_failed_acquisition": (
                 acquisition
@@ -2510,6 +2754,7 @@ class RelayParameters:
             "tcp_connections": previous["tcp_connections"]
             + int(session is not None and not reused),
             "reused_connections": previous["reused_connections"] + int(reused),
+            "occupied_grant_seconds": previous["occupied_grant_seconds"] + occupied,
             "successful_sessions": previous["successful_sessions"] + (error is None),
             "failed_sessions": previous["failed_sessions"] + (error is not None),
             "release_attempts": previous["release_attempts"]
@@ -2537,14 +2782,28 @@ class RelayParameters:
         }
 
     @contextmanager
-    def _session(self, address, *, acquire=True, reuse=False):
+    def _session(self, address, *, acquire=True, reuse=False, probe_gap=None):
         """Serialize grants; reuse only a positively released read connection."""
         with self._lock:
             waiting = monotonic()
-            delay = self._next_session - waiting
+            if probe_gap is not None and (not reuse or not 0 <= probe_gap <= 5):
+                raise ValueError("Invalid read-only timing trial")
+            delay = self.cooldown_remaining(probe_gap=probe_gap)
+            if not reuse and self._last_session_end is not None:
+                # Scalar read probes do not establish post-write settling or
+                # safe accelerated mutation/reconnect behavior.
+                delay = max(
+                    delay,
+                    self._last_session_end + SESSION_GAP_SECONDS - monotonic(),
+                )
             if delay > 0:
                 sleep(delay)
             started = monotonic()
+            inter_grant = (
+                max(0, started - self._last_session_end)
+                if self._last_session_end is not None
+                else None
+            )
             self._health = {
                 **self._health,
                 "active_session_started_at": datetime.now(UTC).isoformat(),
@@ -2586,6 +2845,9 @@ class RelayParameters:
                     or (session is not None and session.release_failed is True)
                 ):
                     self._failure_streak += 1
+                    if self._timing_profile:
+                        self._rejected_timing = self._timing_profile["report"]
+                        self._timing_profile = None
                 raise
             else:
                 self._failure_streak = 0
@@ -2601,8 +2863,20 @@ class RelayParameters:
                     self._retain_connection()
                 else:
                     self._close_connection()
-                elapsed = monotonic() - started
-                self._next_session = monotonic() + self._cooldown()
+                self._last_read_released = (
+                    reuse
+                    and failure is None
+                    and session is not None
+                    and session.release_failed is False
+                    and session.release_confirmation
+                    in ("controller_offer", "controller_live_packet")
+                )
+                self._last_session_end = monotonic()
+                elapsed = self._last_session_end - started
+                gap = self._cooldown()
+                if not self._last_read_released:
+                    gap = max(gap, SESSION_GAP_SECONDS)
+                self._next_session = self._last_session_end + gap
                 self._record_session(
                     session,
                     failure,
@@ -2611,10 +2885,13 @@ class RelayParameters:
                     started - waiting if delay > 0 else 0.0,
                     reused=reused,
                 )
+                self._health = {**self._health, "last_inter_grant_seconds": inter_grant}
 
-    def _read_only_session(self, address, operation):
+    def _read_only_session(self, address, operation, *, probe_gap=None):
         """One bounded same-connection resync after a confirmed release."""
-        with self._session(address, acquire=False, reuse=True) as session:
+        with self._session(
+            address, acquire=False, reuse=True, probe_gap=probe_gap
+        ) as session:
             session.read_resync_attempts = 0
             session.read_resync_successes = 0
             try:
@@ -2825,8 +3102,8 @@ class RelayParameters:
             if session is not None:
                 verify_scoped_layout(session)
             if scope.recovery_relays:
-                # Recover only the affected relay(s) after a channel failure.
-                # Other observations remain historical until revalidated.
+                # Read only requested relays; a channel failure does not
+                # retain unrelated live authority.
                 capabilities = {}
                 status = {}
                 module_flags = {}
@@ -2855,16 +3132,63 @@ class RelayParameters:
                         module_flags,
                     )
                     capabilities.update(relays)
+                times = dict.fromkeys(capabilities, datetime.now(UTC))
+                configuration = {}
+                if not scope.control_recovery:
+                    # An interrupted preflight need not invalidate unrelated
+                    # confirmed controls. A channel failure still starts empty.
+                    for uid, cap in previous.capabilities.items():
+                        group = cap.group.key
+                        if (
+                            uid not in scope.recovery_relays
+                            and cap.matches(inventory)
+                            and (
+                                group not in status
+                                or (
+                                    status[group]
+                                    in ("supported", "no_supported_relays")
+                                    and module_flags.get(group)
+                                    == previous.module_flags.get(group)
+                                )
+                            )
+                        ):
+                            capabilities[uid] = cap
+                            if status.get(group) == "no_supported_relays":
+                                status[group] = "supported"
+                    changed = {
+                        cap.name
+                        for uid, cap in previous.capabilities.items()
+                        if capabilities.get(uid) != cap
+                    }
+                    dependents, _, _ = previous.affected_configuration(*changed)
+                    configuration = {
+                        uid: cap
+                        for uid, cap in previous.configuration.items()
+                        if cap.setting.name not in dependents
+                        and find_device(inventory, cap.device.address) == cap.device
+                    }
+                    for uid in capabilities.keys() | configuration.keys():
+                        times.setdefault(
+                            uid,
+                            previous.observation_times.get(uid, previous.observed_at),
+                        )
+                    module_flags = {
+                        **{
+                            group: flags
+                            for group, flags in previous.module_flags.items()
+                            if group not in status
+                        },
+                        **module_flags,
+                    }
+                    status = {**previous.group_status, **status}
                 return (
                     replace(
                         previous,
                         capabilities=capabilities,
-                        configuration={},
+                        configuration=configuration,
                         group_status=status,
                         module_flags=module_flags,
-                        observation_times=dict.fromkeys(
-                            capabilities, datetime.now(UTC)
-                        ),
+                        observation_times=times,
                     ),
                     (),
                     {},
@@ -3419,7 +3743,14 @@ class RelayParameters:
         )
 
     def read_configuration_batch(
-        self, telemetry, controller, names, changeset, packed=None, stable=None
+        self,
+        telemetry,
+        controller,
+        names,
+        changeset,
+        packed=None,
+        stable=None,
+        probe_gap=None,
     ):
         """One bounded read batch using the existing session and identity gates."""
         inventory = device_inventory(telemetry)
@@ -3451,7 +3782,9 @@ class RelayParameters:
                 **({"stable": stable} if stable else {}),
             )
 
-        observations = self._read_only_session(profile.address, read)
+        observations = self._read_only_session(
+            profile.address, read, probe_gap=probe_gap
+        )
         return {name: observations[name] for name in names}
 
     def set_configuration(

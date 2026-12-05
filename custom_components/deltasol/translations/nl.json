@@ -35,20 +35,20 @@
       "options": {
         "description": "Configuratie van uw Resol-apparaat:",
         "data": {
-          "scan_interval": "Verversingsinterval (seconden)"
+          "scan_interval": "Minimaal HTTP-pollinginterval (seconden)"
         },
         "data_description": {
-          "scan_interval": "Bepaalt de updatefrequentie. Optioneel en in seconden. De standaardwaarde is '300' (5 min), de minimumwaarde is '5' (5 sec)."
+          "scan_interval": "0 = Automatisch. Stel alleen een hoger interval in om normale HTTP-polling te beperken."
         }
       },
       "dl23options": {
         "description": "Configuratie van uw Resol DL2/DL3-apparaat:",
         "data": {
-          "scan_interval": "Verversingsinterval (seconden)",
+          "scan_interval": "Minimaal HTTP-pollinginterval (seconden)",
           "api_key": "API sleutel"
         },
         "data_description": {
-          "scan_interval": "Bepaalt de updatefrequentie. Optioneel en in seconden. De standaardwaarde is '300' (5 min), de minimumwaarde is '5' (5 sec).",
+          "scan_interval": "0 = Automatisch. Stel alleen een hoger interval in om normale HTTP-polling te beperken.",
           "api_key": "Past het filter toe dat is gedefinieerd op de DL2/DL3. Gebruik hier de ID van het filter dat is gedefinieerd op de Resol DL2/DL3."
         }
       }
@@ -63,14 +63,18 @@
           "enable_dashboard": "RESOL-dashboard inschakelen",
           "show_engineering": "Engineering-tabblad tonen",
           "keep_connected": "VBus-verbinding openhouden",
-          "periodic_vbus_performance_test": "Wekelijkse VBus-performancetest"
+          "periodic_vbus_performance_test": "Periodieke communicatieherkalibratie",
+          "scan_interval": "Minimaal HTTP-pollinginterval (seconden)",
+          "vbus_maximum_load": "Maximale VBus-communicatiebelasting (%)"
         },
         "data_description": {
           "vbus_password": "Niet hetzelfde als het HTTP/webwachtwoord. Stel het in bij Toegang op afstand op de RESOL-gateway.",
           "enable_dashboard": "Eén optionele zijbalkapplicatie voor alle ingeschakelde RESOL-installaties.",
           "show_engineering": "Engineering voor beheerders binnen hetzelfde dashboard.",
-          "keep_connected": "Hergebruik de TCP-verbinding voor leesoperaties; geef de bus na elke grant vrij en sluit na 10 seconden inactiviteit. Schrijfacties behouden onafhankelijke verbindingsverificatie.",
-          "periodic_vbus_performance_test": "Voer elke zeven dagen een begrensde alleen-lezen test uit via de bestaande parameterverbinding, na de normale bediening en metingen."
+          "keep_connected": "Hergebruik de TCP-verbinding voor reads. De bus wordt na iedere grant vrijgegeven. De idle timeout wordt automatisch bepaald.",
+          "periodic_vbus_performance_test": "Voer elke zeven dagen begrensde alleen-lezen communicatiemetingen uit, na de normale bediening en metingen.",
+          "scan_interval": "0 = Automatisch. Stel alleen een hoger interval in om normale HTTP-polling te beperken.",
+          "vbus_maximum_load": "0 = Automatisch. Kies 10, 20, 30 of 50% als streefgrens voor achtergrondverkeer. Noodzakelijke bediening en herstel houden voorrang; een enkele grant kan de grens overschrijden."
         }
       }
     }
@@ -188,7 +192,7 @@
         "name": "Configuratie detecteren (start/pauze/hervatten)"
       },
       "vbus_performance_test": {
-        "name": "VBus-performancetest uitvoeren"
+        "name": "Communicatie herkalibreren"
       }
     },
     "text": {

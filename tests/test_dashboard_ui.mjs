@@ -125,7 +125,7 @@ test("Diagnostics is reachable and reads native states without Engineering",()=>
   const p=model(true,false);
   const asset=p.current().objects[0];
   asset.capabilities.push({entity_id:"sensor.http",depth:"diagnostics",section:"diagnostics",kind:"sensor",role:"http_communication"});
-  p._hass.states["sensor.http"]={state:"connected",attributes:{desired_poll_interval_seconds:60,effective_poll_interval_seconds:60}};
+  p._hass.states["sensor.http"]={state:"connected",attributes:{desired_poll_interval_seconds:0,effective_poll_interval_seconds:6,error_rate_percent:1.07,recent_error_rate_percent:0,recent_error_rate_attempts:100,last_recalibration_at:"2026-12-03T14:56:00+00:00",last_recalibration_result:"measured"}};
   assert.ok(p.tabs().includes("diagnostics"));
   assert.ok(!p.tabs().includes("engineering"));
   p.current().engineering=true;
@@ -135,11 +135,30 @@ test("Diagnostics is reachable and reads native states without Engineering",()=>
   p.tab="diagnostics";
   for(const language of ["nl","fr","en","de","it"]){
     p._hass.language=language;
-    assert.ok(p.diagnosticsView().includes(p.t("Desired polling")));
-    assert.match(p.diagnosticsView(),/60/);
+    assert.ok(p.diagnosticsView().includes(p.t("Minimum polling (0 = automatic)")));
+    assert.ok(p.diagnosticsView().includes(p.t("Effective polling")));
+    assert.match(p.diagnosticsView(),/>0 s</);
+    assert.match(p.diagnosticsView(),/>6 s</);
+    assert.ok(p.diagnosticsView().includes(p.t("Error rate")));
+    assert.ok(p.diagnosticsView().includes(p.t("Last recalibration")));
+    assert.match(p.diagnosticsView(),/<details data-disclosure=/);
   }
   p._hass.language="en";
   assert.equal(p.visibleRows(asset).length,1);
+});
+test("Diagnostics distinguishes completed VBus attempts from applied timing",()=>{
+  const p=model(true,false),asset=p.current().objects[0];
+  asset.capabilities.push({entity_id:"sensor.bus",depth:"diagnostics",section:"diagnostics",kind:"sensor",role:"vbus_communication"},{entity_id:"sensor.calibration",depth:"diagnostics",section:"diagnostics",kind:"sensor",role:"vbus_performance"});
+  p._hass.states["sensor.bus"]={state:"connected",attributes:{effective_timing:{communication_load:{observed_percent:18,target_percent:35,maximum_percent:50},operational_target_seconds:24,coordinator_refresh_seconds:5}}};
+  p._hass.states["sensor.calibration"]={state:"idle",attributes:{commissioning_status:"retained_profile",last_recalibration_result:"stopped",last_recalibration_at:"2026-12-04T15:00:00+00:00",last_verified_at:"2026-12-03T15:00:00+00:00",last_recalibration_applied:false}};
+  p.tab="diagnostics";
+  for(const language of ["nl","fr","en","de","it"]){
+    p._hass.language=language;
+    const rendered=p.diagnosticsView();
+    for(const label of ["Effective communication load","Maximum communication load","Operating refresh target","Coordinator refresh interval","Last verified profile","Latest attempt applied","retained_profile"])assert.ok(rendered.includes(p.t(label)==="retained_profile"?"retained profile":p.t(label)),label);
+    assert.match(rendered,/35/);
+    assert.match(rendered,/24/);
+  }
 });
 test("weekly preview carries authoritative baseline to native action",async()=>{
   const p=model(true,true);

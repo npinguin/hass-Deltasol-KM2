@@ -162,6 +162,7 @@ class VBusSession:
     def reset_operation_metrics(self):
         """Reset per-grant evidence, never carry release proof forward."""
         self.phase_seconds = {}
+        self.grant_intervals = []
         self.lookup_requests = 0
         self.read_requests = 0
         self.lookup_cache_hits = 0
@@ -497,6 +498,8 @@ class VBusSession:
         else:
             self.phase_seconds["operation"] = monotonic() - started
             self._release(address)
+        finally:
+            self.grant_intervals.append((started, monotonic()))
 
     def _release(self, address):
         """Retry release only on silence, never repeat a parameter write.

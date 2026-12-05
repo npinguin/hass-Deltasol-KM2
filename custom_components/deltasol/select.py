@@ -33,7 +33,7 @@ def relay_name(hass, telemetry, capability):
 async def async_setup_entry(hass, entry, async_add_entities):
     """Add controls only after discovery; recover on later polls."""
     telemetry = entry.runtime_data.coordinator
-    coordinator = entry.runtime_data.relay_coordinator
+    coordinator = entry.runtime_data.vbus_coordinator
     if coordinator is None:
         return
     register_configuration_entities(
