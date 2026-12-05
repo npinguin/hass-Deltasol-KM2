@@ -1335,9 +1335,7 @@ class VBusPerformanceTests(unittest.TestCase):
                     "monotonic": perf_counter,
                     "parameter_read_slot": parameters.parameter_read_slot,
                     "device_inventory": lambda data: self.inventory,
-                    "find_profile": MagicMock(
-                        return_value=(None, snapshot.controller)
-                    ),
+                    "find_profile": MagicMock(return_value=(None, snapshot.controller)),
                     "performance_parameters": discovery.performance_parameters,
                     "run_parameter_job": read,
                     "VBusTransientError": vbus.VBusTransientError,
