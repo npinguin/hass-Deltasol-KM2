@@ -3251,9 +3251,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                 test.commissioning_status = "deferred"
                 return
             self._sync_transport_timing(snapshot)
-            warm = test.prepare_warm_verification(
-                snapshot, self.api.parameter_timing()
-            )
+            warm = test.prepare_warm_verification(snapshot, self.api.parameter_timing())
             self._commissioning = True
             test.commissioning_status = "running"
             previous = test.latest

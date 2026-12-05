@@ -1247,8 +1247,11 @@ class VBusPerformanceTests(unittest.TestCase):
             ),
             # Deliberately no HTTP timing, timestamp or renewal attributes.
             telemetry=SimpleNamespace(
-                data={}, fallback_keys=set(), stale_http_keys=set(),
-                last_update_success=True, observed_inventory=self.inventory,
+                data={},
+                fallback_keys=set(),
+                stale_http_keys=set(),
+                last_update_success=True,
+                observed_inventory=self.inventory,
             ),
             api=api,
             hass=object(),
