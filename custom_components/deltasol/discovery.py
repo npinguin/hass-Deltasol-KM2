@@ -307,6 +307,11 @@ class HttpTiming:
             self.context = context
             self.request()
             return True
+        if context is not None and self.status == "insufficient_timestamp_evidence":
+            # A matching historical profile is retained, but a newly
+            # timed source can now complete the previously impossible trial.
+            self.request()
+            return True
         if not self.latest:
             return False
         if context is None:
@@ -810,33 +815,40 @@ class VBusPerformanceTest:
                 return False
         return True
 
-    def _quiet_sample(self):
-        if not self.samples:
-            return None
-        sample = self.samples[-1]
+    def _timing_sample(self, sample, http_context):
         timing = sample.get("timing")
         if (
             verified_performance_sample(sample)
             and timing
-            and timing["http_context"] == self.active_http_context
-            and timing["candidate"]
-            <= timing["actual_gap"]
-            <= timing["candidate"] + max(0.25, timing["candidate"] * 0.15)
+            and timing["http_context"] == http_context
+            and (
+                sample["reused_connections"] == 1
+                if self.keep_connected
+                else sample["tcp_connections"] == 1
+            )
+            and (
+                timing["candidate"]
+                <= timing["actual_gap"]
+                <= timing["candidate"] + max(0.25, timing["candidate"] * 0.15)
+            )
         ):
             return timing
         return None
 
+    def _quiet_sample(self):
+        if self.samples:
+            return self._timing_sample(self.samples[-1], self.active_http_context)
+        return None
+
     def _renewal_count(self):
-        return len(
-            {
-                timing["renewal_revision"]
-                for sample in self.samples
-                if verified_performance_sample(sample)
-                and (timing := sample.get("timing"))
-                and timing["http_context"] == self.active_http_context
-                and timing["renewal_revision"] is not None
-            }
-        )
+        by_candidate = {}
+        for sample in self.samples:
+            timing = self._timing_sample(sample, self.active_http_context)
+            if timing and timing["renewal_revision"] is not None:
+                by_candidate.setdefault(timing["candidate"], set()).add(
+                    timing["renewal_revision"]
+                )
+        return max((len(revisions) for revisions in by_candidate.values()), default=0)
 
     def observe_renewal_opportunity(self, context, revision, poll, renewed):
         """Attribute a quiet HTTP renewal to the immediately preceding probe.
@@ -1086,17 +1098,9 @@ class VBusPerformanceTest:
             verified = [
                 sample
                 for sample in report["samples"]
-                if verified_performance_sample(sample)
-                and (timing := sample.get("timing"))
+                if (timing := self._timing_sample(sample, http_context))
                 and timing["candidate"] == gap
-                and timing["http_context"] == http_context
                 and (not require_margin or gap == 0 or timing.get("margin_confirmed"))
-                and (
-                    sample["reused_connections"] == 1
-                    if self.keep_connected
-                    else sample["tcp_connections"] == 1
-                )
-                and gap <= timing["actual_gap"] <= gap + max(0.25, gap * 0.15)
             ]
             renewals = {
                 sample["timing"]["renewal_revision"]

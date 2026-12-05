@@ -1025,6 +1025,7 @@ class VBusPerformanceTests(unittest.TestCase):
             )
             self.observe(test, names)
         self.assertEqual(test.last_probe_http_revision, 10)
+        test.samples[-1]["reused_connections"] = 1
         test.samples[-1]["timing"] = {
             "candidate": 0,
             "actual_gap": 0.05,
@@ -1092,7 +1093,9 @@ class VBusPerformanceTests(unittest.TestCase):
         while test.active:
             self.observe(
                 test,
-                test.plan(self.snapshot, self.inventory, self.now, http_context=context),
+                test.plan(
+                    self.snapshot, self.inventory, self.now, http_context=context
+                ),
             )
         self.assertEqual(test.latest["maximum_verified_batch"], 16)
         self.assertIsNotNone(
@@ -1104,17 +1107,42 @@ class VBusPerformanceTests(unittest.TestCase):
         test.request()
         for _ in range(12):
             names = test.plan(
-                self.snapshot, self.inventory, self.now,
-                http_context=context, http_revision=20,
+                self.snapshot,
+                self.inventory,
+                self.now,
+                http_context=context,
+                http_revision=20,
             )
             rows = {
                 name: vbus.ParameterObservation(index, 1, "read")
                 for name, index in names.items()
             }
             test.record(
-                names, rows, {}, {"sessions": 1}, 0.1,
-                (1, 0), (1, 0), defer_completion=True,
+                names,
+                rows,
+                {},
+                {"sessions": 1, "tcp_connections": 1},
+                0.1,
+                (1, 0),
+                (1, 0),
+                timing={
+                    "candidate": 0,
+                    "actual_gap": 0.001,
+                    "http_context": context,
+                    "renewal_revision": None,
+                    "margin_confirmed": True,
+                },
+                defer_completion=True,
             )
+        test.last_probe_session = 12
+        test.continue_renewal_workload(20, self.now, 10)
+        self.assertEqual(test.renewal_after_revision, 20)
+        self.assertFalse(test.renewal_ready(20, True, self.now))
+        test.observe_renewal_opportunity(
+            context, 21, {"sessions_before": 12, "sessions_after": 12}, True
+        )
+        self.assertTrue(test.renewal_ready(21, True, self.now))
+        self.assertEqual(test.samples[-1]["timing"]["renewal_revision"], 21)
         self.assertTrue(test.workload_complete)
         self.assertFalse(
             test.plan(self.snapshot, self.inventory, self.now, http_context=context)
@@ -1142,6 +1170,7 @@ class VBusPerformanceTests(unittest.TestCase):
             "renewal_revision": None,
         }
         test.samples[-1]["timing"] = timing
+        test.samples[-1]["reused_connections"] = 1
         poll = {"sessions_before": 3, "sessions_after": 3}
         for invalid, renewed in (
             ({**poll, "sessions_before": 2}, True),

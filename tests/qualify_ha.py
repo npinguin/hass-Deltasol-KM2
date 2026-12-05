@@ -10909,7 +10909,9 @@ async def developer_smoke(directory, phase):
             # Native onboarding and actual capture establish the restored
             # fixed-interval state independently of the comparative workload.
             with (
-                patch("custom_components.deltasol.parameters.SESSION_GAP_SECONDS", 0.05),
+                patch(
+                    "custom_components.deltasol.parameters.SESSION_GAP_SECONDS", 0.05
+                ),
                 patch("custom_components.deltasol.DISCOVERY_BATCH_GAP_SECONDS", 0.02),
             ):
                 options = hass.config_entries.options
@@ -10947,10 +10949,14 @@ async def developer_smoke(directory, phase):
             await telemetry.async_refresh()
             timing = telemetry.http_timing
             assert timing.last_result is not previous
-            assert timing.status == "insufficient_timestamp_evidence", timing.last_result
+            assert timing.status == "insufficient_timestamp_evidence", (
+                timing.last_result
+            )
             assert not timing.active and not timing.requested
             assert telemetry.update_interval.total_seconds() == 60
-            assert not vbus_owner(entry.runtime_data).api.parameter_timing().get("report")
+            assert not vbus_owner(entry.runtime_data).api.parameter_timing().get(
+                "report"
+            )
             assert (Peer.writes, Peer.saves, Peer.bulk_saves) == mutations
             print("NATIVE_CONTRACT healthy untimed recalibration PASS", flush=True)
 
@@ -10961,6 +10967,13 @@ async def developer_smoke(directory, phase):
             Peer.all_packet_timestamps = True
             Peer.packet_timestamp = int(time.time())
             Peer.snapshot_timestamp = Peer.packet_timestamp
+            # Establish the real fixed-policy startup checkpoint before
+            # switching to Automatic, as in the previous restored journey.
+            assert await hass.config_entries.async_reload(entry.entry_id)
+            await hass.async_block_till_done()
+            await await_parameter_start(entry)
+            fixed = entry.runtime_data.coordinator.http_timing
+            assert fixed.minimum_interval == 60
             await native_automatic_vbus_profile(hass, entry, registry)
             return
 

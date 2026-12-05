@@ -3351,9 +3351,10 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                 if not test.active or not context:
                     break
                 sample = test.samples[-1]
-                estimate = (
-                    sample["elapsed_seconds"] + self._background_read_gap()
-                ) * 1.15
+                gap = sample.get("timing", {}).get(
+                    "candidate", self._background_read_gap()
+                )
+                estimate = (sample["elapsed_seconds"] + gap) * 1.15
                 remaining = snapshot.operational_deadline(
                     datetime.now(UTC), self._operational_refresh_interval()
                 )
@@ -3364,9 +3365,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             before = len(test.samples)
             await self._async_performance_step(snapshot, expected_snapshot)
             if test.active and test.renewal_after_revision is not None:
-                await self._async_performance_renewal_window(
-                    snapshot, expected_snapshot
-                )
+                await self._async_performance_renewal_window(snapshot, expected_snapshot)
                 break
             if test.latest is not previous or len(test.samples) <= before:
                 break
