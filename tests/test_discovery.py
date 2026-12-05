@@ -1635,7 +1635,10 @@ class StartupCommissioningTests(unittest.IsolatedAsyncioTestCase):
                     ),
                     _operating_ids=MagicMock(return_value={"control"}),
                     _operating_timing_context=(
-                        controller, 1, "verified", frozenset({"control"})
+                        controller,
+                        1,
+                        "verified",
+                        frozenset({"control"}),
                     ),
                     _operating_timing_pending={"control"},
                     _operating_timing_elapsed=0.0,
