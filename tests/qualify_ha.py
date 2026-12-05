@@ -10794,6 +10794,7 @@ async def developer_smoke(directory, phase):
     initial_smoke = phase in ("smoke", "smoke-browser")
     communication = phase == "smoke-communication"
     communication_prepare = phase == "smoke-communication-prepare"
+    early_restore = phase == "smoke-restoration-stored"
     cold = initial_smoke or phase == "smoke-performance-cold" or communication_prepare
     if phase == "smoke-performance-cold" or communication_prepare:
         archive = directory / "deltasol" / "BXPLUS_2.08.zip"
@@ -10836,6 +10837,7 @@ async def developer_smoke(directory, phase):
         "smoke-archive-stored",
         "smoke-monitoring-stored",
         "smoke-performance-restored",
+        "smoke-restoration-stored",
         "smoke-communication",
     ):
         config["http"] = {"server_host": "127.0.0.1", "server_port": 18123}
@@ -11072,7 +11074,7 @@ async def developer_smoke(directory, phase):
     try:
         if communication or communication_prepare:
             pacing.enter_context(qualification_capture_filter())
-        if performance or phase == "smoke-monitoring-stored":
+        if performance or early_restore or phase == "smoke-monitoring-stored":
             pacing.enter_context(qualification_capture_filter())
             pacing.enter_context(
                 patch("custom_components.deltasol.parameters.SESSION_GAP_SECONDS", 0.05)
@@ -11091,6 +11093,7 @@ async def developer_smoke(directory, phase):
                 "smoke-recovery-stored",
                 "smoke-archive-stored",
                 "smoke-monitoring-stored",
+                "smoke-restoration-stored",
             ):
                 (entry,) = hass.config_entries.async_entries("deltasol")
                 await await_parameter_start(entry)
@@ -11194,8 +11197,17 @@ async def developer_smoke(directory, phase):
                 assert runtime.capture.offset == len(qualification_fixture_names())
             assert (Peer.writes, Peer.saves, Peer.bulk_saves) == (0, 0, 0)
             print("COMMUNICATION_PREPARE capture complete", flush=True)
+            # Establish the same full archive cohort as the later monitoring
+            # scenario, using real reads before the first shutdown.
+            relay = vbus_owner(runtime)
+            await refresh_external_inventory(relay)
+            assert len(relay.data.configuration) >= 184, len(relay.data.configuration)
+            assert (Peer.writes, Peer.saves, Peer.bulk_saves) == (0, 0, 0)
             boundary = {
-                "next_phase": "smoke-communication",
+                "next_phase": "smoke-restoration-stored",
+                "cohort": sorted(
+                    relay.data.capabilities.keys() | relay.data.configuration.keys()
+                ),
                 "entry_id": entry.entry_id,
                 "sensor": sensor,
                 "capture_started_at": runtime.capture.started_at,
@@ -11205,6 +11217,41 @@ async def developer_smoke(directory, phase):
                     if runtime.performance_test.latest
                     else None
                 ),
+            }
+            return
+
+        if early_restore:
+            prior = json.loads(
+                (directory / "qualification-upgrade-boundary.json").read_text(
+                    encoding="utf-8"
+                )
+            )
+            assert prior["next_phase"] == phase
+            assert prior["entry_id"] == entry.entry_id and prior["sensor"] == sensor
+            runtime = entry.runtime_data
+            relay = vbus_owner(runtime)
+            started = time.monotonic()
+            await await_native_control_recovery(relay, prior["cohort"])
+            if runtime.auto_start_task:
+                await runtime.auto_start_task
+            if runtime.capture_task:
+                await runtime.capture_task
+            capture = runtime.capture
+            assert capture and capture.status == "complete"
+            assert capture.started_at == prior["capture_started_at"]
+            assert capture.offset == prior["capture_offset"]
+            assert (Peer.writes, Peer.saves, Peer.bulk_saves) == (0, 0, 0)
+            print(
+                "NATIVE_CONTRACT full native restart restoration PASS "
+                f"controls={len(prior['cohort'])} "
+                f"elapsed={time.monotonic() - started:.2f}s",
+                flush=True,
+            )
+            report = runtime.performance_test.latest
+            boundary = {
+                **prior,
+                "next_phase": "smoke-communication",
+                "vbus_report": report["finished_at"] if report else None,
             }
             return
 
@@ -11721,7 +11768,10 @@ async def developer_smoke(directory, phase):
         # The body returns from individual journeys; persist only after a real
         # successful HA shutdown, never after an assertion or aborted process.
         if boundary is not None:
-            if boundary["next_phase"] == "smoke-monitoring-stored":
+            if boundary["next_phase"] in (
+                "smoke-restoration-stored",
+                "smoke-monitoring-stored",
+            ):
                 # Check the real durable inventory after HA shutdown, not a
                 # test-generated checkpoint. The next process must independently
                 # revalidate these observations; history cannot grant authority.
@@ -11739,9 +11789,7 @@ async def developer_smoke(directory, phase):
                     for row in native["inventory"]["settings"]
                 }
                 expected = {
-                    uid
-                    for uid in boundary["cohort"]
-                    if uid.endswith("_configuration")
+                    uid for uid in boundary["cohort"] if uid.endswith("_configuration")
                 }
                 assert expected <= saved, {
                     "missing_from_persisted_inventory": sorted(expected - saved),
@@ -11881,6 +11929,7 @@ def main():
         "smoke-recovery-stored",
         "smoke-archive-stored",
         "smoke-monitoring-stored",
+        "smoke-restoration-stored",
         "smoke-communication",
     ):
         restore_qualification_peer(directory, phase)

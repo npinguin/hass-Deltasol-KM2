@@ -198,9 +198,9 @@ if [[ "$phase" == communication ]]; then
   unzip -q "$Q/deltasol.zip" -d "$config"
   container="deltasol-qualification-communication"
   trap 'docker rm -f "$container" >/dev/null 2>&1 || true' EXIT
-  for scenario in smoke-communication-prepare smoke-communication; do
+  for scenario in smoke-communication-prepare smoke-restoration-stored smoke-communication; do
     budget=300
-    if [[ "$scenario" == smoke-communication-prepare ]]; then
+    if [[ "$scenario" == smoke-communication-prepare || "$scenario" == smoke-restoration-stored ]]; then
       budget=180
     fi
     echo "QUALIFICATION_COMMUNICATION $scenario (limit ${budget}s)"

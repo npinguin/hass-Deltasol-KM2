@@ -322,7 +322,7 @@ jobs:
           category: integration
 
   qualify-package:
-    name: Assemble exact qualification inputs and verify communication first
+    name: Assemble exact qualification inputs and verify native restart and communication first
     if: >-
       !cancelled() && needs.reuse.result == 'success' &&
       needs.reuse.outputs.verified != 'true' &&
@@ -367,7 +367,7 @@ jobs:
           git rev-parse HEAD^{tree} > "$Q/source-tree"
           echo "artifact_name=qualification-inputs-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
           echo "ha_image=$HA_IMAGE" >> "$GITHUB_OUTPUT"
-      - name: Verify the actual automatic and untimed communication policy once
+      - name: Verify full native restart then actual automatic and untimed communication
         run: |
           bash tests/qualify_phase.sh prepare
           bash tests/qualify_phase.sh communication
