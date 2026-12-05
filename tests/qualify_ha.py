@@ -9068,6 +9068,12 @@ async def await_native_control_recovery(relay, expected=(), *, timeout=90):
                 "control_recovery": getattr(relay, "_control_recovery", False),
                 "pending_relays": sorted(relay._pending_relay_recovery),
                 "pending_properties": sorted(relay._pending_names),
+                "known_configuration": len(snapshot.known_settings) if snapshot else 0,
+                "missing_from_known_configuration": sorted(
+                    (expected - live) - snapshot.known_settings.keys()
+                )
+                if snapshot
+                else sorted(expected),
                 "inventory_deadline": relay._last_full_attempt,
                 "inventory_cursor": getattr(snapshot, "inventory_cursor", None),
                 "selectors": getattr(snapshot, "selector_coverage", None),
@@ -11714,6 +11720,38 @@ async def developer_smoke(directory, phase):
         # The body returns from individual journeys; persist only after a real
         # successful HA shutdown, never after an assertion or aborted process.
         if boundary is not None:
+            if boundary["next_phase"] == "smoke-monitoring-stored":
+                # Check the real durable inventory after HA shutdown, not a
+                # test-generated checkpoint. The next process must independently
+                # revalidate these observations; history cannot grant authority.
+                path = (
+                    directory
+                    / ".storage"
+                    / f"deltasol.{boundary['entry_id']}.discovery"
+                )
+                native = json.loads(path.read_text(encoding="utf-8"))["data"][
+                    "native_observations"
+                ]
+                _, address, _, serial = native["controller"]
+                saved = {
+                    f"{serial}_{address:04X}_{row['name']}_configuration"
+                    for row in native["inventory"]["settings"]
+                }
+                expected = {
+                    uid
+                    for uid in boundary["cohort"]
+                    if uid.endswith("_configuration")
+                }
+                assert expected <= saved, {
+                    "missing_from_persisted_inventory": sorted(expected - saved),
+                    "saved_settings": len(saved),
+                    "expected_settings": len(expected),
+                }
+                print(
+                    f"DEVELOPER_VBUS durable native inventory PASS "
+                    f"saved={len(saved)} expected={len(expected)}",
+                    flush=True,
+                )
             write_qualification_boundary(directory, boundary)
 
 

@@ -24,6 +24,7 @@ from homeassistant.const import (
     CONF_PORT,
     CONF_SCAN_INTERVAL,
     CONF_USERNAME,
+    EVENT_HOMEASSISTANT_STOP,
     Platform,
     UnitOfTemperature,
     UnitOfVolumeFlowRate,
@@ -289,6 +290,25 @@ async def _async_setup_coordinator(hass, config_entry, coordinator):
     runtime = config_entry.runtime_data
     if coordinator.api.supports_parameter_access:
         runtime.vbus_coordinator = DeltasolVBusCoordinator(hass, coordinator, runtime)
+
+    async def save_on_stop(_event):
+        # HA shutdown cancels background tasks and fires STOP; it does not
+        # unload each config entry. Flush the same observations as on unload.
+        runtime.closing = True
+        relay = runtime.vbus_coordinator
+        if relay:
+            relay.closing = True
+        if runtime.observation_task:
+            await asyncio.gather(runtime.observation_task, return_exceptions=True)
+        if relay:
+            async with relay._lock:
+                await _async_save_observations(runtime)
+        else:
+            await _async_save_observations(runtime)
+
+    config_entry.async_on_unload(
+        hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STOP, save_on_stop)
+    )
     # Restore history and select the HTTP owner's initial polling policy.
     # Completed native polls, not setup, own the actual calibration windows.
     await _async_restore_observations(hass, runtime, telemetry_only=True)
