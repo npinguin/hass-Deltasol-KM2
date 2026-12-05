@@ -647,16 +647,27 @@ async def _async_merge_checkpoint(runtime, changes):
             ):
                 rows = {}
                 for source in (old["inventory"], new["inventory"]):
-                    for row in source.get(kind, []):
+                    entries = source.get(kind)
+                    if not isinstance(entries, list):
+                        continue
+                    for row in entries:
                         try:
                             key = tuple(row[field] for field in fields)
-                            stamp = datetime.fromisoformat(row["observed_at"])
-                            if stamp.tzinfo is None:
+                            raw_stamp = row["observed_at"]
+                            stamp = (
+                                datetime.fromisoformat(raw_stamp)
+                                if raw_stamp is not None
+                                else None
+                            )
+                            if stamp is not None and stamp.tzinfo is None:
                                 continue
                             previous = rows.get(key)
                         except (KeyError, TypeError, ValueError):
                             continue
-                        if previous is None or stamp > previous[0]:
+                        if previous is None or (
+                            stamp is not None
+                            and (previous[0] is None or stamp > previous[0])
+                        ):
                             rows[key] = (stamp, row)
                 inventory[kind] = [row for _, row in rows.values()]
             changes = {

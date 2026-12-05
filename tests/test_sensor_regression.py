@@ -1114,6 +1114,41 @@ class TelemetryContinuityTests(unittest.TestCase):
         unknown = conflict._replace(packet_at=None)
         self.assertEqual(current(previous, {"a": unknown}), {"a": unknown})
 
+    def test_cached_http_does_not_replace_verified_vbus_history(self):
+        _, reconcile = load_sensor_properties()
+        endpoint = namedtuple(
+            "Endpoint",
+            "product_details value unit bus_src bus_dest packet_at "
+            "parameter_mapping http_packet_at",
+        )
+        vbus = endpoint(
+            {"serial": "gateway"},
+            23.4,
+            "°C",
+            "controller",
+            "gateway",
+            None,
+            "7112/2734DABC/Sensor_Regler_S1_Wert_C/225",
+            INITIAL_TIME,
+        )
+        previous = {"a": (vbus, INITIAL_TIME)}
+        http = vbus._replace(
+            value=20, packet_at=UPDATE_TIME, parameter_mapping=None, http_packet_at=None
+        )
+        self.assertEqual(
+            reconcile(previous, {"a": http}, "gateway", UPDATE_TIME, stale={"a"}),
+            previous,
+        )
+        self.assertEqual(
+            reconcile(previous, {"a": http}, "gateway", UPDATE_TIME),
+            {"a": (http, UPDATE_TIME)},
+        )
+        foreign = http._replace(product_details={"serial": "different"})
+        self.assertEqual(
+            reconcile(previous, {"a": foreign}, "different", UPDATE_TIME, stale={"a"}),
+            {"a": (foreign, UPDATE_TIME)},
+        )
+
     def test_cached_packet_age_uses_gateway_delta_or_original_receipt(self):
         _, reconcile = load_sensor_properties()
         stale = reconcile.__globals__["stale_packet_keys"]
