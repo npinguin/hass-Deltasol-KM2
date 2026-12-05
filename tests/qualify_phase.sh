@@ -191,17 +191,22 @@ with ZipFile(package) as archive:
 PY
 }
 if [[ "$phase" == communication ]]; then
-  P="$Q/communication"
-  config="$P/custom_components/deltasol"
-  test ! -e "$config"
-  mkdir -p "$config"
-  unzip -q "$Q/deltasol.zip" -d "$config"
   container="deltasol-qualification-communication"
   trap 'docker rm -f "$container" >/dev/null 2>&1 || true' EXIT
-  for scenario in smoke-communication-prepare smoke-restoration-stored smoke-communication; do
-    budget=300
-    if [[ "$scenario" == smoke-communication-prepare || "$scenario" == smoke-restoration-stored ]]; then
-      budget=180
+  for scenario in smoke-restoration-prepare smoke-restoration-stored smoke-communication-prepare smoke-communication; do
+    case "$scenario" in
+      smoke-restoration-*) P="$Q/restoration" ;;
+      *) P="$Q/communication" ;;
+    esac
+    config="$P/custom_components/deltasol"
+    if [[ "$scenario" == *-prepare ]]; then
+      test ! -e "$config"
+      mkdir -p "$config"
+      unzip -q "$Q/deltasol.zip" -d "$config"
+    fi
+    budget=180
+    if [[ "$scenario" == "smoke-communication" ]]; then
+      budget=300
     fi
     echo "QUALIFICATION_COMMUNICATION $scenario (limit ${budget}s)"
     started=$SECONDS

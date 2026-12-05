@@ -10794,9 +10794,11 @@ async def developer_smoke(directory, phase):
     initial_smoke = phase in ("smoke", "smoke-browser")
     communication = phase == "smoke-communication"
     communication_prepare = phase == "smoke-communication-prepare"
+    restoration_prepare = phase == "smoke-restoration-prepare"
     early_restore = phase == "smoke-restoration-stored"
-    cold = initial_smoke or phase == "smoke-performance-cold" or communication_prepare
-    if phase == "smoke-performance-cold" or communication_prepare:
+    archive_prepare = restoration_prepare or phase == "smoke-performance-cold"
+    cold = initial_smoke or archive_prepare or communication_prepare
+    if archive_prepare or communication_prepare:
         archive = directory / "deltasol" / "BXPLUS_2.08.zip"
         archive.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile("/reference/BXPLUS_2.08.zip", archive)
@@ -11074,7 +11076,12 @@ async def developer_smoke(directory, phase):
     try:
         if communication or communication_prepare:
             pacing.enter_context(qualification_capture_filter())
-        if performance or early_restore or phase == "smoke-monitoring-stored":
+        if (
+            performance
+            or restoration_prepare
+            or early_restore
+            or phase == "smoke-monitoring-stored"
+        ):
             pacing.enter_context(qualification_capture_filter())
             pacing.enter_context(
                 patch("custom_components.deltasol.parameters.SESSION_GAP_SECONDS", 0.05)
@@ -11197,17 +11204,8 @@ async def developer_smoke(directory, phase):
                 assert runtime.capture.offset == len(qualification_fixture_names())
             assert (Peer.writes, Peer.saves, Peer.bulk_saves) == (0, 0, 0)
             print("COMMUNICATION_PREPARE capture complete", flush=True)
-            # Establish the same full archive cohort as the later monitoring
-            # scenario, using real reads before the first shutdown.
-            relay = vbus_owner(runtime)
-            await refresh_external_inventory(relay)
-            assert len(relay.data.configuration) >= 184, len(relay.data.configuration)
-            assert (Peer.writes, Peer.saves, Peer.bulk_saves) == (0, 0, 0)
             boundary = {
-                "next_phase": "smoke-restoration-stored",
-                "cohort": sorted(
-                    relay.data.capabilities.keys() | relay.data.configuration.keys()
-                ),
+                "next_phase": "smoke-communication",
                 "entry_id": entry.entry_id,
                 "sensor": sensor,
                 "capture_started_at": runtime.capture.started_at,
@@ -11218,6 +11216,53 @@ async def developer_smoke(directory, phase):
                     else None
                 ),
             }
+            return
+
+        if restoration_prepare:
+            # Match the existing full archive preparation rather than the
+            # healthy Auto-only commissioning fixture. No calibration action.
+            options = hass.config_entries.options
+            result = await options.async_init(entry.entry_id)
+            assert result["step_id"] == "init", result
+            result = await options.async_configure(
+                result["flow_id"],
+                {"vbus_password": "local-test", "keep_connected": False},
+            )
+            assert result["type"] == "create_entry", result
+            await hass.async_block_till_done()
+            await await_parameter_start(entry)
+            runtime = entry.runtime_data
+            if runtime.auto_start_task:
+                await runtime.auto_start_task
+            if runtime.capture_task:
+                await runtime.capture_task
+            assert runtime.capture and runtime.capture.status == "complete"
+            assert runtime.capture.offset == len(qualification_fixture_names())
+            assert len(runtime.capture.catalog.definitions) == 15680
+            relay = vbus_owner(runtime)
+            try:
+                await refresh_external_inventory(relay)
+            except TimeoutError as error:
+                raise AssertionError(
+                    "Restart fixture inventory preparation timed out",
+                    {
+                        "live_controls": len(relay.data.configuration),
+                        "inventory_cursor": relay.data.inventory_cursor,
+                        "selectors": relay.data.selector_coverage,
+                        "timing": relay.api.parameter_timing(),
+                        "transport": relay.api.parameter_transport_health(),
+                    },
+                ) from error
+            await hass.async_block_till_done()
+            assert len(relay.data.configuration) >= 184, len(relay.data.configuration)
+            assert (Peer.writes, Peer.saves, Peer.bulk_saves) == (0, 0, 0)
+            boundary = developer_capture_boundary("smoke-restoration-stored")
+            boundary["sensor"] = sensor
+            print(
+                "NATIVE_CONTRACT restart fixture inventory ready "
+                f"controls={len(boundary['cohort'])}",
+                flush=True,
+            )
             return
 
         if early_restore:
@@ -11247,12 +11292,6 @@ async def developer_smoke(directory, phase):
                 f"elapsed={time.monotonic() - started:.2f}s",
                 flush=True,
             )
-            report = runtime.performance_test.latest
-            boundary = {
-                **prior,
-                "next_phase": "smoke-communication",
-                "vbus_report": report["finished_at"] if report else None,
-            }
             return
 
         if communication:
