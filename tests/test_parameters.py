@@ -7953,7 +7953,9 @@ class ActionCompletionTests(unittest.IsolatedAsyncioTestCase):
                     side_effect=(
                         asyncio.CancelledError()
                         if cancelled
-                        else None if success else error
+                        else None
+                        if success
+                        else error
                     ),
                 )
                 namespace = {
@@ -8001,6 +8003,7 @@ class ActionCompletionTests(unittest.IsolatedAsyncioTestCase):
                     _prioritize_control_recovery=Mock(),
                     _request_control_recovery=Mock(),
                     async_set_update_error=Mock(),
+                    async_update_listeners=Mock(),
                     async_refresh=AsyncMock(),
                 )
                 for name in names - {"_parameter_grant_failed"}:
@@ -8037,7 +8040,9 @@ class ActionCompletionTests(unittest.IsolatedAsyncioTestCase):
                             "Configuration outcome uncertain",
                         )
                     else:
-                        coordinator.async_set_update_error.assert_called_once_with(error)
+                        coordinator.async_set_update_error.assert_called_once_with(
+                            error
+                        )
                     coordinator._async_confirm_action_dependencies.assert_not_called()
                 self.assertEqual(
                     coordinator.async_refresh.await_count,
@@ -8048,11 +8053,21 @@ class ActionCompletionTests(unittest.IsolatedAsyncioTestCase):
                     int(not observed and not cancelled),
                 )
                 self.assertEqual(
-                    coordinator._request_control_recovery.call_count, int(cancelled)
+                    coordinator._request_control_recovery.call_count,
+                    int(cancelled or not current),
                 )
                 self.assertEqual(
-                    coordinator._pending_names, {"Example"} if not observed else set()
+                    coordinator._pending_names,
+                    {"Example"} if not observed or not current else set(),
                 )
+                if not current:
+                    # Same canonical property/UID, retained readback only.
+                    self.assertEqual(
+                        coordinator.data.last_observation(uid)[0], confirmed
+                    )
+                    coordinator.async_update_listeners.assert_called_once()
+                else:
+                    coordinator.async_update_listeners.assert_not_called()
 
     async def test_relay_readback_uses_same_current_owner_boundary(self):
         path = (
@@ -8208,7 +8223,12 @@ class ActionCompletionTests(unittest.IsolatedAsyncioTestCase):
             namespace,
         )
         for fault in (
-            "same", "missing", "http_lost", "replacement", "transient", "cancelled"
+            "same",
+            "missing",
+            "http_lost",
+            "replacement",
+            "transient",
+            "cancelled",
         ):
             with self.subTest(fault=fault):
                 current = identity

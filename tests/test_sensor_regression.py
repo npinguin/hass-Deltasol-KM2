@@ -1582,6 +1582,7 @@ class DeltasolSensorRegressionTests(unittest.TestCase):
 
     def test_verified_fallback_uses_original_sensor_and_source_mapping(self):
         sensor = self.make_sensor({}, unit="°C")
+        original_identity = (sensor.unique_id, sensor.data_key, sensor._unit)
         endpoint = SimpleNamespace(
             value=23.4,
             unit="°C",
@@ -1615,6 +1616,9 @@ class DeltasolSensorRegressionTests(unittest.TestCase):
         self.assertEqual(attrs["freshness"], "cached")
         self.assertIsNone(attrs["observed_at"])
         self.assertEqual(sensor._last_observed_value, 23.4)
+        self.assertEqual(
+            (sensor.unique_id, sensor.data_key, sensor._unit), original_identity
+        )
 
     def test_alternative_route_requires_missing_or_invalid_exact_temperature(self):
         namespace = self.reconcile.__globals__

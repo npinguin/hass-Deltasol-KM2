@@ -2730,7 +2730,9 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
         )
         self.async_update_listeners()
 
-    def _publish_verified_action(self, unique_id, verified, dependents, uncertain=None):
+    def _publish_verified_action(
+        self, unique_id, verified, dependents, uncertain=None, *, owners=()
+    ):
         """Commit a readback only to the still-current native owner."""
         if (
             self.closing
@@ -2745,6 +2747,26 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
         ):
             error = uncertain or VBusError("Readback confirmed")
             self.async_set_update_error(error)
+            if (
+                not self.closing
+                and not self.runtime.closing
+                and self.data
+                and verified.unique_id == unique_id
+                and verified.controller == self.data.controller
+                and verified.changeset == self.data.changeset
+            ):
+                # Preserve confirmed evidence for the same existing property.
+                # The failed coordinator still grants no live authority.
+                if unique_id in self.data.configuration:
+                    self._pending_names.add(verified.setting.name)
+                    self._pending_weekly_owners.update(verified.owners)
+                else:
+                    self._pending_relay_recovery.add(unique_id)
+                self.data = self.data.after_action(verified, dependents)
+                self._pending_names.update(dependents)
+                self._pending_weekly_owners.update(owners)
+                self._request_control_recovery()
+                self.async_update_listeners()
             raise HomeAssistantError(
                 f"{error}; live identity no longer current"
             ) from error
@@ -4320,7 +4342,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                 ) from error
             finally:
                 self._publish_verified_action(
-                    unique_id, verified, dependents, uncertain
+                    unique_id, verified, dependents, uncertain, owners=owners
                 )
                 try:
                     await self._async_confirm_action_dependencies(dependents, owners)
@@ -4439,26 +4461,9 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                 if capability != prior
                 else (set(), set(), set())
             )
-            try:
-                self._publish_verified_action(unique_id, capability, dependents)
-            except HomeAssistantError:
-                if (
-                    not self.closing
-                    and not self.runtime.closing
-                    and self.data
-                    and capability.unique_id == unique_id
-                    and capability.controller == self.data.controller
-                    and capability.changeset == self.data.changeset
-                ):
-                    # The bus readback is evidence even if live authority was
-                    # lost afterwards. The failed coordinator stays unavailable.
-                    self.data = self.data.after_action(capability, dependents)
-                    self._pending_names.update(dependents)
-                    self._pending_weekly_owners.update(owners)
-                    self._pending_relay_recovery.add(unique_id)
-                    self._request_control_recovery()
-                    self.async_update_listeners()
-                raise
+            self._publish_verified_action(
+                unique_id, capability, dependents, owners=owners
+            )
             if timing is not None:
                 timing["published"] = monotonic()
             if dependents or owners:
