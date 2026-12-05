@@ -3440,6 +3440,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                 return
             admitted_context, _, _ = self.telemetry.coupled_http_evidence(live)
             if admitted_context != context:
+                _LOGGER.debug("VBus benchmark HTTP context changed before grant")
                 test.finish("context_changed", now)
                 test.clear_probe_retry()
                 test.request()
@@ -3488,6 +3489,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             elif not set(names.items()) <= set(
                 performance_parameters(snapshot, inventory_after)
             ):
+                _LOGGER.debug("VBus benchmark parameter mapping changed during grant")
                 reason = reason or "context_changed"
             # Only adjacent grants from this run can establish a tested
             # spacing. Count real completed HTTP windows once, not cached values
@@ -3496,6 +3498,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                 live_after
             )
             if current_context != context:
+                _LOGGER.debug("VBus benchmark HTTP context changed during grant")
                 reason = reason or "context_changed"
             poll = self.telemetry.http_poll_evidence or {}
             actual_gap = after.get("last_inter_grant_seconds")

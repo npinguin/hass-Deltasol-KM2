@@ -713,6 +713,54 @@ class VBusPerformanceTests(unittest.TestCase):
         self.assertEqual(restored.report()["comparison_status"], "comparable")
         self.assertEqual(len(report["workload_digest"]), 64)
 
+    def test_active_workload_survives_growth_beyond_batch_limit(self):
+        test = discovery.VBusPerformanceTest(periodic=False)
+        test.request()
+        names = test.plan(self.snapshot, self.inventory, self.now)
+        frozen = test.parameters
+        self.assertEqual(len(frozen), discovery.BATCH_SIZE)
+        self.observe(test, names)
+
+        # A newly verified earlier-sorting relay displaces a still-valid
+        # member of the initial top 16, not the underlying live mapping.
+        self.snapshot.capabilities["new"] = SimpleNamespace(
+            name="additional", index=99, matches=lambda inventory: bool(inventory)
+        )
+        eligible = discovery.performance_parameters(self.snapshot, self.inventory)
+        self.assertEqual(len(eligible), discovery.BATCH_SIZE + 1)
+        self.assertNotEqual(eligible[: discovery.BATCH_SIZE], frozen)
+        self.assertTrue(set(frozen) <= set(eligible))
+        while test.active:
+            names = test.plan(self.snapshot, self.inventory, self.now)
+            self.assertTrue(names)
+            self.assertEqual(test.parameters, frozen)
+            self.observe(test, names)
+        self.assertEqual(test.latest["status"], "complete")
+        self.assertEqual(test.latest["maximum_verified_batch"], discovery.BATCH_SIZE)
+
+    def test_active_workload_rejects_removed_remapped_or_conflicting_parameter(self):
+        for change in ("removed", "remapped", "conflict"):
+            with self.subTest(change=change):
+                self.setUp()
+                test = discovery.VBusPerformanceTest(periodic=False)
+                test.request()
+                self.observe(test, test.plan(self.snapshot, self.inventory, self.now))
+                capability = self.snapshot.capabilities["0"]
+                if change == "removed":
+                    del self.snapshot.capabilities["0"]
+                elif change == "remapped":
+                    capability.index = 99
+                else:
+                    self.snapshot.capabilities["conflict"] = SimpleNamespace(
+                        name=capability.name,
+                        index=99,
+                        matches=lambda inventory: bool(inventory),
+                    )
+                self.assertFalse(test.plan(self.snapshot, self.inventory, self.now))
+                self.assertEqual(test.latest["reason"], "context_changed")
+                self.assertFalse(test.active)
+                self.assertTrue(test.requested)
+
     def test_commissioning_reuses_only_complete_matching_measurement(self):
         test = discovery.VBusPerformanceTest()
         self.assertFalse(test.compatible_measurement(self.snapshot))

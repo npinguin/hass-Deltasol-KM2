@@ -466,7 +466,7 @@ class HttpTiming:
 
 
 def performance_parameters(snapshot, inventory):
-    """Reuse only positively observed, scalar native parameter contracts."""
+    """Return all positively observed, conflict-free scalar parameter contracts."""
     candidates = sorted(
         (cap.name, cap.index)
         for cap in snapshot.capabilities.values()
@@ -489,7 +489,7 @@ def performance_parameters(snapshot, inventory):
         names[name] = index
     return tuple(
         (name, index) for name, index in names.items() if name not in conflicts
-    )[:BATCH_SIZE]
+    )
 
 
 def verified_performance_sample(sample):
@@ -726,6 +726,8 @@ class VBusPerformanceTest:
             self.reconciled_rejection = rejected
         if changed or new_rejection:
             if self.active:
+                if changed:
+                    _LOGGER.debug("VBus benchmark live owner/source context changed")
                 self.finish("context_changed" if changed else "transport_fault", now)
             # A fault at a measured candidate already queues a wider trial.
             # Do not discard that measured decision when the transport owner
@@ -1177,6 +1179,14 @@ class VBusPerformanceTest:
                 or self.active_http_context != http_context
                 or not set(self.parameters) <= set(current)
             ):
+                _LOGGER.debug(
+                    "VBus benchmark context changed: owner=%s transport=%s "
+                    "http=%s missing_parameters=%d",
+                    self.identity != identity,
+                    self.active_profile_context != context,
+                    self.active_http_context != http_context,
+                    len(set(self.parameters) - set(current)),
+                )
                 self.finish("context_changed", now)
                 self.clear_probe_retry()
                 self.request()
@@ -1197,7 +1207,9 @@ class VBusPerformanceTest:
             self.identity = identity
             self.active_profile_context = context
             self.active_http_context = http_context
-            self.parameters = current
+            # Cap only the initial selection; growing inventory must not
+            # invalidate still-current members of the frozen workload.
+            self.parameters = current[:BATCH_SIZE]
             self.samples = []
             self.last_probe_session = self.last_probe_http_revision = None
             self.requested = False

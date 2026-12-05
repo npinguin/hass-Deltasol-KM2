@@ -9,6 +9,7 @@ import asyncio
 import base64
 import gzip
 import json
+import logging
 import select
 import shutil
 import socketserver
@@ -604,6 +605,10 @@ class Peer:
     hold_next_offer = False
     offer_waiting = threading.Event()
     offer_release = threading.Event()
+    soak_hold_lookup = None
+    soak_held_grant = None
+    soak_failed_grant = None
+    soak_hold_expired = False
     events: ClassVar[list[str]] = []
     extra_lookups: ClassVar[dict[int, int]] = {}
     extra_values: ClassVar[dict[int, int]] = {}
@@ -866,6 +871,7 @@ class VBusHandler(socketserver.StreamRequestHandler):
         relay_changed = False
         bulk_active = False
         resync_pending = False
+        soak_grant = None
         if Peer.paced_wire is not None:
             Peer.paced_acquiring.set()
             time.sleep(Peer.paced_wire[0])
@@ -901,6 +907,15 @@ class VBusHandler(socketserver.StreamRequestHandler):
                     self.cadence_grant["read_indices"].append((time.monotonic(), index))
             if command == 0x1100:
                 Peer.lookups += 1
+                if value == Peer.soak_hold_lookup:
+                    # Only this actual read-only Discovery grant can consume
+                    # the hold and release fault, even on a retained socket.
+                    Peer.soak_hold_lookup = None
+                    soak_grant = Peer.soak_held_grant = Peer.grants
+                    Peer.offer_waiting.set()
+                    if not Peer.offer_release.wait(timeout=10):
+                        Peer.soak_hold_expired = True
+                        raise AssertionError("Discovery grant hold expired")
                 if value == semantic_hash("Wmz1_Leistung_W"):
                     Peer.hqm_power_lookups += 1
                 if value == 613666522:
@@ -1375,6 +1390,10 @@ class VBusHandler(socketserver.StreamRequestHandler):
                     self.wfile.write(live_packet(ADDRESS))
                     self.wfile.write(datagram(0, ADDRESS, 0x0500))
                     continue
+                if soak_grant is not None:
+                    assert Peer.grants == soak_grant and not relay_changed
+                    Peer.soak_failed_grant = soak_grant
+                    return
                 if Peer.failed_release_sessions:
                     Peer.failed_release_sessions -= 1
                     return
@@ -6003,32 +6022,41 @@ async def qualify(directory, phase):
             patch("custom_components.deltasol.DISCOVERY_BATCH_GAP_SECONDS", 0.02),
             patch("custom_components.deltasol.parameters.SESSION_GAP_SECONDS", 0.05),
         ):
-            api = vbus_owner(entry.runtime_data).api
-            read_batch = api.read_configuration_batch
-            armed = False
-
-            def hold_soak_batch(*args, **kwargs):
-                nonlocal armed
-                if not armed:
-                    armed = True
-                    Peer.hold_next_offer = True
-                    Peer.failed_release_sessions = 1
-                return read_batch(*args, **kwargs)
-
             Peer.offer_waiting.clear()
             Peer.offer_release.clear()
-            with patch.object(api, "read_configuration_batch", new=hold_soak_batch):
-                await hass.services.async_call(
+            Peer.soak_held_grant = Peer.soak_failed_grant = None
+            Peer.soak_hold_expired = False
+            Peer.soak_hold_lookup = semantic_hash("Soak0")
+            press = asyncio.create_task(
+                hass.services.async_call(
                     "button", "press", {"entity_id": button}, blocking=True
                 )
-                assert await hass.async_add_executor_job(Peer.offer_waiting.wait, 10)
-            action = asyncio.create_task(set_mode(select, "Auto"))
+            )
+            action = None
             try:
+                # The native button can finish independently of Discovery.
+                # Never consume a shared HA executor worker waiting for its
+                # wire event, or proceed from a stale/expired notification.
+                async with asyncio.timeout(10):
+                    while not Peer.offer_waiting.is_set():
+                        if press.done():
+                            press.result()
+                        await asyncio.sleep(0.01)
+                assert Peer.owner.locked() and not Peer.soak_hold_expired
+                assert Peer.soak_held_grant is not None
+                phase_checkpoint(f"Discovery wire grant {Peer.soak_held_grant} held")
+                action = asyncio.create_task(set_mode(select, "Auto"))
                 await asyncio.sleep(0.1)
                 assert not action.done()
+                assert Peer.owner.locked() and not Peer.soak_hold_expired
             finally:
+                Peer.soak_hold_lookup = None
                 Peer.offer_release.set()
+            await press
             await asyncio.wait_for(action, timeout=15)
+            assert not Peer.soak_hold_expired
+            assert Peer.soak_failed_grant == Peer.soak_held_grant
+            phase_checkpoint(f"Discovery release fault grant {Peer.soak_failed_grant}")
             capture = entry.runtime_data.capture
             assert capture.offset < 3200
             await entry.runtime_data.capture_task
@@ -11424,6 +11452,8 @@ def main():
     additional_relays()
     additional_configuration()
     if phase == "smoke-communication":
+        logging.getLogger("custom_components.deltasol.discovery").setLevel(logging.DEBUG)
+        logging.getLogger("custom_components.deltasol").setLevel(logging.DEBUG)
         # A healthy timed loopback controller with no manual overrides.
         # This is external peer behavior, never a modified integration clock.
         Peer.mode = Peer.em_mode = 2
