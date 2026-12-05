@@ -5364,6 +5364,103 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
             await ns["_async_merge_checkpoint"](runtime, {"resume": False})
         self.assertTrue(stored["resume"])
 
+    async def test_checkpoint_saves_scoped_live_observations(self):
+        from dataclasses import replace
+
+        parameters = importlib.import_module(f"{PACKAGE}.parameters")
+        profile = parameters.PROFILES[0]
+        controller = parameters.DeviceIdentity(0, profile.address, "BX Plus", "gateway")
+        changeset = profile.configuration_changeset
+        setting = parameters.Setting("Test", 100, "Test", "switch", True)
+        cap = parameters.ConfigurationCapability(
+            setting, controller, controller, changeset, 1
+        )
+        stamp = datetime.now(UTC)
+        snapshot = parameters.RelayDiscovery(
+            profile,
+            {},
+            {},
+            controller=controller,
+            changeset=changeset,
+            configuration={cap.unique_id: cap},
+            observation_times={cap.unique_id: stamp},
+        )
+        self.assertIsNone(snapshot.observed_at)
+
+        path = Path(package.__path__[0]) / "__init__.py"
+        functions = [
+            node
+            for node in ast.parse(path.read_text(encoding="utf-8")).body
+            if isinstance(node, ast.AsyncFunctionDef)
+            and node.name in ("_async_save_observations", "_async_merge_checkpoint")
+        ]
+        ns = {
+            "find_profile": lambda inventory: (profile, inventory),
+            "telemetry_checkpoint": lambda *_: {},
+            "monotonic": perf_counter,
+            "HomeAssistantError": RuntimeError,
+            "_LOGGER": logging.getLogger(__name__),
+        }
+        exec(  # noqa: S102
+            compile(ast.Module(body=functions, type_ignores=[]), str(path), "exec"),
+            ns,
+        )
+        stored = {"capture": {"identity": "existing"}}
+
+        async def save(value):
+            stored.clear()
+            stored.update(value)
+
+        telemetry = SimpleNamespace(
+            api=SimpleNamespace(
+                product_details={"serial": controller.serial},
+                gateway_checkpoint=lambda: {"verified": True},
+                parameter_timing=dict,
+            ),
+            http_timing=SimpleNamespace(checkpoint=dict),
+            telemetry_observations={},
+            last_update_success=True,
+            observed_inventory=controller,
+        )
+        relay = SimpleNamespace(data=snapshot)
+        runtime = SimpleNamespace(
+            coordinator=telemetry,
+            vbus_coordinator=relay,
+            performance_test=SimpleNamespace(checkpoint=lambda _: {}),
+            storage_lock=asyncio.Lock(),
+            capture_store=SimpleNamespace(
+                async_load=AsyncMock(side_effect=lambda: dict(stored)),
+                async_save=AsyncMock(side_effect=save),
+            ),
+        )
+        persist = ns["_async_save_observations"]
+        await persist(runtime)
+        self.assertEqual(stored["capture"], {"identity": "existing"})
+        native = stored["native_observations"]
+        self.assertEqual(native["inventory"], snapshot.inventory_checkpoint())
+        self.assertEqual(
+            native["inventory"]["settings"][0]["observed_at"], stamp.isoformat()
+        )
+        # No timestamp or historical-only evidence cannot replace the
+        # previously verified checkpoint, even for the same controller.
+        relay.data = replace(snapshot, observation_times={})
+        await persist(runtime)
+        relay.data = replace(snapshot, configuration={}).reconcile(snapshot)
+        self.assertFalse(relay.data.configuration)
+        self.assertIn(cap.unique_id, relay.data.known_settings)
+        await persist(runtime)
+        # A newly observed value still requires the live HTTP identity.
+        relay.data = replace(
+            snapshot, configuration={cap.unique_id: replace(cap, raw=0)}
+        )
+        telemetry.last_update_success = False
+        await persist(runtime)
+        telemetry.last_update_success = True
+        telemetry.observed_inventory = replace(controller, serial="different")
+        await persist(runtime)
+        self.assertEqual(stored["native_observations"], native)
+        runtime.capture_store.async_save.assert_awaited_once()
+
     async def test_native_observations_restore_without_capture(self):
         path = Path(package.__path__[0]) / "__init__.py"
         tree = ast.parse(path.read_text(encoding="utf-8"))

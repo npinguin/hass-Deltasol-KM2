@@ -661,11 +661,17 @@ async def _async_save_observations(runtime):
             )
         if snapshot and snapshot.controller and snapshot.changeset is not None:
             controller = snapshot.controller
-            # Never replace a previously saved epoch with an unverified identity.
+            # Scoped recovery has individual observation stamps, even
+            # without a full-discovery stamp. History alone is not evidence
+            # of a live observation in the current controller epoch.
             if (
                 telemetry.last_update_success
                 and find_profile(telemetry.observed_inventory)[1] == controller
-                and snapshot.observed_at is not None
+                and any(
+                    snapshot.last_observation(uid)[1] is not None
+                    for uid in snapshot.capabilities.keys()
+                    | snapshot.configuration.keys()
+                )
             ):
                 changes["native_observations"] = {
                     "controller": [
