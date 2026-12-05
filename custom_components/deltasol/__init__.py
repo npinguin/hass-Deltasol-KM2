@@ -3635,8 +3635,10 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                 test.finish(None, datetime.now(UTC))
             if not test.active:
                 if (
-                    probe is not None
+                    candidate is not None
                     and context == current_context
+                    and find_profile(inventory_after)[1] == snapshot.controller
+                    and not self.telemetry.fallback_keys
                     and (
                         getattr(error, "phase", None)
                         in ("acquire", "response", "release")

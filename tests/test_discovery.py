@@ -421,9 +421,7 @@ class HttpTimingTests(unittest.TestCase):
         untimed._observe_http_timing({})
         self.assertFalse(untimed.http_timing.requested)
         self.assertFalse(untimed.http_timing.active)
-        self.assertEqual(
-            untimed.http_timing.status, "insufficient_timestamp_evidence"
-        )
+        self.assertEqual(untimed.http_timing.status, "insufficient_timestamp_evidence")
         self.assertEqual(untimed.update_interval, timedelta(seconds=5))
         untimed.http_timing_evidence.return_value = ("gateway", 2, 0)
         untimed._observe_http_timing({})
@@ -598,6 +596,29 @@ class HttpTimingTests(unittest.TestCase):
         self.assertIsNone(timing.latest)
         self.assertTrue(timing.due(self.now))
         self.assertEqual(timing.interval("replacement"), discovery.MIN_SCAN_INTERVAL)
+
+    def test_untimed_recovery_consumes_deadline_and_retains_history(self):
+        timing = self.measured()
+        timing.periodic = False
+        previous = timing.latest
+        timing.recovery_at = self.now
+        self.assertTrue(timing.due(self.now))
+        self.assertFalse(timing.start(None, 0, self.now))
+        self.assertIsNone(timing.recovery_at)
+        self.assertFalse(timing.due(self.now))
+        for _ in range(2):
+            timing.check_health(None, 0, None, None, None, None, self.now)
+            self.assertEqual(timing.status, "insufficient_timestamp_evidence")
+            self.assertIs(timing.latest, previous)
+            self.assertEqual(timing.interval(None), discovery.MIN_SCAN_INTERVAL)
+            self.assertFalse(timing.due(self.now))
+        self.assertTrue(
+            timing.check_health("gateway", 2, None, None, None, None, self.now)
+        )
+        self.assertTrue(timing.requested)
+        self.assertTrue(timing.start("gateway", 2, self.now, duration=0.1))
+        self.assertEqual(timing.candidate, 1)
+        self.assertIs(timing.latest, previous)
 
     def test_sustained_request_failure_retains_previous_working_interval(self):
         timing = self.measured()
@@ -1228,6 +1249,131 @@ class VBusPerformanceTests(unittest.TestCase):
         self.assertEqual(test.probe_candidate(self.snapshot, context, 0, 10), 0.05)
         test.reconcile_live_context(self.snapshot, "b" * 64, "prior", self.now)
         self.assertEqual(test.probe_candidate(self.snapshot, "b" * 64, 0, 10), 0)
+
+    def test_failed_timed_grant_without_sample_widens_after_recovery(self):
+        # Exercise the actual coordinator's fault branch, not only the gap
+        # ladder in isolation. No completed adjacent grant is available.
+        path = (
+            Path(__file__).resolve().parents[1]
+            / "custom_components/deltasol/__init__.py"
+        )
+        method = next(
+            node
+            for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
+            if isinstance(node, ast.AsyncFunctionDef)
+            and node.name == "_async_performance_step"
+        )
+        parameters = importlib.import_module(f"{PACKAGE}.parameters")
+        context = "a" * 64
+        for phase, current, widen in (
+            ("acquire", context, True),
+            ("response", context, True),
+            ("release", context, True),
+            ("connect", context, False),
+            ("response", "b" * 64, False),
+        ):
+            with self.subTest(phase=phase, current=current):
+                test = discovery.VBusPerformanceTest(periodic=False)
+                test.request_recalibration()
+                snapshot = self.snapshot
+                snapshot.incomplete = False
+                snapshot.failed_objects = ()
+                snapshot.known_relays = {}
+                transport = {
+                    "minimum_cooldown_seconds": 0,
+                    "default_idle_seconds": 10,
+                }
+                read = AsyncMock(side_effect=vbus.VBusTransientError("fault", phase))
+                api = SimpleNamespace(
+                    parameter_timing=MagicMock(return_value=transport),
+                    parameter_cooldown_remaining=MagicMock(return_value=0),
+                    parameter_load_wait=MagicMock(return_value=0),
+                    parameter_transport_health=MagicMock(
+                        side_effect=[
+                            {},
+                            {"failed_sessions": 1, "consecutive_transport_failures": 1},
+                        ]
+                    ),
+                    read_configuration_batch=MagicMock(),
+                )
+                owner = SimpleNamespace(
+                    runtime=SimpleNamespace(
+                        closing=False, capture_task=None, performance_test=test
+                    ),
+                    telemetry=SimpleNamespace(
+                        data={},
+                        http_timing=SimpleNamespace(active=False),
+                        last_update_success=True,
+                        fallback_keys=set(),
+                        stale_http_keys=set(),
+                        http_revision=1,
+                        http_poll_evidence={},
+                        update_interval=timedelta(seconds=5),
+                        coupled_http_evidence=MagicMock(
+                            side_effect=[
+                                (context, True, True),
+                                (context, True, True),
+                                (current, True, True),
+                            ]
+                        ),
+                    ),
+                    api=api,
+                    hass=object(),
+                    data=snapshot,
+                    _lock=asyncio.Lock(),
+                    _control_recovery=False,
+                    _pending_relay_recovery=set(),
+                    _pending_names=set(),
+                    _pending_weekly_owners=set(),
+                    has_priority_control_work=MagicMock(return_value=False),
+                    _background_read_gap=MagicMock(return_value=5),
+                    _prioritize_control_recovery=MagicMock(),
+                )
+                namespace = {
+                    "datetime": datetime,
+                    "UTC": UTC,
+                    "monotonic": perf_counter,
+                    "parameter_read_slot": parameters.parameter_read_slot,
+                    "device_inventory": lambda data: self.inventory,
+                    "find_profile": MagicMock(
+                        return_value=(None, snapshot.controller)
+                    ),
+                    "performance_parameters": discovery.performance_parameters,
+                    "run_parameter_job": read,
+                    "VBusTransientError": vbus.VBusTransientError,
+                    "VBusError": vbus.VBusError,
+                    "_parameter_grant_failed": lambda error: True,
+                    "_LOGGER": logging.getLogger(__name__),
+                }
+                exec(  # noqa: S102
+                    compile(
+                        ast.Module(body=[method], type_ignores=[]), str(path), "exec"
+                    ),
+                    namespace,
+                )
+                asyncio.run(
+                    namespace["_async_performance_step"](owner, snapshot, snapshot)
+                )
+                self.assertFalse(test.active)
+                self.assertNotIn("timing", test.latest["samples"][0])
+                self.assertEqual(test.requested, widen)
+                self.assertEqual(test.retry_probe_gap, 0.05 if widen else None)
+                owner._prioritize_control_recovery.assert_called_once()
+                read.assert_awaited_once()
+
+    def test_timing_fault_ladder_is_bounded(self):
+        test = discovery.VBusPerformanceTest(periodic=False)
+        context = "a" * 64
+        for gap, expected in zip(
+            (0, 0.05, 0.1, 0.25, 0.5, 1, 1.5, 2, 3),
+            (0.05, 0.1, 0.25, 0.5, 1, 1.5, 2, 3, None),
+            strict=True,
+        ):
+            test.requested = False
+            test.retry_after_timing_fault(self.snapshot, context, gap)
+            self.assertEqual(test.retry_probe_gap, expected)
+            self.assertEqual(test.requested, expected is not None)
+        self.assertEqual(test.commissioning_status, "insufficient_timing_evidence")
 
     def test_live_context_change_recommissions_without_periodic_schedule(self):
         test = discovery.VBusPerformanceTest(periodic=False)

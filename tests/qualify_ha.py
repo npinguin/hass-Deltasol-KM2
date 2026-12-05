@@ -10954,8 +10954,8 @@ async def developer_smoke(directory, phase):
             )
             assert not timing.active and not timing.requested
             assert telemetry.update_interval.total_seconds() == 60
-            assert not vbus_owner(entry.runtime_data).api.parameter_timing().get(
-                "report"
+            assert (
+                not vbus_owner(entry.runtime_data).api.parameter_timing().get("report")
             )
             assert (Peer.writes, Peer.saves, Peer.bulk_saves) == mutations
             print("NATIVE_CONTRACT healthy untimed recalibration PASS", flush=True)

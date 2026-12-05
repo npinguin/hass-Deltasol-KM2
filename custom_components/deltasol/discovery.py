@@ -158,11 +158,13 @@ class HttpTiming:
         """Start from actual response time or revalidate a matching warm profile."""
         self.requested = False
         self.context, self.route_count = context, count
+        # The healthy poll consumes the due attempt even if its source
+        # cannot provide timestamps. A real outage never reaches start().
+        self.recovery_at = None
         if not context or not count:
             self.samples = []
             self.finish(now, "insufficient_timestamp_evidence")
             return False
-        self.recovery_at = None
         # Whole-second HA cadence; no imposed operational five-second floor.
         initial = max(
             1,
@@ -315,7 +317,8 @@ class HttpTiming:
         if not self.latest:
             return False
         if context is None:
-            self.status = "context_changed"
+            if self.status != "insufficient_timestamp_evidence":
+                self.status = "context_changed"
             return True
         interval = self.latest["interval_seconds"]
         if (
@@ -920,6 +923,8 @@ class VBusPerformanceTest:
         )
         if following is not None:
             self.request()
+        else:
+            self.commissioning_status = "insufficient_timing_evidence"
 
     def clear_probe_retry(self):
         self.retry_probe_gap = self.retry_probe_context = None
