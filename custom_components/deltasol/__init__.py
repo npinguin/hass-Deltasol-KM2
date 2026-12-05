@@ -340,6 +340,17 @@ async def _async_start_parameters(hass, entry, runtime):
         await relay.async_refresh()
         if runtime.closing:
             return
+    @callback
+    def resume_http_startup():
+        # Recovery releases deferred HTTP commissioning, not a second poller.
+        if runtime.coordinator.reserve_deferred_http_startup():
+            entry.async_create_background_task(
+                hass,
+                runtime.coordinator.async_request_refresh(),
+                "deltasol_resume_http_timing",
+            )
+
+    resume_http_startup()
     restore_pending = not (
         relay.last_update_success and relay.data and relay.data.controller
     )
@@ -385,9 +396,11 @@ async def _async_start_parameters(hass, entry, runtime):
     @callback
     def restore_when_ready():
         nonlocal restore_pending
+        if runtime.closing:
+            return
+        resume_http_startup()
         if (
-            runtime.closing
-            or not relay.last_update_success
+            not relay.last_update_success
             or not relay.data
             or not relay.data.controller
             or (restore_pending and runtime.coordinator.http_startup_trial)
@@ -2108,6 +2121,26 @@ class DeltasolCoordinator(DataUpdateCoordinator):
             self._bound_http_startup(now)
         self._apply_http_timing(context)
 
+    def reserve_deferred_http_startup(self):
+        """Reserve one native refresh when deferred commissioning is safe."""
+        timing = self.http_timing
+        if (
+            self.http_startup_trial
+            or timing.active
+            or timing.status != "deferred"
+            or not self.last_update_success
+            or self.http_recovery_reason
+            or not self._http_timing_allowed()
+            or (
+                timing.recovery_at is not None
+                and datetime.now(UTC) < timing.recovery_at
+            )
+        ):
+            return False
+        # Reserve before scheduling so repeated relay notifications coalesce.
+        self.http_startup_trial = True
+        return True
+
     def _bound_http_startup(self, now):
         """Retain the existing startup budget without a separate refresh loop."""
         if self.http_startup_trial:
@@ -2150,11 +2183,13 @@ class DeltasolCoordinator(DataUpdateCoordinator):
                 if self.http_startup_trial:
                     # Required startup verification is not a periodic preference.
                     timing.request()
+                    timing.status = "deferred"
             else:
                 timing.observe(context, count, evidence, spacing, duration, age, now)
             self._bound_http_startup(now)
             self._apply_http_timing(context)
             return
+        startup = self.http_startup_trial or timing.status == "deferred"
         if timing.check_health(context, count, evidence, spacing, duration, age, now):
             self._apply_http_timing(context)
         runtime = self._http_runtime
@@ -2181,17 +2216,26 @@ class DeltasolCoordinator(DataUpdateCoordinator):
                 count,
                 now,
                 duration=duration,
-                revalidate=timing.status == "deferred",
+                revalidate=startup,
             )
         ):
+            self.http_startup_trial = startup
+            self._bound_http_startup(now)
             self._apply_http_timing(context)
+        elif startup:
+            self.http_startup_trial = False
+            if timing.status == "queued":
+                timing.status = "deferred"
 
     def _stop_http_timing_on_failure(self):
         timing = self.http_timing
-        if timing.observe_failure(datetime.now(UTC)):
-            if self.http_startup_trial:
+        changed = timing.observe_failure(datetime.now(UTC))
+        if self.http_startup_trial:
+            self.http_startup_trial = False
+            if changed and timing.recovery_at is None:
                 timing.request()
-                self.http_startup_trial = False
+                timing.status = "deferred"
+        if changed:
             self._apply_http_timing(timing.context)
 
     def _update_http_cadence(self, reason):
