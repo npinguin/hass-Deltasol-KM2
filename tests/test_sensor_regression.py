@@ -314,7 +314,7 @@ class TelemetryContinuityTests(unittest.TestCase):
             node
             for node in tree.body
             if isinstance(node, ast.ClassDef)
-            and node.name == "DeltasolRelayCoordinator"
+            and node.name == "DeltasolVBusCoordinator"
         )
         methods = [
             node
@@ -1537,6 +1537,14 @@ class DeltasolSensorRegressionTests(unittest.TestCase):
         current[full].packet_at = UPDATE_TIME
         self.assertEqual(select(current, live, ())[short], full)
         self.assertEqual(select(current, live, {full})[short], short)
+        # Invalid data cannot outrank a valid cached equivalent observation.
+        current[full].value = None
+        self.assertEqual(select(current, live, {short}, allow_cached=True)[short], short)
+        # An actually verified fallback still takes precedence over cached data.
+        self.assertEqual(
+            select(current, live, {short}, {full}, allow_cached=True)[short], full
+        )
+        current[full].value = 55
         current[full].unit = "W"
         self.assertNotIn(short, ns["telemetry_equivalence_groups"](current, {})[0])
 

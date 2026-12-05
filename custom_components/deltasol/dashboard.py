@@ -388,7 +388,7 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
         if not enabled(entry):
             continue
         engineering = engineering_enabled(entry, user)
-        relay = entry.runtime_data.relay_coordinator
+        relay = entry.runtime_data.vbus_coordinator
         snapshot = relay.data if relay else None
         telemetry = entry.runtime_data.coordinator
         telemetry_current = telemetry.last_update_success
@@ -935,9 +935,9 @@ def ws_dashboard_subscribe(hass, connection, msg):
             if runtime:
                 # Visible native entities already own the coordinator cadence.
                 removers.append(runtime.coordinator.async_add_listener(schedule))
-                if runtime.relay_coordinator:
+                if runtime.vbus_coordinator:
                     removers.append(
-                        runtime.relay_coordinator.async_add_listener(schedule)
+                        runtime.vbus_coordinator.async_add_listener(schedule)
                     )
                 runtime.capture_listeners.add(schedule)
                 removers.append(
@@ -986,7 +986,7 @@ async def ws_engineering(hass, connection, msg):
         connection.send_error(msg["id"], "not_allowed", "Engineering is not enabled")
         return
     runtime = entry.runtime_data
-    relay = runtime.relay_coordinator
+    relay = runtime.vbus_coordinator
     discovery = relay.data if relay else None
     catalog = relay._configuration_catalog() if relay else None
     report = await async_get_config_entry_diagnostics(hass, entry)
@@ -1261,11 +1261,11 @@ async def ws_action(hass, connection, msg):
                 not enabled(entry)
                 or registered is None
                 or registered.config_entry_id != entry.entry_id
-                or not entry.runtime_data.relay_coordinator
+                or not entry.runtime_data.vbus_coordinator
             ):
                 raise HomeAssistantError("Configuration capability is unavailable")
             dispatched = True
-            await entry.runtime_data.relay_coordinator.async_set_configuration(
+            await entry.runtime_data.vbus_coordinator.async_set_configuration(
                 registered.unique_id,
                 None,
                 change_action=change_action,
@@ -1351,10 +1351,10 @@ async def save_reviewed_weekly_program(hass, call):
         not enabled(entry)
         or registered is None
         or registered.config_entry_id != entry.entry_id
-        or not entry.runtime_data.relay_coordinator
+        or not entry.runtime_data.vbus_coordinator
     ):
         raise HomeAssistantError("Weekly program is no longer available")
-    await entry.runtime_data.relay_coordinator.async_set_configuration(
+    await entry.runtime_data.vbus_coordinator.async_set_configuration(
         registered.unique_id,
         data["value"],
         review=WeeklyReview(

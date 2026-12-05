@@ -1435,19 +1435,22 @@ def select_equivalent_sensor_routes(
     """
     selected = {}
     for group in dict.fromkeys(groups.values()):
-        candidates = [key for key in group if key in current and key not in stale]
+        present = [key for key in group if key in current]
         alternatives = [key for key in group if key in fallback]
-        if allow_cached and not candidates and not alternatives:
-            candidates = [key for key in group if key in current and key in stale]
-        if candidates:
-            unit = current[candidates[0]].unit
+        values = {}
+        if present:
+            unit = current[present[0]].unit
             if unit in ("°C", "°F"):
                 unit = UnitOfTemperature.CELSIUS
             values = {
                 key: value
-                for key in candidates
+                for key in present
                 if (value := measurement_value(current[key], unit)) is not None
             }
+        # Validity precedes freshness. A newer invalid field is not evidence
+        # against an otherwise usable equivalent source.
+        candidates = [key for key in values if key not in stale]
+        if allow_cached and not candidates and not alternatives:
             candidates = list(values)
         if candidates:
             stamps = [getattr(current[key], "packet_at", None) for key in candidates]

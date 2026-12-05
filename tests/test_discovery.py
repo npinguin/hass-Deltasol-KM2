@@ -238,9 +238,7 @@ class HttpTimingTests(unittest.TestCase):
         owner.api = SimpleNamespace(parameter_timing=MagicMock())
         owner._lock = MagicMock()
         owner._lock.locked.return_value = False
-        snapshot = SimpleNamespace(
-            incomplete=False, failed_objects=(), known_relays={}
-        )
+        snapshot = SimpleNamespace(incomplete=False, failed_objects=(), known_relays={})
         step = namespace["_async_performance_step"]
         # Real VBus recovery precedes measurement attribution.
         asyncio.run(step(owner, snapshot, snapshot))
