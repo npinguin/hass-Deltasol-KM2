@@ -341,6 +341,15 @@ class HttpTimingTests(unittest.TestCase):
         self.assertTrue(slow.http_timing.startup_pending)
         slow.async_refresh.assert_not_awaited()
 
+        # The same-policy deferred trial resumes on an ordinary poll, not
+        # under the already exhausted startup budget or a second poller.
+        clock.now.return_value += timedelta(seconds=60)
+        slow._observe_http_timing({})
+        self.assertTrue(slow.http_timing.active)
+        self.assertFalse(slow.http_startup_trial)
+        self.assertEqual(slow.http_timing.candidate, 60)
+        slow.async_refresh.assert_not_awaited()
+
         interrupted = owner()
         interrupted.prepare_http_timing(runtime)
         interrupted.http_recovery_reason = "http_error"
@@ -445,7 +454,7 @@ class HttpTimingTests(unittest.TestCase):
         timing = self.measured()
         self.assertEqual(timing.status, "measured")
         self.assertEqual(len(timing.latest["samples"]), 4)
-        self.assertEqual(timing.interval("different"), discovery.DEFAULT_SCAN_INTERVAL)
+        self.assertEqual(timing.interval("different"), discovery.MIN_SCAN_INTERVAL)
 
     def test_recalibration_result_is_distinct_from_verified_profile(self):
         timing = self.measured()
@@ -477,7 +486,60 @@ class HttpTimingTests(unittest.TestCase):
         )
         timing.finish(self.now, "probe_budget_exhausted")
         self.assertIsNone(timing.latest)
-        self.assertEqual(timing.interval("gateway"), discovery.DEFAULT_SCAN_INTERVAL)
+        self.assertEqual(timing.interval("gateway"), discovery.MIN_SCAN_INTERVAL)
+
+    def test_changed_minimum_discards_only_unfinished_trial(self):
+        slow = discovery.HttpTiming(minimum_interval=60, periodic=False)
+        self.assertTrue(slow.start("gateway", 2, self.now, duration=0.1))
+        slow.finish(self.now, "startup_budget_exhausted")
+        checkpoint = slow.checkpoint()
+
+        same = discovery.HttpTiming(minimum_interval=60, periodic=False)
+        same.restore(checkpoint, "gateway")
+        self.assertTrue(same.startup_pending)
+        self.assertTrue(same.due(self.now))
+        same.start("gateway", 2, self.now, duration=0.1)
+        self.assertEqual(same.candidate, 60)
+
+        for stored in (
+            checkpoint,
+            {k: v for k, v in checkpoint.items() if k != "minimum_interval"},
+        ):
+            auto = discovery.HttpTiming(minimum_interval=0, periodic=False)
+            auto.restore(stored, "gateway")
+            self.assertFalse(auto.startup_pending)
+            self.assertEqual(auto.interval("gateway"), 5)
+            auto.start("gateway", 2, self.now, duration=0.1, revalidate=True)
+            self.assertEqual(auto.candidate, 1)
+            self.assertTrue(
+                auto.budget_available(self.now, include_next=True, startup=True)
+            )
+            self.sample(auto, 1, renewed=0)
+            self.assertEqual(auto.candidate, 2)
+            self.sample(auto, 2, renewed=0)
+            self.assertEqual(auto.candidate, 4)
+            self.sample(auto, 4)
+            self.sample(auto, 4)
+            self.assertEqual(auto.candidate, 5)
+            self.sample(auto, 5)
+            self.sample(auto, 5)
+            self.assertEqual(auto.interval("gateway"), 5)
+            self.assertEqual(auto.status, "measured")
+            self.assertIsNone(auto.next_due())
+
+    def test_changed_minimum_preserves_compatible_verified_fallback(self):
+        slow = discovery.HttpTiming(minimum_interval=60, periodic=False)
+        slow.start("gateway", 2, self.now, duration=0.1)
+        self.sample(slow, 60)
+        self.sample(slow, 60)
+        self.assertEqual(slow.latest["interval_seconds"], 60)
+        auto = discovery.HttpTiming(minimum_interval=0, periodic=False)
+        auto.restore(slow.checkpoint(), "gateway")
+        self.assertEqual(auto.interval("gateway"), 60)
+        self.assertTrue(auto.requested)
+        auto.start("gateway", 2, self.now, duration=0.1)
+        self.assertEqual(auto.candidate, 1)
+        self.assertEqual(auto.latest, slow.latest)
 
     def test_early_foreground_reads_are_not_probe_windows(self):
         timing = self.timing
@@ -498,7 +560,7 @@ class HttpTimingTests(unittest.TestCase):
         restored.restore(timing.checkpoint(), "different")
         self.assertIsNone(restored.latest)
         self.assertEqual(
-            restored.interval("different"), discovery.DEFAULT_SCAN_INTERVAL
+            restored.interval("different"), discovery.MIN_SCAN_INTERVAL
         )
 
     def test_user_minimum_and_missing_evidence_preserve_safe_interval(self):
@@ -507,7 +569,7 @@ class HttpTimingTests(unittest.TestCase):
         self.assertEqual(timing.candidate, 60)
         self.assertEqual(timing.interval("gateway"), 60)
         self.assertFalse(self.timing.start(None, 0, self.now))
-        self.assertEqual(self.timing.interval(None), discovery.DEFAULT_SCAN_INTERVAL)
+        self.assertEqual(self.timing.interval(None), discovery.MIN_SCAN_INTERVAL)
 
     def test_context_change_recommissions_with_periodic_opt_out(self):
         timing = self.measured()
@@ -521,7 +583,7 @@ class HttpTimingTests(unittest.TestCase):
         self.assertIsNone(timing.latest)
         self.assertTrue(timing.due(self.now))
         self.assertEqual(
-            timing.interval("replacement"), discovery.DEFAULT_SCAN_INTERVAL
+            timing.interval("replacement"), discovery.MIN_SCAN_INTERVAL
         )
 
     def test_sustained_request_failure_retains_previous_working_interval(self):
@@ -573,7 +635,7 @@ class HttpTimingTests(unittest.TestCase):
             )
             self.assertEqual(changed, index == 2)
         self.assertIsNone(timing.latest)
-        self.assertEqual(timing.interval("gateway"), discovery.DEFAULT_SCAN_INTERVAL)
+        self.assertEqual(timing.interval("gateway"), discovery.MIN_SCAN_INTERVAL)
         self.assertEqual(timing.status, "rolled_back")
 
 
