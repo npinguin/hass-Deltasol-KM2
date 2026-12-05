@@ -1189,6 +1189,7 @@ class VBusPerformanceTests(unittest.TestCase):
                 "_calibration_block_reason",
                 "_complete_performance",
                 "_sync_transport_timing",
+                "_operating_timing_key",
             )
         ]
         parameters = importlib.import_module(f"{PACKAGE}.parameters")
@@ -1198,7 +1199,11 @@ class VBusPerformanceTests(unittest.TestCase):
         snapshot.known_relays = {}
         test = discovery.VBusPerformanceTest(periodic=False, keep_connected=False)
         test.request_recalibration()
-        transport = {"minimum_cooldown_seconds": 0, "default_idle_seconds": 10}
+        transport = {
+            "minimum_cooldown_seconds": 0,
+            "default_idle_seconds": 10,
+            "cooldown_seconds": 1.5,
+        }
         health = {"sessions": 0, "tcp_connections": 0, "occupied_grant_seconds": 0}
         clock = iter(range(1000))
 
@@ -1245,6 +1250,7 @@ class VBusPerformanceTests(unittest.TestCase):
 
         class Owner(SimpleNamespace):
             _sync_transport_timing = namespace["_sync_transport_timing"]
+            _operating_timing_key = namespace["_operating_timing_key"]
             _complete_performance = namespace["_complete_performance"]
             _calibration_block_reason = namespace["_calibration_block_reason"]
 
@@ -1270,9 +1276,21 @@ class VBusPerformanceTests(unittest.TestCase):
             _pending_weekly_owners=set(),
             has_priority_control_work=MagicMock(return_value=False),
             _background_read_gap=MagicMock(return_value=5),
+            _operating_ids=MagicMock(return_value=set(snapshot.capabilities)),
+            _operating_timing_context=None,
             _reset_operating_timing=MagicMock(),
         )
         owner._sync_transport_timing(snapshot)
+        owner._operating_timing_context = owner._operating_timing_key(
+            snapshot, transport
+        )
+        owner._sync_transport_timing(snapshot)
+        owner._reset_operating_timing.assert_not_called()
+        namespace["find_profile"].return_value = (None, object())
+        owner._sync_transport_timing(snapshot)
+        owner._reset_operating_timing.assert_called_once()
+        owner._operating_timing_context = None
+        namespace["find_profile"].return_value = (None, snapshot.controller)
         owner.telemetry.fallback_keys.add("verified_alternative")
         self.assertIsNone(owner._calibration_block_reason(snapshot))
         owner.telemetry.last_update_success = False
@@ -1667,15 +1685,15 @@ class StartupCommissioningTests(unittest.IsolatedAsyncioTestCase):
             Path(__file__).resolve().parents[1]
             / "custom_components/deltasol/__init__.py"
         )
-        method = next(
+        methods = [
             node
             for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
             if isinstance(node, ast.FunctionDef)
-            and node.name == "_observe_operating_timing"
-        )
+            and node.name in ("_observe_operating_timing", "_operating_timing_key")
+        ]
         namespace = {"ceil": ceil}
         exec(  # noqa: S102
-            compile(ast.Module(body=[method], type_ignores=[]), str(path), "exec"),
+            compile(ast.Module(body=methods, type_ignores=[]), str(path), "exec"),
             namespace,
         )
         observe = namespace["_observe_operating_timing"]
@@ -1728,6 +1746,9 @@ class StartupCommissioningTests(unittest.IsolatedAsyncioTestCase):
                     _operating_timing_occupied=0.0,
                     _operating_timing_cycles=[],
                     _reset_operating_timing=MagicMock(),
+                )
+                owner._operating_timing_key = types.MethodType(
+                    namespace["_operating_timing_key"], owner
                 )
                 observe(owner, previous, result, scope, metrics)
                 self.assertEqual(owner._operating_timing_cycles, [expected])

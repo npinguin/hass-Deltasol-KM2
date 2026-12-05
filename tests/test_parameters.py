@@ -9275,6 +9275,9 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                         async def mixed_read(*_, owner=owner, order=order, **kwargs):
                             selected = kwargs["scope"]
                             order.append("P3" if selected.rotate_inventory else "P1")
+                            kwargs["grant_metrics"]["sessions"] += (
+                                3 if selected.rotate_inventory else 1
+                            )
                             self.assertEqual(
                                 selected.names,
                                 set() if selected.rotate_inventory else {"operating"},
@@ -9292,14 +9295,22 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                                 owner.has_priority_control_work(allow_measurements=True)
                             )
 
+                        def observe_timing(
+                            _previous, _result, scope, metrics, order=order
+                        ):
+                            self.assertFalse(scope.rotate_inventory)
+                            self.assertEqual(metrics["sessions"], 1)
+                            order.append("P1 timing")
+
                         namespace["refresh_relay_modes"] = AsyncMock(
                             side_effect=mixed_read
                         )
+                        owner._observe_operating_timing.side_effect = observe_timing
                         owner._async_refresh_missing_measurements.side_effect = (
                             measurement
                         )
                         self.assertIs(await refresh(owner), snapshot)
-                        self.assertEqual(order, ["P1", "P2", "P3"])
+                        self.assertEqual(order, ["P1", "P1 timing", "P2", "P3"])
                         self.assertEqual(
                             snapshot.due_scope.call_args.kwargs["lead"], timedelta(0)
                         )

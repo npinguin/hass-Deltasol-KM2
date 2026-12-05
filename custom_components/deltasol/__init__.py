@@ -2645,17 +2645,16 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             (self.api.product_details or {}).get(key)
             for key in ("product", "version", "build")
         )
-        profile = None
-        if (
-            timing
-            and snapshot
+        current = bool(
+            snapshot
             and snapshot.controller
             and self.telemetry.last_update_success
-            and find_profile(self.telemetry.observed_inventory)[1]
-            == snapshot.controller
+            and find_profile(self.telemetry.observed_inventory)[1] == snapshot.controller
             and not self._control_recovery
             and not self._pending_relay_recovery
-        ):
+        )
+        profile = None
+        if timing and current:
             test.reconcile_live_context(
                 snapshot, timing.get("rejected_report"), datetime.now(UTC)
             )
@@ -2665,11 +2664,10 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                 timing["default_idle_seconds"],
             )
         self.api.configure_parameter_timing(profile)
-        if (
-            not snapshot
-            or not snapshot.controller
-            or not self.telemetry.last_update_success
-            or (profile["report"] if profile else None) != timing.get("report")
+        if self._operating_timing_context is not None and (
+            not current
+            or self._operating_timing_context
+            != self._operating_timing_key(snapshot, self.api.parameter_timing())
         ):
             self._reset_operating_timing()
 
@@ -2696,26 +2694,29 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             if is_operating_control(cap.setting)
         }
 
-    def _observe_operating_timing(self, previous, result, scope, metrics):
-        """Measure routine grant cost for each completely renewed operating cohort."""
-        timing = self.api.parameter_timing()
-        load = timing.get("communication_load", {}).get("target_percent")
-        report = timing.get("report")
+    def _operating_timing_key(self, snapshot, timing):
+        """Bind measured operating cost to the actual live cohort and policy."""
         gap = timing.get("background_gap_seconds")
         if gap is None:
             gap = timing.get("cooldown_seconds")
-        if gap is None or not previous or not result.controller:
+        if gap is None or not snapshot or not snapshot.controller:
+            return None
+        return (
+            snapshot.controller,
+            snapshot.changeset,
+            timing.get("report"),
+            gap,
+            timing.get("communication_load", {}).get("target_percent"),
+            frozenset(self._operating_ids(snapshot)),
+        )
+
+    def _observe_operating_timing(self, previous, result, scope, metrics):
+        """Measure routine grant cost for each completely renewed operating cohort."""
+        context = self._operating_timing_key(result, self.api.parameter_timing())
+        if context is None or not previous:
             self._reset_operating_timing()
             return
-        ids = self._operating_ids(result)
-        context = (
-            result.controller,
-            result.changeset,
-            report,
-            gap,
-            load,
-            frozenset(ids),
-        )
+        _, _, _, gap, load, ids = context
         if self._operating_timing_context != context:
             self._reset_operating_timing()
             self._operating_timing_context = context
@@ -3592,8 +3593,8 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             )
             inventory_after = device_inventory(live_after)
             if (
-                find_profile(inventory_after)[1] != snapshot.controller
-                or self.telemetry.fallback_keys
+                not self.telemetry.last_update_success
+                or find_profile(inventory_after)[1] != snapshot.controller
             ):
                 reason = reason or "http_not_current"
             elif not set(names.items()) <= set(
@@ -3632,8 +3633,8 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             if not test.active:
                 if (
                     candidate is not None
+                    and self.telemetry.last_update_success
                     and find_profile(inventory_after)[1] == snapshot.controller
-                    and not self.telemetry.fallback_keys
                     and (
                         getattr(error, "phase", None)
                         in ("acquire", "response", "release")
@@ -3905,7 +3906,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                     # A missing measurement can already have an eligible P2
                     # read before fallback_keys contains a published result.
                     # Only reserve P3 inventory for timing when no such read
-                    # is admitted; use the same retry-aware plan for splitting.
+                    # is admitted; reuse the existing retry-aware plan.
                     if reserve:
                         reserve = not bool(
                             self._due_measurement_plans(
