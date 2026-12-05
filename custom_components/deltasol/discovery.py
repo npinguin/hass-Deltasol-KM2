@@ -802,17 +802,18 @@ class VBusPerformanceTest:
             self.clear_probe_retry()
             self.commissioning_status = "insufficient_timing_evidence"
             return False
-        if self.renewal_after_revision is not None and (
-            revision <= self.renewal_after_revision or not renewed
-        ):
-            # A previously attributed window remains valid even when a
-            # later ordinary poll is not itself comparable.
-            if (
+        # A previously attributed window remains valid even when a
+        # later ordinary poll is not itself comparable.
+        if (
+            self.renewal_after_revision is not None
+            and (revision <= self.renewal_after_revision or not renewed)
+            and (
                 self.last_probe_http_revision is None
                 or self.last_probe_http_revision <= self.renewal_after_revision
-            ):
-                self.wait_reason = "awaiting_http_renewal"
-                return False
+            )
+        ):
+            self.wait_reason = "awaiting_http_renewal"
+            return False
         return True
 
     def _timing_sample(self, sample, http_context):
