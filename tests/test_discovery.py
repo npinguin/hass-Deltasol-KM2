@@ -250,6 +250,7 @@ class HttpTimingTests(unittest.TestCase):
             and node.name
             in (
                 "prepare_http_timing",
+                "reserve_deferred_http_startup",
                 "_bound_http_startup",
                 "_observe_http_timing",
                 "_stop_http_timing_on_failure",
@@ -266,6 +267,7 @@ class HttpTimingTests(unittest.TestCase):
 
         class HttpOwner(SimpleNamespace):
             prepare_http_timing = namespace["prepare_http_timing"]
+            reserve_deferred_http_startup = namespace["reserve_deferred_http_startup"]
             _bound_http_startup = namespace["_bound_http_startup"]
             _observe_http_timing = namespace["_observe_http_timing"]
             _stop_http_timing_on_failure = namespace["_stop_http_timing_on_failure"]
@@ -339,12 +341,17 @@ class HttpTimingTests(unittest.TestCase):
         self.assertEqual(warm.update_interval, timedelta(seconds=6))
         warm._observe_http_timing({})
         self.assertFalse(warm.http_timing.active)
+        self.assertFalse(warm.reserve_deferred_http_startup())
         warm._http_timing_allowed.return_value = True
+        self.assertTrue(warm.reserve_deferred_http_startup())
+        self.assertFalse(warm.reserve_deferred_http_startup())
+        self.assertTrue(warm.http_startup_trial)
         warm._observe_http_timing({})
         self.assertTrue(warm.http_timing.active)
         self.assertTrue(warm.http_timing.confirming)
         self.assertEqual(warm.http_timing.candidate, 6)
-        self.assertFalse(warm.http_startup_trial)
+        self.assertTrue(warm.http_startup_trial)
+        self.assertEqual(warm.http_timing.samples, [])
         for _ in range(2):
             clock.now.return_value += timedelta(seconds=6)
             warm.http_statistics.update(
@@ -357,6 +364,28 @@ class HttpTimingTests(unittest.TestCase):
         self.assertEqual(warm.http_timing.status, "measured")
         self.assertIsNone(warm.http_timing.next_due())
         warm.async_refresh.assert_not_awaited()
+
+        deferred = owner()
+        deferred._http_timing_allowed.return_value = False
+        deferred.prepare_http_timing(runtime)
+        self.assertEqual(
+            deferred.update_interval,
+            timedelta(seconds=discovery.DEFAULT_SCAN_INTERVAL),
+        )
+        self.assertFalse(deferred.reserve_deferred_http_startup())
+        deferred._observe_http_timing({})
+        self.assertEqual(deferred.http_timing.status, "deferred")
+        deferred._http_timing_allowed.return_value = True
+        self.assertTrue(deferred.reserve_deferred_http_startup())
+        self.assertFalse(deferred.reserve_deferred_http_startup())
+        deferred._stop_http_timing_on_failure()
+        self.assertFalse(deferred.http_startup_trial)
+        self.assertEqual(deferred.http_timing.status, "deferred")
+        self.assertTrue(deferred.reserve_deferred_http_startup())
+        deferred._observe_http_timing({})
+        self.assertTrue(deferred.http_timing.active)
+        self.assertTrue(deferred.http_startup_trial)
+        self.assertEqual(deferred.http_timing.samples, [])
 
         failed = owner()
         failed.prepare_http_timing(runtime)
@@ -1099,7 +1128,10 @@ class StartupCommissioningTests(unittest.IsolatedAsyncioTestCase):
         runtime = SimpleNamespace(
             closing=False,
             relay_coordinator=relay,
-            coordinator=SimpleNamespace(http_startup_trial=True),
+            coordinator=SimpleNamespace(
+                http_startup_trial=True,
+                reserve_deferred_http_startup=MagicMock(return_value=False),
+            ),
             checkpoint_error="checkpoint_waiting_for_controller",
             capture=None,
             discovery_retry_after=None,
