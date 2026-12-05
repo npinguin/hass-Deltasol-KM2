@@ -628,6 +628,7 @@ const CALIBRATION_COPY={
     "Recent attempts": "Recente pogingen",
     "Calibration": "Herkalibratie",
     "Effective communication load": "Effectieve communicatiebelasting",
+    "Benchmark communication load": "Gemeten benchmarkbelasting",
     "Operating refresh target": "Doelinterval operationele verversing",
     "Coordinator refresh interval": "Verversingsinterval coordinator",
     "Latest attempt applied": "Laatste poging toegepast",
@@ -667,6 +668,7 @@ const CALIBRATION_COPY={
     "Recent attempts": "Tentatives récentes",
     "Calibration": "Étalonnage",
     "Effective communication load": "Charge de communication effective",
+    "Benchmark communication load": "Charge mesurée du benchmark",
     "Operating refresh target": "Intervalle cible de rafraîchissement opérationnel",
     "Coordinator refresh interval": "Intervalle de rafraîchissement du coordinateur",
     "Latest attempt applied": "Dernière tentative appliquée",
@@ -706,6 +708,7 @@ const CALIBRATION_COPY={
     "Recent attempts": "Letzte Versuche",
     "Calibration": "Kalibrierung",
     "Effective communication load": "Effektive Kommunikationslast",
+    "Benchmark communication load": "Gemessene Benchmark-Last",
     "Operating refresh target": "Zielintervall für Betriebswerte",
     "Coordinator refresh interval": "Aktualisierungsintervall des Koordinators",
     "Latest attempt applied": "Letzter Versuch angewendet",
@@ -745,6 +748,7 @@ const CALIBRATION_COPY={
     "Recent attempts": "Tentativi recenti",
     "Calibration": "Calibrazione",
     "Effective communication load": "Carico di comunicazione effettivo",
+    "Benchmark communication load": "Carico misurato del benchmark",
     "Operating refresh target": "Intervallo obiettivo di aggiornamento operativo",
     "Coordinator refresh interval": "Intervallo di aggiornamento del coordinatore",
     "Latest attempt applied": "Ultimo tentativo applicato",
@@ -1309,7 +1313,7 @@ class ResolDashboard extends HTMLElement {
         technical+='<h3>'+escape(this.t("Session timings"))+'</h3>'+Object.entries(a.phase_timings||{}).map(([phase,t])=>line(phase,t.average_seconds," s")+ '<small>'+escape(this.t("Maximum"))+': '+escape(value(t.maximum_seconds," s"))+' · '+escape(this.t("Last"))+': '+escape(value(t.last_seconds," s"))+'</small>').join("");
         const timing=a.effective_timing||{},load=timing.communication_load||{};
         body+=metric(load,"Communication load","observed_percent"," %")+metric(load,"Effective communication load","target_percent"," %");
-        technical+=metric(load,"Maximum communication load","maximum_percent"," %")+metric(load,"Load observation window","window_seconds"," s")+metric(load,"Own grant time","occupied_seconds"," s")+metric(timing,"Operating refresh target","operational_target_seconds"," s")+metric(timing,"Coordinator refresh interval","coordinator_refresh_seconds"," s");
+        technical+=metric(load,"Maximum communication load","maximum_percent"," %")+metric(load,"Benchmark communication load","benchmark_percent"," %")+metric(load,"Load observation window","window_seconds"," s")+metric(load,"Own grant time","occupied_seconds"," s")+metric(timing,"Operating refresh target","operational_target_seconds"," s")+metric(timing,"Coordinator refresh interval","coordinator_refresh_seconds"," s");
         body+=metric(timing,"Effective cooldown","cooldown_seconds"," s")+metric(timing,"Effective background gap","effective_background_gap_seconds"," s")+metric(timing,"TCP idle timeout","idle_seconds"," s")+metric(a,"Effective batch limit","capture_batch_limit")+details(row,rateDetails(a)+metric(a,"Batch limit source","capture_batch_source")+technical);
       }else if(row.role==="vbus_performance"){
         body+=metric(a,"Calibration","commissioning_status")+dateLine("Last recalibration",a.last_recalibration_at)+metric(a,"Calibration result","last_recalibration_result")+dateLine("Last verified profile",a.last_verified_at)+dateLine("Next recalibration",a.next_due);

@@ -2690,7 +2690,8 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
         timing = self.api.parameter_timing()
         load = timing.get("communication_load", {}).get("target_percent")
         report = timing.get("report")
-        if not report or not load or not previous or not result.controller:
+        gap = timing.get("background_gap_seconds")
+        if not report or gap is None or not previous or not result.controller:
             self._reset_operating_timing()
             return
         ids = self._operating_ids(result)
@@ -2728,16 +2729,15 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
         if occupied <= 0 or elapsed <= 0:
             return
         self._operating_timing_pending.difference_update(renewed)
-        self._operating_timing_elapsed += elapsed
+        self._operating_timing_elapsed += elapsed + metrics["sessions"] * gap
         self._operating_timing_occupied += occupied
         if self._operating_timing_pending:
             return
-        # The measured budget includes all necessary grants, not just the
-        # scalar benchmark. Keep headroom for scheduling and other bus users.
-        duration = max(
-            self._operating_timing_elapsed,
-            self._operating_timing_occupied * 100 / load,
-        )
+        # Use the actual routine grant costs and verified spacing, not the
+        # occupancy of a different benchmark. Respect an explicit load cap.
+        duration = self._operating_timing_elapsed
+        if load:
+            duration = max(duration, self._operating_timing_occupied * 100 / load)
         self._operating_timing_cycles = [
             *self._operating_timing_cycles[-1:],
             max(1, ceil(duration * 1.15)),
@@ -3392,7 +3392,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             for _ in range(limit):
                 if self.runtime.closing or self.closing:
                     break
-                if self.api.parameter_load_wait(probe=True) > 0:
+                if self.api.parameter_load_wait() > 0:
                     test.wait_reason = "communication_load_limit"
                     return
                 before = len(test.samples)
@@ -4013,6 +4013,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                             "availability",
                         )
             grant_metrics = {
+                "sessions": 0,
                 "elapsed_seconds": 0.0,
                 "occupied_seconds": 0.0,
                 "faulted": False,

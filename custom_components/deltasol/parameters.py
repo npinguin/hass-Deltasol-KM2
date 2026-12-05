@@ -2436,7 +2436,7 @@ async def parameter_read_slot(
                     api.parameter_cooldown_remaining(minimum_gap) if minimum_gap else 0
                 )
             if budgeted:
-                budget_delay = api.parameter_load_wait(probe=probe_gap is not None)
+                budget_delay = api.parameter_load_wait()
                 if defer_budget and budget_delay > 0:
                     yield False
                     return
@@ -2498,7 +2498,11 @@ async def refresh_relay_modes(
                             after = telemetry.api.parameter_transport_health() or {}
                             # The owner is still held: unrelated capture and
                             # foreground grants cannot enter these deltas.
-                            if after.get("sessions", 0) > before.get("sessions", 0):
+                            sessions = after.get("sessions", 0) - before.get(
+                                "sessions", 0
+                            )
+                            if sessions > 0:
+                                grant_metrics["sessions"] += sessions
                                 grant_metrics["elapsed_seconds"] += (
                                     monotonic() - started
                                 )
@@ -2663,19 +2667,10 @@ class RelayParameters:
             for start, end in intervals
         )
 
-    def _load_target(self, *, probe=False):
-        user_limit = self.maximum_load / 100 if self.maximum_load else None
-        measured = (
-            self._timing_profile.get("load_fraction")
-            if self._timing_profile and not probe
-            else None
-        )
-        limits = [
-            limit
-            for limit in (user_limit, measured)
-            if type(limit) in (int, float) and 0 < limit <= 1
-        ]
-        return min(limits, default=None)
+    def _load_target(self):
+        # A scalar benchmark's occupancy is not a capacity limit for other
+        # workloads. Automatic pacing is the verified gap between grants.
+        return self.maximum_load / 100 if self.maximum_load else None
 
     def communication_load(self):
         intervals, _ = self._load_observation
@@ -2683,9 +2678,15 @@ class RelayParameters:
         window = min(LOAD_WINDOW_SECONDS, max(0, now - self._load_started))
         occupied = self._occupied_seconds(intervals, now)
         target = self._load_target()
+        benchmark = (
+            self._timing_profile.get("load_fraction") if self._timing_profile else None
+        )
         return {
             "maximum_percent": self.maximum_load or None,
             "target_percent": round(target * 100, 2) if target is not None else None,
+            "benchmark_percent": (
+                round(benchmark * 100, 2) if benchmark is not None else None
+            ),
             "window_seconds": round(window, 3),
             "occupied_seconds": round(occupied, 3),
             "observed_percent": (
@@ -2696,14 +2697,14 @@ class RelayParameters:
             "basis": "own_grants_including_release_verification",
         }
 
-    def load_wait(self, *, probe=False):
-        """Admit ordinary work when a measured grant fits the rolling budget.
+    def load_wait(self):
+        """Admit ordinary work when a grant fits the explicit rolling budget.
 
         Necessary control and recovery bypass admission. An individual grant
         may exceed the target; allow it once the previous budget has drained.
         """
         intervals, last_cost = self._load_observation
-        target = self._load_target(probe=probe)
+        target = self._load_target()
         if target is None or not intervals:
             return 0
         now = monotonic()

@@ -7965,6 +7965,7 @@ class ParameterTests(unittest.TestCase):
         self.assertEqual(timing["background_gap_seconds"], 0)
         self.assertEqual(timing["idle_seconds"], 2)
         self.assertEqual(timing["communication_load"]["target_percent"], 50)
+        self.assertEqual(timing["communication_load"]["benchmark_percent"], 80)
         owner._failure_streak = 3
         self.assertEqual(owner.timing()["cooldown_seconds"], 10)
         owner.configure_timing(None)
@@ -7973,6 +7974,29 @@ class ParameterTests(unittest.TestCase):
         owner._failure_streak = 0
         self.assertEqual(owner.timing()["cooldown_seconds"], 1.5)
         self.assertEqual(owner.timing()["idle_seconds"], 10)
+
+    def test_scalar_occupancy_does_not_limit_larger_automatic_grants(self):
+        profile = {"report": "verified", "gap": 0, "idle": 2, "load_fraction": 0.0226}
+        owner = parameters.RelayParameters("gateway", "password")
+        owner.configure_timing(profile)
+        with patch.object(parameters, "monotonic", return_value=100):
+            owner._load_started = 0
+            owner._load_observation = (((90, 91.345),), 0.03)
+            load = owner.communication_load()
+            self.assertEqual(load["benchmark_percent"], 2.26)
+            self.assertIsNone(load["target_percent"])
+            self.assertEqual(owner.load_wait(), 0)
+            self.assertEqual(owner.timing()["background_gap_seconds"], 0)
+
+            limited = parameters.RelayParameters("gateway", "password", maximum_load=10)
+            limited.configure_timing(profile)
+            limited._load_observation = (((90, 91.345),), 0.03)
+            self.assertEqual(limited.communication_load()["target_percent"], 10)
+            self.assertEqual(limited.load_wait(), 0)
+            limited._load_observation = (((90, 96),), 1)
+            self.assertGreater(limited.load_wait(), 0)
+            limited.configure_timing(None)
+            self.assertGreater(limited.load_wait(), 0)
 
     def test_transport_phase_totals_preserve_previous_snapshot(self):
         self.api._record_session(None, None, 1.25, 0.25, 0.5)
@@ -9737,6 +9761,7 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
         source.api.relay_discovery_batches = measured_batches
         source.api.parameter_transport_health = lambda: dict(health)
         metrics = {
+            "sessions": 0,
             "elapsed_seconds": 0.0,
             "occupied_seconds": 0.0,
             "faulted": False,
@@ -9759,6 +9784,7 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
         await foreground
         self.assertEqual(order, ["first", "action", "second"])
         self.assertEqual(metrics["occupied_seconds"], 4)
+        self.assertEqual(metrics["sessions"], 2)
         self.assertEqual(health["occupied_grant_seconds"], 14)
         self.assertFalse(metrics["faulted"])
 

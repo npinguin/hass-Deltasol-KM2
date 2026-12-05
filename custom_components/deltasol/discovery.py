@@ -1050,8 +1050,8 @@ class VBusPerformanceTest:
                     max(2, ceil(1.15 * max(s["timing"]["actual_gap"] for s in reused))),
                 )
             if gap < idle <= 10:
-                # Use the same observed grant-occupancy counter as normal
-                # admission. Rounded phase durations are not load evidence.
+                # Retain this workload's observed occupancy as diagnostic
+                # evidence, not a capacity ceiling for other workloads.
                 occupied = sum(sample.get("occupied_seconds", 0) for sample in verified)
                 observation = sum(
                     sample["elapsed_seconds"] + sample["timing"]["actual_gap"]

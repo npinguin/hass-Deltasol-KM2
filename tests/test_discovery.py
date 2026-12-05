@@ -22,6 +22,7 @@ from collections import Counter
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
+from math import ceil
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from time import perf_counter
@@ -1585,6 +1586,66 @@ class StartupCommissioningTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(interval(owner, result), timedelta(seconds=5))
         result.inventory_cursor = None
         self.assertEqual(interval(owner, result), timedelta(seconds=10))
+
+    def test_operating_cadence_uses_actual_grants_spacing_and_explicit_limit(self):
+        path = (
+            Path(__file__).resolve().parents[1]
+            / "custom_components/deltasol/__init__.py"
+        )
+        method = next(
+            node
+            for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
+            if isinstance(node, ast.FunctionDef)
+            and node.name == "_observe_operating_timing"
+        )
+        namespace = {"ceil": ceil}
+        exec(  # noqa: S102
+            compile(ast.Module(body=[method], type_ignores=[]), str(path), "exec"),
+            namespace,
+        )
+        observe = namespace["_observe_operating_timing"]
+        controller = object()
+        previous = SimpleNamespace(observation_times={"control": 1})
+        result = SimpleNamespace(
+            controller=controller,
+            changeset=1,
+            observation_times={"control": 2},
+            incomplete=False,
+            failed_objects=(),
+        )
+        scope = SimpleNamespace(routine=True, objects=())
+        metrics = {
+            "sessions": 2,
+            "elapsed_seconds": 2.0,
+            "occupied_seconds": 1.0,
+            "faulted": False,
+        }
+        for load, gap, expected in ((None, 0, 3), (None, 1.5, 6), (10, 1.5, 12)):
+            with self.subTest(load=load, gap=gap):
+                owner = SimpleNamespace(
+                    api=SimpleNamespace(
+                        parameter_timing=lambda load=load, gap=gap: {
+                            "report": "verified",
+                            "background_gap_seconds": gap,
+                            "communication_load": {
+                                "target_percent": load,
+                                "benchmark_percent": 2.26,
+                            },
+                        }
+                    ),
+                    _operating_ids=MagicMock(return_value={"control"}),
+                    _operating_timing_context=(
+                        controller, 1, "verified", frozenset({"control"})
+                    ),
+                    _operating_timing_pending={"control"},
+                    _operating_timing_elapsed=0.0,
+                    _operating_timing_occupied=0.0,
+                    _operating_timing_cycles=[],
+                    _reset_operating_timing=MagicMock(),
+                )
+                observe(owner, previous, result, scope, metrics)
+                self.assertEqual(owner._operating_timing_cycles, [expected])
+                owner._reset_operating_timing.assert_not_called()
 
     async def test_optional_probe_repeats_respect_operational_deadline(self):
         path = (

@@ -3658,8 +3658,21 @@ async def qualify(directory, phase):
         assert {d.name for d in capture.candidates} == qualification_names
         assert capture.catalog.matches(ADDRESS, CHANGESET)
         assert len(capture.catalog.definitions) == 15680
-        await refresh_external_inventory(vbus_owner(entry.runtime_data))
+        relay = vbus_owner(entry.runtime_data)
+        started = time.monotonic()
+        await refresh_external_inventory(relay)
         await hass.async_block_till_done()
+        print(
+            "NATIVE_CONTRACT post-reload archive "
+            + json.dumps(
+                {
+                    "seconds": time.monotonic() - started,
+                    "controls": len(relay.data.configuration),
+                    "timing": relay.api.parameter_timing(),
+                }
+            ),
+            flush=True,
+        )
         diagnostic = await async_get_config_entry_diagnostics(hass, entry)
         assert (
             diagnostic["configuration_discovery"]["catalogue_source"]["compatibility"]
