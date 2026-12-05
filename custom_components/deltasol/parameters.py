@@ -765,6 +765,10 @@ class ConfigurationWriteUncertain(VBusError):
         self.observed = observed
 
 
+class ReadDeferred(Exception):
+    """Ordinary work is not admitted; no transport operation failed."""
+
+
 @dataclass(frozen=True)
 class RefreshScope:
     """Read exact dependent properties or recover an entire failed object."""
@@ -813,6 +817,9 @@ class RelayDiscovery:
     property_reasons: dict[str, str] = field(default_factory=dict)
     # Runtime-only cursor; a restart independently revalidates the inventory.
     inventory_cursor: str | None = None
+    # Unexecuted property names and the proposed next cursor of a paused turn.
+    # This is scheduling evidence, never authority or persisted controller state.
+    inventory_pending: tuple[frozenset[str], str | None] | None = None
 
     @property
     def selector_coverage(self):
@@ -2481,7 +2488,10 @@ async def refresh_relay_modes(
                     telemetry.api,
                     background_gap,
                     budgeted=background_gap is not None,
-                ):
+                    defer_budget=bool(scope and scope.routine and progress),
+                ) as admitted:
+                    if not admitted:
+                        raise ReadDeferred
                     if guard is not None:
                         guard()
                     if not telemetry.last_update_success:
@@ -2546,7 +2556,7 @@ async def refresh_relay_modes(
                 try:
                     operation = (
                         batches.throw(result)
-                        if isinstance(result, VBusTransientError)
+                        if isinstance(result, (VBusTransientError, ReadDeferred))
                         else batches.send(result)
                     )
                 except StopIteration as finished:
@@ -2561,6 +2571,10 @@ async def refresh_relay_modes(
                     continue
             try:
                 result = await read(operation)
+            except ReadDeferred as deferred:
+                if grant_metrics is not None:
+                    grant_metrics["deferred"] = True
+                result = deferred
             except VBusTransientError as error:
                 # The existing generator owns partial-scope reconciliation.
                 # An interrupted first grant raises; a later failure can
@@ -3349,7 +3363,8 @@ class RelayParameters:
             new_names = set()
             fresh = {}
             selectors_unchanged = False
-            if scope.rotate_inventory:
+            resume = previous.inventory_pending if scope.rotate_inventory else None
+            if scope.rotate_inventory and resume is None:
                 selector_hints, fresh, _, selector_cursor, selector_total = (
                     read_selectors(session, changeset, contracts)
                 )
@@ -3447,7 +3462,10 @@ class RelayParameters:
                 and status == previous.group_status
                 and module_flags == previous.module_flags
             )
-            if scope.rotate_inventory:
+            if resume is not None:
+                rotating, inventory_cursor = resume
+                names.update(rotating - scope.monitoring_disabled)
+            elif scope.rotate_inventory:
                 rotating, inventory_cursor = inventory_rotation(
                     profile, contracts, candidates, previous, scope, hints, new_names
                 )
@@ -3516,6 +3534,9 @@ class RelayParameters:
                 selector_cursor=selector_cursor,
                 selector_total=selector_total,
                 inventory_cursor=inventory_cursor,
+                inventory_pending=(
+                    None if scope.rotate_inventory else previous.inventory_pending
+                ),
                 property_reasons={
                     **{
                         name: reason
@@ -3636,9 +3657,9 @@ class RelayParameters:
         )
         local_plan = (
             scoped
-            and scope.names
+            and (scope.names or (scope.rotate_inventory and previous.inventory_pending))
             and not scope.relays
-            and not scope.rotate_inventory
+            and (not scope.rotate_inventory or previous.inventory_pending is not None)
             and not scope.objects
             and not scope.owners
             and not scope.recovery_relays
@@ -3658,7 +3679,10 @@ class RelayParameters:
                 read_scoped if scoped else read,
             )
         )
-        snapshot, settings, hints, completed = yield operation
+        try:
+            snapshot, settings, hints, completed = yield operation
+        except ReadDeferred:
+            return previous
         changeset = snapshot.changeset
         configuration = dict(snapshot.configuration)
         reasons = dict(snapshot.property_reasons)
@@ -3791,7 +3815,7 @@ class RelayParameters:
                     changed.add(name)
             invalidate(changed)
 
-        def checkpoint():
+        def checkpoint(*, deferred=False):
             # Unattempted live observations retain their original stamps.
             # Never revive a historical capability or one whose dependency
             # has just changed. Completed grants replace their entire scope.
@@ -3803,6 +3827,16 @@ class RelayParameters:
                 and cap.setting.name not in invalidated
                 and reasons.get(cap.setting.name) != "inactive"
             }
+            pending_failures = {
+                setting.object_key(profile.address)
+                for setting in settings
+                if setting.name in pending_names
+            }
+            retained_failures = tuple(
+                dict.fromkeys(
+                    [*failed, *(key for key in prior_failures if key in pending_failures)]
+                )
+            )
             return replace(
                 snapshot,
                 configuration={**waiting, **configuration},
@@ -3810,13 +3844,18 @@ class RelayParameters:
                     **{uid: prior_live.last_observation(uid)[1] for uid in waiting},
                     **times,
                 },
-                incomplete=True,
-                failed_objects=tuple(failed),
+                incomplete=bool(retained_failures) if deferred else True,
+                failed_objects=retained_failures if deferred else tuple(failed),
                 property_reasons=dict(reasons),
                 # A foreground action can supersede this scan between grants.
                 # Only the final result commits the background rotation cursor.
                 inventory_cursor=(
                     previous.inventory_cursor if previous is not None else None
+                ),
+                inventory_pending=(
+                    (frozenset(pending_names), snapshot.inventory_cursor)
+                    if deferred and scoped and scope.rotate_inventory
+                    else previous.inventory_pending if previous is not None else None
                 ),
             )
 
@@ -3835,6 +3874,9 @@ class RelayParameters:
                         partial(checked_read, batch=batch, weekly=weekly_read),
                     )
                     stamp = datetime.now(UTC)
+            except ReadDeferred:
+                pending_names.update(setting.name for setting in batch)
+                return checkpoint(deferred=True)
             except VBusTransientError as error:
                 # Keep completed observations; unread controls remain
                 # historical. Commissioned refreshes stop after the first

@@ -9024,6 +9024,7 @@ async def refresh_external_inventory(relay, *changed_indices):
                     pending = (
                         relay._last_full_attempt is None
                         or relay.data.inventory_cursor is not None
+                        or getattr(relay.data, "inventory_pending", None) is not None
                         or relay.data.selector_coverage["pending"] > 0
                     )
                 if not pending:
@@ -9039,6 +9040,9 @@ async def refresh_external_inventory(relay, *changed_indices):
                 "live_controls": len(snapshot.configuration),
                 "known_controls": len(snapshot.known_settings),
                 "inventory_cursor": snapshot.inventory_cursor,
+                "inventory_pending": sorted(
+                    (getattr(snapshot, "inventory_pending", None) or ((), None))[0]
+                ),
                 "selectors": snapshot.selector_coverage,
                 "failed_objects": snapshot.failed_objects,
                 "pending_names": sorted(relay._pending_names),

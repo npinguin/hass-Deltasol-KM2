@@ -2765,6 +2765,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
         if (
             result.selector_coverage["pending"] > 0
             or result.inventory_cursor is not None
+            or result.inventory_pending is not None
         ):
             # Finish the admitted bounded inventory rotation even after the
             # last selector was attempted. Do not wait another full interval.
@@ -3242,7 +3243,10 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                 self.api,
                 0 if http_failed else self._background_read_gap(),
                 budgeted=not http_failed,
-            ):
+                defer_budget=not http_failed,
+            ) as admitted:
+                if not admitted:
+                    return
                 self._check_open()
                 if (
                     self.runtime.closing
@@ -3731,6 +3735,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                     and (
                         previous.selector_coverage["pending"] > 0
                         or previous.inventory_cursor is not None
+                        or previous.inventory_pending is not None
                     )
                 )
                 or monotonic() - self._last_full_attempt
@@ -3907,7 +3912,11 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                         objects=objects,
                         names=due.names | frozenset(resumed) | retry_names,
                         relays=due.relays
-                        or (rotate and previous.inventory_cursor is None),
+                        or (
+                            rotate
+                            and previous.inventory_cursor is None
+                            and previous.inventory_pending is None
+                        ),
                         rotate_inventory=rotate,
                         monitoring_disabled=disabled,
                         routine=True,
@@ -4001,6 +4010,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                 "elapsed_seconds": 0.0,
                 "occupied_seconds": 0.0,
                 "faulted": False,
+                "deferred": False,
             }
 
             async def read_scope(active_scope, baseline):
@@ -4037,7 +4047,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                 )
 
             result = self.data if skip_discovery else await read_scope(scope, previous)
-            if optional_scope:
+            if optional_scope and not grant_metrics["deferred"]:
                 async with self._lock:
                     guard()
                     health = self.api.parameter_transport_health() or {}
@@ -4081,6 +4091,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                 optional = (
                     not recovering_controls
                     and not restoring_controls
+                    and not grant_metrics["deferred"]
                     and not health.get("consecutive_transport_failures", 0)
                 )
             if optional:
@@ -4127,6 +4138,8 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                     scope
                     and scope.rotate_inventory
                     and result.inventory_cursor is None
+                    and result.inventory_pending is None
+                    and not grant_metrics["deferred"]
                     and result.selector_coverage["pending"] == 0
                     and inventory_revision == self._inventory_revision
                 ):

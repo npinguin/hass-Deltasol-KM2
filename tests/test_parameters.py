@@ -2580,6 +2580,7 @@ class ParameterTests(unittest.TestCase):
             selector_total=1,
             selector_cursor=0,
             inventory_cursor=None,
+            inventory_pending=None,
         )
         rotation = parameters.RefreshScope(rotate_inventory=True)
         with (
@@ -6903,6 +6904,67 @@ class ParameterTests(unittest.TestCase):
                             snapshot.last_observation(uid), before.last_observation(uid)
                         )
 
+    def test_budget_deferred_rotation_resumes_without_repeating_planning(self):
+        setting = parameters_configuration.Setting
+        settings = tuple(
+            setting(f"Test_{name}", 100 + index, name, "switch", True)
+            for index, name in enumerate(("A", "B", "C"))
+        )
+        profile = replace(parameters.PROFILES[0], settings=settings)
+        self.session.read.return_value = profile.configuration_changeset
+        self.values.update({row.name: (row.index, 0) for row in settings})
+        scope = parameters.RefreshScope(rotate_inventory=True, routine=True)
+        with (
+            patch.object(parameters, "PROFILES", (profile,)),
+            patch.object(parameters, "SETTINGS_PER_GRANT", 1),
+        ):
+            initial = self.api.discover(telemetry())
+            self.values.update({row.name: (row.index, 1) for row in settings})
+            before = self.api.transport_health()["sessions"]
+            batches = self.api.discovery_batches(
+                telemetry(), previous=initial, scope=scope, progressive=True
+            )
+            try:
+                planning = next(batches)
+                preview = batches.send(planning())
+                self.assertEqual(preview.inventory_cursor, initial.inventory_cursor)
+                batches.send(None)
+                with self.assertRaises(StopIteration) as stopped:
+                    batches.throw(parameters.ReadDeferred())
+                paused = stopped.exception.value.reconcile(initial)
+            finally:
+                batches.close()
+            self.assertEqual(self.api.transport_health()["sessions"], before + 1)
+            self.assertFalse(paused.incomplete)
+            self.assertFalse(paused.failed_objects)
+            self.assertEqual(paused.configuration, initial.configuration)
+            self.assertEqual(paused.observation_times, initial.observation_times)
+            self.assertIsNone(paused.inventory_cursor)
+            self.assertEqual(
+                paused.inventory_pending,
+                (frozenset({settings[0].name}), settings[0].name),
+            )
+            # An independently scheduled newer P1 observation survives resume.
+            updated = self.api.discover(
+                telemetry(),
+                previous=paused,
+                scope=parameters.RefreshScope(
+                    names=frozenset({settings[1].name}), routine=True
+                ),
+            ).reconcile(paused)
+            self.assertEqual(updated.inventory_pending, paused.inventory_pending)
+            before = self.api.transport_health()["sessions"]
+            resumed = self.api.discover(
+                telemetry(), previous=updated, scope=scope
+            ).reconcile(updated)
+            self.assertEqual(self.api.transport_health()["sessions"], before + 1)
+            self.assertIsNone(resumed.inventory_pending)
+            self.assertEqual(resumed.inventory_cursor, settings[0].name)
+            self.assertEqual(
+                {cap.setting.name: cap.raw for cap in resumed.configuration.values()},
+                {settings[0].name: 1, settings[1].name: 1, settings[2].name: 0},
+            )
+
     def test_stable_rotation_combines_original_due_operating_grant(self):
         c = parameters_configuration
         selector = c.Dependency("Native_Type", 90, (1,))
@@ -8657,6 +8719,7 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
             changeset=123,
             selector_coverage={"pending": 0},
             inventory_cursor=None,
+            inventory_pending=None,
             failed_objects=(),
             property_reasons={},
             configuration={},
@@ -9908,6 +9971,33 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertIs(result, snapshot)
         self.assertEqual(order, ["first", snapshot, "second"])
+
+    async def test_budget_deferral_does_not_wait_or_consume_a_grant(self):
+        source = self.coordinator(Mock())
+        snapshot = parameters.RelayDiscovery(None, {}, {})
+        source.api.parameter_load_wait = Mock(return_value=45)
+        source.hass.async_add_executor_job = AsyncMock()
+
+        def batches(*args, **kwargs):
+            try:
+                yield lambda: None
+            except parameters.ReadDeferred:
+                return snapshot
+
+        source.api.relay_discovery_batches = batches
+        metrics = {"deferred": False}
+        result = await parameters.refresh_relay_modes(
+            source,
+            asyncio.Lock(),
+            previous=snapshot,
+            scope=parameters.RefreshScope(routine=True),
+            progress=Mock(),
+            background_gap=0,
+            grant_metrics=metrics,
+        )
+        self.assertIs(result, snapshot)
+        self.assertTrue(metrics["deferred"])
+        source.hass.async_add_executor_job.assert_not_awaited()
 
     async def test_stopped_refresh_does_not_retry_failed_grant(self):
         closing = False

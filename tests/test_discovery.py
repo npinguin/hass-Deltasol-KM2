@@ -1581,6 +1581,7 @@ class StartupCommissioningTests(unittest.IsolatedAsyncioTestCase):
             controller=object(),
             selector_coverage={"pending": 0},
             inventory_cursor=None,
+            inventory_pending=None,
             operational_deadline=MagicMock(return_value=30),
         )
         interval = namespace["_next_refresh_interval"]
@@ -1590,6 +1591,9 @@ class StartupCommissioningTests(unittest.IsolatedAsyncioTestCase):
         result.inventory_cursor = "remaining"
         self.assertEqual(interval(owner, result), timedelta(seconds=5))
         result.inventory_cursor = None
+        result.inventory_pending = (frozenset({"pending"}), None)
+        self.assertEqual(interval(owner, result), timedelta(seconds=5))
+        result.inventory_pending = None
         self.assertEqual(interval(owner, result), timedelta(seconds=10))
 
     def test_operating_cadence_uses_actual_grants_spacing_and_explicit_limit(self):
