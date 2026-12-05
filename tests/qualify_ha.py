@@ -8992,24 +8992,48 @@ async def refresh_external_inventory(relay, *changed_indices):
         relay._pending_weekly_owners.update(owners)
     else:
         relay.invalidate_inventory_refresh()
-    async with asyncio.timeout(90):
-        while True:
-            await relay.async_refresh()
-            assert relay.last_update_success
-            if changed_indices:
-                pending = bool(
-                    names & relay._pending_names
-                    or owners & relay._pending_weekly_owners
-                )
-            else:
-                pending = (
-                    relay._last_full_attempt is None
-                    or relay.data.inventory_cursor is not None
-                    or relay.data.selector_coverage["pending"] > 0
-                )
-            if not pending:
-                break
-            await asyncio.sleep(0.1)
+    try:
+        async with asyncio.timeout(90):
+            while True:
+                await relay.async_refresh()
+                assert relay.last_update_success
+                if changed_indices:
+                    pending = bool(
+                        names & relay._pending_names
+                        or owners & relay._pending_weekly_owners
+                    )
+                else:
+                    pending = (
+                        relay._last_full_attempt is None
+                        or relay.data.inventory_cursor is not None
+                        or relay.data.selector_coverage["pending"] > 0
+                    )
+                if not pending:
+                    break
+                await asyncio.sleep(0.1)
+    except TimeoutError as error:
+        snapshot = relay.data
+        raise AssertionError(
+            "Inventory refresh timed out",
+            {
+                "changed_indices": changed_indices,
+                "sessions_since_request": Peer.sessions - before,
+                "live_controls": len(snapshot.configuration),
+                "known_controls": len(snapshot.known_settings),
+                "inventory_cursor": snapshot.inventory_cursor,
+                "selectors": snapshot.selector_coverage,
+                "failed_objects": snapshot.failed_objects,
+                "pending_names": sorted(relay._pending_names),
+                "pending_weekly_owners": sorted(relay._pending_weekly_owners),
+                "last_full_attempt": relay._last_full_attempt,
+                "cooldown_seconds": relay.api.parameter_cooldown_remaining(),
+                "load_wait_seconds": getattr(
+                    relay.api, "parameter_load_wait", lambda: None
+                )(),
+                "timing": getattr(relay.api, "parameter_timing", dict)(),
+                "transport": relay.api.parameter_transport_health(),
+            },
+        ) from error
     assert Peer.sessions > before, "Expected a real VBus inventory observation"
 
 

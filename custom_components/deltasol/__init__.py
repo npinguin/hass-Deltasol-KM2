@@ -628,6 +628,41 @@ async def _async_merge_checkpoint(runtime, changes):
         stored = await runtime.capture_store.async_load()
         if stored is not None and not isinstance(stored, dict):
             raise ValueError("Invalid checkpoint format")
+        # Rebinding without the catalogue can produce a smaller live
+        # inventory. Preserve unmatched historical rows in the same epoch.
+        old = (stored or {}).get("native_observations")
+        new = changes.get("native_observations")
+        if (
+            isinstance(old, dict)
+            and isinstance(new, dict)
+            and old.get("controller") == new.get("controller")
+            and old.get("changeset") == new.get("changeset")
+            and isinstance(old.get("inventory"), dict)
+            and isinstance(new.get("inventory"), dict)
+        ):
+            inventory = dict(new["inventory"])
+            for kind, fields in (
+                ("relays", ("group", "number")),
+                ("settings", ("name",)),
+            ):
+                rows = {}
+                for source in (old["inventory"], new["inventory"]):
+                    for row in source.get(kind, []):
+                        try:
+                            key = tuple(row[field] for field in fields)
+                            stamp = datetime.fromisoformat(row["observed_at"])
+                            if stamp.tzinfo is None:
+                                continue
+                            previous = rows.get(key)
+                        except (KeyError, TypeError, ValueError):
+                            continue
+                        if previous is None or stamp > previous[0]:
+                            rows[key] = (stamp, row)
+                inventory[kind] = [row for _, row in rows.values()]
+            changes = {
+                **changes,
+                "native_observations": {**new, "inventory": inventory},
+            }
         if stored is not None and all(
             key in stored and stored[key] == value for key, value in changes.items()
         ):
@@ -641,15 +676,16 @@ async def _async_save_observations(runtime):
         telemetry = runtime.coordinator
         product = telemetry.api.product_details
         gateway = telemetry.api.gateway_checkpoint()
-        if not gateway:
+        if not product:
             return
         changes = {
-            "gateway": gateway,
             "http_timing": telemetry.http_timing.checkpoint(),
             "telemetry_observations": telemetry_checkpoint(
                 telemetry.telemetry_observations, product["serial"]
             ),
         }
+        if gateway:
+            changes["gateway"] = gateway
         relay = runtime.vbus_coordinator
         snapshot = relay.data if relay else None
         if relay:
@@ -665,7 +701,7 @@ async def _async_save_observations(runtime):
             # without a full-discovery stamp. History alone is not evidence
             # of a live observation in the current controller epoch.
             if (
-                telemetry.last_update_success
+                product["serial"] == controller.serial
                 and find_profile(telemetry.observed_inventory)[1] == controller
                 and any(
                     snapshot.last_observation(uid)[1] is not None
@@ -767,6 +803,7 @@ async def _async_restore_observations(hass, runtime, *, telemetry_only=False):
                     telemetry.api.product_details["serial"],
                     stamp,
                     rebased=rebased,
+                    stale=telemetry.stale_http_keys,
                 )
             telemetry.telemetry_observations = historical
             context, _, _ = telemetry.http_timing_evidence(telemetry.data or {})
@@ -1887,7 +1924,9 @@ def http_recovery_reason(current):
     return None if current else "empty_snapshot"
 
 
-def reconcile_telemetry(previous, current, serial, observed_at, *, rebased=()):
+def reconcile_telemetry(
+    previous, current, serial, observed_at, *, rebased=(), stale=()
+):
     """Keep prior observations only within the same verified gateway identity.
 
     This is historical evidence, not a replacement for the live HTTP snapshot.
@@ -1908,6 +1947,10 @@ def reconcile_telemetry(previous, current, serial, observed_at, *, rebased=()):
             prior[0].bus_src != endpoint.bus_src
             or prior[0].bus_dest != endpoint.bus_dest
         ):
+            continue
+        # Cached HTTP packets do not establish that they are newer than a
+        # verified VBus read. Retain the last value and its real provenance.
+        if prior and key in stale and getattr(prior[0], "parameter_mapping", None):
             continue
         unit = prior[0].unit if prior else endpoint.unit
         value = measurement_value(endpoint, unit)
@@ -2472,6 +2515,7 @@ class DeltasolHttpCoordinator(DataUpdateCoordinator):
                         self.api.product_details["serial"],
                         received_at,
                         rebased=rebased,
+                        stale=self.stale_http_keys,
                     )
                 else:
                     self.packet_clock_candidates.clear()
@@ -2770,8 +2814,13 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
         }
 
     def _prioritize_restored_overrides(self):
-        """Historical overrides establish read demand, never live authority."""
+        """Restore explicit read demand, never live authority or a mutation."""
         self._pending_relay_recovery.update(self._known_manual_relays())
+        for uid, record in self.runtime.configuration_changes.items():
+            cap = self.data.known_settings.get(uid)
+            if cap is not None and isinstance(record, dict) and record.get("pending"):
+                self._pending_names.add(cap.setting.name)
+                self._pending_weekly_owners.update(cap.owners)
         if self._pending_relay_recovery:
             self._control_recovery = True
 
@@ -3637,6 +3686,12 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                     # Restore read priority only after matching the live owner.
                     # Loading history alone must not block HTTP-outage fallback.
                     self._prioritize_restored_overrides()
+                    # Include the recovered journal demand in this turn, so
+                    # the initial layout check cannot consume or lose it.
+                    names.update(self._pending_names)
+                    owners.update(self._pending_weekly_owners)
+                    requested_names.update(names)
+                    requested_owners.update(owners)
                 elif not was_current and (
                     self._control_recovery
                     or _parameter_grant_failed(self.last_exception)

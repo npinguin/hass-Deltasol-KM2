@@ -8992,6 +8992,14 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                 "auto": SimpleNamespace(current_option="Auto"),
                 "unknown": SimpleNamespace(current_option=None),
             },
+            known_settings={
+                "target": SimpleNamespace(
+                    setting=SimpleNamespace(name="Target"), owners=("timer",)
+                ),
+                "confirmed": SimpleNamespace(
+                    setting=SimpleNamespace(name="Confirmed"), owners=()
+                ),
+            },
             capabilities={},
             configuration={},
         )
@@ -8999,10 +9007,21 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
             data=snapshot,
             _control_recovery=False,
             _pending_relay_recovery=set(),
+            _pending_names=set(),
+            _pending_weekly_owners=set(),
+            runtime=SimpleNamespace(
+                configuration_changes={
+                    "target": {"pending": True},
+                    "confirmed": {"pending": False},
+                    "foreign": {"pending": True},
+                }
+            ),
             last_update_success=False,
         )
         coordinator._prioritize_restored_overrides()
         self.assertEqual(coordinator._pending_relay_recovery, {"manual", "off"})
+        self.assertEqual(coordinator._pending_names, {"Target"})
+        self.assertEqual(coordinator._pending_weekly_owners, {"timer"})
         self.assertTrue(coordinator._control_recovery)
         self.assertFalse(coordinator.last_update_success)
         self.assertIs(coordinator.data, snapshot)

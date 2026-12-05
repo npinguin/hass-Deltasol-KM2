@@ -5395,6 +5395,7 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
             and node.name in ("_async_save_observations", "_async_merge_checkpoint")
         ]
         ns = {
+            "datetime": datetime,
             "find_profile": lambda inventory: (profile, inventory),
             "telemetry_checkpoint": lambda *_: {},
             "monotonic": perf_counter,
@@ -5449,17 +5450,41 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(relay.data.configuration)
         self.assertIn(cap.unique_id, relay.data.known_settings)
         await persist(runtime)
-        # A newly observed value still requires the live HTTP identity.
+        # Same-epoch older evidence cannot overwrite the last valid value.
         relay.data = replace(
             snapshot, configuration={cap.unique_id: replace(cap, raw=0)}
         )
         telemetry.last_update_success = False
         await persist(runtime)
-        telemetry.last_update_success = True
-        telemetry.observed_inventory = replace(controller, serial="different")
-        await persist(runtime)
         self.assertEqual(stored["native_observations"], native)
         runtime.capture_store.async_save.assert_awaited_once()
+
+        # A missing catalogue can leave a smaller rebound inventory. Keep
+        # its previously verified rows even when the remaining value changes.
+        sibling = {**native["inventory"]["settings"][0], "name": "Other"}
+        native["inventory"]["settings"].append(sibling)
+        relay.data = replace(
+            relay.data, observation_times={cap.unique_id: stamp + timedelta(seconds=1)}
+        )
+        telemetry.api.gateway_checkpoint = lambda: None
+        await persist(runtime)
+        saved = stored["native_observations"]
+        self.assertEqual(len(saved["inventory"]["settings"]), 2)
+        self.assertEqual(saved["inventory"]["settings"][0]["raw"], 0)
+        self.assertIn(sibling, saved["inventory"]["settings"])
+        self.assertEqual(stored["gateway"], {"verified": True})
+        telemetry.observed_inventory = replace(controller, serial="different")
+        await persist(runtime)
+        self.assertEqual(stored["native_observations"], saved)
+
+        # A positively different layout never inherits the previous rows.
+        telemetry.last_update_success = True
+        telemetry.observed_inventory = controller
+        relay.data = replace(relay.data, changeset=changeset + 1)
+        await persist(runtime)
+        self.assertEqual(
+            len(stored["native_observations"]["inventory"]["settings"]), 1
+        )
 
     async def test_native_observations_restore_without_capture(self):
         path = Path(package.__path__[0]) / "__init__.py"
