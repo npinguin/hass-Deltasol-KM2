@@ -9060,6 +9060,11 @@ async def await_native_control_recovery(relay, expected=(), *, timeout=90):
             if snapshot is not None
             else set()
         )
+        known = (
+            snapshot.known_relays.keys() | snapshot.known_settings.keys()
+            if snapshot is not None
+            else set()
+        )
         raise AssertionError(
             "Native control cohort did not recover autonomously",
             {
@@ -9068,12 +9073,8 @@ async def await_native_control_recovery(relay, expected=(), *, timeout=90):
                 "control_recovery": getattr(relay, "_control_recovery", False),
                 "pending_relays": sorted(relay._pending_relay_recovery),
                 "pending_properties": sorted(relay._pending_names),
-                "known_configuration": len(snapshot.known_settings) if snapshot else 0,
-                "missing_from_known_configuration": sorted(
-                    (expected - live) - snapshot.known_settings.keys()
-                )
-                if snapshot
-                else sorted(expected),
+                "known_inventory": len(known),
+                "missing_from_known_inventory": sorted(expected - live - known),
                 "inventory_deadline": relay._last_full_attempt,
                 "inventory_cursor": getattr(snapshot, "inventory_cursor", None),
                 "selectors": getattr(snapshot, "selector_coverage", None),
@@ -11748,7 +11749,7 @@ async def developer_smoke(directory, phase):
                     "expected_settings": len(expected),
                 }
                 print(
-                    f"DEVELOPER_VBUS durable native inventory PASS "
+                    "DEVELOPER_VBUS durable native inventory PASS "
                     f"saved={len(saved)} expected={len(expected)}",
                     flush=True,
                 )
