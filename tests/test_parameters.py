@@ -8336,6 +8336,7 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
         identity = parameters.DeviceIdentity(0, 0x7112, "controller", "gateway")
         snapshot = SimpleNamespace(
             controller=identity,
+            changeset=123,
             selector_coverage={"pending": 0},
             failed_objects=(),
             property_reasons={},
@@ -8387,6 +8388,8 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
             "recovered_inventory",
             "recovered_startup",
             "recovered_relay",
+            "recovered_parameter_only",
+            "recovered_changed_layout",
         ):
             with self.subTest(phase=phase):
                 owner = RelayOwner(
@@ -8533,6 +8536,36 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                                 )
                     finally:
                         observed.return_value = (None, identity)
+                    continue
+                if phase in ("recovered_parameter_only", "recovered_changed_layout"):
+                    owner.last_update_success = False
+                    owner._control_recovery = True
+                    owner._pending_names.add("dependent")
+                    owner._pending_weekly_owners.add("weekly")
+                    owner._configuration_hints = Mock(return_value={})
+                    owner._recovery_interval = Mock(return_value=timedelta(seconds=1))
+                    health.return_value = {"consecutive_transport_failures": 0}
+                    result = snapshot
+                    if phase == "recovered_changed_layout":
+                        result = SimpleNamespace(controller=identity, changeset=124)
+                        result.reconcile = Mock(return_value=result)
+                    read = AsyncMock(return_value=result)
+                    namespace["refresh_relay_modes"] = read
+                    self.assertIs(await refresh(owner), result)
+                    # No stale scoped authorization while the channel is down.
+                    self.assertIsNone(read.call_args.kwargs["scope"])
+                    same_layout = phase == "recovered_parameter_only"
+                    self.assertEqual(
+                        owner._pending_names, {"dependent"} if same_layout else set()
+                    )
+                    self.assertEqual(
+                        owner._pending_weekly_owners,
+                        {"weekly"} if same_layout else set(),
+                    )
+                    self.assertEqual(
+                        owner.update_interval, timedelta(seconds=1 if same_layout else 5)
+                    )
+                    self.assertFalse(owner._control_recovery)
                     continue
                 if phase.startswith("recovered_"):
                     owner._control_recovery = True

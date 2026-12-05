@@ -3919,6 +3919,17 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                         or inventory_revision != self._inventory_revision
                         else monotonic()
                     )
+                    # A baseline revalidation without a relay recovery scope
+                    # can omit an explicitly requested configuration property.
+                    # Retain exact read demand once, only for the same layout.
+                    if (
+                        (names or owners)
+                        and previous is not None
+                        and result.controller == previous.controller
+                        and result.changeset == previous.changeset
+                    ):
+                        self._pending_names.update(names)
+                        self._pending_weekly_owners.update(owners)
                 if (
                     scope
                     and scope.rotate_inventory
@@ -3958,7 +3969,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                         return result
                     self.update_interval = (
                         self._recovery_interval()
-                        if self._control_recovery
+                        if self.has_priority_control_work()
                         else self._next_refresh_interval(result)
                     )
                 return result
