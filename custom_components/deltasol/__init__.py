@@ -2665,7 +2665,12 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                 timing["default_idle_seconds"],
             )
         self.api.configure_parameter_timing(profile)
-        if not profile or profile["report"] != timing.get("report"):
+        if (
+            not snapshot
+            or not snapshot.controller
+            or not self.telemetry.last_update_success
+            or (profile["report"] if profile else None) != timing.get("report")
+        ):
             self._reset_operating_timing()
 
     def _background_read_gap(self):
@@ -2697,11 +2702,20 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
         load = timing.get("communication_load", {}).get("target_percent")
         report = timing.get("report")
         gap = timing.get("background_gap_seconds")
-        if not report or gap is None or not previous or not result.controller:
+        if gap is None:
+            gap = timing.get("cooldown_seconds")
+        if gap is None or not previous or not result.controller:
             self._reset_operating_timing()
             return
         ids = self._operating_ids(result)
-        context = (result.controller, result.changeset, report, frozenset(ids))
+        context = (
+            result.controller,
+            result.changeset,
+            report,
+            gap,
+            load,
+            frozenset(ids),
+        )
         if self._operating_timing_context != context:
             self._reset_operating_timing()
             self._operating_timing_context = context
@@ -2727,9 +2741,8 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
         }
         if not renewed:
             return
-        # Rotation can share a grant with operating reads. Account for the
-        # whole measured routine scope as a conservative upper bound, rather
-        # than guessing how much of a mixed grant belonged to each property.
+        # Count only the completed operating scope. Optional inventory and
+        # measurement grants run separately and are not operating cost.
         occupied = metrics["occupied_seconds"]
         elapsed = metrics["elapsed_seconds"]
         if occupied <= 0 or elapsed <= 0:
@@ -2741,25 +2754,34 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             return
         # Use the actual routine grant costs and verified spacing, not the
         # occupancy of a different benchmark. Respect an explicit load cap.
-        duration = self._operating_timing_elapsed
+        service = self._operating_timing_elapsed
+        duration = service
         if load:
             duration = max(duration, self._operating_timing_occupied * 100 / load)
         self._operating_timing_cycles = [
             *self._operating_timing_cycles[-1:],
-            max(1, ceil(duration * 1.15)),
+            (max(1, ceil(duration * 1.15)), ceil(service)),
         ]
         self._operating_timing_pending = set(ids)
         self._operating_timing_elapsed = self._operating_timing_occupied = 0.0
 
     def _operational_refresh_interval(self):
         if len(self._operating_timing_cycles) == 2:
-            return timedelta(seconds=max(self._operating_timing_cycles))
+            return timedelta(
+                seconds=max(target for target, _ in self._operating_timing_cycles)
+            )
         return OPERATIONAL_REFRESH_INTERVAL
 
     def _operational_refresh_lead(self):
-        """Reserve the predecessor's grant margin until a cohort is measured."""
+        """Start before expiry, using the existing bounded scheduling margin."""
         if len(self._operating_timing_cycles) == 2:
-            return timedelta(0)
+            return min(
+                OPERATIONAL_REFRESH_LEAD,
+                self._operational_refresh_interval() - timedelta(seconds=1),
+                timedelta(
+                    seconds=max(cost for _, cost in self._operating_timing_cycles)
+                ),
+            )
         return OPERATIONAL_REFRESH_LEAD
 
     def _recovery_interval(self):
@@ -3368,7 +3390,11 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             return "transport_fault"
         if self.has_priority_control_work():
             return "control_work_pending"
-        if not snapshot or not snapshot.controller:
+        if (
+            not snapshot
+            or not snapshot.controller
+            or not self.telemetry.last_update_success
+        ):
             return "http_not_current"
         if snapshot.incomplete or snapshot.failed_objects:
             return "unresolved_controls"
@@ -3376,8 +3402,6 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             return "capture_active"
         if any(cap.current_option != "Auto" for cap in snapshot.known_relays.values()):
             return "manual_override"
-        if self.telemetry.fallback_keys:
-            return "http_not_current"
         return None
 
     async def async_commission(self):
@@ -3692,7 +3716,9 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                 == find_profile(self.telemetry.observed_inventory)[1]
                 and not self.has_priority_control_work()
                 and self.data.operational_deadline(
-                    datetime.now(UTC), self._operational_refresh_interval()
+                    datetime.now(UTC),
+                    self._operational_refresh_interval(),
+                    lead=self._operational_refresh_lead(),
                 )
                 > 0
             ):
@@ -3880,16 +3906,15 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                     # read before fallback_keys contains a published result.
                     # Only reserve P3 inventory for timing when no such read
                     # is admitted; use the same retry-aware plan for splitting.
-                    measurement_due = bool(
-                        (reserve or full_due or previous.failed_objects)
-                        and self._due_measurement_plans(
-                            identity,
-                            self.telemetry.data or {},
-                            self._configuration_catalog(),
-                            http_failed=False,
-                        )[1]
-                    )
-                    reserve = reserve and not measurement_due
+                    if reserve:
+                        reserve = not bool(
+                            self._due_measurement_plans(
+                                identity,
+                                self.telemetry.data or {},
+                                self._configuration_catalog(),
+                                http_failed=False,
+                            )[1]
+                        )
                     rotate = full_due and not reserve
                     disabled = disabled_static_setting_names(
                         previous,
@@ -3947,17 +3972,14 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                         )
                     )
 
-            # Only split a mixed turn when a real, currently admitted P2 read
-            # would otherwise wait behind P3. Preserve normal grant packing.
+            # A due control must not wait for optional selector planning.
+            # Keep grant packing within the admitted P1 and P3 scopes.
             fallback_first = bool(
                 scope and scope.routine and not (scope.names or due.relays)
             )
-            timing_scope = scope
             if scope and scope.routine:
-                if (
-                    not fallback_first
-                    and (scope.rotate_inventory or (scope.objects and not retry_names))
-                    and measurement_due
+                if not fallback_first and (
+                    scope.rotate_inventory or (scope.objects and not retry_names)
                 ):
                     optional_scope = RefreshScope(
                         objects=scope.objects if not retry_names else frozenset(),
@@ -3974,6 +3996,9 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                         routine=True,
                     )
                 self._routine_priority = "measurement" if fallback_first else "control"
+            timing_scope = (
+                scope if scope and scope.routine and not fallback_first else None
+            )
         expected_snapshot = previous
 
         def guard():
@@ -4070,6 +4095,10 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                         # Publish completed P1 evidence before yielding to P2.
                         publish_progress(result)
                         result = self.data
+                        self._observe_operating_timing(
+                            previous, result, timing_scope, grant_metrics
+                        )
+                        timing_scope = None
                         self._routine_priority = "measurement"
                     else:
                         optional_scope = None
@@ -4100,9 +4129,10 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                 if result is not self.data:
                     result = result.reconcile(self.data)
                 health = self.api.parameter_transport_health() or {}
-                self._observe_operating_timing(
-                    previous, result, timing_scope, grant_metrics
-                )
+                if timing_scope is not None:
+                    self._observe_operating_timing(
+                        previous, result, timing_scope, grant_metrics
+                    )
                 optional = (
                     not recovering_controls
                     and not restoring_controls

@@ -1273,6 +1273,11 @@ class VBusPerformanceTests(unittest.TestCase):
             _reset_operating_timing=MagicMock(),
         )
         owner._sync_transport_timing(snapshot)
+        owner.telemetry.fallback_keys.add("verified_alternative")
+        self.assertIsNone(owner._calibration_block_reason(snapshot))
+        owner.telemetry.last_update_success = False
+        self.assertEqual(owner._calibration_block_reason(snapshot), "http_not_current")
+        owner.telemetry.last_update_success = True
         step = namespace["_async_performance_step"]
         for _ in range(12):
             asyncio.run(step(owner, snapshot, snapshot))
@@ -1650,9 +1655,12 @@ class StartupCommissioningTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(gap(owner), 10)
         timing.return_value["background_gap_seconds"] = 0
         self.assertEqual(gap(owner), 0)
-        owner._operating_timing_cycles = [8, 12]
+        owner._operational_refresh_interval = types.MethodType(interval, owner)
+        owner._operating_timing_cycles = [(8, 2), (12, 3)]
         self.assertEqual(interval(owner), timedelta(seconds=12))
-        self.assertEqual(lead(owner), timedelta(0))
+        self.assertEqual(lead(owner), timedelta(seconds=3))
+        owner._operating_timing_cycles = [(3, 5), (3, 5)]
+        self.assertEqual(lead(owner), timedelta(seconds=2))
 
     def test_operating_cadence_uses_actual_grants_spacing_and_explicit_limit(self):
         path = (
@@ -1687,13 +1695,19 @@ class StartupCommissioningTests(unittest.IsolatedAsyncioTestCase):
             "occupied_seconds": 1.0,
             "faulted": False,
         }
-        for load, gap, expected in ((None, 0, 3), (None, 1.5, 6), (10, 1.5, 12)):
-            with self.subTest(load=load, gap=gap):
+        for report, load, gap, expected in (
+            ("verified", None, 0, (3, 2)),
+            ("verified", None, 1.5, (6, 5)),
+            ("verified", 10, 1.5, (12, 5)),
+            (None, None, 1.5, (6, 5)),
+        ):
+            with self.subTest(report=report, load=load, gap=gap):
                 owner = SimpleNamespace(
                     api=SimpleNamespace(
-                        parameter_timing=lambda load=load, gap=gap: {
-                            "report": "verified",
-                            "background_gap_seconds": gap,
+                        parameter_timing=lambda load=load, gap=gap, report=report: {
+                            "report": report,
+                            "background_gap_seconds": gap if report else None,
+                            "cooldown_seconds": gap,
                             "communication_load": {
                                 "target_percent": load,
                                 "benchmark_percent": 2.26,
@@ -1704,7 +1718,9 @@ class StartupCommissioningTests(unittest.IsolatedAsyncioTestCase):
                     _operating_timing_context=(
                         controller,
                         1,
-                        "verified",
+                        report,
+                        gap,
+                        load,
                         frozenset({"control"}),
                     ),
                     _operating_timing_pending={"control"},

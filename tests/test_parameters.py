@@ -9303,7 +9303,10 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                         self.assertEqual(
                             snapshot.due_scope.call_args.kwargs["lead"], timedelta(0)
                         )
-                        owner._due_measurement_plans.assert_called_once()
+                        if phase == "timed_mixed_fallback":
+                            owner._due_measurement_plans.assert_called_once()
+                        else:
+                            owner._due_measurement_plans.assert_not_called()
                         self.assertEqual(owner._last_full_attempt, 100)
                         self.assertIsNone(owner._routine_priority)
                         owner._async_performance_cycle.assert_awaited_once()
@@ -9324,7 +9327,20 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                         )
                         self.assertTrue(scope.routine)
                         self.assertEqual(scope.rotate_inventory, not reserve)
-                        self.assertEqual(scope.names, {"operating"})
+                        self.assertEqual(
+                            scope.names, {"operating"} if reserve else set()
+                        )
+                        if not reserve:
+                            self.assertEqual(read.await_count, 2)
+                            first = read.call_args_list[0].kwargs["scope"]
+                            self.assertEqual(first.names, {"operating"})
+                            self.assertFalse(first.rotate_inventory)
+                            owner._observe_operating_timing.assert_called_once()
+                            self.assertIs(
+                                owner._observe_operating_timing.call_args.args[2], first
+                            )
+                        else:
+                            self.assertEqual(read.await_count, 1)
                         self.assertEqual(
                             snapshot.due_scope.call_args.kwargs["lead"],
                             timedelta(seconds=5 if reserve else 0),
