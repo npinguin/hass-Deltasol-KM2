@@ -903,7 +903,8 @@ class RelayDiscovery:
             for uid, (cap, _) in self.retained_settings.items()
             if uid not in self.configuration
             and cap.setting.name in names & contracts
-            and cap.setting.object_key(self.controller.address) not in self.failed_objects
+            and cap.setting.object_key(self.controller.address)
+            not in self.failed_objects
             and find_device(inventory, cap.device.address) == cap.device
         }
 

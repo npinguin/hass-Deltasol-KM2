@@ -6065,11 +6065,13 @@ class ParameterTests(unittest.TestCase):
                     self.assertNotIn(
                         meter.name,
                         recovered_queue.restoration_read_names(
-                            first_attempt=True, inventory=parameters.device_inventory(data)
+                            first_attempt=True,
+                            inventory=parameters.device_inventory(data),
                         ),
                     )
                     admitted = recovered_queue.restoration_read_names(
-                        first_attempt=True, inventory=parameters.device_inventory(present)
+                        first_attempt=True,
+                        inventory=parameters.device_inventory(present),
                     )
                     self.assertEqual(admitted, {meter.name})
                     self.values[meter.name] = (100, 1)
