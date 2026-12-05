@@ -5482,9 +5482,7 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
         telemetry.observed_inventory = controller
         relay.data = replace(relay.data, changeset=changeset + 1)
         await persist(runtime)
-        self.assertEqual(
-            len(stored["native_observations"]["inventory"]["settings"]), 1
-        )
+        self.assertEqual(len(stored["native_observations"]["inventory"]["settings"]), 1)
 
     async def test_native_observations_restore_without_capture(self):
         path = Path(package.__path__[0]) / "__init__.py"

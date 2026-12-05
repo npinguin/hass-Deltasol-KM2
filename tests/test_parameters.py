@@ -523,8 +523,55 @@ class ParameterTests(unittest.TestCase):
             },
         )
         self.assertEqual(snapshot.recovery_inventory_names(), {"Missing", "Refused"})
+        self.assertEqual(snapshot.restoration_read_names(), {"Missing", "Refused"})
+        self.assertEqual(snapshot.restoration_read_names(first_attempt=True), {"Missing"})
         self.assertEqual(set(snapshot.configuration), {"Live"})
         self.assertEqual(set(snapshot.retained_settings), set(names))
+
+    def test_failed_restoration_is_admitted_before_optional_recovery(self):
+        setting = parameters_configuration.Setting
+        first = setting("KnownA", 100, "A", "switch", True, owner_address=0x7112)
+        second = replace(first, name="KnownB", index=200, owner_address=0x7131)
+        keys = (first.object_key(0x7112), second.object_key(0x7112))
+        optional = ("device", 0x7132)
+        snapshot = parameters.RelayDiscovery(
+            None,
+            {},
+            {},
+            controller=SimpleNamespace(address=0x7112),
+            retained_settings={
+                row.name: (SimpleNamespace(setting=row), None)
+                for row in (first, second)
+            },
+            property_reasons={
+                first.name: "read_refused",
+                second.name: "requirements_not_confirmed",
+            },
+            failed_objects=(optional, *keys),
+        )
+        self.assertFalse(snapshot.restoration_read_names(first_attempt=True))
+        self.assertEqual(snapshot.restoration_read_names(), {first.name, second.name})
+        self.assertEqual(
+            snapshot.failed_recovery_scope(), (frozenset({keys[0]}), {first.name})
+        )
+        rotated = replace(snapshot, failed_objects=(optional, keys[1], keys[0]))
+        self.assertEqual(
+            rotated.failed_recovery_scope(), (frozenset({keys[1]}), {second.name})
+        )
+        self.assertEqual(
+            snapshot.failed_recovery_scope({first.name}),
+            (frozenset({keys[1]}), {second.name}),
+        )
+        invalid = replace(
+            snapshot,
+            property_reasons={
+                first.name: "layout_mismatch",
+                second.name: "monitoring_disabled",
+            },
+            failed_objects=(optional,),
+        )
+        self.assertFalse(invalid.restoration_read_names())
+        self.assertEqual(invalid.failed_recovery_scope(), ({optional}, frozenset()))
 
     def test_control_priority_keeps_unverified_demand_and_restores_known_settings(self):
         now = datetime.now(UTC)
@@ -558,7 +605,8 @@ class ParameterTests(unittest.TestCase):
         self.assertEqual(
             partial.unresolved_control_reads(previous, names), {"Target", "Sibling"}
         )
-        self.assertFalse(partial.restoration_read_names())
+        self.assertEqual(partial.restoration_read_names(), {"Target"})
+        self.assertFalse(partial.restoration_read_names(first_attempt=True))
         fresh = replace(
             partial,
             configuration={"Target": caps["Target"], "Sibling": caps["Sibling"]},
@@ -5681,6 +5729,51 @@ class ParameterTests(unittest.TestCase):
                 self.assertEqual(ordered.configuration, combined.configuration)
             self.session.write_verified.assert_not_called()
 
+    def test_due_static_control_can_precede_everyday_control(self):
+        setting = parameters_configuration.Setting
+        everyday = setting("HC1_Betriebsart", 100, "Mode", "switch", True)
+        static = replace(everyday, name="Display", index=200)
+        profile = replace(parameters.PROFILES[0], settings=(everyday, static))
+        self.session.read.return_value = profile.configuration_changeset
+        self.values.update({row.name: (row.index, 0) for row in profile.settings})
+        with patch.object(parameters, "PROFILES", (profile,)):
+            initial = self.api.discover(telemetry())
+            uid = next(
+                uid for uid, cap in initial.configuration.items() if cap.setting == static
+            )
+            prior = replace(
+                initial,
+                observation_times={
+                    **initial.observation_times,
+                    uid: initial.observed_at - timedelta(minutes=2),
+                },
+            )
+            scope = parameters.RefreshScope(
+                names=frozenset({everyday.name, static.name}), relays=True, routine=True
+            )
+            with patch.object(parameters, "SETTINGS_PER_GRANT", 1):
+                self.assertEqual(
+                    parameters.routine_settings_batch(
+                        scope, (everyday, static), prior, profile.address
+                    ),
+                    (static,),
+                )
+                grants, _ = parameters.planned_setting_grants(
+                    profile,
+                    (everyday, static),
+                    prior,
+                    prior.controller,
+                    prior.changeset,
+                    {profile.address: prior.controller},
+                    {},
+                    {},
+                    None,
+                    True,
+                    replace(scope, relays=False),
+                )
+                self.assertEqual(grants, [((static,), False), ((everyday,), False)])
+            self.session.write_verified.assert_not_called()
+
     def test_named_routine_plan_uses_only_live_property_grants(self):
         setting = parameters_configuration.Setting
         first = setting("HC1_Betriebsart", 100, "A", "switch", True)
@@ -7001,11 +7094,15 @@ class ParameterTests(unittest.TestCase):
             self.assertEqual(
                 failed.failed_objects, (first.object_key(profile.address),)
             )
-            scope = parameters.RefreshScope(objects=frozenset(failed.failed_objects))
+            self.assertEqual(failed.restoration_read_names(), {first.name})
+            objects, names = failed.failed_recovery_scope()
+            self.assertEqual(names, {first.name})
+            scope = parameters.RefreshScope(objects=objects, names=names)
             again = self.api.discover(
                 telemetry(), previous=failed, scope=scope
             ).reconcile(failed)
             self.assertEqual(again.failed_objects, failed.failed_objects)
+            self.assertEqual(again.restoration_read_names(), {first.name})
             self.assertEqual(
                 again.unresolved_control_reads(failed, {first.name}), {first.name}
             )
@@ -7019,6 +7116,7 @@ class ParameterTests(unittest.TestCase):
             ).reconcile(again)
             self.assertEqual(recovered.configuration[first_uid].raw, 1)
             self.assertFalse(recovered.failed_objects)
+            self.assertFalse(recovered.restoration_read_names())
             self.assertEqual(recovered.property_quality(first_uid), "available")
             self.assertFalse(recovered.unresolved_control_reads(again, {first.name}))
             self.session.write_verified.assert_not_called()
@@ -8430,6 +8528,7 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
             known_relays={},
             group_status={},
             restoration_read_names=Mock(return_value=set()),
+            failed_recovery_scope=Mock(return_value=(frozenset(), frozenset())),
             due_scope=Mock(return_value=parameters.RefreshScope()),
         )
         snapshot.reconcile = Mock(return_value=snapshot)

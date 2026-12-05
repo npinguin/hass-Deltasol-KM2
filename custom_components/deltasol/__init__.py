@@ -94,7 +94,6 @@ from .discovery import (
     performance_parameters,
 )
 from .parameters import (
-    FAILED_OBJECTS_PER_REFRESH,
     ConfigurationConstraintRejected,
     ConfigurationWriteUncertain,
     RefreshScope,
@@ -2598,7 +2597,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             or self._pending_relay_recovery
             or self._pending_names
             or self._pending_weekly_owners
-            or (self.data and self.data.restoration_read_names())
+            or (self.data and self.data.restoration_read_names(first_attempt=True))
         )
 
     def _check_open(self):
@@ -3767,7 +3766,9 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                     # Keep admitted P0 visible to optional capture at every grant.
                     self._pending_names.update(names)
                     self._pending_weekly_owners.update(owners)
-                elif restored_names := previous.restoration_read_names():
+                elif restored_names := previous.restoration_read_names(
+                    first_attempt=True
+                ):
                     # Known, previously live controls are recovery work, not
                     # optional alphabetic inventory rotation. The existing
                     # scoped planner still verifies every live contract.
@@ -3845,13 +3846,12 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                         ),
                         excluded_names=disabled,
                     )
-                    # Recover failed objects alongside ordinary due observations.
-                    # A persistent object failure must not starve healthy relays.
+                    # Keep previously verified failed controls in P1, ahead
+                    # of optional failed discovery, with one bounded object turn.
+                    objects, retry_names = previous.failed_recovery_scope(disabled)
                     scope = RefreshScope(
-                        objects=frozenset(
-                            previous.failed_objects[:FAILED_OBJECTS_PER_REFRESH]
-                        ),
-                        names=due.names | frozenset(resumed),
+                        objects=objects,
+                        names=due.names | frozenset(resumed) | retry_names,
                         relays=due.relays
                         or (rotate and previous.inventory_cursor is None),
                         rotate_inventory=rotate,
@@ -3874,7 +3874,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
         fallback_first = bool(
             scope
             and scope.routine
-            and not (scope.names or scope.relays or scope.objects)
+            and not (scope.names or due.relays)
         )
         expected_snapshot = previous
 

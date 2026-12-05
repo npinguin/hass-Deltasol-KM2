@@ -1694,6 +1694,35 @@ class DeltasolSensorRegressionTests(unittest.TestCase):
         self.assertEqual(attrs["freshness"], "cached")
         self.assertIsNone(attrs["observed_at"])
         self.assertEqual(sensor._last_observed_value, 23.4)
+        self.assertEqual(attrs["last_observed_value"], 23.4)
+        self.assertEqual(attrs["last_observed_at"], UPDATE_TIME.isoformat())
+        self.assertEqual(attrs["last_observed_source"], "vbus")
+        self.assertEqual(
+            attrs["last_observed_source_mapping"], endpoint.parameter_mapping
+        )
+        # Historical restoration alone must not grant live fallback authority.
+        sensor.coordinator.last_update_success = False
+        self.assertFalse(sensor.available)
+        self.assertIsNone(sensor.native_value)
+        attrs = sensor.extra_state_attributes
+        self.assertEqual(attrs["source"], "vbus")
+        self.assertEqual(attrs["observed_at"], UPDATE_TIME.isoformat())
+        self.assertEqual(attrs["last_observed_value"], 23.4)
+        # A new compatible HTTP observation renews value and metadata together.
+        sensor.coordinator.last_update_success = True
+        sensor.coordinator.stale_http_keys.clear()
+        received = UPDATE_TIME + timedelta(seconds=1)
+        sensor.coordinator.telemetry_observations = self.reconcile(
+            sensor.coordinator.telemetry_observations,
+            sensor.coordinator.data,
+            "gateway",
+            received,
+        )
+        attrs = sensor.extra_state_attributes
+        self.assertEqual(sensor.native_value, 14)
+        self.assertEqual(attrs["source"], "http")
+        self.assertEqual(attrs["observed_at"], received.isoformat())
+        self.assertNotIn("last_observed_source", attrs)
         self.assertEqual(
             (sensor.unique_id, sensor.data_key, sensor._unit), original_identity
         )

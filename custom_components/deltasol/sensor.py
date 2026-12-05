@@ -1002,7 +1002,9 @@ class DeltasolSensor(CoordinatorEntity, SensorEntity):
         # Receipt of a gateway snapshot does not prove the controller's
         # capture time. Keep this evidence distinct from measurement age.
         key = self._observation_key
-        observed = self.coordinator.telemetry_observations.get(key, (None, None))[0]
+        observed, observed_stamp = self.coordinator.telemetry_observations.get(
+            key, (None, None)
+        )
         endpoint = self._live_endpoint if available else observed
         mapping = getattr(endpoint, "parameter_mapping", None)
         cached = (
@@ -1040,6 +1042,16 @@ class DeltasolSensor(CoordinatorEntity, SensorEntity):
         }
         if stamp is not None:
             attr["Last Updated"] = stamp
+        retained_mapping = getattr(observed, "parameter_mapping", None)
+        if available and not mapping and retained_mapping and observed_stamp is not None:
+            # Cached HTTP can be displayable without renewing the verified
+            # VBus observation. Keep its value, provenance and time together.
+            attr.update(
+                last_observed_value=self._value_from_endpoint(observed),
+                last_observed_at=observed_stamp.isoformat(),
+                last_observed_source="vbus",
+                last_observed_source_mapping=retained_mapping,
+            )
         if not available:
             presence = getattr(self.coordinator, "module_route_presence", {}).get(
                 self.data_key

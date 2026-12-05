@@ -872,12 +872,31 @@ class RelayDiscovery:
             for uid, (cap, _) in self.retained_settings.items()
             if uid not in self.configuration
             and self.property_reasons.get(cap.setting.name)
-            not in ("inactive", "monitoring_disabled")
+            not in ("inactive", "monitoring_disabled", "layout_mismatch")
         }
 
-    def restoration_read_names(self):
-        """Prioritize known controls not yet revalidated in this live inventory."""
-        return self.recovery_inventory_names() - self.property_reasons.keys()
+    def restoration_read_names(self, *, first_attempt=False):
+        """Known missing controls remain P1, including temporary failures."""
+        names = self.recovery_inventory_names()
+        if first_attempt:
+            # Failed attempts retain P1 in the bounded failed-object planner.
+            return names - self.property_reasons.keys()
+        return names
+
+    def failed_recovery_scope(self, excluded_names=()):
+        """Admit known adaptable recovery before optional failed objects."""
+        missing = self.restoration_read_names() - set(excluded_names)
+        by_object = {}
+        for uid, (cap, _) in self.retained_settings.items():
+            setting = cap.setting
+            if uid not in self.configuration and setting.name in missing:
+                key = setting.object_key(self.controller.address)
+                by_object.setdefault(key, set()).add(setting.name)
+        priority = tuple(key for key in self.failed_objects if key in by_object)
+        objects = (priority or self.failed_objects)[:FAILED_OBJECTS_PER_REFRESH]
+        return frozenset(objects), frozenset(
+            name for key in objects for name in by_object.get(key, ())
+        )
 
     def unresolved_control_reads(self, previous, names):
         """Retain explicit demand until fresh readback or a proven invalid contract."""
@@ -1549,40 +1568,43 @@ def routine_settings_batch(
         return batches[0] if len(batches) == 1 else None
 
     if scope.rotate_inventory:
-        # Only the original due operating names are eligible; background
-        # rotation stays in its own normal grants.
+        # Only original due adaptable properties may share the existing
+        # relay planning grant; optional rotation remains separate.
         if not scope.relays:
             return None
-        live_names = {
-            cap.setting.name
-            for cap in previous.configuration.values()
-            if is_operating_control(cap.setting)
-        }
-        static_names = {
-            setting.name for setting in settings if not is_operating_control(setting)
-        }
-        operating = tuple(
-            setting
-            for setting in settings
-            if setting.name in scope.names & live_names
-            and setting.name not in static_names
+        live_names = {cap.setting.name for cap in previous.configuration.values()}
+        settings = tuple(
+            setting for setting in settings if setting.name in scope.names & live_names
         )
-        return bounded_batch(operating, SETTINGS_PER_GRANT)
 
-    if scope.relays and any(is_operating_control(setting) for setting in settings):
-        # A due static property should not force another operational grant.
-        # Keep the whole mixed batch when it fits; otherwise retain all
-        # variants of operational names and leave the other work pending.
+    if scope.relays and scope.names:
         combined = bounded_batch(settings, SETTINGS_PER_GRANT)
         if combined is not None:
             return combined
-        static_names = {
-            setting.name for setting in settings if not is_operating_control(setting)
-        }
-        operating = tuple(
-            setting for setting in settings if setting.name not in static_names
-        )
-        return bounded_batch(operating, SETTINGS_PER_GRANT)
+        # Coalesce the oldest bounded prefix of due properties, irrespective
+        # of their everyday or static refresh frequency. Keep variants together.
+        stamps = {}
+        for uid, cap in previous.configuration.items():
+            stamp = previous.last_observation(uid)[1]
+            age = stamp.timestamp() if stamp is not None else float("-inf")
+            stamps[cap.setting.name] = min(
+                age, stamps.get(cap.setting.name, float("inf"))
+            )
+        due_names = {setting.name for setting in settings} & scope.names
+        chosen = None
+        selected = set()
+        for name in sorted(
+            due_names, key=lambda item: (stamps.get(item, float("inf")), item)
+        ):
+            selected.add(name)
+            trial = bounded_batch(
+                tuple(setting for setting in settings if setting.name in selected),
+                SETTINGS_PER_GRANT,
+            )
+            if trial is None:
+                break
+            chosen = trial
+        return chosen
     return bounded_batch(settings, ROUTINE_NAMES_PER_GRANT)
 
 
@@ -1632,14 +1654,14 @@ def planned_setting_grants(
         if known_weekly_owners.get(slot) or slot in linked_slots
     )
     priority = {key: index for index, key in enumerate(prior_failures)}
-    operating_stamps = {}
+    due_stamps = {}
     if scoped and scope.routine:
-        for uid, cap in previous.configuration.items():
-            if is_operating_control(cap.setting):
-                stamp = previous.last_observation(uid)[1]
-                operating_stamps[cap.setting.name] = (
-                    stamp.timestamp() if stamp is not None else float("-inf")
-                )
+        for uid, cap in previous.known_settings.items():
+            stamp = previous.last_observation(uid)[1]
+            age = stamp.timestamp() if stamp is not None else float("-inf")
+            due_stamps[cap.setting.name] = min(
+                age, due_stamps.get(cap.setting.name, float("inf"))
+            )
 
     def rank(grant):
         batch, _ = grant
@@ -1649,9 +1671,8 @@ def planned_setting_grants(
                 priority.get(setting.object_key(profile.address), len(priority))
                 for setting in batch
             ),
-            not any(is_operating_control(setting) for setting in batch),
             min(
-                (operating_stamps.get(setting.name, float("inf")) for setting in batch),
+                (due_stamps.get(setting.name, float("inf")) for setting in batch),
                 default=float("inf"),
             ),
         )
@@ -3774,15 +3795,22 @@ class RelayParameters:
                 configuration.update(observed)
                 reasons.update(quality)
                 times.update(dict.fromkeys(observed, stamp))
-                # A correlated refusal of a previously confirmed property is
-                # a local failure, not proof of absence. Reuse the bounded
-                # object recovery queue, without discarding healthy siblings.
-                # An unknown catalogue property or a known inactive property
-                # must not generate an endless retry workload.
+                # An attempted known property without verified readback
+                # remains P1. Only a proven invalid contract ends that demand.
+                observed_names = {cap.setting.name for cap in observed.values()}
                 for setting in batch:
-                    if setting.name in known_names and quality.get(setting.name) in (
-                        "read_refused",
-                        "parameter_unavailable",
+                    if (
+                        setting.name not in known_names
+                        or setting.name in observed_names
+                    ):
+                        continue
+                    reason = reasons.setdefault(
+                        setting.name, "requirements_not_confirmed"
+                    )
+                    if reason not in (
+                        "inactive",
+                        "monitoring_disabled",
+                        "layout_mismatch",
                     ):
                         failed.setdefault(setting.object_key(profile.address), None)
             if progressive and index + 1 < len(grants):
