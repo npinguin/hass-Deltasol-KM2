@@ -10493,6 +10493,8 @@ async def paired_performance(
 
 async def native_automatic_vbus_profile(hass, entry, registry):
     """Prove applied timing on actual normal HA scheduling and real TCP/HTTP."""
+    from datetime import UTC, datetime
+
     runtime = entry.runtime_data
     await await_parameter_start(entry)
     before = (Peer.writes, Peer.saves, Peer.bulk_saves)

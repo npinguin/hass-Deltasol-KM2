@@ -3268,9 +3268,9 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
     async def async_commission(self):
         """Prioritize the existing bounded read-only benchmark before capture."""
         test = self.runtime.performance_test
-        if test.commissioning_status != "not_started":
-            return
         async with self._lock:
+            if test.commissioning_status != "not_started":
+                return
             snapshot = self.data
             if self.runtime.closing or self.closing:
                 test.commissioning_status = "deferred"
@@ -3881,12 +3881,12 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                 # A timed source needs bounded ordinary work even after
                 # inventory invalidation. An unscoped full scan does not
                 # provide a commissioning turn between its grants.
-                timed = bool(
-                    test.live_timing_context
-                    and self.telemetry.coupled_http_evidence(self.telemetry.data or {})[
-                        0
-                    ]
-                )
+                timed = False
+                if test.live_timing_context:
+                    context, _, _ = self.telemetry.coupled_http_evidence(
+                        self.telemetry.data or {}
+                    )
+                    timed = context is not None
                 # An explicit action demand is not replaced by an overdue scan.
                 # Keep failed-object recovery separate from the action's properties.
                 if names or owners:
@@ -3894,7 +3894,9 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                         owners=frozenset(owners), names=frozenset(names)
                     )
                 elif (
-                    self._last_full_attempt is not None or previous.failed_objects or timed
+                    self._last_full_attempt is not None
+                    or previous.failed_objects
+                    or timed
                 ):
                     # Keep due control work and bounded inventory rotation on
                     # the same owner. Reserve only the optional rotation while

@@ -8663,7 +8663,9 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                         owner._async_performance_cycle.assert_not_awaited()
                     else:
                         reserve = phase in (
-                            "timed_startup", "timed_queued", "timed_active"
+                            "timed_startup",
+                            "timed_queued",
+                            "timed_active",
                         )
                         self.assertTrue(scope.routine)
                         self.assertEqual(scope.rotate_inventory, not reserve)
