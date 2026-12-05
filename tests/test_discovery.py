@@ -1075,12 +1075,12 @@ class VBusPerformanceTests(unittest.TestCase):
             Path(__file__).resolve().parents[1]
             / "custom_components/deltasol/__init__.py"
         )
-        method = next(
+        methods = [
             node
             for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
-            if isinstance(node, ast.AsyncFunctionDef)
-            and node.name == "_async_performance_step"
-        )
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+            and node.name in ("_async_performance_step", "_calibration_block_reason")
+        ]
         parameters = importlib.import_module(f"{PACKAGE}.parameters")
         for phase, current, widen in (
             ("acquire", True, True),
@@ -1157,9 +1157,12 @@ class VBusPerformanceTests(unittest.TestCase):
                 }
                 exec(  # noqa: S102
                     compile(
-                        ast.Module(body=[method], type_ignores=[]), str(path), "exec"
+                        ast.Module(body=methods, type_ignores=[]), str(path), "exec"
                     ),
                     namespace,
+                )
+                owner._calibration_block_reason = types.MethodType(
+                    namespace["_calibration_block_reason"], owner
                 )
                 asyncio.run(
                     namespace["_async_performance_step"](owner, snapshot, snapshot)
@@ -1183,6 +1186,7 @@ class VBusPerformanceTests(unittest.TestCase):
             and node.name
             in (
                 "_async_performance_step",
+                "_calibration_block_reason",
                 "_complete_performance",
                 "_sync_transport_timing",
             )
@@ -1242,6 +1246,7 @@ class VBusPerformanceTests(unittest.TestCase):
         class Owner(SimpleNamespace):
             _sync_transport_timing = namespace["_sync_transport_timing"]
             _complete_performance = namespace["_complete_performance"]
+            _calibration_block_reason = namespace["_calibration_block_reason"]
 
         owner = Owner(
             runtime=SimpleNamespace(
@@ -1707,7 +1712,12 @@ class StartupCommissioningTests(unittest.IsolatedAsyncioTestCase):
             node
             for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
             if isinstance(node, (ast.AsyncFunctionDef, ast.FunctionDef))
-            and node.name in ("async_commission", "has_priority_control_work")
+            and node.name
+            in (
+                "async_commission",
+                "has_priority_control_work",
+                "_calibration_block_reason",
+            )
         ]
         namespace = {
             "datetime": datetime,
@@ -1723,6 +1733,7 @@ class StartupCommissioningTests(unittest.IsolatedAsyncioTestCase):
 
         class RelayOwner(SimpleNamespace):
             has_priority_control_work = namespace["has_priority_control_work"]
+            _calibration_block_reason = namespace["_calibration_block_reason"]
 
         for condition in (
             "clean",
@@ -1748,7 +1759,9 @@ class StartupCommissioningTests(unittest.IsolatedAsyncioTestCase):
                 owner = RelayOwner(
                     _lock=asyncio.Lock(),
                     _commissioning=False,
-                    runtime=SimpleNamespace(closing=False, performance_test=test),
+                    runtime=SimpleNamespace(
+                        closing=False, performance_test=test, capture_task=None
+                    ),
                     closing=False,
                     data=snapshot,
                     last_update_success=condition != "offline",

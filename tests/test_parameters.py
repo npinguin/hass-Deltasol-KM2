@@ -8642,6 +8642,7 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
             "_async_update_data",
             "_parameter_grant_failed",
             "has_priority_control_work",
+            "_calibration_block_reason",
             "RefreshSuperseded",
         }
         methods = [
@@ -8698,6 +8699,7 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
 
         class RelayOwner(SimpleNamespace):
             has_priority_control_work = namespace["has_priority_control_work"]
+            _calibration_block_reason = namespace["_calibration_block_reason"]
 
         for phase in (
             "planning",
@@ -8725,6 +8727,7 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
             "timed_capture",
             "timed_manual",
             "timed_budget",
+            "timed_budget_recovered",
             "timed_verified",
             "timed_mixed_fallback",
             "timed_mixed_fallback_verified",
@@ -8748,7 +8751,10 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                         fallback_keys=set(),
                         data={},
                     ),
-                    api=SimpleNamespace(parameter_transport_health=Mock()),
+                    api=SimpleNamespace(
+                        parameter_transport_health=Mock(),
+                        parameter_load_wait=Mock(return_value=0),
+                    ),
                     hass=object(),
                     data=snapshot,
                     last_update_success=True,
@@ -9058,8 +9064,14 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                         return_value=phase
                         not in ("timed_verified", "timed_mixed_fallback_verified")
                     )
+                    # A stale wait reason is evidence, not a new admission rule.
                     test.wait_reason = (
-                        "communication_load_limit" if phase == "timed_budget" else None
+                        "communication_load_limit"
+                        if phase in ("timed_budget", "timed_budget_recovered")
+                        else None
+                    )
+                    owner.api.parameter_load_wait.return_value = (
+                        10 if phase == "timed_budget" else 0
                     )
                     if phase == "timed_capture":
                         owner.runtime.capture_task = Mock()
@@ -9126,6 +9138,7 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                             "timed_startup",
                             "timed_queued",
                             "timed_active",
+                            "timed_budget_recovered",
                         )
                         self.assertTrue(scope.routine)
                         self.assertEqual(scope.rotate_inventory, not reserve)

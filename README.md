@@ -63,7 +63,9 @@ The [maintenance guide](docs/RESOL_BX_PLUS_RESEARCH.md#531-maintenance-guide)
 identifies the existing source files, refresh and action flow, controller profile
 extension point, proof requirements and release boundaries. The detailed
 acceptance contracts below remain applicable. Prefer small corrections to this
-model over additional abstractions, schedulers or state stores.
+model over additional abstractions, schedulers or state stores. The maintenance
+guide's communication rule ownership and admission/progress contract are normative:
+one rule, one owner; policy is shared, execution revalidates; diagnostics observes.
 
 ## Features
 

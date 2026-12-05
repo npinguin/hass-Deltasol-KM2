@@ -3345,6 +3345,24 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
         telemetry.telemetry_observations = observations
         telemetry.async_update_listeners()
 
+    def _calibration_block_reason(self, snapshot):
+        """One eligibility policy for commissioning, reservation and execution."""
+        if self._control_recovery or self._pending_relay_recovery:
+            return "transport_fault"
+        if self.has_priority_control_work():
+            return "control_work_pending"
+        if not snapshot or not snapshot.controller:
+            return "http_not_current"
+        if snapshot.incomplete or snapshot.failed_objects:
+            return "unresolved_controls"
+        if self.runtime.capture_task and not self.runtime.capture_task.done():
+            return "capture_active"
+        if any(cap.current_option != "Auto" for cap in snapshot.known_relays.values()):
+            return "manual_override"
+        if self.telemetry.fallback_keys:
+            return "http_not_current"
+        return None
+
     async def async_commission(self):
         """Prioritize the existing bounded read-only benchmark before capture."""
         test = self.runtime.performance_test
@@ -3361,20 +3379,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             if (
                 not self.last_update_success
                 or not self.telemetry.last_update_success
-                or not snapshot
-                or not snapshot.controller
-                or self.has_priority_control_work()
-            ):
-                test.commissioning_status = "deferred"
-                return
-            if (
-                snapshot.incomplete
-                or snapshot.failed_objects
-                or any(
-                    cap.current_option != "Auto"
-                    for cap in snapshot.known_relays.values()
-                )
-                or self.telemetry.fallback_keys
+                or self._calibration_block_reason(snapshot)
             ):
                 test.commissioning_status = "deferred"
                 return
@@ -3467,23 +3472,12 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             return
         if self.runtime.closing:
             return
-        if self._control_recovery or self._pending_relay_recovery:
-            test.finish("transport_fault", now)
+        reason = self._calibration_block_reason(snapshot)
+        if reason in ("transport_fault", "manual_override", "http_not_current"):
+            test.finish(reason, now)
             return
-        if self._pending_names or self._pending_weekly_owners or self._lock.locked():
-            test.wait_reason = "control_work_pending"
-            return
-        if snapshot.incomplete or snapshot.failed_objects:
-            test.wait_reason = "unresolved_controls"
-            return
-        if self.runtime.capture_task and not self.runtime.capture_task.done():
-            test.wait_reason = "capture_active"
-            return
-        if any(cap.current_option != "Auto" for cap in snapshot.known_relays.values()):
-            test.finish("manual_override", now)
-            return
-        if self.telemetry.fallback_keys:
-            test.finish("http_not_current", now)
+        if reason or self._lock.locked():
+            test.wait_reason = reason or "control_work_pending"
             return
         transport = self.api.parameter_timing()
         # The VBus grant and owner/layout evidence determine this trial.
@@ -3509,7 +3503,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             if (
                 self.runtime.closing
                 or self.data is not expected_snapshot
-                or self.has_priority_control_work()
+                or self._calibration_block_reason(snapshot)
             ):
                 return
             # This is read-only and the native VBus batch independently
@@ -3856,18 +3850,8 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                         and (
                             test.commissioning_status == "not_started" or test.due(now)
                         )
-                        and not previous.incomplete
-                        and not previous.failed_objects
-                        and not self.telemetry.fallback_keys
-                        and not any(
-                            cap.current_option != "Auto"
-                            for cap in previous.known_relays.values()
-                        )
-                        and (
-                            self.runtime.capture_task is None
-                            or self.runtime.capture_task.done()
-                        )
-                        and test.wait_reason != "communication_load_limit"
+                        and not self._calibration_block_reason(previous)
+                        and self.api.parameter_load_wait() <= 0
                         and bool(
                             performance_parameters(
                                 previous, self.telemetry.observed_inventory
