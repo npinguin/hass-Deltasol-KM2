@@ -3323,11 +3323,20 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                     return
                 if test.latest is not previous:
                     return
-                if (
-                    len(test.samples) <= before
-                    or test.renewal_after_revision is not None
-                ):
+                if len(test.samples) <= before:
                     break
+                if test.renewal_after_revision is not None:
+                    # Use the same bounded real HTTP opportunity as ordinary
+                    # polling before releasing optional capacity to capture.
+                    await self._async_performance_renewal_window(snapshot, snapshot)
+                    if test.latest is not previous:
+                        return
+                    if (
+                        test.renewal_after_revision is not None
+                        and (test.last_probe_http_revision or 0)
+                        <= test.renewal_after_revision
+                    ):
+                        break
         finally:
             self._commissioning = False
             if test.commissioning_status == "running":
@@ -3383,11 +3392,21 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
         ):
             return
         now = datetime.now(UTC)
+        interval = self.telemetry.update_interval.total_seconds()
         available = min(
             snapshot.operational_deadline(now, self._operational_refresh_interval()),
             (test.renewal_deadline - now).total_seconds(),
-            1.5 * self.telemetry.update_interval.total_seconds(),
+            1.5 * interval,
         )
+        # A long fixed HTTP interval may have no renewal before the next
+        # operational deadline. Do not spend that spare time waiting in vain.
+        last = self.telemetry.http_statistics["last_success_at"]
+        if (
+            last
+            and interval - (now - datetime.fromisoformat(last)).total_seconds()
+            > available
+        ):
+            return
         until = monotonic() + max(0, available)
         while test.active and timing["renewal_revision"] is None:
             remaining = until - monotonic()
@@ -3480,13 +3499,20 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                 transport["minimum_cooldown_seconds"],
                 transport["default_idle_seconds"],
             )
+        # Finalizing an already observed workload is not a wire grant.
+        # Keep the owner lock and live identity checks, not transport admission.
+        completed = test.workload_complete
         async with parameter_read_slot(
             self._lock,
             self.api,
-            0 if commissioning else self._background_read_gap(),
-            budgeted=True,
+            0 if commissioning or completed else self._background_read_gap(),
+            budgeted=not completed,
             defer_budget=True,
-            **({"probe_gap": candidate} if candidate is not None else {}),
+            **(
+                {"probe_gap": candidate}
+                if candidate is not None and not completed
+                else {}
+            ),
         ) as admitted:
             if not admitted:
                 test.wait_reason = "communication_load_limit"
@@ -3722,6 +3748,10 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                 and self.data.controller
                 == find_profile(self.telemetry.observed_inventory)[1]
                 and not self.has_priority_control_work()
+                and self.data.operational_deadline(
+                    datetime.now(UTC), self._operational_refresh_interval()
+                )
+                > 0
             ):
                 # Commissioning owns optional read capacity until the next
                 # grant boundary. No fabricated observation timestamp.

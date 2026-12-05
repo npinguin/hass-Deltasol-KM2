@@ -10467,20 +10467,22 @@ async def native_automatic_vbus_profile(hass, entry, registry):
         "sensor", "deltasol", f"isolated-gateway_{SENSOR_UID}"
     )
     assert identity
-    flow = hass.config_entries.options
-    result = await flow.async_init(entry.entry_id)
-    assert result["step_id"] == "init"
-    preferences = {
-        **entry.options,
-        "scan_interval": 0,
-        "vbus_maximum_load": 0,
-        "periodic_vbus_performance_test": False,
-        "keep_connected": False,
-    }
-    result = await flow.async_configure(result["flow_id"], preferences)
-    assert result["type"] == "create_entry", result
-    await hass.async_block_till_done()
-    await await_parameter_start(entry)
+    print("COMMUNICATION_TIMED native Automatic options start", flush=True)
+    async with asyncio.timeout(30):
+        flow = hass.config_entries.options
+        result = await flow.async_init(entry.entry_id)
+        assert result["step_id"] == "init"
+        preferences = {
+            **entry.options,
+            "scan_interval": 0,
+            "vbus_maximum_load": 0,
+            "periodic_vbus_performance_test": False,
+            "keep_connected": False,
+        }
+        result = await flow.async_configure(result["flow_id"], preferences)
+        assert result["type"] == "create_entry", result
+        await hass.async_block_till_done()
+        await await_parameter_start(entry)
     runtime = entry.runtime_data
     telemetry, relay = runtime.coordinator, vbus_owner(runtime)
     test = runtime.performance_test
@@ -10492,7 +10494,9 @@ async def native_automatic_vbus_profile(hass, entry, registry):
         )
         == identity
     )
+    print("COMMUNICATION_TIMED HTTP measurement start", flush=True)
     http_profile = await await_http_profile(telemetry)
+    print("COMMUNICATION_TIMED HTTP profile verified; VBus measurement", flush=True)
     try:
         async with asyncio.timeout(180):
             while not relay.api.parameter_timing().get("report"):
@@ -10573,8 +10577,9 @@ async def developer_smoke(directory, phase):
     performance = phase in ("smoke-performance-cold", "smoke-performance-restored")
     initial_smoke = phase in ("smoke", "smoke-browser")
     communication = phase == "smoke-communication"
-    cold = initial_smoke or phase == "smoke-performance-cold" or communication
-    if phase == "smoke-performance-cold" or communication:
+    communication_prepare = phase == "smoke-communication-prepare"
+    cold = initial_smoke or phase == "smoke-performance-cold" or communication_prepare
+    if phase == "smoke-performance-cold" or communication_prepare:
         archive = directory / "deltasol" / "BXPLUS_2.08.zip"
         archive.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile("/reference/BXPLUS_2.08.zip", archive)
@@ -10615,6 +10620,7 @@ async def developer_smoke(directory, phase):
         "smoke-archive-stored",
         "smoke-monitoring-stored",
         "smoke-performance-restored",
+        "smoke-communication",
     ):
         config["http"] = {"server_host": "127.0.0.1", "server_port": 18123}
     sys.path.insert(0, str(directory))
@@ -10848,7 +10854,7 @@ async def developer_smoke(directory, phase):
         print("DEVELOPER_VBUS offline recovery and paused reload PASS", flush=True)
 
     try:
-        if communication:
+        if communication or communication_prepare:
             pacing.enter_context(qualification_capture_filter())
         if performance or phase == "smoke-monitoring-stored":
             pacing.enter_context(qualification_capture_filter())
@@ -10873,24 +10879,27 @@ async def developer_smoke(directory, phase):
                 (entry,) = hass.config_entries.async_entries("deltasol")
                 await await_parameter_start(entry)
         await qualify_http_ready(hass, initial_boot=cold)
-        if cold:
-            assert "resol" not in hass.data.get(DATA_PANELS, {})
-            flow = hass.config_entries.flow
-            result = await flow.async_init(
-                "deltasol",
-                context={"source": "user"},
-                data={"host": "127.0.0.1", "port": 18080},
-            )
-            assert result["step_id"] == "auth"
-            result = await flow.async_configure(
-                result["flow_id"], {"username": "admin", "password": "http-test"}
-            )
-            assert result["step_id"] == "options"
-            result = await flow.async_configure(
-                result["flow_id"], {"scan_interval": 60}
-            )
-            assert result["type"] == "create_entry"
-        await hass.async_block_till_done()
+        if communication_prepare:
+            print("COMMUNICATION_PREPARE native onboarding start", flush=True)
+        async with asyncio.timeout(30 if communication_prepare else None):
+            if cold:
+                assert "resol" not in hass.data.get(DATA_PANELS, {})
+                flow = hass.config_entries.flow
+                result = await flow.async_init(
+                    "deltasol",
+                    context={"source": "user"},
+                    data={"host": "127.0.0.1", "port": 18080},
+                )
+                assert result["step_id"] == "auth"
+                result = await flow.async_configure(
+                    result["flow_id"], {"username": "admin", "password": "http-test"}
+                )
+                assert result["step_id"] == "options"
+                result = await flow.async_configure(
+                    result["flow_id"], {"scan_interval": 60}
+                )
+                assert result["type"] == "create_entry"
+            await hass.async_block_till_done()
         if phase == "smoke-restart-stored":
             generic_entries = await persisted_generic_lifecycle(
                 hass, directory, phase, phase_started
@@ -10905,15 +10914,18 @@ async def developer_smoke(directory, phase):
         )
         assert sensor and float(hass.states.get(sensor).state) == 42
 
-        if communication:
-            # Native onboarding and actual capture establish the restored
-            # fixed-interval state independently of the comparative workload.
-            with (
-                patch(
-                    "custom_components.deltasol.parameters.SESSION_GAP_SECONDS", 0.05
-                ),
-                patch("custom_components.deltasol.DISCOVERY_BATCH_GAP_SECONDS", 0.02),
-            ):
+        if communication_prepare:
+            # Use actual native onboarding and a genuine catalogue capture.
+            # Only successful setup pacing is accelerated, never the timed
+            # Automatic measurement in the separate restored process.
+            print("COMMUNICATION_PREPARE fixed options start", flush=True)
+            pacing.enter_context(
+                patch("custom_components.deltasol.parameters.SESSION_GAP_SECONDS", 0.05)
+            )
+            pacing.enter_context(
+                patch("custom_components.deltasol.DISCOVERY_BATCH_GAP_SECONDS", 0.02)
+            )
+            async with asyncio.timeout(45):
                 options = hass.config_entries.options
                 result = await options.async_init(entry.entry_id)
                 assert result["step_id"] == "init"
@@ -10929,13 +10941,9 @@ async def developer_smoke(directory, phase):
                 assert result["type"] == "create_entry", result
                 await hass.async_block_till_done()
                 await await_parameter_start(entry)
+                print("COMMUNICATION_PREPARE parameter owner ready", flush=True)
                 runtime = entry.runtime_data
-                if runtime.auto_start_task:
-                    await runtime.auto_start_task
-                if runtime.capture_task:
-                    await runtime.capture_task
-                assert runtime.capture and runtime.capture.status == "complete"
-            telemetry = entry.runtime_data.coordinator
+            telemetry = runtime.coordinator
             button = registry.async_get_entity_id(
                 "button", "deltasol", f"{entry.entry_id}_vbus_performance_test"
             )
@@ -10943,10 +10951,12 @@ async def developer_smoke(directory, phase):
             assert telemetry.http_timing_evidence(telemetry.data or {})[0] is None
             previous = telemetry.http_timing.last_result
             mutations = (Peer.writes, Peer.saves, Peer.bulk_saves)
-            await hass.services.async_call(
-                "button", "press", {"entity_id": button}, blocking=True
-            )
-            await telemetry.async_refresh()
+            print("COMMUNICATION_PREPARE untimed manual action start", flush=True)
+            async with asyncio.timeout(30):
+                await hass.services.async_call(
+                    "button", "press", {"entity_id": button}, blocking=True
+                )
+                await telemetry.async_refresh()
             timing = telemetry.http_timing
             assert timing.last_result is not previous
             assert timing.status == "insufficient_timestamp_evidence", (
@@ -10954,26 +10964,52 @@ async def developer_smoke(directory, phase):
             )
             assert not timing.active and not timing.requested
             assert telemetry.update_interval.total_seconds() == 60
-            assert (
-                not vbus_owner(entry.runtime_data).api.parameter_timing().get("report")
-            )
-            assert (Peer.writes, Peer.saves, Peer.bulk_saves) == mutations
+            assert not vbus_owner(runtime).api.parameter_timing().get("report")
+            assert (Peer.writes, Peer.saves, Peer.bulk_saves) == mutations == (0, 0, 0)
             print("NATIVE_CONTRACT healthy untimed recalibration PASS", flush=True)
+            # Capture is a separate prerequisite of the restored Automatic
+            # scenario, not a prerequisite for proving the native HTTP action.
+            print("COMMUNICATION_PREPARE capture start", flush=True)
+            async with asyncio.timeout(60):
+                if runtime.auto_start_task:
+                    await runtime.auto_start_task
+                if runtime.capture_task:
+                    await runtime.capture_task
+                assert runtime.capture and runtime.capture.status == "complete"
+                assert runtime.capture.offset == len(qualification_fixture_names())
+            assert (Peer.writes, Peer.saves, Peer.bulk_saves) == (0, 0, 0)
+            print("COMMUNICATION_PREPARE capture complete", flush=True)
+            boundary = {
+                "next_phase": "smoke-communication",
+                "entry_id": entry.entry_id,
+                "sensor": sensor,
+                "capture_started_at": runtime.capture.started_at,
+                "capture_offset": runtime.capture.offset,
+            }
+            return
 
-            # No accelerated clocks or injected measurements in the actual
-            # Automatic test. Restore a real timed peer and use native reload.
-            Peer.paced_wire = (0.05, 0.01, 0.05)
-            Peer.paced_renewal_gap = 0.0
-            Peer.all_packet_timestamps = True
-            Peer.packet_timestamp = int(time.time())
-            Peer.snapshot_timestamp = Peer.packet_timestamp
-            # Establish the real fixed-policy startup checkpoint before
-            # switching to Automatic, as in the previous restored journey.
-            assert await hass.config_entries.async_reload(entry.entry_id)
-            await hass.async_block_till_done()
-            await await_parameter_start(entry)
-            fixed = entry.runtime_data.coordinator.http_timing
+        if communication:
+            # A real stopped HA supplies the fixed-policy checkpoint. The
+            # timed peer is established before boot, with production pacing.
+            prior = json.loads(
+                (directory / "qualification-upgrade-boundary.json").read_text(
+                    encoding="utf-8"
+                )
+            )
+            assert prior["next_phase"] == phase
+            assert prior["entry_id"] == entry.entry_id and prior["sensor"] == sensor
+            print("COMMUNICATION_TIMED fixed startup start", flush=True)
+            async with asyncio.timeout(30):
+                await await_parameter_start(entry)
+            runtime = entry.runtime_data
+            fixed = runtime.coordinator.http_timing
             assert fixed.minimum_interval == 60
+            capture = runtime.capture
+            assert capture and capture.status == "complete"
+            assert capture.started_at == prior["capture_started_at"]
+            assert capture.offset == prior["capture_offset"]
+            assert (Peer.writes, Peer.saves, Peer.bulk_saves) == (0, 0, 0)
+            print("COMMUNICATION_TIMED fixed checkpoint restored", flush=True)
             await native_automatic_vbus_profile(hass, entry, registry)
             return
 
@@ -11521,11 +11557,17 @@ def main():
     phase = sys.argv[2]
     additional_relays()
     additional_configuration()
-    if phase == "smoke-communication":
+    if phase in ("smoke-communication-prepare", "smoke-communication"):
         logging.getLogger("custom_components.deltasol").setLevel(logging.DEBUG)
-        # A healthy timed loopback controller with no manual overrides.
+        # A healthy loopback controller with no manual overrides.
         # This is external peer behavior, never a modified integration clock.
         Peer.mode = Peer.em_mode = 2
+    if phase == "smoke-communication":
+        Peer.paced_wire = (0.05, 0.01, 0.05)
+        Peer.paced_renewal_gap = 0.0
+        Peer.all_packet_timestamps = True
+        Peer.packet_timestamp = int(time.time())
+        Peer.snapshot_timestamp = Peer.packet_timestamp
     Peer.persistent_file = directory / "qualification-peer-settings.json"
     Peer.weekly_file = directory / "qualification-peer-weekly.json"
     if Peer.weekly_file.exists():
@@ -11548,6 +11590,7 @@ def main():
         "smoke-recovery-stored",
         "smoke-archive-stored",
         "smoke-monitoring-stored",
+        "smoke-communication",
     ):
         restore_qualification_peer(directory, phase)
     with (

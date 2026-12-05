@@ -196,16 +196,25 @@ if [[ "$phase" == communication ]]; then
   test ! -e "$config"
   mkdir -p "$config"
   unzip -q "$Q/deltasol.zip" -d "$config"
-  verify_installed_package "$Q/deltasol.zip" "$config"
   container="deltasol-qualification-communication"
   trap 'docker rm -f "$container" >/dev/null 2>&1 || true' EXIT
-  timeout --kill-after=15s 300 docker run --rm --name "$container" \
-    --network host --entrypoint python3 \
-    -e PYTHONDONTWRITEBYTECODE=1 \
-    -v "$P:/qualification" \
-    -v "$GITHUB_WORKSPACE/tests/qualify_ha.py:/qualify.py:ro" \
-    -v "$Q/BXPLUS_2.08.zip:/reference/BXPLUS_2.08.zip:ro" \
-    "$HA_IMAGE" /qualify.py /qualification smoke-communication
+  for scenario in smoke-communication-prepare smoke-communication; do
+    budget=300
+    if [[ "$scenario" == smoke-communication-prepare ]]; then
+      budget=180
+    fi
+    echo "QUALIFICATION_COMMUNICATION $scenario (limit ${budget}s)"
+    started=$SECONDS
+    verify_installed_package "$Q/deltasol.zip" "$config"
+    timeout --kill-after=15s "$budget" docker run --rm --name "$container" \
+      --network host --entrypoint python3 \
+      -e PYTHONDONTWRITEBYTECODE=1 \
+      -v "$P:/qualification" \
+      -v "$GITHUB_WORKSPACE/tests/qualify_ha.py:/qualify.py:ro" \
+      -v "$Q/BXPLUS_2.08.zip:/reference/BXPLUS_2.08.zip:ro" \
+      "$HA_IMAGE" /qualify.py /qualification "$scenario"
+    echo "QUALIFICATION_COMMUNICATION $scenario completed in $((SECONDS - started))s"
+  done
   exit 0
 fi
 if [[ "$phase" == performance ]]; then

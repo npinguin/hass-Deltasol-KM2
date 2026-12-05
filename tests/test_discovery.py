@@ -1359,6 +1359,78 @@ class VBusPerformanceTests(unittest.TestCase):
                 owner._prioritize_control_recovery.assert_called_once()
                 read.assert_awaited_once()
 
+    def test_completed_workload_seals_without_transport_admission(self):
+        path = (
+            Path(__file__).resolve().parents[1]
+            / "custom_components/deltasol/__init__.py"
+        )
+        method = next(
+            node
+            for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
+            if isinstance(node, ast.AsyncFunctionDef)
+            and node.name == "_async_performance_step"
+        )
+        parameters = importlib.import_module(f"{PACKAGE}.parameters")
+        context = "a" * 64
+        snapshot = self.snapshot
+        snapshot.incomplete = False
+        snapshot.failed_objects = ()
+        snapshot.known_relays = {}
+        test = MagicMock(spec=discovery.VBusPerformanceTest)
+        test.workload_complete = True
+        test.probe_candidate.return_value = 0
+        test.plan.return_value = {}
+        transport = {"minimum_cooldown_seconds": 0, "default_idle_seconds": 10}
+        api = SimpleNamespace(
+            parameter_timing=MagicMock(return_value=transport),
+            parameter_cooldown_remaining=MagicMock(return_value=100),
+            parameter_load_wait=MagicMock(return_value=100),
+        )
+        owner = SimpleNamespace(
+            runtime=SimpleNamespace(
+                closing=False, capture_task=None, performance_test=test
+            ),
+            telemetry=SimpleNamespace(
+                data={},
+                http_timing=SimpleNamespace(active=False),
+                fallback_keys=set(),
+                last_update_success=True,
+                http_revision=10,
+                coupled_http_evidence=MagicMock(return_value=(context, True, True)),
+            ),
+            api=api,
+            data=snapshot,
+            _lock=asyncio.Lock(),
+            _control_recovery=False,
+            _pending_relay_recovery=set(),
+            _pending_names=set(),
+            _pending_weekly_owners=set(),
+            has_priority_control_work=MagicMock(return_value=False),
+            _complete_performance=MagicMock(),
+        )
+        read = AsyncMock()
+        namespace = {
+            "datetime": datetime,
+            "UTC": UTC,
+            "parameter_read_slot": parameters.parameter_read_slot,
+            "device_inventory": lambda data: self.inventory,
+            "find_profile": MagicMock(return_value=(None, snapshot.controller)),
+            "run_parameter_job": read,
+        }
+        exec(  # noqa: S102
+            compile(ast.Module(body=[method], type_ignores=[]), str(path), "exec"),
+            namespace,
+        )
+        asyncio.run(namespace["_async_performance_step"](owner, snapshot, snapshot))
+        test.finish.assert_called_once()
+        self.assertIsNone(test.finish.call_args.args[0])
+        owner._complete_performance.assert_called_once_with(
+            snapshot, context, 0, transport
+        )
+        api.parameter_cooldown_remaining.assert_not_called()
+        api.parameter_load_wait.assert_not_called()
+        read.assert_not_awaited()
+
     def test_timing_fault_ladder_is_bounded(self):
         test = discovery.VBusPerformanceTest(periodic=False)
         context = "a" * 64
@@ -1718,6 +1790,48 @@ class StartupCommissioningTests(unittest.IsolatedAsyncioTestCase):
                 await namespace["_async_performance_cycle"](owner, snapshot, snapshot)
                 self.assertEqual(owner._async_performance_step.await_count, expected)
 
+    async def test_quiet_window_skips_poll_beyond_operational_deadline(self):
+        path = (
+            Path(__file__).resolve().parents[1]
+            / "custom_components/deltasol/__init__.py"
+        )
+        method = next(
+            node
+            for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
+            if isinstance(node, ast.AsyncFunctionDef)
+            and node.name == "_async_performance_renewal_window"
+        )
+        sleep = AsyncMock()
+        namespace = {
+            "datetime": datetime,
+            "UTC": UTC,
+            "monotonic": perf_counter,
+            "asyncio": SimpleNamespace(sleep=sleep),
+        }
+        exec(  # noqa: S102
+            compile(ast.Module(body=[method], type_ignores=[]), str(path), "exec"),
+            namespace,
+        )
+        now = datetime.now(UTC)
+        timing = {"renewal_revision": None}
+        test = SimpleNamespace(
+            active=True,
+            renewal_deadline=now + timedelta(seconds=300),
+            _quiet_sample=MagicMock(return_value=timing),
+        )
+        snapshot = SimpleNamespace(operational_deadline=MagicMock(return_value=30))
+        owner = SimpleNamespace(
+            runtime=SimpleNamespace(performance_test=test),
+            telemetry=SimpleNamespace(
+                update_interval=timedelta(seconds=60),
+                http_statistics={"last_success_at": now.isoformat()},
+            ),
+            _operational_refresh_interval=MagicMock(return_value=timedelta(seconds=30)),
+        )
+        await namespace["_async_performance_renewal_window"](owner, snapshot, snapshot)
+        sleep.assert_not_awaited()
+        self.assertIsNone(timing["renewal_revision"])
+
     async def test_real_startup_path_prioritizes_existing_probe(self):
         path = (
             Path(__file__).resolve().parents[1]
@@ -1744,7 +1858,16 @@ class StartupCommissioningTests(unittest.IsolatedAsyncioTestCase):
         class RelayOwner(SimpleNamespace):
             has_priority_control_work = namespace["has_priority_control_work"]
 
-        for condition in ("clean", "warm", "limited", "manual", "pending", "offline"):
+        for condition in (
+            "clean",
+            "warm",
+            "renewed",
+            "unrenewed",
+            "limited",
+            "manual",
+            "pending",
+            "offline",
+        ):
             with self.subTest(condition=condition):
                 fixture = VBusPerformanceTests()
                 fixture.setUp()
@@ -1800,28 +1923,50 @@ class StartupCommissioningTests(unittest.IsolatedAsyncioTestCase):
                     test=test,
                     snapshot=snapshot,
                     fixture=fixture,
+                    condition=condition,
                 ):
                     self.assertTrue(commissioning and owner._commissioning)
                     self.assertFalse(owner._lock.locked())
                     self.assertIs(observed, expected)
                     names = test.plan(snapshot, fixture.inventory, fixture.now)
                     fixture.observe(test, names)
+                    if condition in ("renewed", "unrenewed") and len(test.samples) == 3:
+                        test.wait_for_renewal(10, fixture.now, 5)
                     if not test.active:
                         test.resolve_commissioning({}, "http")
 
+                async def renewal(
+                    observed, expected, owner=owner, test=test, condition=condition
+                ):
+                    self.assertIs(observed, expected)
+                    self.assertFalse(owner._lock.locked())
+                    if condition == "renewed":
+                        # The HTTP owner's separate evidence tests prove the
+                        # attribution; this exercises its startup continuation.
+                        test.last_probe_http_revision = 11
+
                 owner._async_performance_step = AsyncMock(side_effect=step)
+                owner._async_performance_renewal_window = AsyncMock(side_effect=renewal)
                 await run(owner)
                 self.assertFalse(owner._commissioning)
-                if condition == "clean":
+                if condition in ("clean", "renewed"):
+                    self.assertEqual(
+                        owner._async_performance_renewal_window.await_count,
+                        int(condition == "renewed"),
+                    )
                     self.assertEqual(test.commissioning_status, "awaiting_renewal")
                     self.assertEqual(owner._async_performance_step.await_count, 12)
                     self.assertEqual(test.latest["maximum_verified_batch"], 16)
                     self.assertTrue(test.requested)
-                elif condition == "warm":
+                elif condition in ("warm", "unrenewed"):
                     self.assertEqual(test.commissioning_status, "deferred")
                     self.assertEqual(owner._async_performance_step.await_count, 3)
                     self.assertTrue(test.active)
                     self.assertEqual(len(test.samples), 3)
+                    self.assertEqual(
+                        owner._async_performance_renewal_window.await_count,
+                        int(condition == "unrenewed"),
+                    )
                 else:
                     self.assertEqual(test.commissioning_status, "deferred")
                     self.assertTrue(test.requested)
