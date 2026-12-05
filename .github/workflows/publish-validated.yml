@@ -817,13 +817,7 @@ jobs:
           fi
 
           if [[ "$(jq -r '.archive_comparison // "complete"' "$Q/proof.json")" == predecessor_timeout_accepted ]]; then
-            RELEASE_NOTES="$RELEASE_NOTES"            --repo "$GITHUB_REPOSITORY" \
-            --target "$RELEASE_SHA" \
-            --title "DeltaSol $VERSION TEST" \
-            --prerelease \
-            --notes "$RELEASE_NOTES"
-          echo "Published $VERSION with deltasol.zip for HACS."
-\n\nTEST limitation: the published predecessor did not complete the full inventory scan within the comparison deadline. Owner accepted that baseline limitation for this TEST. Candidate lifecycle, communication and performance gates remain mandatory; complete predecessor archive timing comparison is unavailable. Physical acceptance remains separate.'
+            RELEASE_NOTES="$(printf '%s\n\n%s' "$RELEASE_NOTES" 'TEST limitation: the published predecessor did not complete the full inventory scan within the comparison deadline. Owner accepted that baseline limitation for this TEST. Candidate lifecycle, communication and performance gates remain mandatory; complete predecessor archive timing comparison is unavailable. Physical acceptance remains separate.')"
           fi
 
           gh release create "$VERSION" "$PACKAGE" \
