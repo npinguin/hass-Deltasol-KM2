@@ -571,6 +571,7 @@ class Peer:
     em_present = True
     unused_module_commands = False
     presence_lookup = True
+    unresolved_presence_lookups = 0
     deny = False
     authentication_denials = 0
     deny_http = False
@@ -929,6 +930,7 @@ class VBusHandler(socketserver.StreamRequestHandler):
                     1893665643: 63,
                 }.get(value, Peer.extra_lookups.get(value, 0))
                 if value == 1682631798 and not Peer.presence_lookup:
+                    Peer.unresolved_presence_lookups += 1
                     index = 0
                 response = datagram(source, ADDRESS, 0x1101, index, value)
             elif command == 0x0300:
@@ -5791,20 +5793,45 @@ async def qualify(directory, phase):
         # This block proves native values and readback, not idle pacing.
         # Restore production pacing before the held-offer lifecycle test.
         accelerate_semantics()
-        Peer.presence_lookup = False
         relay = vbus_owner(entry.runtime_data)
-        # A rotating inventory grant alone need not refresh relay registration.
-        # Make the actual relay observation due before checking native readback.
-        make_relay_observations_due(relay)
-        await observed(
-            "module presence fallback",
-            refresh_external_inventory(relay),
-        )
-        assert hass.states.get(em).state == "Auto"
-        assert (
-            hass.states.get(em).attributes["registration_source"]
-            == "activation_and_observed_module"
-        )
+
+        async def module_presence_fallback():
+            previous = relay.data.observation_times[EM_UID]
+            lookups = Peer.unresolved_presence_lookups
+            Peer.presence_lookup = False
+            # Explicit recovery/settings work may precede the due relay scope.
+            # A successful unrelated grant is not fresh registration evidence.
+            make_relay_observations_due(relay)
+            try:
+                await refresh_external_inventory(relay)
+                while (
+                    Peer.unresolved_presence_lookups == lookups
+                    or not relay.data.observation_times.get(EM_UID)
+                    or relay.data.observation_times[EM_UID] <= previous
+                ):
+                    await asyncio.sleep(0.1)
+            finally:
+                print(
+                    "ISOLATED_HA module registration evidence "
+                    f"unresolved_lookups={Peer.unresolved_presence_lookups - lookups} "
+                    f"previous={previous} "
+                    f"observed={relay.data.observation_times.get(EM_UID)} "
+                    f"flags={relay.data.module_flags.get('M1')} "
+                    f"native={hass.states.get(em)}",
+                    flush=True,
+                )
+            flags = relay.data.module_flags["M1"]
+            assert flags["Modul1_Vorhanden"].status == "not_resolved", flags
+            assert flags["Modul1_Aktiviert"].value == 1, flags
+            capability = relay.data.capabilities[EM_UID]
+            assert capability.registration_source == "activation_and_observed_module"
+            assert hass.states.get(em).state == "Auto"
+            assert (
+                hass.states.get(em).attributes["registration_source"]
+                == capability.registration_source
+            )
+
+        await observed("module presence fallback", module_presence_fallback())
 
         async def set_mode(entity_id, option):
             assert entity_id, option
