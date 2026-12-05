@@ -313,8 +313,7 @@ class TelemetryContinuityTests(unittest.TestCase):
         relay = next(
             node
             for node in tree.body
-            if isinstance(node, ast.ClassDef)
-            and node.name == "DeltasolVBusCoordinator"
+            if isinstance(node, ast.ClassDef) and node.name == "DeltasolVBusCoordinator"
         )
         methods = [
             node
@@ -1539,7 +1538,9 @@ class DeltasolSensorRegressionTests(unittest.TestCase):
         self.assertEqual(select(current, live, {full})[short], short)
         # Invalid data cannot outrank a valid cached equivalent observation.
         current[full].value = None
-        self.assertEqual(select(current, live, {short}, allow_cached=True)[short], short)
+        self.assertEqual(
+            select(current, live, {short}, allow_cached=True)[short], short
+        )
         # An actually verified fallback still takes precedence over cached data.
         self.assertEqual(
             select(current, live, {short}, {full}, allow_cached=True)[short], full

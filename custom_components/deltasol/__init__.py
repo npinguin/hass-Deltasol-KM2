@@ -2823,6 +2823,12 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             guard()
             if result.controller != identity or result.changeset != previous.changeset:
                 raise VBusError("Controller identity changed during dependency refresh")
+        except asyncio.CancelledError:
+            if not self.closing and not self.runtime.closing:
+                self._pending_names.update(names)
+                self._pending_weekly_owners.update(owners)
+                self.hass.async_create_task(self.async_request_refresh())
+            raise
         except VBusError as error:
             # The write already has independent readback. Do not replay it
             # or report an uncertain write solely because a dependent read
@@ -4233,6 +4239,18 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                     self._configuration_catalog(),
                     prepare,
                 )
+            except asyncio.CancelledError:
+                # The existing executor drains before releasing ownership.
+                # A non-relay mutation can also have completed after its
+                # caller was cancelled. Recover read-only, never replay.
+                if not self.closing and not self.runtime.closing:
+                    self._pending_names.add(capability.setting.name)
+                    self._pending_weekly_owners.update(capability.owners)
+                    self.async_set_update_error(
+                        VBusError("Configuration outcome uncertain")
+                    )
+                    self._request_control_recovery()
+                raise
             except ConfigurationConstraintRejected:
                 # No command was sent and the bus was released. Revalidate
                 # the rejected property's inputs and its dependent controls,
@@ -4254,9 +4272,11 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                 )
                 if verified is None or verified.value is None:
                     health = self.api.parameter_transport_health() or {}
-                    if health.get(
-                        "consecutive_transport_failures"
-                    ) or _parameter_grant_failed(error):
+                    if (
+                        isinstance(error, ConfigurationWriteUncertain)
+                        or health.get("consecutive_transport_failures")
+                        or _parameter_grant_failed(error)
+                    ):
                         self._pending_names.add(capability.setting.name)
                         self._pending_weekly_owners.update(capability.owners)
                         self._prioritize_control_recovery()

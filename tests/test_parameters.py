@@ -7931,14 +7931,17 @@ class ActionCompletionTests(unittest.IsolatedAsyncioTestCase):
             changeset=123,
             configuration={uid: capability, sibling.unique_id: sibling},
         )
-        for success, observed, current, streak in (
-            (True, confirmed, True, 0),
-            (False, confirmed, True, 0),
-            (False, confirmed, False, 0),
-            (False, None, True, 0),
-            (False, None, True, 1),
+        for success, observed, current, streak, cancelled in (
+            (True, confirmed, True, 0, False),
+            (False, confirmed, True, 0, False),
+            (False, confirmed, False, 0, False),
+            (False, None, True, 0, False),
+            (False, None, True, 1, False),
+            (False, None, True, 0, True),
         ):
-            with self.subTest(success=success, current=current, streak=streak):
+            with self.subTest(
+                success=success, current=current, streak=streak, cancelled=cancelled
+            ):
                 error = parameters.ConfigurationWriteUncertain(
                     "partial" if observed else "unavailable", observed
                 )
@@ -7946,7 +7949,12 @@ class ActionCompletionTests(unittest.IsolatedAsyncioTestCase):
                 if not observed and not streak:
                     error.__cause__ = parameters.VBusError("Local rejection")
                 run = AsyncMock(
-                    return_value=confirmed, side_effect=None if success else error
+                    return_value=confirmed,
+                    side_effect=(
+                        asyncio.CancelledError()
+                        if cancelled
+                        else None if success else error
+                    ),
                 )
                 namespace = {
                     "asyncio": asyncio,
@@ -7991,6 +7999,7 @@ class ActionCompletionTests(unittest.IsolatedAsyncioTestCase):
                     _pending_names=set(),
                     _pending_weekly_owners=set(),
                     _prioritize_control_recovery=Mock(),
+                    _request_control_recovery=Mock(),
                     async_set_update_error=Mock(),
                     async_refresh=AsyncMock(),
                 )
@@ -8002,6 +8011,9 @@ class ActionCompletionTests(unittest.IsolatedAsyncioTestCase):
                     )
                 if success:
                     await coordinator.async_set_configuration(uid, True)
+                elif cancelled:
+                    with self.assertRaises(asyncio.CancelledError):
+                        await coordinator.async_set_configuration(uid, True)
                 else:
                     with self.assertRaisesRegex(ValueError, str(error)):
                         await coordinator.async_set_configuration(uid, True)
@@ -8018,13 +8030,28 @@ class ActionCompletionTests(unittest.IsolatedAsyncioTestCase):
                     coordinator._async_confirm_action_dependencies.assert_awaited_once()
                 else:
                     coordinator._publish_action.assert_not_called()
-                    coordinator.async_set_update_error.assert_called_once_with(error)
+                    if cancelled:
+                        coordinator.async_set_update_error.assert_called_once()
+                        self.assertEqual(
+                            str(coordinator.async_set_update_error.call_args.args[0]),
+                            "Configuration outcome uncertain",
+                        )
+                    else:
+                        coordinator.async_set_update_error.assert_called_once_with(error)
                     coordinator._async_confirm_action_dependencies.assert_not_called()
                 self.assertEqual(
-                    coordinator.async_refresh.await_count, int(not observed)
+                    coordinator.async_refresh.await_count,
+                    int(not observed and not cancelled),
                 )
                 self.assertEqual(
-                    coordinator._prioritize_control_recovery.call_count, streak
+                    coordinator._prioritize_control_recovery.call_count,
+                    int(not observed and not cancelled),
+                )
+                self.assertEqual(
+                    coordinator._request_control_recovery.call_count, int(cancelled)
+                )
+                self.assertEqual(
+                    coordinator._pending_names, {"Example"} if not observed else set()
                 )
 
     async def test_relay_readback_uses_same_current_owner_boundary(self):
@@ -8168,6 +8195,7 @@ class ActionCompletionTests(unittest.IsolatedAsyncioTestCase):
         refresh = AsyncMock(side_effect=parameters.VBusError("read failed"))
         observed = Mock(return_value=(None, identity))
         namespace = {
+            "asyncio": asyncio,
             "HomeAssistantError": ValueError,
             "VBusError": parameters.VBusError,
             "VBusTransientError": parameters.VBusTransientError,
@@ -8179,7 +8207,9 @@ class ActionCompletionTests(unittest.IsolatedAsyncioTestCase):
             compile(ast.Module(body=[method], type_ignores=[]), str(path), "exec"),
             namespace,
         )
-        for fault in ("same", "missing", "http_lost", "replacement", "transient"):
+        for fault in (
+            "same", "missing", "http_lost", "replacement", "transient", "cancelled"
+        ):
             with self.subTest(fault=fault):
                 current = identity
                 if fault == "missing":
@@ -8193,7 +8223,12 @@ class ActionCompletionTests(unittest.IsolatedAsyncioTestCase):
                     if fault == "transient"
                     else parameters.VBusError("read failed")
                 )
+                if fault == "cancelled":
+                    refresh.side_effect = asyncio.CancelledError()
                 coordinator = SimpleNamespace(
+                    closing=False,
+                    hass=SimpleNamespace(async_create_task=asyncio.create_task),
+                    async_request_refresh=AsyncMock(),
                     data=snapshot,
                     telemetry=SimpleNamespace(
                         last_update_success=fault != "http_lost", observed_inventory={}
@@ -8209,10 +8244,19 @@ class ActionCompletionTests(unittest.IsolatedAsyncioTestCase):
                     async_set_update_error=Mock(),
                     _publish_action=Mock(),
                 )
-                with self.assertRaisesRegex(ValueError, "Mutation verified"):
-                    await namespace["_async_confirm_action_dependencies"](
-                        coordinator, {"dependent"}, {"weekly"}
-                    )
+                if fault == "cancelled":
+                    with self.assertRaises(asyncio.CancelledError):
+                        await namespace["_async_confirm_action_dependencies"](
+                            coordinator, {"dependent"}, {"weekly"}
+                        )
+                    await asyncio.sleep(0)
+                    coordinator.async_request_refresh.assert_awaited_once()
+                else:
+                    with self.assertRaisesRegex(ValueError, "Mutation verified"):
+                        await namespace["_async_confirm_action_dependencies"](
+                            coordinator, {"dependent"}, {"weekly"}
+                        )
+                    coordinator.async_request_refresh.assert_not_called()
                 self.assertEqual(
                     coordinator._pending_names,
                     set() if fault == "replacement" else {"dependent"},
@@ -8224,7 +8268,7 @@ class ActionCompletionTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIs(coordinator.data, snapshot)
                 self.assertEqual(
                     coordinator.async_set_update_error.call_count,
-                    int(fault != "transient"),
+                    int(fault not in ("transient", "cancelled")),
                 )
                 self.assertEqual(
                     coordinator._request_control_recovery.call_count,
