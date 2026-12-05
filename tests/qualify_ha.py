@@ -1815,9 +1815,7 @@ async def native_reload_while_startup_waits(hass, entry, sensor, reload):
     assert not Peer.hold_next_offer
     try:
         with (
-            patch.object(
-                owner_type, "_async_update_data", new=hold_startup
-            ),
+            patch.object(owner_type, "_async_update_data", new=hold_startup),
             patch.object(
                 owner_type,
                 "_async_restore_initial_observations",
@@ -3189,9 +3187,7 @@ async def qualify(directory, phase):
         assert runtime.capture is None
         assert runtime.checkpoint_error == "checkpoint_incompatible"
         assert runtime.rejected_capture is not None
-        assert vbus_owner(runtime)._configuration_catalog().matches(
-            ADDRESS, CHANGESET
-        )
+        assert vbus_owner(runtime)._configuration_catalog().matches(ADDRESS, CHANGESET)
         await independent_inventory_recovery(hass, entry)
         assert runtime.capture is None
         assert (Peer.writes, Peer.saves) == before
@@ -4036,9 +4032,7 @@ async def qualify(directory, phase):
         assert hass.states.get(aggregation).state == "unavailable"
         Peer.extra_values[13834] = 4
         Peer.extra_values[13978] = 1
-        await refresh_external_inventory(
-            vbus_owner(entry.runtime_data), 13834, 13978
-        )
+        await refresh_external_inventory(vbus_owner(entry.runtime_data), 13834, 13978)
 
         async def change_request(entity_id, action, token):
             payload = {
@@ -4092,9 +4086,7 @@ async def qualify(directory, phase):
         assert hass.states.get(constant).state == "unavailable"
         Peer.extra_values[14075] = 0
         Peer.extra_values[18231] = 1
-        await refresh_external_inventory(
-            vbus_owner(entry.runtime_data), 14075, 18231
-        )
+        await refresh_external_inventory(vbus_owner(entry.runtime_data), 14075, 18231)
         assert hass.states.get(logging_method).state == "unavailable"
         Peer.extra_values[18231] = 0
         await refresh_external_inventory(vbus_owner(entry.runtime_data), 18231)
@@ -4452,9 +4444,7 @@ async def qualify(directory, phase):
         # action edits activity, not allocation, sensor or variant preferences.
         for variant in range(5):
             Peer.extra_values[11405] = variant
-            await refresh_external_inventory(
-                vbus_owner(entry.runtime_data), 11405
-            )
+            await refresh_external_inventory(vbus_owner(entry.runtime_data), 11405)
             await hass.async_block_till_done()
             await set_mode(circulation_activity, "Deactivated")
             before = Peer.saves
@@ -5026,9 +5016,7 @@ async def qualify(directory, phase):
             assert button
             expected_config_count = len(qualification_names)
             runtime = entry.runtime_data
-            await await_native_control_recovery(
-                vbus_owner(runtime), boundary["cohort"]
-            )
+            await await_native_control_recovery(vbus_owner(runtime), boundary["cohort"])
             if runtime.auto_start_task:
                 await runtime.auto_start_task
             if runtime.capture_task:
@@ -5572,9 +5560,7 @@ async def qualify(directory, phase):
                     observed = hass.states.get(entity).state
                     assert (float(observed) if kind == "number" else observed) == value
                 Peer.extra_values[14075] = 1
-                await refresh_external_inventory(
-                    vbus_owner(entry.runtime_data), 14075
-                )
+                await refresh_external_inventory(vbus_owner(entry.runtime_data), 14075)
                 await hass.async_block_till_done()
                 for suffix, value in (
                     ("TAussen1", 68),
@@ -9726,9 +9712,7 @@ async def native_vbus_performance_test(hass, entry, registry):
             }
             assert base_settings.keys() <= cohort
             started = datetime.now(UTC)
-            with patch.object(
-                owner_type, "_async_update_data", new=observe_startup
-            ):
+            with patch.object(owner_type, "_async_update_data", new=observe_startup):
                 assert await hass.config_entries.async_reload(entry.entry_id)
                 await await_parameter_start(entry)
                 current = entry.runtime_data
@@ -10894,9 +10878,7 @@ async def developer_smoke(directory, phase):
             assert prior["next_phase"] == phase
             assert prior["entry_id"] == entry.entry_id
             runtime = entry.runtime_data
-            await await_native_control_recovery(
-                vbus_owner(runtime), prior["cohort"]
-            )
+            await await_native_control_recovery(vbus_owner(runtime), prior["cohort"])
             if runtime.auto_start_task:
                 await runtime.auto_start_task
             if runtime.capture_task:

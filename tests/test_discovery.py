@@ -159,8 +159,7 @@ class HttpTimingTests(unittest.TestCase):
         method = next(
             node
             for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
-            if isinstance(node, ast.FunctionDef)
-            and node.name == "_http_timing_allowed"
+            if isinstance(node, ast.FunctionDef) and node.name == "_http_timing_allowed"
         )
         namespace = {}
         exec(  # noqa: S102
@@ -5180,8 +5179,7 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
         relay = next(
             node
             for node in tree.body
-            if isinstance(node, ast.ClassDef)
-            and node.name == "DeltasolVBusCoordinator"
+            if isinstance(node, ast.ClassDef) and node.name == "DeltasolVBusCoordinator"
         )
         functions.extend(
             node
@@ -5342,9 +5340,7 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
             notify_capture=lambda: None,
             coordinator=telemetry,
             performance_test=discovery.VBusPerformanceTest(),
-            vbus_coordinator=SimpleNamespace(
-                async_read_configuration_batch=read_batch
-            ),
+            vbus_coordinator=SimpleNamespace(async_read_configuration_batch=read_batch),
         )
 
     def observations_for(self, names):
