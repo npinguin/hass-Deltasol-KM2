@@ -10612,8 +10612,7 @@ async def paired_performance(
             "controls": len(expected),
         }
         print(
-            "PREDECESSOR_POST_TIMEOUT_RECOVERY "
-            + json.dumps(post_timeout_recovery),
+            "PREDECESSOR_POST_TIMEOUT_RECOVERY " + json.dumps(post_timeout_recovery),
             flush=True,
         )
     assert relay.last_update_success

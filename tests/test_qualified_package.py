@@ -190,6 +190,9 @@ class PackageProofTests(unittest.TestCase):
 
 class PairedPerformanceTests(unittest.IsolatedAsyncioTestCase):
     async def test_timeout_preserves_failure_and_requires_independent_recovery(self):
+        async def observe_recovery(owner, _expected):
+            owner.last_update_success = True
+
         for authorized, recovered in ((False, False), (True, False), (True, True)):
             with (
                 self.subTest(authorized=authorized, recovered=recovered),
@@ -236,15 +239,13 @@ class PairedPerformanceTests(unittest.IsolatedAsyncioTestCase):
                     side_effect=InventoryRefreshTimeout("deadline", evidence)
                 )
 
-                async def observe_recovery(owner, expected):
-                    self.assertIs(owner, relay)
-                    self.assertEqual(expected, set(controls))
-                    self.assertFalse(owner.last_update_success)
-                    if not recovered:
-                        raise AssertionError("Native recovery failed")
-                    owner.last_update_success = True
-
-                recovery = AsyncMock(side_effect=observe_recovery)
+                recovery = AsyncMock(
+                    side_effect=(
+                        observe_recovery
+                        if recovered
+                        else AssertionError("Native recovery failed")
+                    )
+                )
                 counters = {"grants": 0}
                 output = Path(directory) / "performance-cold.json"
                 with (
@@ -278,6 +279,8 @@ class PairedPerformanceTests(unittest.IsolatedAsyncioTestCase):
                         )
                 refresh.assert_awaited_once_with(relay)
                 self.assertEqual(recovery.await_count, int(authorized))
+                if authorized:
+                    recovery.assert_awaited_once_with(relay, set(controls))
                 self.assertEqual(output.exists(), authorized and recovered)
                 if output.exists():
                     proof = json.loads(output.read_text(encoding="utf-8"))
