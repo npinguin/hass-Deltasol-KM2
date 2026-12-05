@@ -308,6 +308,49 @@ class TelemetryContinuityTests(unittest.TestCase):
             )
         self.assertFalse(unresolved(plan, {}))
 
+    def test_all_configuration_platforms_use_the_existing_vbus_owner(self):
+        path = SENSOR_SOURCE.with_name("configuration_entity.py")
+        method = next(
+            node
+            for node in ast.parse(path.read_text(encoding="utf-8")).body
+            if isinstance(node, ast.FunctionDef)
+            and node.name == "register_configuration_entities"
+        )
+        namespace = {"callback": lambda fn: fn}
+        exec(  # noqa: S102
+            compile(ast.Module(body=[method], type_ignores=[]), str(path), "exec"),
+            namespace,
+        )
+        register = namespace["register_configuration_entities"]
+        for kind in ("select", "number", "switch", "text"):
+            with self.subTest(kind=kind):
+                capability = SimpleNamespace(setting=SimpleNamespace(kind=kind))
+                owner = SimpleNamespace(
+                    data=SimpleNamespace(known_settings={"uid": capability}),
+                    async_add_listener=Mock(),
+                )
+                entry = SimpleNamespace(
+                    runtime_data=SimpleNamespace(vbus_coordinator=owner),
+                    async_on_unload=Mock(),
+                )
+                add = Mock()
+                entity = SimpleNamespace(unique_id="uid")
+                factory = Mock(return_value=entity)
+                register(entry, add, kind, factory)
+                factory.assert_called_once_with(owner, capability)
+                add.assert_called_once_with([entity])
+                listener = owner.async_add_listener.call_args.args[0]
+                listener()
+                add.assert_called_once()
+                entry.async_on_unload.assert_called_once_with(
+                    owner.async_add_listener.return_value
+                )
+        # HTTP-only entries retain the same telemetry and no parameter owner.
+        entry.runtime_data.vbus_coordinator = None
+        add.reset_mock()
+        register(entry, add, "select", factory)
+        add.assert_not_called()
+
     def test_inventory_invalidation_requires_complete_revalidation(self):
         tree = ast.parse(SENSOR_SOURCE.with_name("__init__.py").read_text())
         relay = next(

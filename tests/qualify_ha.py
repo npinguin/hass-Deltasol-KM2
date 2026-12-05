@@ -10584,6 +10584,13 @@ async def developer_smoke(directory, phase):
         capture = runtime.capture
         assert relay.last_update_success and capture and capture.status == "complete"
         assert not runtime.capture_task or runtime.capture_task.done()
+        # A partial startup snapshot is not the stored action-test contract.
+        required = {
+            SELECT_UID,
+            "isolated-gateway_7112_TemperatureHysteresisSelector_configuration",
+        }
+        cohort = relay.data.capabilities.keys() | relay.data.configuration.keys()
+        assert required <= cohort, sorted(required - cohort)
         return {
             "next_phase": next_phase,
             "entry_id": entry.entry_id,
@@ -10892,6 +10899,11 @@ async def developer_smoke(directory, phase):
             assert prior["next_phase"] == phase
             assert prior["entry_id"] == entry.entry_id
             runtime = entry.runtime_data
+            required = {
+                SELECT_UID,
+                "isolated-gateway_7112_TemperatureHysteresisSelector_configuration",
+            }
+            assert required <= set(prior["cohort"]), prior["cohort"]
             await await_native_control_recovery(vbus_owner(runtime), prior["cohort"])
             if runtime.auto_start_task:
                 await runtime.auto_start_task
@@ -10901,6 +10913,18 @@ async def developer_smoke(directory, phase):
             assert capture and capture.status == "complete"
             assert capture.started_at == prior["capture_started_at"]
             assert capture.offset == prior["capture_offset"]
+            # Drain native entity registration after the positively verified
+            # cohort returns; do not force a poll or relax the action checks.
+            await hass.async_block_till_done()
+            for uid in required:
+                entity = registry.async_get_entity_id("select", "deltasol", uid)
+                assert entity and hass.states.get(entity), {
+                    "missing_native_select": uid,
+                    "cohort": sorted(
+                        vbus_owner(runtime).data.capabilities.keys()
+                        | vbus_owner(runtime).data.configuration.keys()
+                    ),
+                }
             button = registry.async_get_entity_id(
                 "button", "deltasol", f"{entry.entry_id}_configuration_discovery"
             )

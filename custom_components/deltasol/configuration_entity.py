@@ -47,7 +47,7 @@ def configuration_name(setting):
 
 
 def register_configuration_entities(entry, async_add_entities, kind, entity_type):
-    coordinator = entry.runtime_data.relay_coordinator
+    coordinator = entry.runtime_data.vbus_coordinator
     if coordinator is None:
         return
     registered = set()
