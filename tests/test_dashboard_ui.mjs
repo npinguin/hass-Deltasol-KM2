@@ -157,7 +157,7 @@ test("Diagnostics distinguishes completed VBus attempts from applied timing",()=
     const rendered=p.diagnosticsView();
     for(const label of ["Effective communication load","Maximum communication load","Benchmark communication load","Operating refresh target","Coordinator refresh interval","Last verified profile","Latest attempt applied","retained_profile"])assert.ok(rendered.includes(p.t(label)==="retained_profile"?"retained profile":p.t(label)),label);
     assert.match(rendered,/50/);
-    assert.match(rendered,/2\.26/);
+    assert.ok(rendered.includes(`>${new Intl.NumberFormat(language).format(2.26)} %<`));
     assert.match(rendered,/24/);
   }
 });
