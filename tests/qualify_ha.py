@@ -1537,17 +1537,19 @@ class HttpHandler(BaseHTTPRequestHandler):
                 and self.server.server_port == 18080
                 and Peer.packet_timestamp is not None
             ):
-                # Model a possible gateway cache, not established KM2 firmware
-                # behavior. Only an observed normal-traffic opportunity can
-                # advance the peer packet clock; HTTP responses still succeed.
+                # Healthy independent acquisition and the deliberate cache
+                # stress model are distinct peer contracts. In the stress
+                # model only a quiet wire window can renew a packet.
                 now = int(time.time())
                 Peer.snapshot_timestamp = now
-                if (
-                    not Peer.owner.locked()
-                    and not Peer.paced_acquiring.is_set()
-                    and time.monotonic() - Peer.paced_last_release
-                    >= Peer.paced_renewal_gap
-                    and now > Peer.packet_timestamp
+                if now > Peer.packet_timestamp and (
+                    Peer.paced_renewal_gap is None
+                    or (
+                        not Peer.owner.locked()
+                        and not Peer.paced_acquiring.is_set()
+                        and time.monotonic() - Peer.paced_last_release
+                        >= Peer.paced_renewal_gap
+                    )
                 ):
                     Peer.packet_timestamp = now
                     Peer.paced_http["renewed"] += 1
@@ -2804,6 +2806,8 @@ async def await_http_profile(telemetry, previous=None):
                 "last_result": timing.last_result,
                 "current": timing.latest,
                 "polls": telemetry.http_statistics,
+                "peer_http": dict(Peer.paced_http),
+                "peer_renewal_gap": Peer.paced_renewal_gap,
             },
         ) from error
     profile = timing.latest
@@ -7047,6 +7051,7 @@ async def field_paced_cadence(relay, ids, normal_read_gap):
     )
     before = (Peer.writes, Peer.saves, Peer.bulk_saves)
     assert Peer.paced_wire is None
+    assert Peer.paced_renewal_gap == 2.5
     # Field captures motivate slower acquisition/operation/release. These
     # deliberate peer delays are not a calibrated model of actual firmware.
     pacing = (3.0, 0.10, 1.0)
@@ -11809,7 +11814,10 @@ def main():
         Peer.mode = Peer.em_mode = 2
     if phase == "smoke-communication":
         Peer.paced_wire = (0.05, 0.01, 0.05)
-        Peer.paced_renewal_gap = 0.0
+        # Healthy independent HTTP acquisition must not depend on the exact
+        # instant a request intersects a VBus grant. The separate field-paced
+        # comparison retains the 2.5s cache/quiet-wire constraint.
+        Peer.paced_renewal_gap = None
         # The fixed startup first measures VBus on an untimed HTTP source.
         # Only the later native Automatic transition enables packet timing.
     Peer.persistent_file = directory / "qualification-peer-settings.json"
