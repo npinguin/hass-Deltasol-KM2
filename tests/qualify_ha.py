@@ -8809,9 +8809,7 @@ async def keep_connected_lifecycle(
             ):
                 make_relay_observations_due(relay)
                 Peer.drop_relay_response = True
-                await refresh_with_budget(
-                    relay, "retained fault recovery"
-                )
+                await refresh_with_budget(relay, "retained fault recovery")
                 assert not Peer.drop_relay_response
                 recovered = api.parameter_transport_health()
                 assert recovered["tcp_connections"] > after["tcp_connections"]
@@ -11234,9 +11232,12 @@ async def developer_smoke(directory, phase):
                     != test.latest["finished_at"]
                 ):
                     await asyncio.sleep(0.1)
-            assert runtime.coordinator.http_timing_evidence(
-                runtime.coordinator.data or {}
-            )[0] is None
+            assert (
+                runtime.coordinator.http_timing_evidence(
+                    runtime.coordinator.data or {}
+                )[0]
+                is None
+            )
             effective, report = verify_native_vbus_profile(hass, entry, registry)
             print(
                 "NATIVE_CONTRACT independently measured untimed VBus profile "

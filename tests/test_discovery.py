@@ -935,9 +935,7 @@ class VBusPerformanceTests(unittest.TestCase):
                 original = sample[key]
                 sample[key] = invalid
                 self.assertFalse(discovery.verified_performance_sample(sample))
-                self.assertIsNone(
-                    test.measured_transport_profile(self.snapshot, 0, 10)
-                )
+                self.assertIsNone(test.measured_transport_profile(self.snapshot, 0, 10))
                 report = discovery.performance_report(
                     self.now, self.now, 0x7112, 123, True, samples, None
                 )

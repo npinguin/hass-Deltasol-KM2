@@ -381,11 +381,7 @@ async def _async_start_parameters(hass, entry, runtime):
         nonlocal restore_pending
         if runtime.closing:
             return
-        if (
-            not relay.last_update_success
-            or not relay.data
-            or not relay.data.controller
-        ):
+        if not relay.last_update_success or not relay.data or not relay.data.controller:
             return
         retry_due = (
             runtime.discovery_retry_after is not None
