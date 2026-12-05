@@ -561,9 +561,7 @@ class HttpTimingTests(unittest.TestCase):
         self.assertEqual(restored.status, "restored")
         restored.restore(timing.checkpoint(), "different")
         self.assertIsNone(restored.latest)
-        self.assertEqual(
-            restored.interval("different"), discovery.MIN_SCAN_INTERVAL
-        )
+        self.assertEqual(restored.interval("different"), discovery.MIN_SCAN_INTERVAL)
 
     def test_user_minimum_and_missing_evidence_preserve_safe_interval(self):
         timing = discovery.HttpTiming(minimum_interval=60, periodic=False)
@@ -584,9 +582,7 @@ class HttpTimingTests(unittest.TestCase):
         )
         self.assertIsNone(timing.latest)
         self.assertTrue(timing.due(self.now))
-        self.assertEqual(
-            timing.interval("replacement"), discovery.MIN_SCAN_INTERVAL
-        )
+        self.assertEqual(timing.interval("replacement"), discovery.MIN_SCAN_INTERVAL)
 
     def test_sustained_request_failure_retains_previous_working_interval(self):
         timing = self.measured()
