@@ -1,44 +1,52 @@
 """Regression for exact source-to-HACS artifact verification."""
 
 import json
+import os
 import subprocess
 import tempfile
 import unittest
 import warnings
 from copy import deepcopy
 from pathlib import Path
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock, patch
 from zipfile import ZipFile
 
 from qualify_ha import (
     QUALIFICATION_PEER_FIELDS,
+    InventoryRefreshTimeout,
     Peer,
     accepted_predecessor_timeout,
+    paired_performance,
     qualification_peer_state,
     restore_qualification_peer,
 )
 from verify_qualified_package import ROOT, verify
 
 
+def predecessor_timeout_evidence():
+    return {
+        "changed_indices": (),
+        "sessions_since_request": 359,
+        "live_controls": 184,
+        "known_controls": 184,
+        "inventory_cursor": "pending",
+        "last_full_attempt": 1,
+        "selectors": {"pending": 0},
+        "failed_objects": (),
+        "pending_names": [],
+        "pending_weekly_owners": [],
+        "transport": {
+            "failed_sessions": 0,
+            "release_failures": 0,
+            "consecutive_transport_failures": 0,
+        },
+    }
+
+
 class PackageProofTests(unittest.TestCase):
     def test_predecessor_timeout_exception_is_narrow_and_explicit(self):
-        evidence = {
-            "changed_indices": (),
-            "sessions_since_request": 359,
-            "live_controls": 184,
-            "known_controls": 184,
-            "inventory_cursor": "pending",
-            "last_full_attempt": 1,
-            "selectors": {"pending": 0},
-            "failed_objects": (),
-            "pending_names": [],
-            "pending_weekly_owners": [],
-            "transport": {
-                "failed_sessions": 0,
-                "release_failures": 0,
-                "consecutive_transport_failures": 0,
-            },
-        }
+        evidence = predecessor_timeout_evidence()
         self.assertTrue(accepted_predecessor_timeout(evidence, True))
         self.assertFalse(accepted_predecessor_timeout(evidence, False))
         for field, value in (
@@ -178,3 +186,101 @@ class PackageProofTests(unittest.TestCase):
                     build(members)
                     with self.assertRaises(ValueError):
                         verify(package, root)
+
+
+class PairedPerformanceTests(unittest.IsolatedAsyncioTestCase):
+    async def test_timeout_preserves_failure_and_requires_independent_recovery(self):
+        for authorized, recovered in ((False, False), (True, False), (True, True)):
+            with (
+                self.subTest(authorized=authorized, recovered=recovered),
+                tempfile.TemporaryDirectory() as directory,
+                patch.dict(
+                    os.environ,
+                    {
+                        "DELTASOL_ACCEPT_PREDECESSOR_INVENTORY_TIMEOUT": str(
+                            authorized
+                        ).lower()
+                    },
+                ),
+            ):
+                evidence = predecessor_timeout_evidence()
+                controls = {f"control-{index}": None for index in range(184)}
+                snapshot = SimpleNamespace(
+                    capabilities={},
+                    configuration=controls,
+                    controller="controller",
+                    changeset=1,
+                )
+                relay = SimpleNamespace(
+                    data=snapshot,
+                    last_update_success=False,
+                    _configuration_catalog=Mock(),
+                    api=SimpleNamespace(
+                        parameter_transport_health=Mock(
+                            return_value=evidence["transport"]
+                        )
+                    ),
+                )
+                runtime = SimpleNamespace(
+                    auto_start_task=None,
+                    capture_task=None,
+                    capture=SimpleNamespace(
+                        status="complete",
+                        offset=1,
+                        catalog=SimpleNamespace(definitions=range(15680)),
+                    ),
+                )
+                entry = SimpleNamespace(entry_id="entry", runtime_data=runtime)
+                hass = SimpleNamespace(async_block_till_done=AsyncMock())
+                refresh = AsyncMock(
+                    side_effect=InventoryRefreshTimeout("deadline", evidence)
+                )
+
+                async def observe_recovery(owner, expected):
+                    self.assertIs(owner, relay)
+                    self.assertEqual(expected, set(controls))
+                    self.assertFalse(owner.last_update_success)
+                    if not recovered:
+                        raise AssertionError("Native recovery failed")
+                    owner.last_update_success = True
+
+                recovery = AsyncMock(side_effect=observe_recovery)
+                counters = {"grants": 0}
+                output = Path(directory) / "performance-cold.json"
+                with (
+                    patch("qualify_ha.vbus_owner", return_value=relay),
+                    patch(
+                        "qualify_ha.qualification_fixture_names", return_value=["Schema"]
+                    ),
+                    patch("qualify_ha.refresh_external_inventory", refresh),
+                    patch("qualify_ha.await_native_control_recovery", recovery),
+                    patch("qualify_ha.performance_counters", return_value=counters),
+                    patch("qualify_ha.operational_ids", return_value=set(controls)),
+                    patch.multiple(
+                        Peer, writes=0, saves=0, bulk_saves=0, cadence_trace=None
+                    ),
+                ):
+                    if not authorized:
+                        with self.assertRaises(InventoryRefreshTimeout):
+                            await paired_performance(
+                                hass, entry, Path(directory), "cold", 0, counters, 0
+                            )
+                    elif not recovered:
+                        with self.assertRaisesRegex(
+                            AssertionError, "Native recovery failed"
+                        ):
+                            await paired_performance(
+                                hass, entry, Path(directory), "cold", 0, counters, 0
+                            )
+                    else:
+                        await paired_performance(
+                            hass, entry, Path(directory), "cold", 0, counters, 0
+                        )
+                refresh.assert_awaited_once_with(relay)
+                self.assertEqual(recovery.await_count, int(authorized))
+                self.assertEqual(output.exists(), authorized and recovered)
+                if output.exists():
+                    proof = json.loads(output.read_text(encoding="utf-8"))
+                    self.assertEqual(proof["archive_status"], "deadline_exceeded")
+                    self.assertEqual(proof["archive_timeout"]["live_controls"], 184)
+                    self.assertEqual(proof["post_timeout_recovery"]["controls"], 184)

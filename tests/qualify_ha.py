@@ -10591,6 +10591,31 @@ async def paired_performance(
     archive_wire = archive_wire_summary(trace, finished)
     archive_wire["initial_grant_active"] = initial_grant_active
     archive_wire["untraced_grants"] = max(0, archive["grants"] - len(trace))
+    post_timeout_recovery = None
+    if archive_timeout is not None:
+        # The canceled refresh can withdraw availability despite healthy
+        # transport at the deadline. Observe the same cohort autonomously,
+        # without restarting the failed archive or altering its frozen costs.
+        snapshot = relay.data
+        expected = set(snapshot.capabilities) | set(snapshot.configuration)
+        owner = snapshot.controller, snapshot.changeset
+        recovery_before = performance_counters()
+        recovery_started = time.monotonic()
+        await await_native_control_recovery(relay, expected)
+        assert (relay.data.controller, relay.data.changeset) == owner
+        health = relay.api.parameter_transport_health()
+        for key in ("failed_sessions", "release_failures"):
+            assert health[key] == archive_timeout["transport"][key], health
+        assert not health["consecutive_transport_failures"], health
+        post_timeout_recovery = {
+            **performance_delta(recovery_before, recovery_started),
+            "controls": len(expected),
+        }
+        print(
+            "PREDECESSOR_POST_TIMEOUT_RECOVERY "
+            + json.dumps(post_timeout_recovery),
+            flush=True,
+        )
     assert relay.last_update_success
     assert relay._configuration_catalog().matches(ADDRESS, CHANGESET)
     controls = set(relay.data.capabilities) | set(relay.data.configuration)
@@ -10604,6 +10629,7 @@ async def paired_performance(
         "archive": archive,
         "archive_status": "deadline_exceeded" if archive_timeout else "complete",
         "archive_timeout": archive_timeout,
+        "post_timeout_recovery": post_timeout_recovery,
         "archive_wire": archive_wire,
         "initialized": initialized,
         "controls": sorted(controls),
