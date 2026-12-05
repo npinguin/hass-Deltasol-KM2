@@ -3819,8 +3819,10 @@ class RelayParameters:
             else set()
         )
         retry_counts = dict(snapshot.retry_counts)
-        if not scoped and previous is not None and (
-            previous.controller == controller and previous.changeset == changeset
+        if (
+            not scoped
+            and previous is not None
+            and (previous.controller == controller and previous.changeset == changeset)
         ):
             retry_counts = dict(previous.retry_counts)
         selected = {setting.object_key(profile.address) for setting in settings}

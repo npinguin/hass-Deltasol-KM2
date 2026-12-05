@@ -125,10 +125,11 @@ DISCOVERY_BATCH_GAP_SECONDS = MIN_SCAN_INTERVAL
 DISCOVERY_START_RETRY_SECONDS = 60
 OBSERVATION_SAVE_INTERVAL = 60
 UNRESOLVED_MEASUREMENT_RETRY_SECONDS = 30
-# Parameters share the slow physical grant channel, unlike bulk HTTP packets.
-# A normal read cycle must leave capacity for live telemetry and user actions.
-# Initial corrective candidate; validate the cadence against field-paced traces.
-OPERATIONAL_REFRESH_INTERVAL = timedelta(seconds=30)
+# Retain the proven provisional operating target until the actual complete
+# operating cohort provides its measured interval. These are scheduling
+# targets, not permission to bypass the serialized transport or load cap.
+OPERATIONAL_REFRESH_INTERVAL = timedelta(seconds=MIN_SCAN_INTERVAL)
+OPERATIONAL_REFRESH_LEAD = timedelta(seconds=3.5)
 INVENTORY_REFRESH_INTERVAL = timedelta(seconds=60)
 
 PLATFORMS: list[Platform] = [
@@ -2668,8 +2669,13 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             self._reset_operating_timing()
 
     def _background_read_gap(self):
-        gap = self.api.parameter_timing().get("background_gap_seconds")
-        return DISCOVERY_BATCH_GAP_SECONDS if gap is None else gap
+        timing = self.api.parameter_timing()
+        gap = timing.get("background_gap_seconds")
+        return (
+            timing.get("cooldown_seconds", DISCOVERY_BATCH_GAP_SECONDS)
+            if gap is None
+            else gap
+        )
 
     def _reset_operating_timing(self):
         self._operating_timing_context = None
@@ -2750,6 +2756,12 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             return timedelta(seconds=max(self._operating_timing_cycles))
         return OPERATIONAL_REFRESH_INTERVAL
 
+    def _operational_refresh_lead(self):
+        """Reserve the predecessor's grant margin until a cohort is measured."""
+        if len(self._operating_timing_cycles) == 2:
+            return timedelta(0)
+        return OPERATIONAL_REFRESH_LEAD
+
     def _recovery_interval(self):
         """Retry at the next safe bus opportunity, not a second fixed delay."""
         return timedelta(seconds=max(1, self.api.parameter_cooldown_remaining()))
@@ -2760,16 +2772,18 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
         # Use actual observation deadlines but never spin on an overdue
         # routine read. Explicit actions and recovery use their existing paths.
         interval = result.operational_deadline(
-            datetime.now(UTC), self._operational_refresh_interval()
+            datetime.now(UTC),
+            self._operational_refresh_interval(),
+            lead=self._operational_refresh_lead(),
         )
         if (
             result.selector_coverage["pending"] > 0
             or result.inventory_cursor is not None
             or result.inventory_pending is not None
         ):
-            # Finish the admitted bounded inventory rotation even after the
-            # last selector was attempted. Do not wait another full interval.
-            return timedelta(seconds=MIN_SCAN_INTERVAL)
+            # Finish the admitted bounded inventory rotation, without
+            # postponing an earlier operating observation deadline.
+            return timedelta(seconds=max(1, min(MIN_SCAN_INTERVAL, interval)))
         if self._last_full_attempt is not None:
             # A scoped read must not reset the full-scan deadline.
             remaining = INVENTORY_REFRESH_INTERVAL.total_seconds() - (
@@ -2785,8 +2799,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             # Queued commissioning and unfinished timed inventory both
             # advance on the existing coordinator, not another poller.
             interval = min(interval, MIN_SCAN_INTERVAL)
-        minimum = 1 if len(self._operating_timing_cycles) == 2 else MIN_SCAN_INTERVAL
-        return timedelta(seconds=max(minimum, interval))
+        return timedelta(seconds=max(1, interval))
 
     def _publish_action(self, snapshot):
         # The verified action updates the existing snapshot, not the polling
@@ -3891,18 +3904,20 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                         for name, reason in previous.property_reasons.items()
                         if reason == "monitoring_disabled" and name not in disabled
                     }
+                    lead = self._operational_refresh_lead()
+                    if reserve:
+                        lead = max(
+                            lead,
+                            min(
+                                operating_interval / 2,
+                                timedelta(seconds=MIN_SCAN_INTERVAL),
+                            ),
+                        )
                     due = previous.due_scope(
                         now,
                         operating_interval,
                         INVENTORY_REFRESH_INTERVAL,
-                        lead=(
-                            min(
-                                operating_interval / 2,
-                                timedelta(seconds=MIN_SCAN_INTERVAL),
-                            )
-                            if reserve
-                            else timedelta(0)
-                        ),
+                        lead=lead,
                         excluded_names=disabled,
                     )
                     # Keep previously verified failed controls in P1, ahead

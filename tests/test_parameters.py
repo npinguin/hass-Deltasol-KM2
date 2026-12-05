@@ -8965,6 +8965,7 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                     _operational_refresh_interval=Mock(
                         return_value=timedelta(seconds=30)
                     ),
+                    _operational_refresh_lead=Mock(return_value=timedelta(0)),
                 )
                 health = owner.api.parameter_transport_health
                 health.return_value = {"consecutive_transport_failures": 1}

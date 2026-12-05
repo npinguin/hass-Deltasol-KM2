@@ -1576,6 +1576,7 @@ class StartupCommissioningTests(unittest.IsolatedAsyncioTestCase):
             _last_full_attempt=50,
             _operating_timing_cycles=[],
             _operational_refresh_interval=MagicMock(return_value=timedelta(seconds=30)),
+            _operational_refresh_lead=MagicMock(return_value=timedelta(0)),
         )
         result = SimpleNamespace(
             controller=object(),
@@ -1595,6 +1596,63 @@ class StartupCommissioningTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(interval(owner, result), timedelta(seconds=5))
         result.inventory_pending = None
         self.assertEqual(interval(owner, result), timedelta(seconds=10))
+        result.operational_deadline.return_value = 0
+        self.assertEqual(interval(owner, result), timedelta(seconds=1))
+        result.inventory_pending = (frozenset({"pending"}), None)
+        self.assertEqual(interval(owner, result), timedelta(seconds=1))
+
+    def test_provisional_operating_cadence_uses_legal_transport_gap(self):
+        path = (
+            Path(__file__).resolve().parents[1]
+            / "custom_components/deltasol/__init__.py"
+        )
+        methods = {
+            "_operational_refresh_interval",
+            "_operational_refresh_lead",
+            "_background_read_gap",
+        }
+        constants = {
+            "OPERATIONAL_REFRESH_INTERVAL",
+            "OPERATIONAL_REFRESH_LEAD",
+            "DISCOVERY_BATCH_GAP_SECONDS",
+        }
+        nodes = [
+            node
+            for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
+            if (isinstance(node, ast.FunctionDef) and node.name in methods)
+            or (
+                isinstance(node, ast.Assign)
+                and any(
+                    isinstance(target, ast.Name) and target.id in constants
+                    for target in node.targets
+                )
+            )
+        ]
+        namespace = {"timedelta": timedelta, "MIN_SCAN_INTERVAL": 5}
+        exec(  # noqa: S102
+            compile(ast.Module(body=nodes, type_ignores=[]), str(path), "exec"),
+            namespace,
+        )
+        timing = MagicMock(
+            return_value={"background_gap_seconds": None, "cooldown_seconds": 1.5}
+        )
+        owner = SimpleNamespace(
+            _operating_timing_cycles=[],
+            api=SimpleNamespace(parameter_timing=timing),
+        )
+        interval = namespace["_operational_refresh_interval"]
+        lead = namespace["_operational_refresh_lead"]
+        gap = namespace["_background_read_gap"]
+        self.assertEqual(interval(owner), timedelta(seconds=5))
+        self.assertEqual(lead(owner), timedelta(seconds=3.5))
+        self.assertEqual(gap(owner), 1.5)
+        timing.return_value["cooldown_seconds"] = 10
+        self.assertEqual(gap(owner), 10)
+        timing.return_value["background_gap_seconds"] = 0
+        self.assertEqual(gap(owner), 0)
+        owner._operating_timing_cycles = [8, 12]
+        self.assertEqual(interval(owner), timedelta(seconds=12))
+        self.assertEqual(lead(owner), timedelta(0))
 
     def test_operating_cadence_uses_actual_grants_spacing_and_explicit_limit(self):
         path = (
