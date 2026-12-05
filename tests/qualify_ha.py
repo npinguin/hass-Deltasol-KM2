@@ -11452,7 +11452,6 @@ def main():
     additional_relays()
     additional_configuration()
     if phase == "smoke-communication":
-        logging.getLogger("custom_components.deltasol.discovery").setLevel(logging.DEBUG)
         logging.getLogger("custom_components.deltasol").setLevel(logging.DEBUG)
         # A healthy timed loopback controller with no manual overrides.
         # This is external peer behavior, never a modified integration clock.
