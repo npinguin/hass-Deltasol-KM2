@@ -7905,6 +7905,17 @@ async def native_temperature_fallback(hass, entry, registry):
         "sensor", "deltasol", f"isolated-gateway_{SENSOR_UID}"
     )
     assert sensor
+    original = registry.async_get(sensor)
+    assert original and original.device_id
+
+    def assert_same_native_entity():
+        current = registry.async_get(sensor)
+        assert current and current.id == original.id
+        assert current.unique_id == original.unique_id
+        assert current.device_id == original.device_id
+        assert current.entity_id == original.entity_id
+
+    assert_same_native_entity()
     Peer.extra_lookups[semantic_hash("Sensor_Regler_S1_Wert_C")] = 225
     before = Peer.temperature_reads
     mutations = (Peer.writes, Peer.saves, Peer.bulk_saves)
@@ -7943,10 +7954,12 @@ async def native_temperature_fallback(hass, entry, registry):
         assert Peer.temperature_reads > before
         assert float(hass.states.get(sensor).state) == 43.7
         assert hass.states.get(sensor).attributes["source"] == "vbus"
+        assert_same_native_entity()
         assert SENSOR_UID not in telemetry.data
         Peer.temperature_refused = True
         await relay.async_refresh()
         assert hass.states.get(sensor).state == "unavailable"
+        assert_same_native_entity()
         # HA may omit extra attributes on an unavailable state.
         # Check the actual retained observation, not an optional
         # state-machine projection of unavailable attributes.
@@ -7957,6 +7970,7 @@ async def native_temperature_fallback(hass, entry, registry):
         await telemetry.async_refresh()
         assert float(hass.states.get(sensor).state) == 42
         assert hass.states.get(sensor).attributes["source"] == "http"
+        assert_same_native_entity()
         before = Peer.temperature_reads
         await relay.async_refresh()
         assert Peer.temperature_reads == before

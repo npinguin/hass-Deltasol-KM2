@@ -233,6 +233,7 @@ class HttpTimingTests(unittest.TestCase):
             http_timing=SimpleNamespace(active=True, requested=True),
             fallback_keys=set(),
             http_revision=3,
+            data={},
             coupled_http_evidence=MagicMock(return_value=("gateway", True, True)),
         )
         owner.api = SimpleNamespace(parameter_timing=MagicMock())
