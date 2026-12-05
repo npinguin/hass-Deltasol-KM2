@@ -3834,7 +3834,10 @@ class RelayParameters:
             }
             retained_failures = tuple(
                 dict.fromkeys(
-                    [*failed, *(key for key in prior_failures if key in pending_failures)]
+                    [
+                        *failed,
+                        *(key for key in prior_failures if key in pending_failures),
+                    ]
                 )
             )
             return replace(
@@ -3855,7 +3858,9 @@ class RelayParameters:
                 inventory_pending=(
                     (frozenset(pending_names), snapshot.inventory_cursor)
                     if deferred and scoped and scope.rotate_inventory
-                    else previous.inventory_pending if previous is not None else None
+                    else previous.inventory_pending
+                    if previous is not None
+                    else None
                 ),
             )
 
