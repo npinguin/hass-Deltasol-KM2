@@ -632,8 +632,13 @@ def restore_performance_report(row):
             if timing is not None:
                 if (
                     not isinstance(timing, dict)
-                    or not isinstance(timing.get("http_context"), str)
-                    or not re.fullmatch(r"[0-9a-f]{64}", timing["http_context"])
+                    or (
+                        "http_context" in timing
+                        and (
+                            not isinstance(timing["http_context"], str)
+                            or not re.fullmatch(r"[0-9a-f]{64}", timing["http_context"])
+                        )
+                    )
                     or not 0 <= number(timing["candidate"]) <= 5
                     or number(timing["actual_gap"]) < timing["candidate"]
                     or type(timing.get("margin_confirmed", False)) is not bool
@@ -657,8 +662,14 @@ def restore_performance_report(row):
                 timing = {
                     "candidate": timing["candidate"],
                     "actual_gap": timing["actual_gap"],
-                    "http_context": timing["http_context"],
-                    "renewal_revision": timing.get("renewal_revision"),
+                    **(
+                        {
+                            "http_context": timing["http_context"],
+                            "renewal_revision": timing.get("renewal_revision"),
+                        }
+                        if "http_context" in timing
+                        else {}
+                    ),
                     "margin_confirmed": timing.get("margin_confirmed", False),
                     **(
                         {"renewal_basis": timing["renewal_basis"]}
@@ -741,25 +752,20 @@ class VBusPerformanceTest:
     wait_reason: str | None = None
     commissioning_status: str = "not_started"
     commissioning_retry_used: bool = False
-    live_timing_context: tuple | None = None
+    live_timing_context: str | None = None
     reconciled_rejection: str | None = None
-    active_http_context: str | None = None
-    renewal_after_revision: int | None = None
-    renewal_deadline: datetime | None = None
     rejected_reports: set = field(default_factory=set)
     verified_reports: list = field(default_factory=list)
     last_probe_session: int | None = None
-    last_probe_http_revision: int | None = None
     retry_probe_gap: float | None = None
-    retry_probe_context: tuple | None = None
+    retry_probe_context: str | None = None
     confirming_probe_gap: float | None = None
 
-    def reconcile_live_context(self, snapshot, http_context, rejected, now):
-        """Recommission a positively changed owner/source, not a transient gap."""
-        owner = self.profile_context(snapshot.controller, snapshot.changeset)
-        if not owner or not http_context:
+    def reconcile_live_context(self, snapshot, rejected, now):
+        """Recommission a positively changed VBus owner/layout or rejected profile."""
+        context = self.profile_context(snapshot.controller, snapshot.changeset)
+        if not context:
             return
-        context = (owner, http_context)
         changed = self.live_timing_context != context and (
             self.live_timing_context is not None
             or self.commissioning_status == "insufficient_timing_evidence"
@@ -770,39 +776,27 @@ class VBusPerformanceTest:
             self.reconciled_rejection = rejected
         if changed or new_rejection:
             if self.active:
-                if changed:
-                    _LOGGER.debug("VBus benchmark live owner/source context changed")
                 self.finish("context_changed" if changed else "transport_fault", now)
-            # A fault at a measured candidate already queues a wider trial.
-            # Do not discard that measured decision when the transport owner
-            # reports rejection of its previous profile on the next refresh.
             if changed or self.retry_probe_context != context:
                 self.clear_probe_retry()
-            self.renewal_after_revision = self.renewal_deadline = None
             self.commissioning_retry_used = False
             if self.commissioning_status != "not_started":
                 self.commissioning_status = "deferred"
             self.request()
 
-    def prepare_warm_verification(self, snapshot, http_context, timing):
-        """Recheck the retained measured gap on the same live context."""
+    def prepare_warm_verification(self, snapshot, timing):
+        """Recheck the retained measured gap on the same live VBus owner."""
         gap = timing.get("background_gap_seconds")
-        if not timing.get("report") or gap is None or not http_context:
+        context = self.profile_context(snapshot.controller, snapshot.changeset)
+        if not timing.get("report") or gap is None or not context:
             return False
-        self.retry_probe_context = (
-            self.profile_context(snapshot.controller, snapshot.changeset),
-            http_context,
-        )
+        self.retry_probe_context = context
         self.retry_probe_gap = self.confirming_probe_gap = gap
         return True
 
-    def resolve_commissioning(self, timing, http_context):
-        """Separate a completed workload from a newly verified timing profile."""
-        if self.commissioning_status not in (
-            "running",
-            "deferred",
-            "awaiting_renewal",
-        ):
+    def resolve_commissioning(self, timing):
+        """Separate a completed workload from a verified applied VBus profile."""
+        if self.commissioning_status not in ("running", "deferred"):
             return
         if not self.latest or self.latest["status"] != "complete":
             self.commissioning_status = "deferred"
@@ -810,14 +804,14 @@ class VBusPerformanceTest:
         if timing.get("report") == self.latest["finished_at"]:
             self.commissioning_status = "profile_verified"
         elif self.requested:
-            # The measured nonzero margin still needs its own confirmation.
+            # A measured nonzero margin still needs its own confirmation.
             self.commissioning_status = "deferred"
-        elif http_context and not self.commissioning_retry_used:
-            # Startup grants may finish before two real HTTP renewals. One
-            # further workload can use ordinary scheduling, not block setup.
+        elif not self.commissioning_retry_used:
+            # An interrupted workload may have too few adjacent grants.
+            # One further workload can use ordinary VBus scheduling.
             self.commissioning_retry_used = True
             self.request()
-            self.commissioning_status = "awaiting_renewal"
+            self.commissioning_status = "deferred"
         else:
             self.commissioning_status = (
                 "retained_profile"
@@ -825,42 +819,12 @@ class VBusPerformanceTest:
                 else "insufficient_timing_evidence"
             )
 
-    def wait_for_renewal(self, revision, now, interval):
-        """Continue commissioning on real HTTP windows, not a second poller."""
-        if self.renewal_deadline is None:
-            self.renewal_deadline = now + timedelta(seconds=max(45, 5 * interval))
-        self.renewal_after_revision = revision
-        self.wait_reason = "awaiting_http_renewal"
-
-    def renewal_ready(self, revision, renewed, now):
-        """Keep ordinary work available while a bounded optional probe waits."""
-        if self.renewal_deadline is not None and now >= self.renewal_deadline:
-            self.finish("http_renewal_timeout", now)
-            self.requested = False
-            self.renewal_after_revision = self.renewal_deadline = None
-            self.clear_probe_retry()
-            self.commissioning_status = "insufficient_timing_evidence"
-            return False
-        # A previously attributed window remains valid even when a
-        # later ordinary poll is not itself comparable.
-        if (
-            self.renewal_after_revision is not None
-            and (revision <= self.renewal_after_revision or not renewed)
-            and (
-                self.last_probe_http_revision is None
-                or self.last_probe_http_revision <= self.renewal_after_revision
-            )
-        ):
-            self.wait_reason = "awaiting_http_renewal"
-            return False
-        return True
-
-    def _timing_sample(self, sample, http_context):
+    def _timing_sample(self, sample):
         timing = sample.get("timing")
         if (
             verified_performance_sample(sample)
             and timing
-            and timing["http_context"] == http_context
+            and sample.get("occupied_seconds", 0) > 0
             and (
                 sample["reused_connections"] == 1
                 if self.keep_connected
@@ -875,77 +839,17 @@ class VBusPerformanceTest:
             return timing
         return None
 
-    def _quiet_sample(self):
-        if self.samples:
-            return self._timing_sample(self.samples[-1], self.active_http_context)
-        return None
-
-    def _renewal_count(self):
-        by_candidate = {}
-        for sample in self.samples:
-            timing = self._timing_sample(sample, self.active_http_context)
-            if timing and timing["renewal_revision"] is not None:
-                by_candidate.setdefault(timing["candidate"], set()).add(
-                    timing["renewal_revision"]
-                )
-        return max((len(revisions) for revisions in by_candidate.values()), default=0)
-
-    def observe_renewal_opportunity(self, context, revision, poll, renewed):
-        """Attribute a quiet HTTP renewal to the immediately preceding probe.
-
-        The measured gap belongs to that completed adjacent-grant sample,
-        not to the subsequent longer HTTP opportunity. An intervening grant
-        or active transport session makes the quiet window unattributable.
-        """
-        if (
-            not self.active
-            or not self.samples
-            or not renewed
-            or not context
-            or context != self.active_http_context
-            or self.last_probe_session is None
-            or self.last_probe_http_revision is None
-            or revision <= self.last_probe_http_revision
-            or poll.get("sessions_before") != self.last_probe_session
-            or poll.get("sessions_after") != self.last_probe_session
-            or poll.get("active_session_before") is not None
-            or poll.get("active_session_after") is not None
-        ):
-            return
-        timing = self._quiet_sample()
-        if not timing or timing["renewal_revision"] is not None:
-            return
-        timing["renewal_revision"] = revision
-        timing["renewal_basis"] = "quiet_after_probe"
-        self.last_probe_http_revision = revision
-        if self._renewal_count() >= 2:
-            self.renewal_after_revision = self.renewal_deadline = None
-
-    def continue_renewal_workload(self, revision, now, interval):
-        """Reserve real renewal opportunities from the first eligible cohort."""
-        if not self.active or not self.active_http_context:
-            return
-        if self._renewal_count() >= 2:
-            self.renewal_after_revision = self.renewal_deadline = None
-            return
-        if len(self.samples) % PERFORMANCE_REPEATS:
-            return
-        timing = self._quiet_sample()
-        if timing and timing["renewal_revision"] is None:
-            self.wait_for_renewal(revision, now, interval)
-
-    def probe_candidate(self, snapshot, http_context, minimum, idle_limit):
+    def probe_candidate(self, snapshot, minimum, idle_limit):
         """Begin at zero; only a measured timing fault widens the trial."""
-        context = (
-            self.profile_context(snapshot.controller, snapshot.changeset),
-            http_context,
-        )
+        context = self.profile_context(snapshot.controller, snapshot.changeset)
+        if not context:
+            return None
         if context != self.retry_probe_context:
             self.clear_probe_retry()
         candidate = max(minimum, self.retry_probe_gap or 0)
         return candidate if candidate < min(5, idle_limit) else None
 
-    def retry_after_timing_fault(self, snapshot, http_context, candidate):
+    def retry_after_timing_fault(self, snapshot, candidate):
         """Queue one larger trial after ordinary fault recovery, never a write retry."""
         following = next(
             (gap for gap in (0.05, 0.1, 0.25, 0.5, 1, 1.5, 2, 3) if gap > candidate),
@@ -953,9 +857,8 @@ class VBusPerformanceTest:
         )
         self.confirming_probe_gap = None
         self.retry_probe_gap = following
-        self.retry_probe_context = (
-            self.profile_context(snapshot.controller, snapshot.changeset),
-            http_context,
+        self.retry_probe_context = self.profile_context(
+            snapshot.controller, snapshot.changeset
         )
         if following is not None:
             self.request()
@@ -969,26 +872,23 @@ class VBusPerformanceTest:
     def margin_confirmed(self, candidate):
         return candidate == 0 or candidate == self.confirming_probe_gap
 
-    def prepare_margin_confirmation(
-        self, snapshot, http_context, candidate, idle_limit
-    ):
+    def prepare_margin_confirmation(self, snapshot, candidate, idle_limit):
         """A nonzero candidate is evidence only until the margin is tested."""
-        if candidate is None or self.margin_confirmed(candidate) or not http_context:
+        if candidate is None or self.margin_confirmed(candidate):
             return False
         report = self.latest
         if not self._compatible_report(snapshot.controller, snapshot.changeset, report):
             return False
         profile = self._verified_transport_profile(
-            report, http_context, 0, idle_limit, require_margin=False
+            report, 0, idle_limit, require_margin=False
         )
         if not profile or profile["gap"] != candidate:
             return False
         margin = ceil(candidate * 1150) / 1000
         if not candidate < margin < min(5, idle_limit):
             return False
-        self.retry_probe_context = (
-            self.profile_context(snapshot.controller, snapshot.changeset),
-            http_context,
+        self.retry_probe_context = self.profile_context(
+            snapshot.controller, snapshot.changeset
         )
         self.retry_probe_gap = self.confirming_probe_gap = margin
         self.request()
@@ -1103,18 +1003,14 @@ class VBusPerformanceTest:
         threshold = max(rates.values()) * 0.9
         return min(size for size, rate in rates.items() if rate >= threshold)
 
-    def measured_transport_profile(self, snapshot, http_context, minimum, idle_limit):
-        """Use only repeated actual grant spacing with coupled source renewal."""
-        if not http_context:
-            return None
+    def measured_transport_profile(self, snapshot, minimum, idle_limit):
+        """Use repeated verified VBus grant spacing and positive occupancy."""
         for report in self._timing_reports():
             if not self._compatible_report(
                 snapshot.controller, snapshot.changeset, report
             ):
                 continue
-            profile = self._verified_transport_profile(
-                report, http_context, minimum, idle_limit
-            )
+            profile = self._verified_transport_profile(report, minimum, idle_limit)
             if profile:
                 if not any(
                     row["finished_at"] == report["finished_at"]
@@ -1126,7 +1022,7 @@ class VBusPerformanceTest:
         return None
 
     def _verified_transport_profile(
-        self, report, http_context, minimum, idle_limit, *, require_margin=True
+        self, report, minimum, idle_limit, *, require_margin=True
     ):
         for gap in sorted(
             {
@@ -1140,16 +1036,11 @@ class VBusPerformanceTest:
             verified = [
                 sample
                 for sample in report["samples"]
-                if (timing := self._timing_sample(sample, http_context))
+                if (timing := self._timing_sample(sample))
                 and timing["candidate"] == gap
                 and (not require_margin or gap == 0 or timing.get("margin_confirmed"))
             ]
-            renewals = {
-                sample["timing"]["renewal_revision"]
-                for sample in verified
-                if sample["timing"]["renewal_revision"] is not None
-            }
-            if len(verified) < PERFORMANCE_REPEATS or len(renewals) < 2:
+            if len(verified) < PERFORMANCE_REPEATS:
                 continue
             idle = min(idle_limit, 10)
             reused = [sample for sample in verified if sample["reused_connections"]]
@@ -1179,7 +1070,6 @@ class VBusPerformanceTest:
                     "gap": gap,
                     "idle": idle,
                     "verified_grants": len(verified),
-                    "renewal_windows": len(renewals),
                 }
         return None
 
@@ -1240,7 +1130,7 @@ class VBusPerformanceTest:
             len(self.stages()) * PERFORMANCE_REPEATS
         )
 
-    def plan(self, snapshot, inventory, now, *, http_context=None, http_revision=None):
+    def plan(self, snapshot, inventory, now):
         """One cumulative, repeatable batch, never an unverified parameter scan."""
         current = performance_parameters(snapshot, inventory)
         identity = (snapshot.controller, snapshot.changeset)
@@ -1249,15 +1139,13 @@ class VBusPerformanceTest:
             if (
                 self.identity != identity
                 or self.active_profile_context != context
-                or self.active_http_context != http_context
                 or not set(self.parameters) <= set(current)
             ):
                 _LOGGER.debug(
                     "VBus benchmark context changed: owner=%s transport=%s "
-                    "http=%s missing_parameters=%d",
+                    "missing_parameters=%d",
                     self.identity != identity,
                     self.active_profile_context != context,
-                    self.active_http_context != http_context,
                     len(set(self.parameters) - set(current)),
                 )
                 self.finish("context_changed", now)
@@ -1271,28 +1159,20 @@ class VBusPerformanceTest:
                 self.wait_reason = "no_verified_parameters"
                 return {}
             if not self.requested:
-                # A due periodic calibration has its own bounded renewal
-                # continuation, independent of the previous attempt's status.
+                # A due periodic calibration has its own bounded attempt,
+                # independent of the previous attempt's status.
                 self.commissioning_retry_used = False
                 self.clear_probe_retry()
                 self.commissioning_status = "running"
             self.started_at = now
             self.identity = identity
             self.active_profile_context = context
-            self.active_http_context = http_context
             # Cap only the initial selection; growing inventory must not
             # invalidate still-current members of the frozen workload.
             self.parameters = current[:BATCH_SIZE]
             self.samples = []
-            self.last_probe_session = self.last_probe_http_revision = None
+            self.last_probe_session = None
             self.requested = False
-        if self.renewal_after_revision is not None:
-            self.last_probe_http_revision = max(
-                self.last_probe_http_revision or 0, self.renewal_after_revision
-            )
-            self.renewal_after_revision = None
-        elif self.last_probe_http_revision is None:
-            self.last_probe_http_revision = http_revision
         self.wait_reason = None
         if self.workload_complete:
             return {}
@@ -1311,7 +1191,6 @@ class VBusPerformanceTest:
         reason=None,
         *,
         timing=None,
-        defer_completion=False,
     ):
         """Attribute only the grant performed under the shared transport lock."""
         verified = sum(
@@ -1363,7 +1242,7 @@ class VBusPerformanceTest:
                 **({"timing": timing} if timing else {}),
             }
         )
-        if reason or (self.workload_complete and not defer_completion):
+        if reason or self.workload_complete:
             self.finish(reason, datetime.now(UTC))
 
     def finish(self, reason, now):
@@ -1389,11 +1268,9 @@ class VBusPerformanceTest:
             self.active_profile_context,
         )
         self.started_at = self.identity = self.active_profile_context = None
-        self.active_http_context = None
-        self.renewal_after_revision = self.renewal_deadline = None
         self.parameters = ()
         self.samples = []
-        if reason and self.commissioning_status in ("running", "awaiting_renewal"):
+        if reason and self.commissioning_status == "running":
             self.commissioning_status = "deferred"
         self._prune_rejections()
 

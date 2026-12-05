@@ -343,12 +343,7 @@ async def _async_start_parameters(hass, entry, runtime):
         relay.last_update_success and relay.data and relay.data.controller
     )
     if not restore_pending:
-        if runtime.coordinator.http_startup_trial:
-            # Native controls are already refreshed. Only optional catalogue
-            # commissioning waits for the bounded HTTP startup measurement.
-            restore_pending = True
-        else:
-            await _async_restore_and_resume(hass, entry, runtime)
+        await _async_restore_and_resume(hass, entry, runtime)
     else:
         # A compatible persisted capture can be displayed as historical
         # evidence even when live parameter communication is down.
@@ -390,7 +385,6 @@ async def _async_start_parameters(hass, entry, runtime):
             not relay.last_update_success
             or not relay.data
             or not relay.data.controller
-            or (restore_pending and runtime.coordinator.http_startup_trial)
         ):
             return
         retry_due = (
@@ -2030,33 +2024,6 @@ class DeltasolHttpCoordinator(DataUpdateCoordinator):
         ).hexdigest()
         return context, len(routes), max(ages)
 
-    def coupled_http_evidence(self, data):
-        """Own source renewal evidence for both adjacent grants and quiet windows."""
-        context, count, age = self.http_timing_evidence(data)
-        if not context or self.http_recovery_reason:
-            return None, False, False
-        # An interrupted trial awaiting its required continuation is not
-        # a stable timing policy either. Keep the physical context unchanged.
-        if self.http_timing.active or self.http_timing.continuation_pending:
-            return context, False, False
-        interval = self.update_interval.total_seconds()
-        evidence = self.http_statistics["renewal_evidence"] or {}
-        renewed = (
-            count > 0
-            and evidence.get("compared_packets") == count
-            and evidence.get("renewed_packets") == count
-            and age is not None
-            and age <= interval
-        )
-        spacing = self.http_statistics["last_spacing_seconds"]
-        comparable = bool(
-            renewed
-            and self.http_poll_evidence
-            and spacing is not None
-            and 0.8 * interval <= spacing <= 1.5 * interval
-        )
-        return context, renewed, comparable
-
     def _apply_http_timing(self, context):
         interval = timedelta(seconds=self.http_timing.interval(context))
         if self.http_recovery_reason:
@@ -2150,19 +2117,6 @@ class DeltasolHttpCoordinator(DataUpdateCoordinator):
                     "poll": self.http_poll_evidence,
                 }
             self._apply_http_timing(context)
-        runtime = self._http_runtime
-        if (
-            runtime
-            and not runtime.closing
-            and runtime.vbus_coordinator
-            and runtime.performance_test.active
-        ):
-            # Observe the actual completed HTTP window here, before another
-            # ordinary poll can overwrite it. No additional poll or grant.
-            coupled, _, comparable = self.coupled_http_evidence(data or {})
-            runtime.performance_test.observe_renewal_opportunity(
-                coupled, self.http_revision, self.http_poll_evidence or {}, comparable
-            )
         if (
             self._http_timing_allowed()
             and not self.http_recovery_reason
@@ -2589,7 +2543,6 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             (self.api.product_details or {}).get(key)
             for key in ("product", "version", "build")
         )
-        context, _, _ = self.telemetry.coupled_http_evidence(self.telemetry.data or {})
         profile = None
         if (
             timing
@@ -2602,11 +2555,10 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             and not self._pending_relay_recovery
         ):
             test.reconcile_live_context(
-                snapshot, context, timing.get("rejected_report"), datetime.now(UTC)
+                snapshot, timing.get("rejected_report"), datetime.now(UTC)
             )
             profile = test.measured_transport_profile(
                 snapshot,
-                context,
                 timing["minimum_cooldown_seconds"],
                 timing["default_idle_seconds"],
             )
@@ -3299,11 +3251,8 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                 test.commissioning_status = "deferred"
                 return
             self._sync_transport_timing(snapshot)
-            context, _, _ = self.telemetry.coupled_http_evidence(
-                self.telemetry.data or {}
-            )
             warm = test.prepare_warm_verification(
-                snapshot, context, self.api.parameter_timing()
+                snapshot, self.api.parameter_timing()
             )
             self._commissioning = True
             test.commissioning_status = "running"
@@ -3317,10 +3266,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             for _ in range(limit):
                 if self.runtime.closing or self.closing:
                     break
-                if (
-                    not test.workload_complete
-                    and self.api.parameter_load_wait(probe=True) > 0
-                ):
+                if self.api.parameter_load_wait(probe=True) > 0:
                     test.wait_reason = "communication_load_limit"
                     return
                 before = len(test.samples)
@@ -3337,24 +3283,6 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                     return
                 if len(test.samples) <= before:
                     break
-                if test.renewal_after_revision is not None:
-                    # Use the same bounded real HTTP opportunity as ordinary
-                    # polling before releasing optional capacity to capture.
-                    await self._async_performance_renewal_window(snapshot, snapshot)
-                    if test.latest is not previous:
-                        return
-                    if (
-                        test.renewal_after_revision is not None
-                        and (test.last_probe_http_revision or 0)
-                        <= test.renewal_after_revision
-                    ):
-                        break
-            if test.workload_complete:
-                # The last measured cohort may already have its renewal.
-                # Finalization does not consume another grant.
-                await self._async_performance_step(
-                    snapshot, snapshot, commissioning=True
-                )
         finally:
             self._commissioning = False
             if test.commissioning_status == "running":
@@ -3372,10 +3300,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                 # A repeat is not entitled to another grant simply because
                 # a benchmark is running. Preserve the existing observation
                 # deadline and leave the owner available to foreground work.
-                context, _, _ = self.telemetry.coupled_http_evidence(
-                    self.telemetry.data or {}
-                )
-                if not test.active or not context:
+                if not test.active:
                     break
                 sample = test.samples[-1]
                 gap = sample.get("timing", {}).get(
@@ -3391,82 +3316,19 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             previous = test.latest
             before = len(test.samples)
             await self._async_performance_step(snapshot, expected_snapshot)
-            if test.active and test.renewal_after_revision is not None:
-                await self._async_performance_renewal_window(
-                    snapshot, expected_snapshot
-                )
-                break
             if test.latest is not previous or len(test.samples) <= before:
                 break
 
-    async def _async_performance_renewal_window(self, snapshot, expected_snapshot):
-        """Use only spare time on the existing refresh; hold no VBus lock."""
-        test = self.runtime.performance_test
-        timing = test._quiet_sample()
-        if (
-            not timing
-            or timing["renewal_revision"] is not None
-            or test.renewal_deadline is None
-        ):
-            return
-        now = datetime.now(UTC)
-        interval = self.telemetry.update_interval.total_seconds()
-        available = min(
-            snapshot.operational_deadline(now, self._operational_refresh_interval()),
-            (test.renewal_deadline - now).total_seconds(),
-            1.5 * interval,
-        )
-        # A long fixed HTTP interval may have no renewal before the next
-        # operational deadline. Do not spend that spare time waiting in vain.
-        last = self.telemetry.http_statistics["last_success_at"]
-        if (
-            last
-            and interval - (now - datetime.fromisoformat(last)).total_seconds()
-            > available
-        ):
-            return
-        until = monotonic() + max(0, available)
-        while test.active and timing["renewal_revision"] is None:
-            remaining = until - monotonic()
-            if (
-                remaining <= 0
-                or self.runtime.closing
-                or self.closing
-                or self.data is not expected_snapshot
-                or self.has_priority_control_work()
-                or self._lock.locked()
-                or self.telemetry.http_timing.active
-                or self.telemetry.http_timing.continuation_pending
-                or not self.telemetry.last_update_success
-            ):
-                return
-            health = self.api.parameter_transport_health() or {}
-            if (
-                health.get("sessions") != test.last_probe_session
-                or health.get("active_session_started_at") is not None
-            ):
-                return
-            # Only observe the existing HTTP owner's evidence; no HTTP
-            # request, VBus grant, lock retention or second scheduler.
-            await asyncio.sleep(min(0.1, remaining))
-
-    def _complete_performance(self, snapshot, context, candidate, transport):
+    def _complete_performance(self, snapshot, candidate, transport):
         test = self.runtime.performance_test
         test.prepare_margin_confirmation(
             snapshot,
-            context,
             candidate,
             transport.get("default_idle_seconds", 10),
         )
         self._sync_transport_timing(snapshot)
-        test.resolve_commissioning(self.api.parameter_timing(), context)
-        if test.requested and test.commissioning_status == "awaiting_renewal":
-            test.wait_for_renewal(
-                self.telemetry.http_revision,
-                datetime.now(UTC),
-                self.telemetry.update_interval.total_seconds(),
-            )
-        elif not test.requested:
+        test.resolve_commissioning(self.api.parameter_timing())
+        if not test.requested:
             test.clear_probe_retry()
 
     async def _async_performance_step(
@@ -3485,35 +3347,10 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
         if self._pending_names or self._pending_weekly_owners or self._lock.locked():
             test.wait_reason = "control_work_pending"
             return
-        # Only optional probes depend on comparable renewal evidence.
-        # A startup-budget continuation is still part of the HTTP trial.
-        # Never let its elapsed time consume an unfinished VBus renewal wait.
-        timing = self.telemetry.http_timing
-        if (
-            timing.active
-            or timing.continuation_pending
-            or (
-                test.active
-                and timing.latest
-                and datetime.fromisoformat(timing.latest["finished_at"]) > test.started_at
-            )
-        ):
-            if test.active or test.renewal_deadline is not None:
-                test.finish("http_calibration", now)
-                test.renewal_after_revision = test.renewal_deadline = None
-                test.commissioning_status = "deferred"
-                test.request()
-            test.wait_reason = "http_calibration"
-            return
         if snapshot.incomplete or snapshot.failed_objects:
             test.wait_reason = "unresolved_controls"
             return
-        completed = test.workload_complete
-        if (
-            not completed
-            and self.runtime.capture_task
-            and not self.runtime.capture_task.done()
-        ):
+        if self.runtime.capture_task and not self.runtime.capture_task.done():
             test.wait_reason = "capture_active"
             return
         if any(cap.current_option != "Auto" for cap in snapshot.known_relays.values()):
@@ -3522,35 +3359,22 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
         if self.telemetry.fallback_keys:
             test.finish("http_not_current", now)
             return
-        context, _, comparable = self.telemetry.coupled_http_evidence(
-            self.telemetry.data or {}
-        )
         transport = self.api.parameter_timing()
-        if not test.renewal_ready(self.telemetry.http_revision, comparable, now):
-            return
-        # Healthy read-only trials start at zero. Failure and write guards
-        # are enforced independently at the existing serialized owner.
+        # The VBus grant and owner/layout evidence determine this trial.
+        # HTTP timestamps and calibration state are not admission criteria.
         candidate = None
-        if context and transport:
+        if transport:
             candidate = test.probe_candidate(
                 snapshot,
-                context,
                 transport["minimum_cooldown_seconds"],
                 transport["default_idle_seconds"],
             )
-        # Finalizing an already observed workload is not a wire grant.
-        # Keep the owner lock and live identity checks, not transport admission.
         async with parameter_read_slot(
             self._lock,
             self.api,
-            0 if commissioning or completed else self._background_read_gap(),
-            budgeted=not completed,
+            0 if commissioning else self._background_read_gap(),
             defer_budget=True,
-            **(
-                {"probe_gap": candidate}
-                if candidate is not None and not completed
-                else {}
-            ),
+            **({"probe_gap": candidate} if candidate is not None else {}),
         ) as admitted:
             if not admitted:
                 test.wait_reason = "communication_load_limit"
@@ -3575,29 +3399,8 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             ):
                 test.finish("http_not_current", now)
                 return
-            admitted_context, _, _ = self.telemetry.coupled_http_evidence(live)
-            if admitted_context != context:
-                _LOGGER.debug("VBus benchmark HTTP context changed before grant")
-                test.finish("context_changed", now)
-                test.clear_probe_retry()
-                test.request()
-                return
-            names = test.plan(
-                snapshot,
-                inventory,
-                now,
-                http_context=context,
-                http_revision=self.telemetry.http_revision,
-            )
-            if test.workload_complete:
-                # The final cohort may have awaited a real renewal. Recheck
-                # the exact frozen workload above, then seal without a grant.
-                test.finish(None, now)
-                self._complete_performance(snapshot, context, candidate, transport)
-                return
-            if completed or not names:
-                # A changed context must not turn a seal-only admission
-                # into a physical grant outside ordinary admission.
+            names = test.plan(snapshot, inventory, now)
+            if not names:
                 return
             before = self.api.parameter_transport_health() or {}
             http_before = (len(live), len(self.telemetry.stale_http_keys))
@@ -3636,53 +3439,23 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             ):
                 _LOGGER.debug("VBus benchmark parameter mapping changed during grant")
                 reason = reason or "context_changed"
-            # Only adjacent grants from this run can establish a tested
-            # spacing. Count real completed HTTP windows once, not cached values
-            # or an unrelated foreground grant between benchmark samples.
-            current_context, renewed, _ = self.telemetry.coupled_http_evidence(
-                live_after
-            )
-            if current_context != context:
-                _LOGGER.debug("VBus benchmark HTTP context changed during grant")
-                reason = reason or "context_changed"
-            poll = self.telemetry.http_poll_evidence or {}
+            # Only adjacent grants from this workload establish measured gap
+            # evidence; unrelated grants cannot be counted as probe repeats.
             actual_gap = after.get("last_inter_grant_seconds")
-            revision = self.telemetry.http_revision
             probe = None
             if (
                 candidate is not None
-                and context == current_context
                 and actual_gap is not None
                 and actual_gap >= candidate
                 and test.last_probe_session == before.get("sessions")
                 and after.get("sessions", 0) == before.get("sessions", 0) + 1
             ):
-                renewal = (
-                    revision
-                    if test.last_probe_http_revision is not None
-                    and revision > test.last_probe_http_revision
-                    and renewed
-                    and poll.get("sessions_before") is not None
-                    and poll["sessions_before"] >= before["sessions"] - 1
-                    and poll.get("sessions_after") is not None
-                    and poll["sessions_after"] <= after["sessions"]
-                    else None
-                )
                 probe = {
                     "candidate": candidate,
                     "actual_gap": actual_gap,
-                    "http_context": context,
-                    "renewal_revision": renewal,
-                    **(
-                        {"renewal_basis": "adjacent_grants"}
-                        if renewal is not None
-                        else {}
-                    ),
                     "margin_confirmed": test.margin_confirmed(candidate),
                 }
             test.last_probe_session = after.get("sessions")
-            if probe and probe["renewal_revision"] is not None:
-                test.last_probe_http_revision = revision
             test.record(
                 names,
                 observations,
@@ -3693,16 +3466,10 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                 (len(live_after), len(self.telemetry.stale_http_keys)),
                 reason,
                 timing=probe,
-                defer_completion=candidate is not None,
             )
-            interval = self.telemetry.update_interval.total_seconds()
-            test.continue_renewal_workload(revision, datetime.now(UTC), interval)
-            if test.workload_complete and test.renewal_after_revision is None:
-                test.finish(None, datetime.now(UTC))
             if not test.active:
                 if (
                     candidate is not None
-                    and context == current_context
                     and find_profile(inventory_after)[1] == snapshot.controller
                     and not self.telemetry.fallback_keys
                     and (
@@ -3712,14 +3479,12 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                         > before.get("read_resync_attempts", 0)
                     )
                 ):
-                    test.retry_after_timing_fault(snapshot, context, candidate)
+                    test.retry_after_timing_fault(snapshot, candidate)
                 elif test.latest and test.latest["reason"] == "context_changed":
                     test.clear_probe_retry()
                     test.request()
                 elif test.latest and test.latest["status"] == "complete":
-                    self._complete_performance(
-                        snapshot, current_context, candidate, transport
-                    )
+                    self._complete_performance(snapshot, candidate, transport)
             if _parameter_grant_failed(error) or after.get(
                 "consecutive_transport_failures", 0
             ):
@@ -3894,15 +3659,9 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                     control_recovery=True,
                 )
             elif previous and was_current and previous.controller == identity:
-                # A timed source needs bounded ordinary work even after
-                # inventory invalidation. An unscoped full scan does not
-                # provide a commissioning turn between its grants.
-                timed = False
-                if test.live_timing_context:
-                    context, _, _ = self.telemetry.coupled_http_evidence(
-                        self.telemetry.data or {}
-                    )
-                    timed = context is not None
+                # Use bounded inventory turns for a verified VBus owner even
+                # after inventory invalidation, so optional work can progress.
+                timed = bool(test.live_timing_context)
                 # An explicit action demand is not replaced by an overdue scan.
                 # Keep failed-object recovery separate from the action's properties.
                 if names or owners:
@@ -3961,7 +3720,10 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                         operating_interval,
                         INVENTORY_REFRESH_INTERVAL,
                         lead=(
-                            min(operating_interval / 2, self.telemetry.update_interval)
+                            min(
+                                operating_interval / 2,
+                                timedelta(seconds=MIN_SCAN_INTERVAL),
+                            )
                             if reserve
                             else timedelta(0)
                         ),
