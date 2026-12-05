@@ -1700,6 +1700,7 @@ class StartupCommissioningTests(unittest.IsolatedAsyncioTestCase):
                     ),
                     _sync_transport_timing=MagicMock(),
                     _control_recovery=False,
+                    _observations_restored=True,
                     _pending_relay_recovery=set(),
                     _pending_names={"pending"} if condition == "pending" else set(),
                     _pending_weekly_owners=set(),
@@ -5596,6 +5597,18 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
         # No HA config/path or executor is supplied: only the verified fast
         # path can succeed for the same archive identity.
         self.assertIs(await real_catalog(None, source, runtime=runtime), vendor)
+        # Later catalogue recovery rebinds missing history without replacing
+        # an already live observation or authorizing its historical sibling.
+        relay.data = replace(live, capabilities={cap.unique_id: cap})
+        relay.last_update_success = True
+        relay._prioritize_restored_overrides = MagicMock()
+        await ns["_async_restore_observations"](hass, runtime)
+        self.assertEqual(relay.data.capabilities, {cap.unique_id: cap})
+        self.assertEqual(relay.data.known_relays, known)
+        self.assertTrue(relay.last_update_success)
+        relay._prioritize_restored_overrides.assert_called_once_with(
+            only={manual.unique_id}
+        )
         relay.data = None
         stored["native_observations"]["controller"][-1] = "different"
         await ns["_async_restore_observations"](hass, runtime)

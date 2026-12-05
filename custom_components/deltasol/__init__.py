@@ -887,9 +887,17 @@ async def _async_restore_observations(hass, runtime, *, telemetry_only=False):
             relay.last_update_success = False
             relay.data = inventory
         else:
-            # Restoration runs before the first parameter refresh. Never
-            # replace evidence already published by a concurrent live update.
-            return
+            # A returned catalogue can rebind rows that could not be decoded
+            # on startup. Keep the current live snapshot and all newer evidence.
+            previous = relay.data
+            merged = previous.merge_restored_inventory(inventory)
+            if merged is previous:
+                return
+            newly_bound = (
+                merged.known_relays.keys() - previous.known_relays.keys()
+            ) | (merged.known_settings.keys() - previous.known_settings.keys())
+            relay.data = merged
+            relay._prioritize_restored_overrides(only=newly_bound)
         if (
             catalog is not None
             and telemetry.last_update_success
@@ -982,6 +990,9 @@ def _remember_catalogue(runtime, controller, source, catalog):
         identity = (controller, source.changeset, catalog)
         if runtime.catalogue_identity != identity:
             runtime.catalogue_identity = identity
+            # Rebind the existing durable inventory in the serialized owner
+            # before its next grant; no new capture or storage is needed.
+            runtime.vbus_coordinator._observations_restored = False
             runtime.vbus_coordinator.invalidate_inventory_refresh()
             return True
     return False
@@ -2597,7 +2608,13 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             or self._pending_relay_recovery
             or self._pending_names
             or self._pending_weekly_owners
-            or (self.data and self.data.restoration_read_names(first_attempt=True))
+            or (
+                self.data
+                and (
+                    not self._observations_restored
+                    or self.data.restoration_read_names(first_attempt=True)
+                )
+            )
         )
 
     def _check_open(self):
@@ -2823,10 +2840,15 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             if cap.current_option not in (None, "Auto")
         }
 
-    def _prioritize_restored_overrides(self):
+    def _prioritize_restored_overrides(self, *, only=None):
         """Restore explicit read demand, never live authority or a mutation."""
-        self._pending_relay_recovery.update(self._known_manual_relays())
+        manual = self._known_manual_relays()
+        if only is not None:
+            manual.intersection_update(only)
+        self._pending_relay_recovery.update(manual)
         for uid, record in self.runtime.configuration_changes.items():
+            if only is not None and uid not in only:
+                continue
             cap = self.data.known_settings.get(uid)
             if cap is not None and isinstance(record, dict) and record.get("pending"):
                 self._pending_names.add(cap.setting.name)
@@ -3574,7 +3596,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                 raise UpdateFailed(str(error)) from error
 
     async def _async_restore_initial_observations(self):
-        """Restore history once under HA's serialized parameter refresh."""
+        """Restore history once per available catalogue in the serialized owner."""
         if not self._observations_restored:
             await _async_restore_observations(self.hass, self.runtime)
             self._observations_restored = True
@@ -3656,7 +3678,8 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                     catalog = await _async_catalog(
                         self.hass, source, runtime=self.runtime
                     )
-                    _remember_catalogue(self.runtime, controller, source, catalog)
+                    if _remember_catalogue(self.runtime, controller, source, catalog):
+                        await self._async_restore_initial_observations()
                 except (CatalogError, VBusError, OSError, ValueError):
                     # Keep the last valid catalogue and historical checkpoint
                     # intact; normal telemetry and relay refresh remain independent.

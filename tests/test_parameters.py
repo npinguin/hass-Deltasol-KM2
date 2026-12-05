@@ -2497,6 +2497,26 @@ class ParameterTests(unittest.TestCase):
         self.assertIn(cap.unique_id, restored.known_settings)
         self.assertFalse(restored.known_settings[cap.unique_id].owners)
         self.assertFalse(restored.configuration)
+        # Recover an initially missing catalogue in the same HA session.
+        without_catalogue = parameters.RelayDiscovery.restore_inventory(
+            prior.inventory_checkpoint(),
+            prior.profile,
+            prior.controller,
+            prior.changeset,
+            None,
+        )
+        self.assertNotIn(cap.unique_id, without_catalogue.known_settings)
+        rebound = without_catalogue.merge_restored_inventory(restored)
+        self.assertEqual(
+            rebound.last_observation(cap.unique_id),
+            restored.last_observation(cap.unique_id),
+        )
+        self.assertIn(day, rebound.restoration_read_names(first_attempt=True))
+        self.assertFalse(rebound.configuration)
+        self.assertIs(prior.merge_restored_inventory(restored), prior)
+        foreign = replace(without_catalogue, changeset=prior.changeset + 1)
+        self.assertIs(foreign.merge_restored_inventory(restored), foreign)
+        restored = rebound
         named = parameters.RefreshScope(names=frozenset({day}))
         recovered = self.api.discover(
             telemetry(), {}, catalogue, restored, scope=named
@@ -8647,6 +8667,7 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                     last_update_success=True,
                     last_exception=None,
                     initial_refresh=False,
+                    _observations_restored=True,
                     _commissioning=False,
                     _inventory_revision=0,
                     _last_full_attempt=99,

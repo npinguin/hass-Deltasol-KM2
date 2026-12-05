@@ -1109,6 +1109,31 @@ class RelayDiscovery:
                 continue
         return snapshot
 
+    def merge_restored_inventory(self, restored):
+        """Rebind missing history after catalogue recovery, never live authority."""
+        if (
+            self.controller != restored.controller
+            or self.changeset != restored.changeset
+        ):
+            return self
+        relays = {
+            uid: row
+            for uid, row in restored.retained_relays.items()
+            if uid not in self.known_relays
+        }
+        settings = {
+            uid: row
+            for uid, row in restored.retained_settings.items()
+            if uid not in self.known_settings
+        }
+        if not relays and not settings:
+            return self
+        return replace(
+            self,
+            retained_relays={**self.retained_relays, **relays},
+            retained_settings={**self.retained_settings, **settings},
+        )
+
     def operational_deadline(self, now, interval, *, lead=NO_REFRESH_LEAD):
         """Seconds until the oldest live operational read should start."""
         uids = (
