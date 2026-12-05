@@ -8628,15 +8628,10 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                     owner._configuration_hints = Mock(return_value={})
                     owner.telemetry.data = {}
                     owner.telemetry.update_interval = timedelta(seconds=10)
-                    owner.telemetry.coupled_http_evidence = Mock(
-                        return_value=(
-                            None if phase == "timed_missing_context" else "http",
-                            True,
-                            True,
-                        )
-                    )
                     test = owner.runtime.performance_test
-                    test.live_timing_context = ("owner", "http")
+                    test.live_timing_context = (
+                        None if phase == "timed_missing_context" else "owner"
+                    )
                     test.commissioning_status = (
                         "not_started" if phase == "timed_startup" else "deferred"
                     )
@@ -8672,7 +8667,7 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                         self.assertEqual(scope.names, {"operating"})
                         self.assertEqual(
                             snapshot.due_scope.call_args.kwargs["lead"],
-                            timedelta(seconds=10 if reserve else 0),
+                            timedelta(seconds=5 if reserve else 0),
                         )
                         self.assertEqual(
                             owner._last_full_attempt, None if reserve else 100

@@ -9724,12 +9724,9 @@ async def native_vbus_performance_test(hass, entry, registry):
                     cap.current_option == "Auto"
                     for cap in relay.data.known_relays.values()
                 )
-                # This scenario proves scalar workload, native manual/periodic
-                # entry points and report persistence without timed HTTP
-                # evidence. It must not be mistaken for an applied profile.
-                # Cached HTTP action safety is independently covered by the
-                # native source-fallback journey; real automatic timing has
-                # its own unaccelerated peer scenario.
+                # Prove native manual/periodic entry points and report
+                # persistence with no HTTP timestamps. Independent actual
+                # timing and concurrent traffic have an unaccelerated gate.
                 telemetry = runtime.coordinator
                 Peer.all_packet_timestamps = False
                 Peer.packet_timestamp = Peer.snapshot_timestamp = None
@@ -9746,9 +9743,9 @@ async def native_vbus_performance_test(hass, entry, registry):
                 await telemetry.async_refresh()
                 assert not telemetry.http_timing.active
                 assert not telemetry.http_timing.requested
-                while test.latest is previous:
+                while test.latest is previous or test.due(datetime.now(UTC)):
                     await relay.async_refresh()
-                    if test.latest is previous:
+                    if test.latest is previous or test.due(datetime.now(UTC)):
                         await asyncio.sleep(0.1)
                 report = test.latest
                 assert report["status"] == "complete", report
@@ -9779,11 +9776,15 @@ async def native_vbus_performance_test(hass, entry, registry):
                     telemetry.update_interval.total_seconds()
                     >= telemetry.http_timing.minimum_interval
                 )
-                assert not relay.api.parameter_timing().get("report")
-                assert not any(
-                    sample.get("timing", {}).get("renewal_revision") is not None
-                    for sample in report["samples"]
-                )
+                # A profile may now be valid independently of HTTP timing.
+                effective = relay.api.parameter_timing()
+                if effective.get("report"):
+                    profile = test.measured_transport_profile(
+                        relay.data,
+                        effective["minimum_cooldown_seconds"],
+                        effective["default_idle_seconds"],
+                    )
+                    assert profile and profile["report"] == effective["report"]
                 assert test.latest is report and not test.active
                 print(
                     "NATIVE_CONTRACT bounded read-only VBus performance PASS",
@@ -10554,6 +10555,7 @@ async def native_automatic_vbus_profile(hass, entry, registry):
 
     runtime = entry.runtime_data
     await await_parameter_start(entry)
+    previous_report = vbus_owner(runtime).api.parameter_timing().get("report")
     before = (Peer.writes, Peer.saves, Peer.bulk_saves)
     identity = registry.async_get_entity_id(
         "sensor", "deltasol", f"isolated-gateway_{SENSOR_UID}"
@@ -10626,6 +10628,10 @@ async def native_automatic_vbus_profile(hass, entry, registry):
                 report_id = relay.api.parameter_timing().get("report")
                 if (
                     report_id
+                    and report_id != previous_report
+                    and test.latest
+                    and report_id == test.latest["finished_at"]
+                    and test.commissioning_status == "profile_verified"
                     and timing.latest
                     and not timing.active
                     and not timing.requested
@@ -10636,12 +10642,24 @@ async def native_automatic_vbus_profile(hass, entry, registry):
                 ):
                     profiles = (report_id, timing.latest["finished_at"])
                     polls = telemetry.http_statistics["successful_polls"]
+                    health = relay.api.parameter_transport_health()
                     if joint is None or joint[:2] != profiles:
-                        joint = (*profiles, polls)
+                        joint = (
+                            *profiles,
+                            polls,
+                            Peer.paced_http["renewed"],
+                            health["successful_sessions"],
+                            health["failed_sessions"],
+                            health["release_failures"],
+                        )
                     elif (
                         polls >= joint[2] + 2
+                        and Peer.paced_http["renewed"] >= joint[3] + 2
                         and telemetry.http_statistics["comparable_poll_windows"] >= 2
                         and not timing.degraded_windows
+                        and health["successful_sessions"] >= joint[4] + 2
+                        and health["failed_sessions"] == joint[5]
+                        and health["release_failures"] == joint[6]
                     ):
                         break
                 else:
@@ -10697,12 +10715,8 @@ async def native_automatic_vbus_profile(hass, entry, registry):
         and gap <= sample["timing"]["actual_gap"] <= gap + 0.25
     ]
     assert len(verified) >= 3, report
-    renewals = {
-        sample["timing"]["renewal_revision"]
-        for sample in verified
-        if sample["timing"]["renewal_revision"] is not None
-    }
-    assert len(renewals) >= 2, report
+    # The joint window above, not per-grant HTTP attribution, proves
+    # actual concurrent source renewal and successful VBus operation.
     assert Peer.paced_http["renewed"] >= 2
     assert all(sample.get("occupied_seconds", 0) > 0 for sample in verified)
     diagnostic = registry.async_get_entity_id(
@@ -11125,7 +11139,6 @@ async def developer_smoke(directory, phase):
             )
             assert not timing.active and not timing.requested
             assert telemetry.update_interval.total_seconds() == 60
-            assert not vbus_owner(runtime).api.parameter_timing().get("report")
             assert (Peer.writes, Peer.saves, Peer.bulk_saves) == mutations == (0, 0, 0)
             print("NATIVE_CONTRACT healthy untimed recalibration PASS", flush=True)
             # Capture is a separate prerequisite of the restored Automatic
