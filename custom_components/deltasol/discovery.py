@@ -22,7 +22,7 @@ from .catalog import (
     ordinal_options,
 )
 from .configuration import decode_native_day, encode_native_day, find_device
-from .const import DEFAULT_SCAN_INTERVAL
+from .const import DEFAULT_SCAN_INTERVAL, MIN_SCAN_INTERVAL
 from .parameters import device_inventory, find_profile
 from .vbus import ERROR_CODES, ParameterObservation, VBusError, VBusTransientError
 
@@ -104,8 +104,8 @@ class HttpTiming:
 
     @property
     def fallback_interval(self):
-        """Retain the published cadence when there is no verified measurement."""
-        return self.minimum_interval or DEFAULT_SCAN_INTERVAL
+        """Use a provisional native cadence until Automatic has evidence."""
+        return self.minimum_interval or MIN_SCAN_INTERVAL
 
     @property
     def search_limit(self):
@@ -363,6 +363,7 @@ class HttpTiming:
 
     def checkpoint(self):
         return {
+            "minimum_interval": self.minimum_interval,
             "latest": self.latest,
             "previous": self.previous,
             "last_result": self.last_result,
@@ -406,6 +407,10 @@ class HttpTiming:
                 return None
             return profile
 
+        stored_minimum = row.get("minimum_interval")
+        same_preference = (
+            type(stored_minimum) is int and stored_minimum == self.minimum_interval
+        )
         self.context = context
         self.recovery_at = None
         self.latest = validate(row.get("latest"))
@@ -424,10 +429,19 @@ class HttpTiming:
                 if finished.tzinfo is not None and isinstance(
                     last_result["status"], str
                 ):
-                    self.last_result = last_result
-                    scheduled_from = datetime.fromisoformat(row["last_attempt"])
-                    if scheduled_from.tzinfo is not None and scheduled_from <= finished:
-                        self.last_attempt = scheduled_from
+                    # An unfinished trial is policy-specific, not a measured profile.
+                    # Legacy checkpoints lack the minimum that produced the candidate.
+                    if (
+                        last_result["status"] != "startup_budget_exhausted"
+                        or same_preference
+                    ):
+                        self.last_result = last_result
+                        scheduled_from = datetime.fromisoformat(row["last_attempt"])
+                        if (
+                            scheduled_from.tzinfo is not None
+                            and scheduled_from <= finished
+                        ):
+                            self.last_attempt = scheduled_from
                     if isinstance(row.get("recovery_at"), str):
                         recovery_at = datetime.fromisoformat(row["recovery_at"])
                         if recovery_at.tzinfo is not None and recovery_at >= finished:
@@ -441,6 +455,14 @@ class HttpTiming:
                 "status": "measured",
                 "context": context,
             }
+        if (
+            type(stored_minimum) is int
+            and not same_preference
+            and self.recovery_at is None
+        ):
+            # Keep compatible verified evidence as fallback, but remeasure
+            # from the fastest safe candidate under the new preference.
+            self.request()
 
 
 def performance_parameters(snapshot, inventory):
