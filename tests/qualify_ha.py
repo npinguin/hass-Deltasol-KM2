@@ -5800,9 +5800,13 @@ async def qualify(directory, phase):
         # Restore production pacing before the held-offer lifecycle test.
         accelerate_semantics()
         Peer.presence_lookup = False
+        relay = entry.runtime_data.relay_coordinator
+        # A rotating inventory grant alone need not refresh relay registration.
+        # Make the actual relay observation due before checking native readback.
+        make_relay_observations_due(relay)
         await observed(
             "module presence fallback",
-            refresh_external_inventory(entry.runtime_data.relay_coordinator),
+            refresh_external_inventory(relay),
         )
         assert hass.states.get(em).state == "Auto"
         assert (
@@ -8869,7 +8873,11 @@ def make_relay_observations_due(relay):
 
     snapshot = relay.data
     assert snapshot.capabilities
-    interval = getattr(deltasol, "OPERATIONAL_REFRESH_INTERVAL", timedelta(seconds=5))
+    interval = (
+        relay._operational_refresh_interval()
+        if hasattr(relay, "_operational_refresh_interval")
+        else getattr(deltasol, "OPERATIONAL_REFRESH_INTERVAL", timedelta(seconds=5))
+    )
     stamp = datetime.now(UTC) - interval - timedelta(seconds=5)
     relay.data = replace(
         snapshot,
