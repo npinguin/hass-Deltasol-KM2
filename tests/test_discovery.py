@@ -1092,7 +1092,6 @@ class VBusPerformanceTests(unittest.TestCase):
                 snapshot = self.snapshot
                 snapshot.incomplete = False
                 snapshot.failed_objects = ()
-                snapshot.restoration_read_names = MagicMock(return_value=set())
                 snapshot.known_relays = {}
                 transport = {
                     "minimum_cooldown_seconds": 0,

@@ -3654,6 +3654,8 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                 # other installed relays and their operating context before inventory.
                 recovering_controls = True
                 names.update(previous.recovery_setting_names())
+                self._pending_names.update(requested_names)
+                self._pending_weekly_owners.update(requested_owners)
                 scope = RefreshScope(
                     names=frozenset(names),
                     owners=frozenset(owners),
@@ -3673,7 +3675,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                     # Keep admitted P0 visible to optional capture at every grant.
                     self._pending_names.update(names)
                     self._pending_weekly_owners.update(owners)
-                elif previous.restoration_read_names():
+                elif restored_names := previous.restoration_read_names():
                     # Known, previously live controls are recovery work, not
                     # optional alphabetic inventory rotation. The existing
                     # scoped planner still verifies every live contract.
@@ -3687,7 +3689,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                         self.telemetry.entry_id,
                     )
                     scope = RefreshScope(
-                        names=frozenset(previous.restoration_read_names() - disabled),
+                        names=frozenset(restored_names - disabled),
                         monitoring_disabled=disabled,
                     )
                 elif (
@@ -3944,9 +3946,21 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                     if (
                         result.controller == previous.controller
                         and result.changeset == previous.changeset
-                        and (unresolved or result.incomplete)
+                        and (
+                            unresolved
+                            or result.incomplete
+                            or any(
+                                (row := result.selector_hints.get(owner)) is not None
+                                and row.status not in ("read", "layout_mismatch")
+                                for owner in requested_owners
+                            )
+                        )
                     ):
                         self._pending_weekly_owners.update(requested_owners)
+                    health = self.api.parameter_transport_health() or {}
+                    if health.get("consecutive_transport_failures", 0):
+                        self._prioritize_control_recovery()
+                        return result
                     if recovering_controls:
                         self._control_recovery = False
                     self.update_interval = (
@@ -3976,6 +3990,18 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                         else self._next_refresh_interval(result)
                     )
                 return result
+        except asyncio.CancelledError:
+            async with self._lock:
+                observed = find_profile(self.telemetry.observed_inventory)[1]
+                if not self.runtime.closing and (
+                    observed == identity
+                    or observed is None
+                    or not self.telemetry.last_update_success
+                ):
+                    self._pending_names.update(requested_names)
+                    self._pending_weekly_owners.update(requested_owners)
+                    self._pending_relay_recovery.update(recovery)
+            raise
         except VBusError as caught:
             async with self._lock:
                 error = caught
@@ -3998,17 +4024,14 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                 if same_identity or identity_missing:
                     self._pending_names.update(names)
                     self._pending_weekly_owners.update(owners)
-                    if (
-                        scope
-                        and scope.recovery_relays
-                        and (
-                            identity_missing
-                            or isinstance(
-                                error, (VBusTransientError, RefreshSuperseded)
-                            )
-                        )
-                    ):
-                        self._pending_relay_recovery.update(recovery)
+                    if scope and scope.recovery_relays:
+                        if identity_missing or isinstance(
+                            error, (VBusTransientError, RefreshSuperseded)
+                        ):
+                            self._pending_relay_recovery.update(recovery)
+                        elif self.data is expected_snapshot:
+                            # A rejected old layout must allow live rediscovery.
+                            self._pending_relay_recovery.difference_update(recovery)
                 elif self.data is expected_snapshot:
                     # An in-flight old-owner read must not follow a positively
                     # different controller. Never clear a newer action's demand.

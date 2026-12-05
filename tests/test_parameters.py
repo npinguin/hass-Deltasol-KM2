@@ -6960,6 +6960,9 @@ class ParameterTests(unittest.TestCase):
             self.assertNotIn(first_uid, failed.configuration)
             self.assertEqual(failed.property_quality(first_uid), "read_refused")
             self.assertEqual(
+                failed.unresolved_control_reads(initial, {first.name}), {first.name}
+            )
+            self.assertEqual(
                 failed.last_observation(first_uid), initial.last_observation(first_uid)
             )
             self.assertEqual(
@@ -6974,6 +6977,9 @@ class ParameterTests(unittest.TestCase):
                 telemetry(), previous=failed, scope=scope
             ).reconcile(failed)
             self.assertEqual(again.failed_objects, failed.failed_objects)
+            self.assertEqual(
+                again.unresolved_control_reads(failed, {first.name}), {first.name}
+            )
             self.assertIn(sibling_uid, again.configuration)
             self.session.read_parameter_observations.side_effect = (
                 self.observe_parameters
@@ -6985,6 +6991,7 @@ class ParameterTests(unittest.TestCase):
             self.assertEqual(recovered.configuration[first_uid].raw, 1)
             self.assertFalse(recovered.failed_objects)
             self.assertEqual(recovered.property_quality(first_uid), "available")
+            self.assertFalse(recovered.unresolved_control_reads(again, {first.name}))
             self.session.write_verified.assert_not_called()
 
     def test_scoped_refresh_preserves_other_object_and_timestamp(self):
@@ -8444,6 +8451,9 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
             "recovered_relay",
             "recovered_parameter_only",
             "recovered_changed_layout",
+            "priority_partial",
+            "priority_confirmed",
+            "restored_controls",
             "timed_startup",
             "timed_queued",
             "timed_active",
@@ -8663,6 +8673,71 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                         self.assertTrue(owner._control_recovery)
                     else:
                         self.assertTrue(read.call_args.kwargs["scope"].control_recovery)
+                        self.assertFalse(owner._control_recovery)
+                    continue
+                if phase in ("priority_partial", "priority_confirmed"):
+                    health.return_value = {"consecutive_transport_failures": 0}
+                    owner._pending_names.add("target")
+                    owner._pending_weekly_owners.add("weekly")
+                    owner._recovery_interval = Mock(return_value=timedelta(seconds=1))
+                    owner._configuration_hints = Mock(return_value={})
+                    partial = phase == "priority_partial"
+                    snapshot.incomplete = False
+                    snapshot.selector_hints = {}
+                    snapshot.unresolved_control_reads = Mock(
+                        return_value={"target"} if partial else set()
+                    )
+
+                    async def read_priority(*_, owner=owner, **kwargs):
+                        self.assertEqual(kwargs["scope"].names, {"target"})
+                        self.assertEqual(kwargs["scope"].owners, {"weekly"})
+                        self.assertTrue(owner.has_priority_control_work())
+                        self.assertIsNone(kwargs["background_gap"])
+                        owner._async_refresh_missing_measurements.assert_not_awaited()
+                        return snapshot
+
+                    namespace["refresh_relay_modes"] = AsyncMock(
+                        side_effect=read_priority
+                    )
+                    self.assertIs(await refresh(owner), snapshot)
+                    self.assertEqual(
+                        owner._pending_names, {"target"} if partial else set()
+                    )
+                    self.assertEqual(
+                        owner._pending_weekly_owners, {"weekly"} if partial else set()
+                    )
+                    owner._async_performance_cycle.assert_not_awaited()
+                    continue
+                if phase == "restored_controls":
+                    health.return_value = {"consecutive_transport_failures": 0}
+                    owner._last_full_attempt = None
+                    owner._configuration_hints = Mock(return_value={})
+                    owner._recovery_interval = Mock(return_value=timedelta(seconds=1))
+                    snapshot.restoration_read_names.return_value = {"target", "disabled"}
+                    namespace["disabled_static_setting_names"].return_value = {
+                        "disabled"
+                    }
+
+                    async def restore(*_, owner=owner, **kwargs):
+                        scope = kwargs["scope"]
+                        self.assertEqual(scope.names, {"target"})
+                        self.assertEqual(scope.monitoring_disabled, {"disabled"})
+                        self.assertFalse(scope.rotate_inventory)
+                        self.assertFalse(owner._pending_names)
+                        self.assertIsNone(kwargs["background_gap"])
+                        owner._async_refresh_missing_measurements.assert_not_awaited()
+                        snapshot.restoration_read_names.return_value = set()
+                        return snapshot
+
+                    namespace["refresh_relay_modes"] = AsyncMock(side_effect=restore)
+                    try:
+                        self.assertIs(await refresh(owner), snapshot)
+                    finally:
+                        namespace["disabled_static_setting_names"].return_value = (
+                            frozenset()
+                        )
+                    self.assertIsNone(owner._last_full_attempt)
+                    owner._async_performance_cycle.assert_not_awaited()
                     continue
                 if phase.startswith("timed_"):
                     snapshot.incomplete = False
