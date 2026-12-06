@@ -1120,6 +1120,17 @@ class VBusTests(unittest.TestCase):
                 )
                 conn.sendall.assert_not_called()
 
+    def test_closed_reader_before_offer_is_acquisition_failure(self):
+        session = vbus.VBusSession(Mock())
+        session._reader_error = OSError("closed")
+        with (
+            self.assertRaisesRegex(vbus.VBusTransientError, "acquisition"),
+            session.bus(ADDRESS),
+        ):
+            self.fail("Closed reader cannot grant bus ownership")
+        self.assertEqual(session.acquisition_stats["confirmed_grants"], 0)
+        session.connection.sendall.assert_not_called()
+
     def test_offer_without_changeset_response_never_releases_or_writes(self):
         conn = Mock()
         conn.recv.side_effect = [response(0x0500), TimeoutError(), live_packet()]

@@ -3109,10 +3109,17 @@ class RelayParameters:
             **previous,
             "last_wire_trace": wire,
             "last_failed_wire_trace": (
-                wire if error is not None else previous.get("last_failed_wire_trace")
+                wire
+                if error is not None and wire is not None
+                else previous.get("last_failed_wire_trace")
             ),
-            "last_mutation_wire_trace": (
-                wire if mutation else previous.get("last_mutation_wire_trace")
+            "last_successful_mutation_wire_trace": (
+                wire
+                if mutation
+                and error is None
+                and wire is not None
+                and session.mutation_requests > 0
+                else previous.get("last_successful_mutation_wire_trace")
             ),
             "active_session_started_at": None,
             "last_session_started_at": previous["active_session_started_at"],
