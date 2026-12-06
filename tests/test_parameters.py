@@ -9839,6 +9839,7 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
         coordinator._lock = asyncio.Lock()
         coordinator._check_open = Mock()
         coordinator._background_read_gap = Mock(return_value=0)
+        coordinator.hass = object()
         coordinator.api = SimpleNamespace(
             parameter_cooldown_remaining=Mock(return_value=0),
             parameter_load_wait=Mock(return_value=0),
