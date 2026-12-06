@@ -1340,8 +1340,9 @@ def open_vbus(host, password, *, continuous=True):
 def open_passive_vbus(host, password):
     """Own a dedicated authenticated socket and expose only broadcast receive.
 
-    Connection lifetime and reconnect policy belong to the caller. The existing
-    active parameter session retains exclusive grant and transaction ownership.
+    The caller continuously consumes the socket; no background reader or
+    response waiter competes for its bytes. The existing active parameter
+    session retains exclusive grant and transaction ownership.
     """
-    with open_vbus(host, password) as session:
+    with open_vbus(host, password, continuous=False) as session:
         yield session.receive_packet
