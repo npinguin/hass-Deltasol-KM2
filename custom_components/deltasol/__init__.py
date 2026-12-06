@@ -319,7 +319,11 @@ async def _async_setup_coordinator(hass, config_entry, coordinator):
         if runtime.observation_task:
             await asyncio.gather(runtime.observation_task, return_exceptions=True)
         if relay:
+            task = relay._protocol_test_task
+            if task is not None:
+                await asyncio.gather(task, return_exceptions=True)
             async with relay._lock:
+                await run_parameter_job(hass, relay.api.close_parameter_connection)
                 await _async_save_observations(runtime)
         else:
             await _async_save_observations(runtime)
@@ -5551,13 +5555,13 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                     error_type=type(error).__name__,
                     phase=getattr(error, "phase", None),
                 )
-            except Exception:
-                # A backend failure is not a successful controller transaction.
-                _LOGGER.error("Unexpected failure in RESOL protocol test")
-                self._protocol_test_result.update(
-                    status="failed", error="protocol_test_failed"
-                )
             finally:
+                # Unexpected exceptions still propagate to HA's task handler;
+                # the retained result must not remain running.
+                if self._protocol_test_result["status"] == "running":
+                    self._protocol_test_result.update(
+                        status="failed", error="protocol_test_failed"
+                    )
                 self._protocol_test_result.setdefault(
                     "finished_at", datetime.now(UTC).isoformat()
                 )
