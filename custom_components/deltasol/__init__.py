@@ -5164,6 +5164,8 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
     ):
         if self.closing:
             raise HomeAssistantError("Configuration capability is unavailable")
+        if getattr(self, "_protocol_test_stop", None) is not None:
+            raise HomeAssistantError("Protocol test running; retry after completion")
         async with self._lock:
             if (
                 self.closing
@@ -5571,7 +5573,12 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                                 capability = await asyncio.shield(job)
                             except asyncio.CancelledError:
                                 stop.set()
-                                await asyncio.gather(job, return_exceptions=True)
+                                drained = asyncio.gather(job, return_exceptions=True)
+                                while not drained.done():
+                                    try:
+                                        await asyncio.shield(drained)
+                                    except asyncio.CancelledError:
+                                        continue
                                 if (
                                     mutation
                                     and not self.closing
@@ -5616,10 +5623,12 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                     await run_parameter_job(
                         self.hass, self.api.close_parameter_connection
                     )
-        except (VBusError, HomeAssistantError, ValueError) as error:
-            result["status"] = "failed"
+        except (VBusError, HomeAssistantError, ValueError, OSError) as error:
+            result["status"] = "stopped" if stop.is_set() else "failed"
             result["error"] = ERROR_CODES.get(str(error), "protocol_test_failed")
             result["phase"] = getattr(error, "phase", None)
+            if isinstance(error, ValueError):
+                result["reason"] = str(error)
         finally:
             self._protocol_test_stop = None
             result["finished_at"] = datetime.now(UTC).isoformat()
@@ -5630,6 +5639,8 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
     async def _async_set_mode(self, unique_id, option, *, timing=None):
         if self.closing:
             raise HomeAssistantError("Relay capability is unavailable")
+        if getattr(self, "_protocol_test_stop", None) is not None:
+            raise HomeAssistantError("Protocol test running; retry after completion")
         async with self._lock:
             if (
                 self.closing

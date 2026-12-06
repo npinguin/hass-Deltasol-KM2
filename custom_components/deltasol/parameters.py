@@ -3270,6 +3270,7 @@ class RelayParameters:
         probe_gap=None,
         test_trace=None,
         test_index=None,
+        test_stop=None,
     ):
         """Serialize grants; retain only a positively released connection."""
         with self._lock:
@@ -3280,7 +3281,13 @@ class RelayParameters:
                 raise ValueError("Invalid read-only timing trial")
             delay = self.cooldown_remaining(probe_gap=probe_gap)
             if delay > 0:
-                sleep(delay)
+                if test_stop is not None:
+                    if test_stop.wait(delay):
+                        raise VBusError("Protocol test stopped")
+                else:
+                    sleep(delay)
+            if test_stop is not None and test_stop.is_set():
+                raise VBusError("Protocol test stopped")
             started = monotonic()
             inter_grant = (
                 max(0, started - self._last_session_end)
@@ -3317,6 +3324,8 @@ class RelayParameters:
                     session.reset_operation_metrics()
                 if test_trace is not None:
                     session.begin_test_trace(address, test_index)
+                if test_stop is not None and test_stop.is_set():
+                    raise VBusError("Protocol test stopped")
                 if acquire:
                     with session.bus(address):
                         yield session
@@ -3339,6 +3348,10 @@ class RelayParameters:
             finally:
                 if test_trace is not None and session is not None:
                     test_trace["active"] = session.end_test_trace()
+                    test_trace["reused_tcp"] = reused
+                    test_trace["acquisition"] = session.acquisition_stats
+                    test_trace["release_confirmation"] = session.release_confirmation
+                    test_trace["mutation_requests"] = session.mutation_requests
                 if not (
                     retain
                     and failure is None
@@ -4729,6 +4742,7 @@ class RelayParameters:
                         mutation=mutation,
                         test_trace=result,
                         test_index=capability.index,
+                        test_stop=stop,
                     ) as session:
                         if kind == "listen":
                             stop.wait(commands)

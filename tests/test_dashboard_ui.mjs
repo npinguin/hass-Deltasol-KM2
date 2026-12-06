@@ -735,3 +735,33 @@ test("administrator configuration snapshot and native SET comparison use the rea
     assert.equal(calls.length,2);
   }finally{Object.assign(scope,old);}
 });
+
+
+test("protocol console requires Engineering and sends the selected bounded sequence",async()=>{
+  const p=model(true,true);
+  p.current().objects[0].capabilities.push({entity_id:"select.relay",kind:"select",role:"relay_mode",control:true});
+  p.render=()=>{};
+  const s=p.protocolState();
+  assert.ok(p.protocolView().includes("VBus Protocol Test"));
+  assert.ok(p.protocolView().includes("select.relay"));
+  s.entity="select.relay";s.confirmed=true;s.script="ACQUIRE\nGET\nRELEASE";s.repeats=3;s.reuse=false;s.isolate=true;s.passive=true;
+  const calls=[];
+  p._hass.callWS=async request=>{calls.push(request);return {status:"complete",steps:[{value:"Auto"}]};};
+  await p.protocolAction();
+  assert.equal(calls.length,1);
+  assert.equal(calls[0].type,"deltasol/dashboard/protocol_test");
+  assert.equal(calls[0].script,s.script);
+  assert.equal(calls[0].repeats,3);
+  assert.equal(calls[0].reuse,false);
+  assert.equal(calls[0].isolate_http,true);
+  assert.equal(calls[0].passive,true);
+  assert.equal(s.result.status,"complete");
+  assert.equal(s.confirmed,false);
+  assert.ok(p.protocolView().includes("Auto"));
+  await p.protocolAction(true);
+  assert.equal(calls[1].operation,"stop");
+  p.current().engineering=false;
+  assert.equal(p.protocolView(),"");
+  await p.protocolAction();
+  assert.equal(calls.length,2);
+});
