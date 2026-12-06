@@ -59,6 +59,7 @@ from .catalog import (
     CatalogUnavailable,
     download_catalog,
     load_catalog,
+    load_packet_catalog,
     source_for,
 )
 from .configuration import (
@@ -2330,6 +2331,83 @@ class DeltasolTelemetryCoordinator(DataUpdateCoordinator):
             await asyncio.sleep(MIN_SCAN_INTERVAL)
             await self.async_refresh()
         raise HomeAssistantError("Controller telemetry is unavailable")
+
+    async def async_passive_catalog(self):
+        """Acquire the pinned packet specification off the HA event loop."""
+        path = self.hass.config.path("deltasol", "vbus_specification.vsf")
+        return await self.hass.async_add_executor_job(
+            lambda: load_packet_catalog(path, acquire=True)
+        )
+
+    def passive_packet_candidates(self, catalog, packet, channel, gateway_serial):
+        """Bind decoded fields to existing exact routes for source parity.
+
+        The caller supplies verified gateway/session identity and channel.
+        These candidates are not live authority; no HTTP packet timestamp is
+        invented and no existing sensor, history or action state is mutated.
+        """
+        if (
+            not self.last_update_success
+            or not self.api.product
+            or gateway_serial != (self.api.product_details or {}).get("serial")
+            or not gateway_serial
+        ):
+            return {}
+        fields = {
+            field.field_id: (field, value)
+            for field, value in catalog.decode_fields(packet)
+        }
+        if not fields:
+            return {}
+        matches = {}
+        for key, endpoint in (self.data or {}).items():
+            identity = http_field_identity(key, endpoint)
+            if identity is None or key in self.unobserved_module_keys:
+                continue
+            device, (destination, protocol, command, field_id) = identity
+            if (
+                device.serial == gateway_serial
+                and device.channel == channel
+                and device.address == packet.source
+                and (destination, protocol, command)
+                == (packet.destination, 0x10, packet.command)
+                and field_id in fields
+            ):
+                matches.setdefault(field_id, []).append((key, endpoint))
+
+        candidates = {}
+        for field_id, routes in matches.items():
+            if len(routes) != 1:
+                continue
+            key, endpoint = routes[0]
+            field, value = fields[field_id]
+            if field.unit_code is None or field.unit_text is None:
+                continue
+            if field.type_id == 5:
+                # The native specification uses seconds since 2001-01-01.
+                if not isinstance(endpoint.value, datetime):
+                    continue
+                try:
+                    value = datetime(2001, 1, 1, tzinfo=UTC) + timedelta(seconds=value)
+                except (OverflowError, ValueError):
+                    continue
+            elif field.type_id not in (1, 3, 4) or type(endpoint.value) not in (
+                int,
+                float,
+            ):
+                continue
+            candidate = endpoint._replace(
+                value=value,
+                unit=field.unit_text.strip(),
+                packet_at=None,
+                snapshot_at=None,
+                parameter_mapping=None,
+                http_packet_at=endpoint.packet_at or endpoint.http_packet_at,
+            )
+            value = measurement_value(candidate, endpoint.unit)
+            if value is not None:
+                candidates[key] = candidate._replace(value=value, unit=endpoint.unit)
+        return candidates
 
     def restore_observations(self, historical):
         """Restore retained evidence without creating a second live source."""

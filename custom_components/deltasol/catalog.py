@@ -28,6 +28,10 @@ VBUS_SPECIFICATION_SHA256 = (
 )
 VBUS_SPECIFICATION_SIZE = 647548
 VBUS_SPECIFICATION_DATECODE = 20240922
+VBUS_SPECIFICATION_URL = (
+    "https://raw.githubusercontent.com/danielwippermann/resol-vbus/"
+    "ca988669c4bdb4f264f1432075523e77c6740d84/src/vbus_specification.vsf"
+)
 SENSITIVE = re.compile(
     r"passw|kennwort|pin(code)?|secret|credential|auth|token|api.?key|"
     r"zugangscode|zugriffscode|servicecode|installercode|access.?code|"
@@ -86,6 +90,7 @@ class PacketField:
     type_id: int
     # Offset, right shift, mask, signed byte, integer weight.
     parts: tuple[tuple[int, int, int, int, int], ...]
+    unit_text: str | None = None
 
     def decode(self, payload):
         """Decode only complete fields; never turn a truncated value into zero."""
@@ -135,12 +140,16 @@ class PacketCatalog:
         # Ambiguous routes cannot authorize a semantic mapping.
         return matches[0].fields if len(matches) == 1 else ()
 
-    def decode(self, packet):
-        return {
-            field.field_id: value
+    def decode_fields(self, packet):
+        """Keep native unit/type evidence attached to each complete field."""
+        return tuple(
+            (field, value)
             for field in self.fields_for(packet)
             if (value := field.decode(packet.payload)) is not None
-        }
+        )
+
+    def decode(self, packet):
+        return {field.field_id: value for field, value in self.decode_fields(packet)}
 
 
 def parse_packet_catalog(data):
@@ -199,8 +208,8 @@ def _parse_verified_packet_catalog(data):
             return data[start : data.index(b"\x00", start)].decode("utf-8")
 
         units = {
-            unit_id: text(code)
-            for unit_id, _, code, _ in table(unit_count, unit_offset, "<4i")
+            unit_id: (text(code), text(symbol))
+            for unit_id, _, code, symbol in table(unit_count, unit_offset, "<4i")
         }
         templates = []
         for dest, dest_mask, src, src_mask, command, count, start in table(
@@ -227,8 +236,11 @@ def _parse_verified_packet_catalog(data):
                 ):
                     raise CatalogError("Invalid VBus specification field")
                 seen.add(field_id)
+                unit_code, unit_text = units.get(unit, (None, None))
                 fields.append(
-                    PacketField(field_id, units.get(unit), precision, type_id, parts)
+                    PacketField(
+                        field_id, unit_code, precision, type_id, parts, unit_text
+                    )
                 )
             templates.append(
                 PacketTemplate(dest, dest_mask, src, src_mask, command, tuple(fields))
@@ -240,16 +252,29 @@ def _parse_verified_packet_catalog(data):
         raise CatalogError("Invalid VBus specification") from err
 
 
-def load_packet_catalog(path):
-    """Load exact locally acquired metadata, independently of live values."""
+def load_packet_catalog(path, *, acquire=False):
+    """Load pinned metadata; only explicit acquisition can access the network."""
     try:
         with open(path, "rb") as stream:
             data = stream.read(VBUS_SPECIFICATION_SIZE + 1)
     except FileNotFoundError as err:
+        if acquire:
+            return download_packet_catalog(path)
         raise CatalogMissing("VBus specification not cached") from err
     except OSError as err:
         raise CatalogUnavailable("VBus specification unavailable") from err
     return parse_packet_catalog(data)
+
+
+def download_packet_catalog(path):
+    """Acquire the exact public VSF through the existing verified cache path."""
+    return _download_verified_catalog(
+        path,
+        VBUS_SPECIFICATION_URL,
+        VBUS_SPECIFICATION_SIZE,
+        parse_packet_catalog,
+        "VBus specification",
+    )
 
 
 def source_for(address, changeset):
@@ -591,13 +616,24 @@ def download_catalog(path, source):
     """Acquire a pinned public RPT archive locally; no site data is transmitted."""
     if source not in CATALOG_SOURCES:
         raise CatalogError("Untrusted RPT catalogue source")
+    return _download_verified_catalog(
+        path,
+        source.url,
+        MAX_ARCHIVE,
+        lambda data: _parse_archive(data, source),
+        "RPT catalogue",
+    )
+
+
+def _download_verified_catalog(path, url, limit, parse, label):
+    """Share verified acquisition and atomic replacement for native catalogues."""
     try:
-        with urlopen(source.url, timeout=15) as response:
+        with urlopen(url, timeout=15) as response:
             target = urlsplit(response.geturl())
-            if target.scheme != "https" or target.netloc != urlsplit(source.url).netloc:
-                raise CatalogError("Unexpected RPT catalogue redirect")
-            data = response.read(MAX_ARCHIVE + 1)
-        catalog = _parse_archive(data, source)
+            if target.scheme != "https" or target.netloc != urlsplit(url).netloc:
+                raise CatalogError(f"Unexpected {label} redirect")
+            data = response.read(limit + 1)
+        catalog = parse(data)
         destination = Path(path)
         destination.parent.mkdir(parents=True, exist_ok=True)
         # Atomic replacement only after checksum and XML validation.
@@ -618,7 +654,7 @@ def download_catalog(path, source):
             temporary.unlink(missing_ok=True)
         return catalog
     except (OSError, URLError, TimeoutError) as err:
-        raise CatalogUnavailable("RPT catalogue download failed") from err
+        raise CatalogUnavailable(f"{label} download failed") from err
 
 
 def explicit_options(definition):

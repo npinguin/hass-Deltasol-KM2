@@ -1151,5 +1151,5 @@ def open_passive_vbus(host, password):
     Connection lifetime and reconnect policy belong to the caller. The existing
     active parameter session retains exclusive grant and transaction ownership.
     """
-    with open_vbus(host, password, continuous=False) as session:
+    with open_vbus(host, password) as session:
         yield session.receive_packet

@@ -305,6 +305,70 @@ class TelemetryContinuityTests(unittest.TestCase):
         self.assertEqual(owner.telemetry_observations["sensor"], (current, stamp))
         self.assertEqual(owner.async_update_listeners.call_count, 2)
 
+    def test_passive_packet_candidates_preserve_exact_route_and_provenance(self):
+        _, reconcile = load_sensor_properties()
+        namespace = reconcile.__globals__
+        namespace.update(datetime=datetime, UTC=UTC)
+        path = SENSOR_SOURCE.with_name("__init__.py")
+        method = next(
+            node
+            for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
+            if isinstance(node, ast.FunctionDef)
+            and node.name == "passive_packet_candidates"
+        )
+        exec(  # noqa: S102
+            compile(ast.Module(body=[method], type_ignores=[]), str(path), "exec"),
+            namespace,
+        )
+        candidates = namespace["passive_packet_candidates"]
+        endpoint = namedtuple(
+            "Endpoint",
+            "value unit bus_src bus_dest product_details packet_at snapshot_at "
+            "parameter_mapping http_packet_at",
+        )(20, "°C", "BX Plus", "Datalogger", {"serial": "gateway"}, INITIAL_TIME,
+          INITIAL_TIME, None, None)
+        key = "00_0010_7112_0100__000_2_0"
+        other = "00_0010_7113_0100__000_2_0"
+        wrong_channel = "01_0010_7112_0100__000_2_0"
+        wrong_dest = "00_6651_7112_0100__000_2_0"
+        wrong_unit = "00_0010_7112_0100__002_2_0"
+        owner = SimpleNamespace(
+            last_update_success=True,
+            api=SimpleNamespace(product="km2", product_details={"serial": "gateway"}),
+            data={
+                key: endpoint,
+                other: endpoint,
+                wrong_channel: endpoint,
+                wrong_dest: endpoint,
+                wrong_unit: endpoint._replace(unit="bar"),
+            },
+            unobserved_module_keys=set(),
+        )
+        field = SimpleNamespace(
+            field_id="000_2_0", unit_code="DegreesCelsius", unit_text="°C", type_id=1
+        )
+        second = SimpleNamespace(**{**vars(field), "field_id": "002_2_0"})
+        catalog = SimpleNamespace(decode_fields=Mock(return_value=((field, 21.5), (second, 22))))
+        packet = SimpleNamespace(source=0x7112, destination=0x10, command=0x100)
+        result = candidates(owner, catalog, packet, 0, "gateway")
+        self.assertEqual(set(result), {key})
+        self.assertEqual(result[key].value, 21.5)
+        self.assertIsNone(result[key].packet_at)
+        self.assertIsNone(result[key].snapshot_at)
+        self.assertEqual(result[key].http_packet_at, INITIAL_TIME)
+        self.assertEqual(owner.data[key], endpoint)
+        self.assertEqual(candidates(owner, catalog, packet, 0, "other"), {})
+        owner.unobserved_module_keys.add(key)
+        self.assertEqual(candidates(owner, catalog, packet, 0, "gateway"), {})
+        owner.unobserved_module_keys.clear()
+        catalog.decode_fields.return_value = ((field, 999.9),)
+        self.assertEqual(candidates(owner, catalog, packet, 0, "gateway"), {})
+        catalog.decode_fields.return_value = ((field, 21.5),)
+        owner.data["00_0010_7112_10_0100__000_2_0"] = endpoint
+        self.assertEqual(candidates(owner, catalog, packet, 0, "gateway"), {})
+        owner.last_update_success = False
+        self.assertEqual(candidates(owner, catalog, packet, 0, "gateway"), {})
+
     def test_unresolved_measurement_retry_is_bounded_and_exact(self):
         _, reconcile = load_sensor_properties()
         ns = reconcile.__globals__

@@ -73,6 +73,7 @@ class VBusTests(unittest.TestCase):
             b"+HELLO\r\n",
             b"+OK\r\n",
             b"+DATA\r\n" + live_packet(),
+            b"",
         ]
         with (
             patch.object(
@@ -88,6 +89,7 @@ class VBusTests(unittest.TestCase):
             [call.args[0] for call in conn.sendall.call_args_list],
             [b"PASS test\r\n", b"DATA\r\n"],
         )
+        conn.shutdown.assert_called_once_with(socket.SHUT_RD)
         conn.__exit__.assert_called_once()
 
     def test_independent_java_wire_vectors_at_every_split(self):

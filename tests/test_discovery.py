@@ -79,6 +79,35 @@ class PacketCatalogTests(unittest.TestCase):
     @unittest.skipUnless(
         os.environ.get("VBUS_SPECIFICATION"), "real VBus specification not provided"
     )
+    def test_packet_catalog_acquires_verified_bytes_and_reuses_cache(self):
+        raw = Path(os.environ["VBUS_SPECIFICATION"]).read_bytes()
+        response = MagicMock()
+        response.__enter__.return_value = response
+        response.geturl.return_value = catalog.VBUS_SPECIFICATION_URL
+        response.read.return_value = raw
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "vbus_specification.vsf"
+            with patch.object(catalog, "urlopen", return_value=response) as request:
+                with self.assertRaises(catalog.CatalogMissing):
+                    catalog.load_packet_catalog(path)
+                request.assert_not_called()
+                parsed = catalog.load_packet_catalog(path, acquire=True)
+                request.assert_called_once_with(catalog.VBUS_SPECIFICATION_URL, timeout=15)
+                self.assertEqual(path.read_bytes(), raw)
+                self.assertEqual(catalog.load_packet_catalog(path, acquire=True), parsed)
+                self.assertEqual(request.call_count, 1)
+                response.read.return_value = b"invalid specification"
+                with self.assertRaisesRegex(catalog.CatalogError, "digest"):
+                    catalog.download_packet_catalog(path)
+                self.assertEqual(path.read_bytes(), raw)
+                response.geturl.return_value = "https://example.invalid/spec.vsf"
+                with self.assertRaisesRegex(catalog.CatalogError, "redirect"):
+                    catalog.download_packet_catalog(path)
+                self.assertEqual(path.read_bytes(), raw)
+
+    @unittest.skipUnless(
+        os.environ.get("VBUS_SPECIFICATION"), "real VBus specification not provided"
+    )
     def test_pinned_vbus_packet_catalog(self):
         parsed = catalog.load_packet_catalog(os.environ["VBUS_SPECIFICATION"])
         self.assertEqual(len(parsed.templates), 360)
@@ -104,6 +133,12 @@ class PacketCatalogTests(unittest.TestCase):
         payload[52] = 0x82
         packet = vbus.Packet(0x0010, 0x7112, 0x0100, bytes(payload))
         values = parsed.decode(packet)
+        decoded = {field.field_id: (field, value) for field, value in parsed.decode_fields(packet)}
+        temperature, value = decoded["000_2_0"]
+        self.assertEqual(temperature.unit_code, "DegreesCelsius")
+        self.assertEqual(temperature.unit_text.strip(), "°C")
+        self.assertEqual(temperature.type_id, 1)
+        self.assertEqual(value, -12.3)
         self.assertEqual(len(values), 41)
         self.assertEqual(values["000_2_0"], -12.3)
         self.assertEqual(values["002_2_0"], 21.5)
