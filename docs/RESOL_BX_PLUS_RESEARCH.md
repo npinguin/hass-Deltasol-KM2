@@ -740,6 +740,50 @@ Close the improvement when the existing agreed functional scope, identity, negat
 
 The published 1.2.19 TEST is the rollback/reference baseline, not evidence of these new outcomes. At the architecture update, the development candidate only contains initial scoped relay refresh and HTTP source/timestamp projection work; automatic source equivalence, communication reduction, uniform VBus provenance, default HTTP pooling and the five-second target are not yet demonstrated. Use exact-head developer/qualification results in PR #22; no release from Draft or before Feature Complete.
 
+### 5.5 Streaming-first multistream target and connection contract
+
+**Owner direction, 6 December 2026 — #10 / #19.** Build a full RPT alternative, retaining the existing canonical device/object/attribute model. The preferred telemetry direction is passive VBus streaming first for positively equivalent current properties; active reads remain necessary for settings, undisclosed runtime values, live authorization, readback and recovery. The existing HTTP route remains independently useful, including generic installations without a VBus password. This target extends the historical diagrams and HTTP-first scheduling in §§5.1–5.4; it does not claim that streaming is implemented in 1.3.8 or override existing safety/identity contracts.
+
+```mermaid
+flowchart TD
+    HA["Existing HA devices / entities / controls"]
+    CAP["Existing canonical reconciliation"]
+    HTTP["Existing HTTP coordinator and reusable session"]
+    VBUS["Existing VBus coordinator and serialized admission"]
+    RX["One authenticated TCP 7053 connection<br/>One continuous frame reader and dispatcher"]
+    KM["KM2 gateway"]
+    BX["BX Plus / EM1 / physical VBus"]
+    JOB["Optional JobParam session<br/>Only after native capability and arbitration proof"]
+    HTTP --> CAP
+    RX -->|"passive packets and correlated readback"| CAP
+    CAP --> HA
+    HA -->|"authorized intent"| VBUS
+    CAP -->|"only missing / due / dirty properties"| VBUS
+    VBUS -->|"exclusive active requests"| RX
+    VBUS -.->|"optional, same admission"| JOB
+    HTTP <--> KM
+    RX <--> KM
+    JOB -.-> KM
+    KM <--> BX
+```
+
+| Connection / mode | Target responsibility | Lifetime / concurrency boundary |
+| --- | --- | --- |
+| Existing HTTP session | Bulk snapshot, gateway identity, independently supported telemetry, fallback | Independent existing HTTP owner; retain upstream-compatible behavior and per-poll authentication until reuse is verified. |
+| Passive VBus over local TCP 7053 | Full valid packet observation; decode, source binding, timestamps, quality | Preferred persistent authenticated connection with one frame reader. No active request or bus grant required for passive listening. Validate KM2 forwarding, buffering, client limits and lifecycle first. |
+| Active VBus reads and writes | Missing or due native properties, settings, scoped action/readback and persistent save | Reuse the same transport and existing exclusive grant owner if physical and peer tests support it. Grant is not socket lifetime; release and positively confirm master return after bounded work. One dispatcher correlates responses and broadcasts; never competing socket readers. Preserve existing explicit connection options and verified independent reconnect/readback boundaries. |
+| Optional JobParam | Potential native bulk reads / configuration capture | Separate authenticated session only for verified capability. Share existing P0–P3 admission and exclusive active access; never concurrently execute active VBus and JobParam on the same physical bus. Bound job size, completion, cancellation, cleanup and safe release before fallback. No write-path switch on ambiguous outcome. |
+| Gateway administration | Gateway-owned clock/access/network configuration | Supported authenticated management actions, not controller parameter authority. Access changes can interrupt every communication mode; require verified readback/recovery. |
+| Offline SET | Compare and validate backup | No live connection during offline processing; actual current capture and authorized restore require separate native evidence. |
+
+**Reuse before implementation.** openHAB binding uses `de.resol:vbus:0.10.0`; actual [bridge source](https://github.com/openhab/openhab-addons/blob/main/bundles/org.openhab.binding.resol/src/main/java/org/openhab/binding/resol/handler/ResolBridgeHandler.java), inspected blob f75ee2e0 and `ResolThingHandler` demonstrate event-driven telemetry, not general physical controller writes. The pinned [Java reference v0.10.0](https://github.com/danielwippermann/resol-vbus-java/tree/v0.10.0) uses one reader dispatching packets/datagrams/telegrams and request correlation. `LiveInputStream` records local receipt time; it does not prove controller measurement time. Compare MIT-licensed Java/other current reference implementations and native Python alternatives, reuse proven framing/specification/test primitives where compatible, and preserve notices and verify data redistribution rights. No mandatory JVM, sidecar or duplicate runtime. The current Python `vbus.py` already validates release packets, receives datagrams and discards idle bytes; reuse existing transport, identity, correlation and safe release rules rather than start another protocol owner. The existing `select_equivalent_sensor_routes`, `packet_observation_order` and `_refresh_telemetry_projection` are the canonical reconciliation baseline. Extend these contracts without another observation store or HA projection.
+
+**Observation and action contract.** Normalize passive packet source/destination/channel/command/field and verified semantic mapping into the existing property identity. Preserve capture versus receipt clock domains; never infer freshness from the most recent receipt or from unchanged numeric value. Track per-source validity and actual renewal, detect conflicts and stale/delayed/backlogged packets, keep independent healthy observations, and suppress only proven redundant active reads. A relay percentage is not manual mode; a parameter reply is not necessarily a physical effect. Preserve exact identity, live write authorization, correlated readback, persistent save verification and no uncertain mutation replay. Passive master return or target renewal may replace an existing HTTP recovery dependency only after independently qualified route/identity/freshness equivalence. No automatic global mode switching, duplicated entities, owner, scheduler or store.
+
+**Connection and coverage acceptance (DS-REL-01–07, DS-PAR-01–05, DS-UX-01–05).** Establish a reproducible same-hardware/firmware and same-property baseline: HTTP only, passive TCP only, HTTP plus passive, passive plus bounded active read/write and recovery, then JobParam only if positively advertised/supported. Compare every existing BX Plus/EM1/HQM route/field with the pinned specification and actual raw frames; record unmapped, invalid, missing, conflicting and active-only properties. Compare reference decoder output with Python on identical bytes, including fragmented/coalesced/corrupt frames, septet/sign/scaling, enum/error/date/time/units and foreign routes. Prove one reader, safe socket reconnect and config entry shutdown, bounded queues/backpressure, no stale publication after disconnect, no competing active master, no delayed reply falsely accepted. Verify HA identity/history/automations, generic HTTP-only support, no duplicate entities or writes, current permissions and native actions; monitor while capture yields at safe grant boundaries; test source failure and independent recovery, startup, reload, restart and rollback. Measure per-route packet interarrival, receipt-to-HA processing, independently defensible freshness, packet renewal/age (p50/p95/max), coverage and actual bytes/second, grant acquisition/operation/release, read/lookup counts, control latency and capture throughput. Initial healthy-stream p95 freshness <=3 s and local processing <=50 ms are research targets, not qualified guarantees; retain existing accepted cadence and report actual limits. 9,600 baud 8N1 implies a theoretical 960 physical bytes/s, not a measured site stream volume. No extra active read requests for passive observation itself; active grant intervals can interrupt broadcasts. Retain all original acceptance cases.
+
+**Proof status and sequence.** Published 1.3.8 BASIC TEST is baseline, not full physical qualification. Analysis and references: [communication modes](https://github.com/npinguin/hass-Deltasol-KM2/issues/10#issuecomment-7461322436), [openHAB/Java reuse](https://github.com/npinguin/hass-Deltasol-KM2/issues/10#issuecomment-7461469106), [canonical convergence](https://github.com/npinguin/hass-Deltasol-KM2/issues/10#issuecomment-7461537463). Before selecting runtime changes, resolve exact KM2 2.0.8 stream behavior / archive or controlled trace, compare actual packet coverage and native reference alternatives, and demonstrate safe combined passive/active connection behavior. Then implement the smallest complete agreed slice in the existing work/PR lifecycle, qualify actual HA behavior and simplify only demonstrably redundant reads/polling/recovery. No mandatory JobParam or forced HTTP retirement. Full RPT backup/restore and commissioning remain product goals. This architecture update changes documentation only.
+
 ## 6. Historical implementation direction for V1
 
 The original approved V1 functional scope was DS-PAR-01–05 in issue #10. This historical plan is retained as research traceability; the active 1.2.20 direction is section 5. The table below describes how the research changes the implementation approach, not a new requirement register.
