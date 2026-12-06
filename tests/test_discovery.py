@@ -1449,6 +1449,43 @@ class VBusPerformanceTests(unittest.TestCase):
         namespace["find_profile"].return_value = (None, snapshot.controller)
         owner.telemetry.fallback_keys.add("verified_alternative")
         self.assertIsNone(owner._calibration_block_reason(snapshot))
+        # Optional failed selectors must not indefinitely defer a read-only
+        # benchmark once the installed control cohort has recovered.
+        optional = parameters.RelayDiscovery(
+            profile=None,
+            capabilities={},
+            group_status={},
+            controller=snapshot.controller,
+            changeset=snapshot.changeset,
+            incomplete=True,
+            failed_objects=(("optional", 1),),
+        )
+        self.assertIsNone(owner._calibration_block_reason(optional))
+        self.assertEqual(
+            owner._calibration_block_reason(replace(optional, failed_objects=())),
+            "unresolved_controls",
+        )
+        missing_control = SimpleNamespace(setting=SimpleNamespace(name="known"))
+        self.assertEqual(
+            owner._calibration_block_reason(
+                replace(
+                    optional,
+                    retained_settings={"known": (missing_control, self.now)},
+                )
+            ),
+            "unresolved_controls",
+        )
+        self.assertEqual(
+            owner._calibration_block_reason(
+                replace(
+                    optional,
+                    retained_relays={
+                        "relay": (SimpleNamespace(current_option="Auto"), self.now)
+                    },
+                )
+            ),
+            "unresolved_controls",
+        )
         owner.telemetry.last_update_success = False
         self.assertEqual(owner._calibration_block_reason(snapshot), "http_not_current")
         owner.telemetry.last_update_success = True
