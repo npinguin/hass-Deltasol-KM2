@@ -2210,10 +2210,7 @@ class DeltasolTelemetryCoordinator(DataUpdateCoordinator):
         """Retune on existing HTTP polls; no additional periodic task."""
         if self._http_runtime is None:
             return
-        relay = self._http_runtime.vbus_coordinator
-        if relay is not None and relay._post_write is not None:
-            # Expedited post-write polls are not normal cadence samples.
-            return
+        # HTTP cadence is independent of the last verified mutation.
         timing = self.http_timing
         now = datetime.now(UTC)
         context, count, age = self.http_timing_evidence(data or {})
@@ -2981,8 +2978,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
     def has_priority_control_work(self, *, allow_measurements=False):
         """Keep admitted controls and measurements ahead of optional reads."""
         return bool(
-            self._post_write is not None
-            or self._routine_priority == "control"
+            self._routine_priority == "control"
             or (self._routine_priority == "measurement" and not allow_measurements)
             or self._control_recovery
             or self._pending_relay_recovery
@@ -3316,7 +3312,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             self.hass.async_create_task(self.async_request_refresh())
 
     async def _async_mutation_job(self, capability, operation, *args):
-        """Arm one shared post-write gate for actual, positively released writes."""
+        """Record source renewal evidence for the last positively released write."""
         before = self.api.parameter_transport_health() or {}
         baseline = self.telemetry.post_write_packet_baseline(capability)
         result = await run_parameter_job(self.hass, operation, *args)
@@ -3346,7 +3342,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
         return result
 
     def _post_write_ready(self):
-        """Consume renewal evidence, never turn a historical value into authority."""
+        """Observe renewal without gating other commands or ordinary reads."""
         if self._post_write is None:
             return True
         capability, baseline, released_at = self._post_write
@@ -3392,45 +3388,6 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                 VBusError("Readback confirmed; target telemetry unavailable"),
             )
         return True
-
-    async def _async_post_write_recovery(self, *, new_request=False):
-        """Use the existing HTTP poller while the serialized VBus owner is idle."""
-        pending = self._post_write is not None
-
-        def ready():
-            if not self._post_write_ready():
-                return False
-            if pending and not new_request:
-                status = self.post_write_status["status"]
-                if status in (
-                    "owner_changed",
-                    "controller_renewed_target_unavailable",
-                ):
-                    raise HomeAssistantError(
-                        "Mutation verified; target telemetry unavailable"
-                    )
-            return True
-
-        if ready():
-            return
-        windows = CONTROLLER_INACTIVITY_SECONDS // MIN_SCAN_INTERVAL
-        for window in range(windows + 1):
-            self._check_open()
-            await self.telemetry.async_refresh()
-            if ready():
-                return
-            if not self.telemetry.last_update_success or window == windows:
-                break
-            await asyncio.sleep(MIN_SCAN_INTERVAL)
-        self.update_interval = timedelta(seconds=MIN_SCAN_INTERVAL)
-        if not self.runtime.closing:
-            self.hass.async_create_task(self.async_request_refresh())
-        message = (
-            "Previous mutation HTTP renewal pending; request not dispatched"
-            if new_request
-            else "Mutation verified; HTTP renewal pending"
-        )
-        raise HomeAssistantError(message)
 
     async def _async_confirm_action_dependencies(
         self, names, owners, *, mutation_verified=True
@@ -3826,7 +3783,6 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                 self._check_open()
                 if (
                     self.runtime.closing
-                    or not self._post_write_ready()
                     or telemetry.last_update_success == http_failed
                     or not self.data
                     or self.data.controller != identity
@@ -4229,16 +4185,8 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
         async with self._lock:
             if self.runtime.closing:
                 raise UpdateFailed("Parameter owner is unloading")
-            if not self._post_write_ready():
-                # A timed-out or cancelled action must not leave the gate
-                # waiting for the ordinary (possibly much slower) poll period.
-                # Reuse the native HTTP request coalescer on this existing turn.
-                await self.telemetry.async_request_refresh()
-                if not self._post_write_ready():
-                    self.update_interval = timedelta(seconds=MIN_SCAN_INTERVAL)
-                    if self.last_update_success and self.telemetry.last_update_success:
-                        return self.data
-                    raise UpdateFailed("Controller telemetry is unavailable")
+            # HTTP renewal is observation evidence, not VBus grant authority.
+            self._post_write_ready()
             await self._async_restore_initial_observations()
             if self.runtime.closing:
                 raise UpdateFailed("Parameter owner is unloading")
@@ -4279,9 +4227,6 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                 raise UpdateFailed("Parameter owner is unloading")
             if not self.telemetry.last_update_success:
                 raise UpdateFailed("Controller telemetry is unavailable")
-            if not self._post_write_ready():
-                self.update_interval = timedelta(seconds=MIN_SCAN_INTERVAL)
-                return self.data
             if (
                 self._capture_waiting
                 and self._capture_turn.is_set()
@@ -4622,10 +4567,8 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                 )
             if observed != identity:
                 raise VBusError("Controller identity changed during discovery")
-            if (
-                not self._post_write_ready()
-                or self.data is not expected_snapshot
-                or (was_current and not self.last_update_success)
+            if self.data is not expected_snapshot or (
+                was_current and not self.last_update_success
             ):
                 raise RefreshSuperseded("Parameter refresh superseded by action")
 
@@ -4999,10 +4942,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                     self._pending_weekly_owners.difference_update(requested_owners)
                     self._pending_relay_recovery.difference_update(recovery)
                 if isinstance(error, RefreshSuperseded):
-                    if self.last_update_success and (
-                        self._post_write is not None
-                        or self.data is not expected_snapshot
-                    ):
+                    if self.last_update_success and self.data is not expected_snapshot:
                         # A successful newer action is not a transport failure.
                         self.update_interval = self._next_refresh_interval(self.data)
                         return self.data
@@ -5223,7 +5163,6 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                 or unique_id not in self.data.configuration
             ):
                 raise HomeAssistantError("Configuration capability is unavailable")
-            await self._async_post_write_recovery(new_request=True)
             capability = self.data.configuration.get(unique_id)
             if capability is None:
                 raise HomeAssistantError("Configuration capability is unavailable")
@@ -5428,7 +5367,6 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                 try:
                     self._pending_names.update(dependents)
                     self._pending_weekly_owners.update(owners)
-                    await self._async_post_write_recovery()
                     await self._async_confirm_action_dependencies(dependents, owners)
                 except HomeAssistantError as error:
                     if uncertain is not None:
@@ -5444,6 +5382,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
         capability = self.data.known_relays.get(unique_id) if self.data else None
         completed = False
         cancelled = False
+        failure_reason = None
         try:
             await self._async_set_mode(unique_id, option, timing=timing)
             completed = True
@@ -5452,7 +5391,15 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             raise
         except VBusError as error:
             # The serialized relay path has already recorded read recovery.
+            failure_reason = ERROR_CODES.get(str(error), "protocol_failure")
             raise HomeAssistantError(str(error)) from error
+        except HomeAssistantError as error:
+            failure_reason = {
+                "Controller telemetry is unavailable": "target_identity_unavailable",
+                "Relay capability is unavailable": "relay_unavailable",
+                "Protocol test running; retry after completion": "protocol_test_running",
+            }.get(str(error), "native_action_rejected")
+            raise
         finally:
             # One bounded, privacy-safe diagnostic record, not another
             # command owner or persisted action journal.
@@ -5473,6 +5420,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                     else "not_dispatched"
                 ),
                 "cancelled": cancelled,
+                "failure_reason": failure_reason,
                 "elapsed_seconds": monotonic() - started,
                 "phase_offsets_seconds": {
                     phase: stamp - started for phase, stamp in timing.items()
@@ -5812,7 +5760,6 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                         for kind, commands in groups
                     ):
                         raise ValueError("Mode is not supported by this relay")
-                    await self._async_post_write_recovery(new_request=True)
                     await run_parameter_job(self.hass, self.api.begin_protocol_test)
                     for cycle in range(repeats):
                         for kind, commands in groups:
@@ -5900,7 +5847,6 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                                 )
                                 self._pending_names.update(dependents)
                                 self._pending_weekly_owners.update(owners)
-                                await self._async_post_write_recovery()
                             if row.get("expectation_failed"):
                                 result["status"] = "expectation_failed"
                                 return result
@@ -5942,12 +5888,11 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                 raise HomeAssistantError("Relay capability is unavailable")
             if timing is not None:
                 timing["admitted"] = monotonic()
-            await self._async_post_write_recovery(new_request=True)
             prior = capability = self.data.capabilities.get(unique_id)
             if capability is None:
                 raise HomeAssistantError("Relay capability is unavailable")
-            # A verified readback can coexist with stale HTTP. Refresh the
-            # required identity before a new command, never bypass it.
+            # Recheck the target's own identity, never wait on a previous
+            # mutation's unrelated HTTP renewal or bypass live authority.
             try:
                 live = await self.telemetry.async_action_telemetry(capability)
             except HomeAssistantError:
@@ -6013,8 +5958,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                 timing["published"] = monotonic()
             self._pending_names.update(dependents)
             self._pending_weekly_owners.update(owners)
-            await self._async_post_write_recovery()
             if (dependents or owners) and option == "Auto":
-                # Reset must restore usable dependent controls before an
-                # immediate native Apply, after the common renewal gate.
+                # Keep the existing exact dependent Apply contract; no
+                # unrelated HTTP renewal prerequisite.
                 await self._async_confirm_action_dependencies(dependents, owners)

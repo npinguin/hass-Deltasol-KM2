@@ -1317,6 +1317,19 @@ class VBusSession:
         Only a verified semantic mapping may invoke this primitive. Do not
         retry an uncertain write: report the error and re-read separately.
         """
+        self.write_ack(address, index, value, save=save, subindex=subindex)
+        if self.read(address, 0) != changeset:
+            raise VBusError("Controller changeset changed during write")
+        if self.read(address, index, subindex=subindex) != value:
+            raise VBusError("VBus write readback differs")
+        return value
+
+    def write_ack(self, address, index, value, *, save=False, subindex=0):
+        """Send one authorized mutation and verify its correlated ACK only.
+
+        The grant owner must obtain independent readback before publishing
+        success. On KM2 fresh grants this follows RELEASE and reconnect.
+        """
         if type(subindex) is not int or not 0 <= subindex <= 127:
             raise VBusError("Invalid VBus parameter subindex")
         ack = self.request(
@@ -1328,11 +1341,6 @@ class VBusSession:
         )
         if ack.value != value:
             raise VBusError("VBus write acknowledgement differs")
-        if self.read(address, 0) != changeset:
-            raise VBusError("Controller changeset changed during write")
-        if self.read(address, index, subindex=subindex) != value:
-            raise VBusError("VBus write readback differs")
-        return value
 
     def write_packed_verified(self, address, index, before, wanted, changeset):
         """Write a caller-verified native Blob, not a fixed weekly wire shape."""

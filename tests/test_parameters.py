@@ -8597,6 +8597,85 @@ class ParameterTests(unittest.TestCase):
         finally:
             self.api.close()
 
+    def test_fresh_relay_set_auto_uses_separate_released_grants(self):
+        self.api.fresh_grants = True
+        self.api.keep_connected = True
+        self.session.release_failed = False
+        self.session.release_confirmation = "controller_live_packet"
+        self.activate_modules()
+        self.values[M1_SPEED] = (2169, 0)
+        data = {**telemetry(), **module(1)}
+        for uid, name, index in (
+            (UID, NAME, 2019),
+            (M1_UID, M1_NAME, 2173),
+        ):
+            cap = self.discover(data)[uid]
+            for option, value in (("On", 4), ("Auto", 2), ("Off", 0), ("Auto", 2)):
+                with self.subTest(uid=uid, option=option):
+                    self.connect.reset_mock()
+                    self.ctx.__exit__.reset_mock()
+                    self.session.write_ack.reset_mock()
+                    self.session.read_parameter_observations.reset_mock()
+
+                    def ack(address, actual_index, wanted, *, name=name, index=index):
+                        self.assertEqual((address, actual_index), (0x7112, index))
+                        self.assertEqual(self.connect.call_count, 1)
+                        self.ctx.__exit__.assert_not_called()
+                        self.values[name] = (index, wanted)
+
+                    def observe(address, names, changeset, **kwargs):
+                        if self.session.write_ack.called:
+                            self.assertEqual(self.connect.call_count, 2)
+                            self.ctx.__exit__.assert_called_once()
+                        return self.observe_parameters(
+                            address, names, changeset, **kwargs
+                        )
+
+                    self.session.write_ack.side_effect = ack
+                    self.session.read_parameter_observations.side_effect = observe
+                    cap = self.api.set_mode(data, cap, option)
+                    self.assertEqual(cap.current_option, option)
+                    self.assertEqual(cap.value, value)
+                    self.assertEqual(self.connect.call_count, 2)
+                    self.assertEqual(self.ctx.__exit__.call_count, 2)
+                    self.session.write_ack.assert_called_once_with(0x7112, index, value)
+                    self.session.write_verified.assert_not_called()
+                    self.session.read_parameter_observations.side_effect = (
+                        self.observe_parameters
+                    )
+            self.connect.reset_mock()
+            self.session.write_ack.reset_mock()
+            self.assertEqual(self.api.set_mode(data, cap, "Auto").value, 2)
+            self.connect.assert_called_once()
+            self.session.write_ack.assert_not_called()
+
+    def test_fresh_relay_readback_failure_never_replays_write(self):
+        self.api.fresh_grants = True
+        self.session.release_failed = False
+        self.session.release_confirmation = "controller_live_packet"
+        cap = self.discover()[UID]
+        self.connect.reset_mock()
+        # The write ACK alone cannot establish the requested mode.
+        with self.assertRaisesRegex(parameters.VBusError, "readback differs"):
+            self.api.set_mode(telemetry(), cap, "On")
+        self.assertEqual(self.connect.call_count, 2)
+        self.session.write_ack.assert_called_once_with(0x7112, 2019, 4)
+        self.session.write_verified.assert_not_called()
+
+    def test_fresh_relay_unconfirmed_release_prevents_readback(self):
+        self.api.fresh_grants = True
+        self.session.release_failed = False
+        self.session.release_confirmation = "controller_live_packet"
+        cap = self.discover()[UID]
+        self.connect.reset_mock()
+        self.session.bus.return_value.__exit__.side_effect = (
+            parameters.VBusTransientError("VBus release not confirmed", "release")
+        )
+        with self.assertRaisesRegex(parameters.VBusError, "release not confirmed"):
+            self.api.set_mode(telemetry(), cap, "On")
+        self.connect.assert_called_once()
+        self.session.write_ack.assert_called_once_with(0x7112, 2019, 4)
+
     def test_keep_connected_repeated_relay_set_and_auto(self):
         self.api.keep_connected = True
         self.session.release_failed = False
@@ -9346,7 +9425,7 @@ class ActionCompletionTests(unittest.IsolatedAsyncioTestCase):
                 else:
                     self.assertIsNone(owner._post_write)
 
-    async def test_auto_reset_completes_dependencies_before_returning(self):
+    async def test_auto_reset_ignores_prior_renewal_and_completes_dependencies(self):
         path = (
             Path(__file__).resolve().parents[1]
             / "custom_components/deltasol/__init__.py"
@@ -9409,7 +9488,9 @@ class ActionCompletionTests(unittest.IsolatedAsyncioTestCase):
         owner._async_confirm_action_dependencies.side_effect = confirm
         job = AsyncMock(side_effect=[prior, verified])
         owner._async_mutation_job = job
-        owner._async_post_write_recovery = AsyncMock()
+        owner._async_post_write_recovery = AsyncMock(
+            side_effect=AssertionError("Prior write must not gate a command")
+        )
         namespace = {"run_parameter_job": job}
         exec(  # noqa: S102
             compile(ast.Module(body=[method], type_ignores=[]), str(path), "exec"),
@@ -9425,6 +9506,7 @@ class ActionCompletionTests(unittest.IsolatedAsyncioTestCase):
         owner.telemetry.async_action_telemetry.assert_awaited_with(prior)
         owner._async_confirm_action_dependencies.assert_awaited_once()
         self.assertEqual(job.await_count, 2)
+        owner._async_post_write_recovery.assert_not_awaited()
         owner.hass.async_create_task.assert_not_called()
 
     async def test_relay_readback_uses_same_current_owner_boundary(self):
@@ -10102,16 +10184,6 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                 health = owner.api.parameter_transport_health
                 health.return_value = {"consecutive_transport_failures": 1}
                 owner._async_refresh_missing_measurements = AsyncMock()
-                if phase == "post_write_pending":
-                    owner._post_write_ready.return_value = False
-                    owner.telemetry.async_request_refresh = AsyncMock()
-                    owner._pending_names.add("dependent")
-                    self.assertIs(await refresh(owner), snapshot)
-                    owner.telemetry.async_request_refresh.assert_awaited_once()
-                    self.assertEqual(owner._pending_names, {"dependent"})
-                    owner._async_restore_initial_observations.assert_not_awaited()
-                    owner._async_refresh_missing_measurements.assert_not_awaited()
-                    continue
                 if phase == "capture_handoff":
                     owner._capture_waiting = True
                     owner._capture_turn.set()
@@ -10359,7 +10431,13 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                     self.assertTrue(owner.last_update_success)
                     owner._async_performance_cycle.assert_not_awaited()
                     continue
-                if phase in ("priority_partial", "priority_confirmed"):
+                if phase in (
+                    "priority_partial",
+                    "priority_confirmed",
+                    "post_write_pending",
+                ):
+                    if phase == "post_write_pending":
+                        owner._post_write_ready.return_value = False
                     health.return_value = {"consecutive_transport_failures": 0}
                     owner._pending_names.add("target")
                     owner._pending_weekly_owners.add("weekly")

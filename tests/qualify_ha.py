@@ -1578,9 +1578,7 @@ class HttpHandler(BaseHTTPRequestHandler):
                     renewal["grants"] = Peer.grants
                     renewal["cached"] += 1
                     Peer.snapshot_timestamp += 1
-                else:
-                    if renewal["check_grants"]:
-                        assert Peer.grants == renewal["grants"]
+                elif not renewal.get("hold"):
                     renewal["waiting"] = False
                     renewal["mutations"] = mutations
                     renewal["renewed"] += 1
@@ -2401,7 +2399,7 @@ async def qualify_native_browser(
                                     "waiting": False,
                                     "cached": 0,
                                     "renewed": 0,
-                                    "check_grants": True,
+                                    "hold": True,
                                 }
                                 await telemetry.async_refresh()
                                 await ready(
@@ -2471,10 +2469,9 @@ async def qualify_native_browser(
                                     f"return !!p?.shadowRoot.querySelector({restore})"
                                     " && !p.pending;"
                                 )
-                                # The preceding write now waits for renewal.
-                                # Independently reproduce a later cached source
-                                # before testing the existing Auto preflight.
-                                assert relay.post_write_status["status"] == "renewed"
+                                # The write completed while renewal was held.
+                                # Stale target identity still prevents dispatch.
+                                assert Peer.post_write_renewal["renewed"] == 0
                                 Peer.snapshot_timestamp += 55
                                 await telemetry.async_refresh()
                                 assert telemetry.stale_http_keys
@@ -2501,8 +2498,13 @@ async def qualify_native_browser(
                                     Peer.bulk_saves,
                                 ) == (mutations[0] + 2, mutations[1], mutations[2])
                                 assert getattr(Peer, sibling_attribute) == sibling_mode
+                                assert Peer.post_write_renewal["renewed"] == 0
+                                Peer.post_write_renewal["hold"] = False
+                                await telemetry.async_refresh()
+                                await telemetry.async_refresh()
+                                await relay.async_refresh()
                                 assert relay.post_write_status["status"] == "renewed"
-                                assert Peer.post_write_renewal["renewed"] == 2
+                                assert Peer.writes == mutations[0] + 2
                                 print(
                                     "NATIVE_CONTRACT browser stale-cache "
                                     f"On-to-Auto and concurrent Engineering PASS {relay_key}",
@@ -9759,13 +9761,19 @@ async def native_failed_action_recovery(
                 "waiting": False,
                 "cached": 0,
                 "renewed": 0,
-                "check_grants": True,
+                "hold": True,
             }
             await set_mode(entity_id, "On")
-            assert relay.post_write_status["status"] == "renewed"
-            assert Peer.post_write_renewal["cached"] == 1
-            assert Peer.post_write_renewal["renewed"] == 1
+            assert Peer.post_write_renewal["renewed"] == 0
             assert peer_mode() == 4 and Peer.writes == before[0] + 1
+            # A second native mutation must not wait for global renewal
+            # when the exact target identity is still current.
+            assert hass.states.get(entity_id).attributes["command_identity_current"]
+            await set_mode(entity_id, "Auto")
+            assert peer_mode() == 2 and Peer.writes == before[0] + 2
+            assert Peer.post_write_renewal["renewed"] == 0
+            await set_mode(entity_id, "On")
+            assert peer_mode() == 4 and Peer.writes == before[0] + 3
             if feedback is not None:
                 await feedback("On")
             await relay.async_refresh()
@@ -9781,7 +9789,7 @@ async def native_failed_action_recovery(
                     while telemetry.http_revision <= revision:
                         assert not action.done()
                         await asyncio.sleep(0.01)
-                assert peer_mode() == 4 and Peer.writes == before[0] + 1
+                assert peer_mode() == 4 and Peer.writes == before[0] + 3
                 assert not action.done()
                 # Supply a new physical packet through the real HTTP peer.
                 Peer.packet_timestamp = Peer.snapshot_timestamp + 1
@@ -9792,16 +9800,20 @@ async def native_failed_action_recovery(
                     action.cancel()
                     await asyncio.gather(action, return_exceptions=True)
             assert peer_mode() == 2
-            assert relay.post_write_status["status"] == "renewed"
-            assert Peer.post_write_renewal["cached"] == 2
-            assert Peer.post_write_renewal["renewed"] == 2
+            assert Peer.post_write_renewal["renewed"] == 0
             assert (Peer.writes, Peer.saves, Peer.bulk_saves) == (
-                before[0] + 2,
+                before[0] + 4,
                 before[1],
                 before[2],
             )
             assert hass.states.get(entity_id).state == "Auto"
             assert not telemetry.stale_http_keys
+            Peer.post_write_renewal["hold"] = False
+            await telemetry.async_refresh()
+            await telemetry.async_refresh()
+            await relay.async_refresh()
+            assert relay.post_write_status["status"] == "renewed"
+            assert Peer.writes == before[0] + 4
             evidence = relay.last_relay_action
             assert evidence["relay"] == logical_key
             assert evidence["requested_mode"] == "Auto"
@@ -10667,13 +10679,17 @@ async def native_priority_control_recovery(hass, entry, registry, uid):
                     "waiting": False,
                     "cached": 0,
                     "renewed": 0,
-                    "check_grants": True,
+                    "hold": True,
                 }
                 await set_mode(manual, "Auto")
-                assert relay.post_write_status["status"] == "renewed"
-                assert Peer.post_write_renewal["cached"] == 1
-                assert Peer.post_write_renewal["renewed"] == 1
+                assert Peer.post_write_renewal["renewed"] == 0
                 assert telemetry.http_revision > revision
+                assert Peer.writes == mutations[0] + 1
+                Peer.post_write_renewal["hold"] = False
+                await telemetry.async_refresh()
+                await telemetry.async_refresh()
+                await relay.async_refresh()
+                assert relay.post_write_status["status"] == "renewed"
                 assert Peer.writes == mutations[0] + 1
                 assert not telemetry.stale_http_keys
                 assert telemetry.update_interval == original_interval
