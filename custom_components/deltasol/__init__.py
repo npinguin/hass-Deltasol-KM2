@@ -1974,9 +1974,19 @@ def http_renewal_evidence(previous, current, packet_times, excluded):
     }
 
 
-def http_recovery_reason(current):
-    """Packet age alone is not an HTTP communication failure."""
-    return None if current else "empty_snapshot"
+def http_recovery_reason(current, expected_controller=None):
+    """Distinguish a missing commissioned owner from old packet evidence."""
+    if not current:
+        return "empty_snapshot"
+    if (
+        expected_controller is not None
+        and find_profile(device_inventory(current))[1] is None
+    ):
+        # An HTTP response can succeed while the commissioned controller
+        # source is missing or ambiguous. Do not treat unknown generic
+        # installations or absent optional module routes as an outage.
+        return "controller_identity_unconfirmed"
+    return None
 
 
 def reconcile_telemetry(
@@ -2583,7 +2593,10 @@ class DeltasolHttpCoordinator(DataUpdateCoordinator):
                     self.unobserved_module_keys.clear()
                     self.http_statistics["comparable_poll_windows"] = 0
                     self.http_statistics["renewal_evidence"] = None
-                self._update_http_cadence(http_recovery_reason(data))
+                runtime = self._http_runtime
+                relay = runtime.vbus_coordinator if runtime else None
+                expected = relay.data.controller if relay and relay.data else None
+                self._update_http_cadence(http_recovery_reason(data, expected))
                 return data
 
 
