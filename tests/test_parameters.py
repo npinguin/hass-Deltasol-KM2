@@ -8091,6 +8091,32 @@ class ParameterTests(unittest.TestCase):
             self.api.set_mode(telemetry(), cap, "Off")
         self.session.write_verified.assert_not_called()
 
+    def test_relay_write_combines_schema_with_first_live_preconditions(self):
+        for module_relay in (False, True):
+            with self.subTest(module=module_relay):
+                data = telemetry()
+                uid = UID
+                if module_relay:
+                    self.activate_modules()
+                    data = {**data, **module(1)}
+                    uid = M1_UID
+                cap = self.discover(data)[uid]
+                self.session.read_parameter_observations.reset_mock()
+                self.session.write_verified.reset_mock()
+                self.session.write_verified.return_value = 0
+                self.assertEqual(self.api.set_mode(data, cap, "Off").value, 0)
+                calls = self.session.read_parameter_observations.call_args_list
+                self.assertEqual(len(calls), 2 if module_relay else 1)
+                self.assertEqual(calls[0].kwargs["schema"], 86)
+                self.assertEqual(calls[0].args[1]["Schema"], 86)
+                if module_relay:
+                    self.assertIn("Modul1_Aktiviert", calls[0].args[1])
+                    self.assertNotIn("Schema", calls[1].args[1])
+                    self.assertIn(M1_NAME, calls[1].args[1])
+                else:
+                    self.assertIn(NAME, calls[0].args[1])
+                self.session.write_verified.assert_called_once()
+
     def test_auto_noop_uses_observed_value(self):
         cap = self.discover()[UID]
         self.assertEqual(self.api.set_mode(telemetry(), cap, "Auto").value, 2)

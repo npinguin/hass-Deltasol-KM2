@@ -1935,10 +1935,17 @@ def _observed_values(observed, expected):
     }
 
 
-def _checked_parameters(session, profile, changeset, expected):
+def _checked_parameters(session, profile, changeset, expected, *, schema=None):
     """Resolve dynamically and verify the reference layout."""
+    if schema is not None:
+        expected = {"Schema": schema, **expected}
     found = session.read_parameter_observations(
-        profile.address, expected, changeset, strict=True, expected=expected
+        profile.address,
+        expected,
+        changeset,
+        strict=True,
+        expected=expected,
+        **({"schema": schema} if schema is not None else {}),
     )
     if any(
         result.status == "layout_mismatch"
@@ -1946,9 +1953,12 @@ def _checked_parameters(session, profile, changeset, expected):
         for name, result in found.items()
     ):
         raise VBusError("Unrecognized controller parameter layout")
-    return {
+    values = {
         name: result.value for name, result in found.items() if result.status == "read"
     }
+    if schema is not None and "Schema" not in values:
+        raise VBusError("Unrecognized controller parameter layout")
+    return values
 
 
 def _read_actor_dependencies(
@@ -2568,17 +2578,36 @@ def _group_capabilities(group, controller, device, numbers, changeset, values, s
 
 
 def _read_group(
-    session, profile, changeset, group, controller, device, numbers, module_flags=None
+    session,
+    profile,
+    changeset,
+    group,
+    controller,
+    device,
+    numbers,
+    module_flags=None,
+    *,
+    verify_schema=False,
 ):
     """Read presence and registration before any module relay parameters."""
     flags = dict(group.flags)
+    schema = profile.schema_index if verify_schema else None
+    expected = {"Schema": schema, **flags} if flags and schema is not None else flags
     observed = (
         session.read_parameter_observations(
-            profile.address, flags, changeset, expected=flags
+            profile.address,
+            expected,
+            changeset,
+            expected=expected,
+            **({"schema": schema} if schema is not None else {}),
         )
         if flags
         else {}
     )
+    if flags and schema is not None:
+        anchor = observed.pop("Schema", None)
+        if anchor is None or anchor.index != schema or anchor.status != "read":
+            raise VBusError("Unrecognized controller parameter layout")
     status, source, evidence = _group_registration(
         profile, changeset, group, controller, device, observed
     )
@@ -2587,7 +2616,11 @@ def _read_group(
     if source is None:
         return status, {}
     values = _checked_parameters(
-        session, profile, changeset, _relay_parameters(group, numbers)
+        session,
+        profile,
+        changeset,
+        _relay_parameters(group, numbers),
+        schema=schema if not flags else None,
     )
     return _group_capabilities(
         group, controller, device, numbers, changeset, values, source
@@ -4518,10 +4551,9 @@ class RelayParameters:
             changeset = session.read(profile.address, 0)
             if changeset != capability.changeset:
                 raise VBusError("Controller changeset changed; rediscover first")
-            if "Schema" not in _checked_parameters(
-                session, profile, changeset, {"Schema": profile.schema_index}
-            ):
-                raise VBusError("Unrecognized controller parameter layout")
+            # The first scoped precondition batch includes the exact Schema
+            # anchor, avoiding a separate pair of changeset reads. Module
+            # presence still precedes relay reads, and no value is cached.
             _, relays = _read_group(
                 session,
                 profile,
@@ -4530,6 +4562,7 @@ class RelayParameters:
                 controller,
                 capability.device,
                 (capability.number,),
+                verify_schema=True,
             )
             current = relays.get(capability.unique_id)
             if current is None or current.index != capability.index:

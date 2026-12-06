@@ -100,13 +100,17 @@ class VBusTests(unittest.TestCase):
             "0004080c0f581014181c0f182024282c0f583034383c0f184044484c0f58"
         )
         telegram_wire = bytes.fromhex("aa7177112030251160182b040000000454")
+        telegram_three = bytes.fromhex(
+            "aa2211443330772e000c1824303c48000354606c7804101c70472834404c5864707f6c"
+        )
         datagram_wire = bytes.fromhex("aa362335332034433353300332630851")
         expected = (
             vbus.Packet(0x2336, 0x3335, 0x4334, bytes(range(0, 208, 4))),
             vbus.Telegram(0x7771, 0x2011, 0x25, bytes.fromhex("6018ab04000000")),
+            vbus.Telegram(0x1122, 0x3344, 0x77, bytes(range(0, 252, 12))),
             vbus.Datagram(0x2336, 0x3335, 0x4334, 0x5333, 0x63328330),
         )
-        wire = packet_wire + telegram_wire + datagram_wire
+        wire = packet_wire + telegram_wire + telegram_three + datagram_wire
         for split in range(len(wire) + 1):
             with self.subTest(split=split):
                 conn = Mock()
@@ -121,7 +125,7 @@ class VBusTests(unittest.TestCase):
                 self.assertFalse(session.buffer)
         self.assertEqual(
             tuple(frame.encode() for frame in expected),
-            (packet_wire, telegram_wire, datagram_wire),
+            (packet_wire, telegram_wire, telegram_three, datagram_wire),
         )
 
     def test_packet_and_telegram_encoder_reject_invalid_wire_data(self):
@@ -283,6 +287,46 @@ class VBusTests(unittest.TestCase):
             finally:
                 session.stop_reader()
             self.assertFalse(session._reader.is_alive())
+
+    def test_real_socket_delayed_retry_cannot_complete_later_write(self):
+        active, peer = socket.socketpair()
+        session = vbus.VBusSession(active)
+
+        def receive_command():
+            data = bytearray()
+            while len(data) < 16:
+                chunk = peer.recv(16 - len(data))
+                if not chunk:
+                    raise EOFError("Peer disconnected")
+                data.extend(chunk)
+            return vbus.Datagram.decode(bytes(data))
+
+        def respond():
+            peer.settimeout(3)
+            expected = vbus.Datagram(ADDRESS, 0x20, 0x0300, 10)
+            self.assertEqual(receive_command(), expected)
+            self.assertEqual(receive_command(), expected)
+            peer.sendall(response(0x0100, 10, 7))
+            # The previous attempt's response arrives after the first result.
+            # It must never become an acknowledgement of a subsequent write.
+            peer.sendall(response(0x0100, 10, 4))
+            peer.settimeout(0.25)
+            with self.assertRaises(TimeoutError):
+                peer.recv(1)
+
+        with active, peer, ThreadPoolExecutor(max_workers=1) as executor:
+            session.start_reader()
+            try:
+                future = executor.submit(respond)
+                self.assertEqual(session.read(ADDRESS, 10), 7)
+                with self.assertRaises(vbus.VBusTransientError):
+                    session.write_verified(ADDRESS, 10, 4, 12345)
+                self.assertEqual(session.mutation_requests, 0)
+                with self.assertRaises(vbus.VBusTransientError):
+                    session.prepare_for_grant()
+                future.result(timeout=3)
+            finally:
+                session.stop_reader()
 
     def test_read_only_mapping_reuse_does_not_cache_values_or_cross_grants(self):
         session = vbus.VBusSession(Mock())
