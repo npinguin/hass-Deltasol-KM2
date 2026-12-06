@@ -24,28 +24,37 @@ def fixture_catalog():
     source = catalog.CATALOG_SOURCES[0]
     rows = [
         catalog.Definition(
-            "Bedienercode", 55, "unspecified", None,
-            {"rpt_storage": "preferences"}, "sensitive"
+            "Bedienercode",
+            55,
+            "unspecified",
+            None,
+            {"rpt_storage": "preferences"},
+            "sensitive",
         )
     ]
     rows.extend(
         catalog.Definition(
-            f"Setting{i}", i + 100, "unspecified", None,
-            {"rpt_storage": "preferences"}
+            f"Setting{i}", i + 100, "unspecified", None, {"rpt_storage": "preferences"}
         )
         for i in range(7133)
     )
     rows.extend(
         catalog.Definition(
-            f"Day{i}", i + 10000, "unspecified", "Blob",
-            {"rpt_storage": "preferences", "type_chain": ("Blob",), "size_bytes": 12}
+            f"Day{i}",
+            i + 10000,
+            "unspecified",
+            "Blob",
+            {"rpt_storage": "preferences", "type_chain": ("Blob",), "size_bytes": 12},
         )
         for i in range(357)
     )
     rows.append(
         catalog.Definition(
-            "FirmwareSignature", 19068, "unspecified", "Blob",
-            {"rpt_storage": "preferences", "type_chain": ("Blob",), "size_bytes": 32}
+            "FirmwareSignature",
+            19068,
+            "unspecified",
+            "Blob",
+            {"rpt_storage": "preferences", "type_chain": ("Blob",), "size_bytes": 32},
         )
     )
     return catalog.Catalog(source.digest, tuple(rows), source)
@@ -83,7 +92,9 @@ class BackupTests(unittest.TestCase):
         schema = backup.storage_schema(fixture_catalog())
         self.assertEqual(len(schema), 7493)
         self.assertEqual(sum((row.size or 4) // 4 for row in schema.values()), 8214)
-        values = {key: bytes(row.size) if row.size else 0 for key, row in schema.items()}
+        values = {
+            key: bytes(row.size) if row.size else 0 for key, row in schema.items()
+        }
         file = backup.complete_set(values, schema)
         self.assertEqual(backup.parse_set(file), values)
         missing = dict(values)
@@ -99,7 +110,9 @@ class BackupTests(unittest.TestCase):
     def test_capture_comparison_protects_values_and_reports_missing_words(self):
         cat = fixture_catalog()
         schema = backup.storage_schema(cat)
-        values = {key: bytes(row.size) if row.size else 0 for key, row in schema.items()}
+        values = {
+            key: bytes(row.size) if row.size else 0 for key, row in schema.items()
+        }
         values[vbus.parameter_hash("Bedienercode")] = 4321
         values[vbus.parameter_hash("FirmwareSignature")] = bytes(range(32))
         capture = SimpleNamespace(
