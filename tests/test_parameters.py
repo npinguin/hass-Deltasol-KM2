@@ -8958,9 +8958,7 @@ class ActionCompletionTests(unittest.IsolatedAsyncioTestCase):
                     owner._publish_action.assert_not_called()
                     owner.async_set_update_error.assert_not_called()
                     self.assertEqual(owner._pending_relay_recovery, {uid})
-                    owner._request_control_recovery.assert_called_once_with(
-                        scoped=True
-                    )
+                    owner._request_control_recovery.assert_called_once_with(scoped=True)
                     job.assert_not_awaited()
                     continue
                 elif fault in ("cancel", "transport", "refused", "module"):
@@ -8987,9 +8985,7 @@ class ActionCompletionTests(unittest.IsolatedAsyncioTestCase):
                     )
                     owner.async_set_update_error.assert_not_called()
                     self.assertEqual(owner._pending_relay_recovery, {uid})
-                    owner._request_control_recovery.assert_called_once_with(
-                        scoped=True
-                    )
+                    owner._request_control_recovery.assert_called_once_with(scoped=True)
                 else:
                     with self.assertRaisesRegex(
                         ValueError, "identity no longer current"
