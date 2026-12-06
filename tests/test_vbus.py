@@ -89,7 +89,8 @@ class VBusTests(unittest.TestCase):
             [call.args[0] for call in conn.sendall.call_args_list],
             [b"PASS test\r\n", b"DATA\r\n"],
         )
-        conn.shutdown.assert_called_once_with(socket.SHUT_RD)
+        # The dedicated passive caller owns the sole recv; context closes it.
+        conn.shutdown.assert_not_called()
         conn.__exit__.assert_called_once()
 
     def test_independent_java_wire_vectors_at_every_split(self):
@@ -100,13 +101,17 @@ class VBusTests(unittest.TestCase):
             "0004080c0f581014181c0f182024282c0f583034383c0f184044484c0f58"
         )
         telegram_wire = bytes.fromhex("aa7177112030251160182b040000000454")
+        telegram_three = bytes.fromhex(
+            "aa2211443330772e000c1824303c48000354606c7804101c70472834404c5864707f6c"
+        )
         datagram_wire = bytes.fromhex("aa362335332034433353300332630851")
         expected = (
             vbus.Packet(0x2336, 0x3335, 0x4334, bytes(range(0, 208, 4))),
             vbus.Telegram(0x7771, 0x2011, 0x25, bytes.fromhex("6018ab04000000")),
+            vbus.Telegram(0x1122, 0x3344, 0x77, bytes(range(0, 252, 12))),
             vbus.Datagram(0x2336, 0x3335, 0x4334, 0x5333, 0x63328330),
         )
-        wire = packet_wire + telegram_wire + datagram_wire
+        wire = packet_wire + telegram_wire + telegram_three + datagram_wire
         for split in range(len(wire) + 1):
             with self.subTest(split=split):
                 conn = Mock()
@@ -121,7 +126,7 @@ class VBusTests(unittest.TestCase):
                 self.assertFalse(session.buffer)
         self.assertEqual(
             tuple(frame.encode() for frame in expected),
-            (packet_wire, telegram_wire, datagram_wire),
+            (packet_wire, telegram_wire, telegram_three, datagram_wire),
         )
 
     def test_packet_and_telegram_encoder_reject_invalid_wire_data(self):
@@ -146,7 +151,7 @@ class VBusTests(unittest.TestCase):
             session._wait_for_master(0x2011, 1)
         self.assertIsNone(session.release_confirmation)
 
-    def test_independent_sockets_observe_and_complete_two_active_grants(self):
+    def test_independent_sockets_observe_ten_consecutive_control_cycles(self):
         # Real local sockets, independent scripted peer, no gateway claims.
         # Field-pattern order: SET, ordinary GET, SET Auto, ordinary GET.
         # Each grant requires a distinct offer; a release offer is not reused.
@@ -154,6 +159,7 @@ class VBusTests(unittest.TestCase):
         active, active_peer = socket.socketpair()
         changeset = 12345
         index = 1321
+        workload = ((True, 4), (False, 4), (True, 2), (False, 2)) * 10
 
         def read_exact(connection, count):
             result = bytearray()
@@ -179,7 +185,7 @@ class VBusTests(unittest.TestCase):
         def peer():
             handshake(passive_peer)
             handshake(active_peer)
-            for write, value in ((True, 4), (False, 4), (True, 2), (False, 2)):
+            for write, value in workload:
                 passive_peer.sendall(live_packet())
                 active_peer.sendall(response(0x0500))
                 command(vbus.Datagram(ADDRESS, 0x20, 0x0300))
@@ -196,7 +202,7 @@ class VBusTests(unittest.TestCase):
                 command(vbus.Datagram(ADDRESS, 0x20, 0x0600))
                 active_peer.sendall(response(0x0500) if write else live_packet())
             passive_peer.sendall(live_packet())
-            # After both transactions the passive owner must have sent
+            # After all forty grants the passive owner must have sent
             # no bytes after the handshake, even when active replies arrived.
             self.assertEqual(passive_peer.recv(1), b"")
 
@@ -213,7 +219,7 @@ class VBusTests(unittest.TestCase):
                 vbus.open_passive_vbus("test-gateway", "test") as receive,
                 vbus.open_vbus("test-gateway", "test") as session,
             ):
-                for write, value in ((True, 4), (False, 4), (True, 2), (False, 2)):
+                for write, value in workload:
                     packet, _ = receive()
                     self.assertEqual(packet.source, ADDRESS)
                     session.reset_operation_metrics()
@@ -283,6 +289,164 @@ class VBusTests(unittest.TestCase):
             finally:
                 session.stop_reader()
             self.assertFalse(session._reader.is_alive())
+
+    def test_armed_response_survives_unrelated_frame_flood(self):
+        active, peer = socket.socketpair()
+        session = vbus.VBusSession(active)
+        with active, peer:
+            session.start_reader()
+            try:
+
+                def respond():
+                    peer.settimeout(2)
+                    self.assertEqual(
+                        vbus.Datagram.decode(peer.recv(16)),
+                        vbus.Datagram(ADDRESS, 0x20, 0x0300, 10),
+                    )
+                    peer.sendall(response(0x0100, 10, 42) + live_packet() * 600)
+
+                with ThreadPoolExecutor(max_workers=1) as executor:
+                    future = executor.submit(respond)
+                    self.assertEqual(session.read(ADDRESS, 10), 42)
+                    future.result(timeout=3)
+                with session._reader_condition:
+                    self.assertTrue(
+                        session._reader_condition.wait_for(
+                            lambda: session._sequence == 601, timeout=2
+                        )
+                    )
+                self.assertEqual(session.broadcast_snapshot()[0], 600)
+                trace = session.wire_diagnostics()
+                self.assertEqual(trace["rx_sequence"], 601)
+                self.assertLessEqual(len(trace["frames"]), vbus.MAX_WIRE_TRACE)
+                self.assertTrue(all("value" not in row for row in trace["frames"]))
+                self.assertIsNone(session._wait_filter)
+            finally:
+                session.stop_reader()
+
+    def test_stale_idle_offer_is_counted_before_fresh_grant(self):
+        active, peer = socket.socketpair()
+        session = vbus.VBusSession(active)
+        with active, peer:
+            session.start_reader()
+            try:
+                peer.sendall(response(0x0500))
+                with session._reader_condition:
+                    self.assertTrue(
+                        session._reader_condition.wait_for(
+                            lambda: session._sequence == 1, timeout=2
+                        )
+                    )
+                    frame, _, received = session._pending_offer
+                    session._pending_offer = (
+                        frame,
+                        monotonic() - vbus.OFFER_WINDOW_SECONDS - 1,
+                        received,
+                    )
+
+                def respond():
+                    peer.settimeout(2)
+                    with session._reader_condition:
+                        self.assertTrue(
+                            session._reader_condition.wait_for(
+                                lambda: session._wait_filter is not None, timeout=2
+                            )
+                        )
+                    peer.sendall(response(0x0500))
+                    self.assertEqual(
+                        vbus.Datagram.decode(peer.recv(16)),
+                        vbus.Datagram(ADDRESS, 0x20, 0x0300),
+                    )
+                    peer.sendall(response(0x0100, 0, 123))
+                    self.assertEqual(
+                        vbus.Datagram.decode(peer.recv(16)),
+                        vbus.Datagram(ADDRESS, 0x20, 0x0600),
+                    )
+                    peer.sendall(live_packet())
+
+                with ThreadPoolExecutor(max_workers=1) as executor:
+                    future = executor.submit(respond)
+                    with session.bus(ADDRESS):
+                        self.assertEqual(session.read(ADDRESS, 0), 123)
+                    future.result(timeout=3)
+                self.assertEqual(session.acquisition_stats["stale_offers"], 1)
+                self.assertEqual(session.acquisition_stats["accepted_offers"], 1)
+            finally:
+                session.stop_reader()
+
+    def test_shared_reader_broadcast_snapshot_survives_active_consumption(self):
+        active, peer = socket.socketpair()
+        session = vbus.VBusSession(active)
+        with active, peer:
+            session.start_reader()
+            try:
+                first = vbus.Packet(0x10, ADDRESS, 0x100, b"\x01\x02\x03\x04")
+                second = vbus.Packet(0x10, ADDRESS, 0x100, b"\x05\x06\x07\x08")
+                peer.sendall(first.encode() + response(0x0500) + second.encode())
+                with session._reader_condition:
+                    self.assertTrue(
+                        session._reader_condition.wait_for(
+                            lambda: session._sequence == 3, timeout=2
+                        )
+                    )
+                self.assertEqual(
+                    session.receive_matching(lambda p: p.command == 0x0500, 1),
+                    vbus.Datagram(0x20, ADDRESS, 0x0500),
+                )
+                count, evictions, rows = session.broadcast_snapshot()
+                self.assertEqual((count, evictions), (2, 0))
+                self.assertEqual(len(rows), 1)
+                self.assertEqual(rows[0][0], second)
+                self.assertEqual(rows[0][2], 3)
+                session.reset_operation_metrics()
+                self.assertEqual(session.broadcast_snapshot()[2], rows)
+                self.assertEqual(session.mutation_requests, 0)
+                peer.settimeout(0.1)
+                with self.assertRaises(TimeoutError):
+                    peer.recv(1)
+            finally:
+                session.stop_reader()
+            self.assertIsNone(session.broadcast_snapshot())
+
+    def test_real_socket_delayed_retry_cannot_complete_later_write(self):
+        active, peer = socket.socketpair()
+        session = vbus.VBusSession(active)
+
+        def receive_command():
+            data = bytearray()
+            while len(data) < 16:
+                chunk = peer.recv(16 - len(data))
+                if not chunk:
+                    raise EOFError("Peer disconnected")
+                data.extend(chunk)
+            return vbus.Datagram.decode(bytes(data))
+
+        def respond():
+            peer.settimeout(3)
+            expected = vbus.Datagram(ADDRESS, 0x20, 0x0300, 10)
+            self.assertEqual(receive_command(), expected)
+            self.assertEqual(receive_command(), expected)
+            peer.sendall(response(0x0100, 10, 7))
+            # The previous attempt's response arrives after the first result.
+            # It must never become an acknowledgement of a subsequent write.
+            peer.sendall(response(0x0100, 10, 4))
+            peer.settimeout(0.25)
+            with self.assertRaises(TimeoutError):
+                peer.recv(1)
+
+        with active, peer, ThreadPoolExecutor(max_workers=1) as executor:
+            session.start_reader()
+            try:
+                future = executor.submit(respond)
+                self.assertEqual(session.read(ADDRESS, 10), 7)
+                with self.assertRaises(vbus.VBusTransientError):
+                    session.write_verified(ADDRESS, 10, 4, 12345)
+                self.assertEqual(session.mutation_requests, 0)
+                with self.assertRaises(vbus.VBusTransientError):
+                    session.prepare_for_grant()
+                future.result(timeout=3)
+            finally:
+                session.stop_reader()
 
     def test_read_only_mapping_reuse_does_not_cache_values_or_cross_grants(self):
         session = vbus.VBusSession(Mock())
@@ -942,17 +1106,31 @@ class VBusTests(unittest.TestCase):
                     session.acquisition_stats,
                     {
                         "received_bytes": len(traffic) if chunks else 0,
+                        "master_address": ADDRESS,
+                        "target_address": ADDRESS,
                         "controller_live_headers": int(bool(chunks)),
                         "other_live_headers": 0,
                         "non_offer_datagrams": int(bool(chunks)),
                         "other_source_offers": int(bool(chunks)),
                         "other_destination_offers": int(bool(chunks)),
+                        "stale_offers": 0,
                         "accepted_offers": 0,
                         "confirmed_grants": 0,
                         "recovery_confirmation": None,
                     },
                 )
                 conn.sendall.assert_not_called()
+
+    def test_closed_reader_before_offer_is_acquisition_failure(self):
+        session = vbus.VBusSession(Mock())
+        session._reader_error = OSError("closed")
+        with (
+            self.assertRaisesRegex(vbus.VBusTransientError, "acquisition"),
+            session.bus(ADDRESS),
+        ):
+            self.fail("Closed reader cannot grant bus ownership")
+        self.assertEqual(session.acquisition_stats["confirmed_grants"], 0)
+        session.connection.sendall.assert_not_called()
 
     def test_offer_without_changeset_response_never_releases_or_writes(self):
         conn = Mock()
@@ -983,19 +1161,60 @@ class VBusTests(unittest.TestCase):
             response(0x0100, 1321, vbus.parameter_hash(NAME)),
             response(0x0100, 1321, vbus.parameter_hash(NAME)),
             response(0x0100, 0, 12345),
-            response(0x0100, 1321, 2),
         ]
         session = vbus.VBusSession(conn)
         self.assertEqual(session.resolve(ADDRESS, NAME), 1321)
         self.assertEqual(session.read(ADDRESS, 0), 12345)
-        self.assertEqual(session.read(ADDRESS, 1321), 2)
+        # A delayed lookup ACK using the same index can satisfy a GET.
+        # Never dispatch that independent GET or SET on this reply epoch.
+        with self.assertRaises(vbus.VBusTransientError):
+            session.read(ADDRESS, 1321)
+        with self.assertRaises(vbus.VBusTransientError):
+            session.write_verified(ADDRESS, 1321, 2, 12345)
+        sent = [
+            vbus.Datagram.decode(call.args[0]) for call in conn.sendall.call_args_list
+        ]
+        self.assertEqual([p.command for p in sent], [0x1100, 0x1100, 0x1100, 0x0300])
+        self.assertEqual(session.lookup_requests, 3)
+        self.assertEqual(session.mutation_requests, 0)
+        with self.assertRaises(vbus.VBusTransientError):
+            session.prepare_for_grant()
+
+    def test_distinct_master_and_target_release_and_periodic_contact(self):
+        target = 0x6651
+        conn = Mock()
+        conn.recv.side_effect = [
+            response(0x0500, source=target),
+            response(0x0500),
+            response(0x0100, 0, 12345),
+            response(0x0100, 0, 456, source=target),
+            response(0x0100, 0, 12345),
+            response(0x0100, 20, 7, source=target),
+            response(0x0500),
+        ]
+        session = vbus.VBusSession(conn)
+        with session.bus(target, master_address=ADDRESS):
+            self.assertEqual(session.read(target, 0), 456)
+            session._master_contacted_at -= vbus.MASTER_CONTACT_SECONDS + 1
+            self.assertEqual(session.read(target, 20), 7)
         sent = [
             vbus.Datagram.decode(call.args[0]) for call in conn.sendall.call_args_list
         ]
         self.assertEqual(
-            [p.command for p in sent], [0x1100, 0x1100, 0x1100, 0x0300, 0x0300]
+            [(p.destination, p.command, p.index) for p in sent],
+            [
+                (ADDRESS, 0x0300, 0),
+                (target, 0x0300, 0),
+                (ADDRESS, 0x0300, 0),
+                (target, 0x0300, 20),
+                (ADDRESS, 0x0600, 0),
+            ],
         )
-        self.assertEqual(session.lookup_requests, 3)
+        self.assertEqual(session.acquisition_stats["other_source_offers"], 1)
+        self.assertEqual(session.acquisition_stats["master_address"], ADDRESS)
+        self.assertEqual(session.acquisition_stats["target_address"], target)
+        self.assertEqual(session.release_offer["source"], ADDRESS)
+        self.assertEqual(session.release_confirmation, "controller_offer")
 
     def test_release_inactivity_recovery_never_transmits_a_third_release(self):
         conn = Mock()

@@ -380,6 +380,55 @@ class TelemetryContinuityTests(unittest.TestCase):
         owner.last_update_success = False
         self.assertEqual(candidates(owner, catalog, packet, 0, "gateway"), {})
 
+    def test_passive_comparison_preserves_http_authority_and_reports_receipt_age(self):
+        _, reconcile = load_sensor_properties()
+        namespace = reconcile.__globals__
+        namespace["monotonic"] = lambda: 100.0
+        path = SENSOR_SOURCE.with_name("__init__.py")
+        method = next(
+            node
+            for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
+            if isinstance(node, ast.FunctionDef)
+            and node.name == "compare_passive_broadcasts"
+        )
+        exec(  # noqa: S102
+            compile(ast.Module(body=[method], type_ignores=[]), str(path), "exec"),
+            namespace,
+        )
+        endpoint = namedtuple("Endpoint", "value unit")
+        data = {"a": endpoint(20, "W"), "b": endpoint(30, "W")}
+        owner = SimpleNamespace(
+            _passive_catalog=object(),
+            api=SimpleNamespace(
+                product_details={"serial": "gateway"},
+                passive_broadcast_snapshot=Mock(
+                    return_value=(2, 0, (("packet", 95.0, 2),))
+                ),
+            ),
+            passive_packet_candidates=Mock(
+                return_value={"a": endpoint(20, "W"), "b": endpoint(35, "W")}
+            ),
+            unobserved_module_keys=set(),
+            telemetry_observations={"old": "retained"},
+            fallback_keys={"old"},
+        )
+        namespace["http_field_identity"] = lambda key, endpoint: ("device", key)
+        namespace["measurement_value"] = lambda endpoint, unit: endpoint.value
+        compare = namespace["compare_passive_broadcasts"]
+        compare(owner, data)
+        result = owner.passive_observation
+        self.assertEqual(result["matched_field_count"], 2)
+        self.assertEqual(result["equal_value_count"], 1)
+        self.assertEqual(result["different_value_count"], 1)
+        self.assertEqual(result["oldest_matched_receipt_seconds"], 5)
+        self.assertFalse(result["live_authority"])
+        self.assertEqual(data["b"].value, 30)
+        self.assertEqual(owner.telemetry_observations, {"old": "retained"})
+        self.assertEqual(owner.fallback_keys, {"old"})
+        owner.api.passive_broadcast_snapshot.return_value = None
+        compare(owner, data)
+        self.assertEqual(owner.passive_observation, {"status": "stream_unavailable"})
+
     def test_unresolved_measurement_retry_is_bounded_and_exact(self):
         _, reconcile = load_sensor_properties()
         ns = reconcile.__globals__

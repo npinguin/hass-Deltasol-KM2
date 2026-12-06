@@ -8091,6 +8091,32 @@ class ParameterTests(unittest.TestCase):
             self.api.set_mode(telemetry(), cap, "Off")
         self.session.write_verified.assert_not_called()
 
+    def test_relay_write_combines_schema_with_first_live_preconditions(self):
+        for module_relay in (False, True):
+            with self.subTest(module=module_relay):
+                data = telemetry()
+                uid = UID
+                if module_relay:
+                    self.activate_modules()
+                    data = {**data, **module(1)}
+                    uid = M1_UID
+                cap = self.discover(data)[uid]
+                self.session.read_parameter_observations.reset_mock()
+                self.session.write_verified.reset_mock()
+                self.session.write_verified.return_value = 0
+                self.assertEqual(self.api.set_mode(data, cap, "Off").value, 0)
+                calls = self.session.read_parameter_observations.call_args_list
+                self.assertEqual(len(calls), 2 if module_relay else 1)
+                self.assertEqual(calls[0].kwargs["schema"], 86)
+                self.assertEqual(calls[0].args[1]["Schema"], 86)
+                if module_relay:
+                    self.assertIn("Modul1_Aktiviert", calls[0].args[1])
+                    self.assertNotIn("Schema", calls[1].args[1])
+                    self.assertIn(M1_NAME, calls[1].args[1])
+                else:
+                    self.assertIn(NAME, calls[0].args[1])
+                self.session.write_verified.assert_called_once()
+
     def test_auto_noop_uses_observed_value(self):
         cap = self.discover()[UID]
         self.assertEqual(self.api.set_mode(telemetry(), cap, "Auto").value, 2)
@@ -8158,7 +8184,7 @@ class ParameterTests(unittest.TestCase):
         self.assertEqual(len(parameters.device_inventory(data)), 2)
         self.assertEqual(set(self.discover(data)), {UID})
 
-    def test_read_only_resync_reacquires_on_the_same_authenticated_connection(self):
+    def test_read_only_resync_reacquires_on_a_fresh_authenticated_connection(self):
         transport = importlib.import_module(f"{PACKAGE}.vbus")
         connection = Mock()
         offer = transport.Datagram(0, 0x7112, 0x0500).encode()
@@ -8171,28 +8197,32 @@ class ParameterTests(unittest.TestCase):
             TimeoutError(),
             TimeoutError(),
             offer,
-            offer,
-            changeset,
-            reply,
-            offer,
         ]
-        session = transport.VBusSession(connection)
-        self.ctx.__enter__.return_value = session
+        recovered = Mock()
+        recovered.recv.side_effect = [offer, changeset, reply, offer]
+        self.ctx.__enter__.side_effect = [
+            transport.VBusSession(connection),
+            transport.VBusSession(recovered),
+        ]
         result = self.api._read_only_session(
             0x7112, lambda active: active.read(0x7112, 2019)
         )
         self.assertEqual(result, 2)
-        self.connect.assert_called_once()
+        self.assertEqual(self.connect.call_count, 2)
         commands = [
             transport.Datagram.decode(call.args[0]).command
-            for call in connection.sendall.call_args_list
+            for conn in (connection, recovered)
+            for call in conn.sendall.call_args_list
         ]
         self.assertEqual(
             commands,
             [0x0300, 0x0300, 0x0300, 0x0300, 0x0600, 0x0300, 0x0300, 0x0600],
         )
         health = self.api.transport_health()
-        self.assertEqual(health["sessions"], 1)
+        self.assertEqual(health["sessions"], 2)
+        self.assertEqual(health["failed_sessions"], 1)
+        self.assertEqual(health["successful_sessions"], 1)
+        self.assertEqual(health["tcp_connections"], 2)
         self.assertEqual(health["read_resync_attempts"], 1)
         self.assertEqual(health["read_resync_successes"], 1)
         self.assertEqual(health["release_attempts"], 2)
@@ -8214,18 +8244,24 @@ class ParameterTests(unittest.TestCase):
                     TimeoutError(),
                     TimeoutError(),
                     *(
-                        [offer, TimeoutError()]
+                        [offer]
                         if confirmed
                         else [TimeoutError(), TimeoutError(), TimeoutError()]
                     ),
                 ]
                 session = transport.VBusSession(connection)
-                self.ctx.__enter__.return_value = session
+                fresh = Mock()
+                fresh.recv.side_effect = TimeoutError()
+                self.ctx.__enter__.side_effect = [
+                    session,
+                    transport.VBusSession(fresh),
+                ]
                 api = parameters.RelayParameters("gateway", "secret")
                 with self.assertRaises(parameters.VBusTransientError):
                     api._read_only_session(
                         0x7112, lambda active: active.read(0x7112, 2019)
                     )
+                fresh.sendall.assert_not_called()
                 commands = [
                     transport.Datagram.decode(call.args[0]).command
                     for call in connection.sendall.call_args_list

@@ -16,8 +16,10 @@ SELF_ADDRESS = 0x0020
 VBUS_PORT = 7053
 CONTROLLER_INACTIVITY_SECONDS = 10
 OFFER_WINDOW_SECONDS = 0.4
+MASTER_CONTACT_SECONDS = 8
 READER_SOCKET_TIMEOUT = 0.5
-MAX_PENDING_FRAMES = 256
+MAX_WIRE_ROUTES = 256
+MAX_WIRE_TRACE = 256
 
 
 # Only fixed, integration-defined messages can leave the integration. Never
@@ -292,8 +294,18 @@ class VBusSession:
         self._reader_condition = Condition()
         self._reader_stopping = False
         self._reader_error = None
-        self._events = deque(maxlen=MAX_PENDING_FRAMES)
-        self._last_dropped_at = None
+        self._wait_filter = None
+        self._wait_result = None
+        self._wait_offers = False
+        self._pending_offer = None
+        self._wire_trace = deque(maxlen=MAX_WIRE_TRACE)
+        self._wire_trace_evictions = 0
+        self._parser_rejections = {"invalid": 0, "unknown": 0, "resync_bytes": 0}
+        # Bounded wire observations, not a second semantic telemetry store.
+        # The active waiter never consumes these independent broadcast copies.
+        self._broadcast_packets = {}
+        self._broadcast_count = 0
+        self._broadcast_evictions = 0
         self._sequence = 0
         self._reader_bytes = 0
         self._not_before = None
@@ -302,6 +314,12 @@ class VBusSession:
         self._read_lookup_cache = None
         self._initial_changeset = None
         self._offer_received = None
+        self._master_address = None
+        self._target_address = None
+        self._master_contacted_at = None
+        # A retry can leave another reply in flight on this TCP connection.
+        # It is not safe to use that reply for a later independent request.
+        self._ambiguous_replies = []
         self.reset_operation_metrics()
 
     def reset_operation_metrics(self):
@@ -320,6 +338,7 @@ class VBusSession:
         self.other_live_packets = 0
         self.other_release_offers = 0
         self.release_confirmation = None
+        self.release_offer = None
         self.release_failed = False
         self.acquisition_stats = None
         self._acquiring = False
@@ -356,17 +375,7 @@ class VBusSession:
                         return
                     frame = self._extract_live_frame()
                     while frame is not None:
-                        self._sequence += 1
-                        if len(self._events) == MAX_PENDING_FRAMES:
-                            self._last_dropped_at = self._events[0][2]
-                        self._events.append(
-                            (
-                                frame,
-                                self._frame_started_at,
-                                self._received_at,
-                                self._sequence,
-                            )
-                        )
+                        self._dispatch_frame(frame)
                         frame = self._extract_live_frame()
                     condition.notify_all()
                 try:
@@ -387,15 +396,118 @@ class VBusSession:
                 self._reader_error = error
                 condition.notify_all()
 
+    def _trace(self, direction, frame, disposition):
+        """Retain bounded wire metadata, never credentials or parameter values."""
+        if len(self._wire_trace) == MAX_WIRE_TRACE:
+            self._wire_trace_evictions += 1
+        self._wire_trace.append(
+            {
+                "direction": direction,
+                "sequence": self._sequence,
+                "monotonic": round(monotonic(), 6),
+                "ingress": self._frame_started_at if direction == "rx" else None,
+                "receipt": self._received_at if direction == "rx" else None,
+                "source": frame.source,
+                "destination": frame.destination,
+                "protocol": (
+                    0x20
+                    if isinstance(frame, Datagram)
+                    else 0x10
+                    if isinstance(frame, Packet)
+                    else 0x30
+                ),
+                "command": frame.command,
+                "index": frame.index if isinstance(frame, Datagram) else None,
+                "disposition": disposition,
+            }
+        )
+
+    def _match_frame(self, frame, started_at, received_at):
+        """Match at ingress under the single receive condition."""
+        if self._wait_filter is None or self._wait_result is not None:
+            return "idle"
+        if self._not_before is not None and (
+            started_at is None or started_at < self._not_before
+        ):
+            return "before_request"
+        self._last_frame_started_at = started_at
+        self._last_frame_received_at = received_at
+        if not self._wait_filter(frame):
+            return "unmatched"
+        self._wait_result = frame
+        if (
+            self._wait_offers
+            and isinstance(frame, Datagram)
+            and frame.command == 0x0500
+        ):
+            self._pending_offer = None
+        return "matched"
+
+    def _dispatch_frame(self, frame):
+        """Publish broadcasts independently; directly satisfy the armed waiter."""
+        self._sequence += 1
+        if isinstance(frame, Packet):
+            route = (frame.destination, frame.source, frame.command)
+            if (
+                route not in self._broadcast_packets
+                and len(self._broadcast_packets) == MAX_WIRE_ROUTES
+            ):
+                del self._broadcast_packets[next(iter(self._broadcast_packets))]
+                self._broadcast_evictions += 1
+            self._broadcast_packets.pop(route, None)
+            self._broadcast_packets[route] = (
+                frame,
+                self._received_at,
+                self._sequence,
+            )
+            self._broadcast_count += 1
+        if isinstance(frame, Datagram) and frame.command == 0x0500:
+            # One current offer, not an idle FIFO of obsolete grants.
+            self._pending_offer = (frame, self._frame_started_at, self._received_at)
+        disposition = self._match_frame(
+            frame, self._frame_started_at, self._received_at
+        )
+        self._trace("rx", frame, disposition)
+
+    def wire_diagnostics(self):
+        """Safe bounded evidence independent of active response consumption."""
+        with self._reader_condition:
+            return {
+                "received_bytes": self._reader_bytes,
+                "rx_sequence": self._sequence,
+                "parser_rejections": dict(self._parser_rejections),
+                "trace_evictions": self._wire_trace_evictions,
+                "frames": list(self._wire_trace),
+            }
+
+    def broadcast_snapshot(self):
+        """Read bounded live wire evidence without taking a grant or event."""
+        with self._reader_condition:
+            if (
+                self._reader is None
+                or self._reader_error is not None
+                or self._reader_stopping
+            ):
+                return None
+            return (
+                self._broadcast_count,
+                self._broadcast_evictions,
+                tuple(self._broadcast_packets.values()),
+            )
+
     def prepare_for_grant(self):
         """Check the retained socket; do not drain or reset its reader."""
         with self._reader_condition:
-            if self._reader_error is not None or self._reader_stopping:
+            if (
+                self._reader_error is not None
+                or self._reader_stopping
+                or self._ambiguous_replies
+            ):
                 raise VBusTransientError("VBus connection closed", "receive")
             self._not_before = None
 
     def _send_frame(self, frame, timeout):
-        """Fence prior ingress before sending; never change a live reader timeout."""
+        """Fence ingress at transmission after arming the correlated waiter."""
         if self._reader is None:
             self.connection.settimeout(timeout)
         else:
@@ -403,40 +515,68 @@ class VBusSession:
                 if self._reader_error is not None or self._reader_stopping:
                     raise VBusTransientError("VBus connection closed", "receive")
                 self._not_before = monotonic()
+                self._pending_offer = None
+                self._trace("tx", Datagram.decode(frame), "send_attempt")
         self.connection.sendall(frame)
 
-    def _read_frame(self, deadline):
-        """Take the next event from this socket, or decode a synchronous fixture."""
+    @contextmanager
+    def _listen(self, predicate, *, transmitting=False, offer=False):
+        """One short-lived waiter; matching occurs on the continuous reader.
+
+        The synchronous path uses the same predicate and decoder for the
+        dedicated passive socket and existing wire fixtures.
+        """
         if self._reader is None:
-            frame = self._next_live_frame(deadline)
-            self._last_frame_started_at = self._frame_started_at
-            self._last_frame_received_at = self._received_at
-            return frame
-        with self._reader_condition:
-            while True:
-                remaining = deadline - monotonic()
-                if remaining <= 0:
-                    raise TimeoutError("VBus response timed out")
-                if (
-                    self._not_before is not None
-                    and self._last_dropped_at is not None
-                    and self._last_dropped_at >= self._not_before
-                ):
-                    raise VBusTransientError("VBus connection closed", "receive")
-                if self._events:
-                    frame, started_at, received_at, _ = self._events.popleft()
-                    if self._not_before is not None and (
-                        started_at is None or started_at < self._not_before
-                    ):
-                        continue
-                    self._last_frame_started_at = started_at
-                    self._last_frame_received_at = received_at
-                    return frame
-                if self._reader_error is not None or self._reader_stopping:
-                    raise VBusTransientError(
-                        "VBus connection closed", "receive"
-                    ) from self._reader_error
-                self._reader_condition.wait(remaining)
+
+            def wait(timeout):
+                deadline = monotonic() + timeout
+                while True:
+                    frame = self._next_live_frame(deadline)
+                    self._last_frame_started_at = self._frame_started_at
+                    self._last_frame_received_at = self._received_at
+                    if predicate(frame):
+                        return frame
+
+            yield wait
+            return
+
+        condition = self._reader_condition
+        with condition:
+            if self._wait_filter is not None:
+                raise RuntimeError("Concurrent VBus waiter")
+            self._wait_filter = predicate
+            self._wait_result = None
+            self._wait_offers = offer
+            if transmitting:
+                # Not eligible until _send_frame establishes the boundary.
+                self._not_before = float("inf")
+            elif offer and self._pending_offer is not None:
+                pending = self._pending_offer
+                self._pending_offer = None
+                self._match_frame(*pending)
+            condition.notify_all()
+
+        def wait(timeout):
+            deadline = monotonic() + timeout
+            with condition:
+                while self._wait_result is None:
+                    if self._reader_error is not None or self._reader_stopping:
+                        raise VBusTransientError(
+                            "VBus connection closed", "receive"
+                        ) from self._reader_error
+                    remaining = deadline - monotonic()
+                    if remaining <= 0:
+                        raise TimeoutError("VBus response timed out")
+                    condition.wait(remaining)
+                return self._wait_result
+
+        try:
+            yield wait
+        finally:
+            with condition:
+                self._wait_filter = None
+                self._wait_result = None
+                self._wait_offers = False
 
     def _receive(self, deadline):
         remaining = deadline - monotonic()
@@ -473,27 +613,24 @@ class VBusSession:
         self.connection.sendall(b"DATA\r\n")
         self._line(deadline)
 
-    def _datagram(self, deadline):
-        """Use the shared decoder; only a datagram can satisfy an active wait."""
-        while True:
-            frame = self._read_frame(deadline)
-            if isinstance(frame, Datagram):
-                return frame
-            if self._acquiring and isinstance(frame, Packet):
-                key = (
-                    "controller_live_headers"
-                    if frame.source == self._acquisition_address
-                    else "other_live_headers"
-                )
-                self.acquisition_stats[key] += 1
+    def _datagram_matches(self, predicate, frame):
+        if isinstance(frame, Datagram):
+            return predicate(frame)
+        if self._acquiring and isinstance(frame, Packet):
+            key = (
+                "controller_live_headers"
+                if frame.source == self._acquisition_address
+                else "other_live_headers"
+            )
+            self.acquisition_stats[key] += 1
+        return False
 
     def receive_matching(self, predicate, timeout):
-        """Ignore unrelated and corrupt frames until the bounded deadline."""
-        deadline = monotonic() + timeout
-        while True:
-            packet = self._datagram(deadline)
-            if predicate(packet):
-                return packet
+        """Wait for a live offer, including the latest unconsumed idle offer."""
+        with self._listen(
+            lambda frame: self._datagram_matches(predicate, frame), offer=True
+        ) as wait:
+            return wait(timeout)
 
     def request(
         self,
@@ -504,9 +641,22 @@ class VBusSession:
         *,
         replies=(0x0100,),
         acquisition=False,
+        master_contact=False,
     ):
         """Correlate replies; only established read requests may retransmit."""
         self._initial_changeset = None
+        if (
+            not acquisition
+            and not master_contact
+            and self._master_address is not None
+            and self._master_address != self._target_address
+            and address == self._target_address
+            and monotonic() - self._master_contacted_at >= MASTER_CONTACT_SECONDS
+        ):
+            # Java customizer contacts a distinct offering master periodically.
+            # Only a positively supplied master/target route may use this path.
+            self.request(self._master_address, 0x0300, master_contact=True)
+            self._master_contacted_at = monotonic()
         mutating = command & 0xFF80 in (0x0200, 0x0400, 0x1500) or command in (
             0x1400,
             0x1402,
@@ -515,7 +665,13 @@ class VBusSession:
         read_only = command in (0x1100, 0x1300) or command & 0xFF80 == 0x0300
         # The offer window is not a reusable grant. The initial changeset
         # request is sent once; a missed response requires passive recovery.
-        timeouts = (0.5,) if acquisition else (0.5, 1.0, 1.5) if read_only else (1.5,)
+        timeouts = (
+            (0.5,)
+            if acquisition or master_contact
+            else (0.5, 1.0, 1.5)
+            if read_only
+            else (1.5,)
+        )
         frame = Datagram(address, SELF_ADDRESS, command, index, value).encode()
 
         def matches(packet):
@@ -530,6 +686,16 @@ class VBusSession:
                 )
             )
 
+        if any(matches(packet) for packet in self._ambiguous_replies):
+            # Neither a GET nor a SET ACK contains a wire transaction ID.
+            # Do not transmit another matching command on this connection.
+            raise VBusTransientError(
+                "VBus parameter response failed",
+                "response",
+                command=command,
+                index=index,
+            )
+
         for attempt, timeout in enumerate(timeouts):
             if command == 0x1100:
                 self.lookup_requests += 1
@@ -542,31 +708,41 @@ class VBusSession:
                     raise VBusTransientError("VBus bus acquisition failed", "acquire")
             if mutating:
                 self.mutation_requests += 1
-            try:
-                self._send_frame(frame, timeout)
-            except (OSError, VBusError) as error:
-                if mutating:
-                    raise VBusError("VBus write outcome uncertain") from error
-                raise VBusTransientError(
-                    "VBus command send failed", "send", command=command, index=index
-                ) from error
-            try:
-                return self.receive_matching(matches, timeout)
-            except (OSError, VBusError) as error:
-                if mutating:
-                    raise VBusError("VBus write outcome uncertain") from error
-                timed_out = isinstance(error, TimeoutError) or (
-                    isinstance(error, VBusTransientError)
-                    and str(error) == "VBus response timed out"
-                )
-                if timed_out and attempt + 1 < len(timeouts):
-                    continue
-                raise VBusTransientError(
-                    "VBus parameter response failed",
-                    "response",
-                    command=command,
-                    index=index,
-                ) from error
+            with self._listen(
+                lambda frame: self._datagram_matches(matches, frame),
+                transmitting=True,
+            ) as wait:
+                try:
+                    self._send_frame(frame, timeout)
+                except (OSError, VBusError) as error:
+                    if mutating:
+                        raise VBusError("VBus write outcome uncertain") from error
+                    raise VBusTransientError(
+                        "VBus command send failed", "send", command=command, index=index
+                    ) from error
+                try:
+                    reply = wait(timeout)
+                    if attempt:
+                        # Even a successful retry may leave an older same-key
+                        # reply outstanding. A different key can still be read,
+                        # but later grants require a fresh connection.
+                        self._ambiguous_replies.append(reply)
+                    return reply
+                except (OSError, VBusError) as error:
+                    if mutating:
+                        raise VBusError("VBus write outcome uncertain") from error
+                    timed_out = isinstance(error, TimeoutError) or (
+                        isinstance(error, VBusTransientError)
+                        and str(error) == "VBus response timed out"
+                    )
+                    if timed_out and attempt + 1 < len(timeouts):
+                        continue
+                    raise VBusTransientError(
+                        "VBus parameter response failed",
+                        "response",
+                        command=command,
+                        index=index,
+                    ) from error
 
     def resolve(self, address, name):
         """Resolve a known parameter name to the actual controller index."""
@@ -641,8 +817,10 @@ class VBusSession:
         while True:
             start = self.buffer.find(b"\xaa")
             if start == -1:
+                self._parser_rejections["resync_bytes"] += len(self.buffer)
                 self._drop_prefix(len(self.buffer))
             elif start:
+                self._parser_rejections["resync_bytes"] += start
                 self._drop_prefix(start)
             if len(self.buffer) < 6:
                 return None
@@ -654,6 +832,7 @@ class VBusSession:
                 try:
                     size = kind.size(self.buffer[:header_size])
                 except VBusError:
+                    self._parser_rejections["invalid"] += 1
                     self._drop_prefix(1)
                     continue
                 decode = kind.decode
@@ -661,10 +840,12 @@ class VBusSession:
                 size = 16
                 decode = Datagram.decode
             else:
+                self._parser_rejections["unknown"] += 1
                 self._drop_prefix(1)
                 continue
             next_sync = self.buffer.find(b"\xaa", 1, size)
             if next_sync != -1:
+                self._parser_rejections["invalid"] += 1
                 self._drop_prefix(next_sync)
                 continue
             if len(self.buffer) < size:
@@ -672,6 +853,7 @@ class VBusSession:
             try:
                 frame = decode(self.buffer[:size])
             except VBusError:
+                self._parser_rejections["invalid"] += 1
                 self._drop_prefix(1)
                 continue
             self._frame_started_at = (
@@ -690,56 +872,57 @@ class VBusSession:
         raise TimeoutError("VBus response timed out")
 
     def receive_packet(self, timeout=5):
-        """Receive a broadcast only, with local monotonic receipt evidence.
+        """Receive a broadcast only, with local monotonic receipt evidence."""
+        with self._listen(lambda frame: isinstance(frame, (Packet, Telegram))) as wait:
+            return wait(timeout), self._last_frame_received_at
 
-        This does not transmit on the bus. A copied active reply never becomes
-        a broadcast or authorizes a transaction on another connection.
-        Receipt time is not a controller measurement timestamp.
-        """
-        deadline = monotonic() + timeout
-        while True:
-            frame = self._read_frame(deadline)
-            if isinstance(frame, (Packet, Telegram)):
-                return frame, self._last_frame_received_at
+    def _master_returned(self, address, frame):
+        """Only expected master traffic proves return; other traffic vetoes retry."""
+        if isinstance(frame, Datagram):
+            if frame.command == 0x0500:
+                if frame.source == address and frame.destination in (0, SELF_ADDRESS):
+                    self.release_confirmation = "controller_offer"
+                    self.release_offer = {
+                        "source": frame.source,
+                        "destination": frame.destination,
+                        "received_at_monotonic": self._last_frame_received_at,
+                    }
+                    return True
+                self.other_release_offers += 1
+        elif isinstance(frame, Packet) and frame.source == address:
+            self.release_confirmation = "controller_live_packet"
+            return True
+        elif isinstance(frame, (Packet, Telegram)):
+            self.other_live_packets += 1
+        return False
 
     def _wait_for_master(self, address, timeout):
-        """Observe the expected master return via live data or a fresh offer."""
-        deadline = monotonic() + timeout
-        while True:
-            frame = self._read_frame(deadline)
-            if isinstance(frame, Datagram):
-                # A new offer is evidence of resumed scheduling, not our grant.
-                if frame.command == 0x0500:
-                    if frame.source == address and frame.destination in (
-                        0,
-                        SELF_ADDRESS,
-                    ):
-                        self.release_confirmation = "controller_offer"
-                        return
-                    self.other_release_offers += 1
-            elif isinstance(frame, Packet) and frame.source == address:
-                self.release_confirmation = "controller_live_packet"
-                return
-            elif isinstance(frame, (Packet, Telegram)):
-                # Any validated broadcast means the stream is not silent.
-                # A telegram is never proof of the expected master's return.
-                self.other_live_packets += 1
+        """Observe the expected master after uncertain acquisition."""
+        with self._listen(lambda frame: self._master_returned(address, frame)) as wait:
+            wait(timeout)
 
     @contextmanager
-    def bus(self, address):
-        """Acquire by a correlated changeset response, not by an offer alone."""
+    def bus(self, address, *, master_address=None):
+        """Acquire the verified offering master for an explicit parameter target.
+
+        The caller must positively identify a distinct master before using
+        it. The default retains the existing same-controller route.
+        """
+        master = address if master_address is None else master_address
         self._initial_changeset = None
         started = monotonic()
-        self._acquisition_address = address
-        self.prepare_for_grant()
+        self._acquisition_address = master
         received_before = self._reader_bytes
         self.acquisition_stats = {
             "received_bytes": len(self.buffer) if self._reader is None else 0,
+            "master_address": master,
+            "target_address": address,
             "controller_live_headers": 0,
             "other_live_headers": 0,
             "non_offer_datagrams": 0,
             "other_source_offers": 0,
             "other_destination_offers": 0,
+            "stale_offers": 0,
             "accepted_offers": 0,
             "confirmed_grants": 0,
             "recovery_confirmation": None,
@@ -748,7 +931,7 @@ class VBusSession:
         def offered(packet):
             if packet.command != 0x0500:
                 key = "non_offer_datagrams"
-            elif packet.source != address:
+            elif packet.source != master:
                 key = "other_source_offers"
             elif packet.destination not in (0, SELF_ADDRESS):
                 key = "other_destination_offers"
@@ -759,6 +942,7 @@ class VBusSession:
                     else monotonic()
                 )
                 if observed is None or monotonic() - observed > OFFER_WINDOW_SECONDS:
+                    self.acquisition_stats["stale_offers"] += 1
                     return False
                 self.acquisition_stats["accepted_offers"] += 1
                 self._offer_received = observed
@@ -768,6 +952,7 @@ class VBusSession:
 
         self._acquiring = True
         try:
+            self.prepare_for_grant()
             self.receive_matching(offered, 20)
         except (OSError, VBusError) as error:
             raise VBusTransientError(
@@ -782,14 +967,14 @@ class VBusSession:
             self.phase_seconds["acquire"] = monotonic() - started
         started = monotonic()
         try:
-            changeset = self.request(address, 0x0300, acquisition=True).value
+            changeset = self.request(master, 0x0300, acquisition=True).value
         except (OSError, VBusError) as error:
             # The first request might have arrived but the response may be
             # lost. Do not transmit a release or any other request on assumed
             # ownership. The controller returns after inactivity; observe
             # normal traffic before the outer owner can open another grant.
             try:
-                self._wait_for_master(address, CONTROLLER_INACTIVITY_SECONDS)
+                self._wait_for_master(master, CONTROLLER_INACTIVITY_SECONDS)
             except (OSError, VBusError):
                 pass
             else:
@@ -803,70 +988,77 @@ class VBusSession:
             ) from error
         self.phase_seconds["grant_confirmation"] = monotonic() - started
         self.acquisition_stats["confirmed_grants"] = 1
-        self._initial_changeset = (address, changeset)
+        self._initial_changeset = (master, changeset)
+        self._master_address = master
+        self._target_address = address
+        self._master_contacted_at = monotonic()
         try:
             yield self
         except BaseException as error:
             self.phase_seconds["operation"] = monotonic() - started
             try:
-                self._release(address)
+                self._release(master)
             except (OSError, VBusError):
                 error.add_note("VBus bus release also failed")
             raise
         else:
             self.phase_seconds["operation"] = monotonic() - started
-            self._release(address)
+            self._release(master)
         finally:
             self._initial_changeset = None
+            self._master_address = None
+            self._target_address = None
+            self._master_contacted_at = None
             self.grant_intervals.append((started, monotonic()))
 
     def _release(self, address):
-        """Retry release only on silence, never repeat a parameter write.
-
-        Other live traffic or offers are not proof of the expected master's
-        return. If observed, wait rather than sending another release on an
-        active bus.
-        """
+        """Keep one armed release waiter across the bounded recovery windows."""
         started = monotonic()
         self.release_failed = True
         self.release_confirmation = None
+        self.release_offer = None
         self.other_live_packets = 0
         self.other_release_offers = 0
         last_send = started
         try:
-            for attempt, timeout in enumerate((1.5, 1.5)):
-                if attempt == 0 or not (
-                    self.other_live_packets or self.other_release_offers
-                ):
-                    self._send_frame(
-                        Datagram(address, SELF_ADDRESS, 0x0600).encode(), 2
-                    )
-                    self.release_attempts += 1
-                    last_send = monotonic()
-                try:
-                    self._wait_for_master(address, timeout)
-                except TimeoutError:
-                    if attempt == 1:
-                        # Both reference response windows elapsed. Observe
-                        # controller inactivity recovery, without sending a
-                        # third release or replaying a parameter operation.
-                        self.release_deadline_misses += 1
-                        remaining = CONTROLLER_INACTIVITY_SECONDS - (
-                            monotonic() - last_send
-                        )
-                        recovery_started = monotonic()
-                        try:
-                            self._wait_for_master(address, remaining)
-                        finally:
-                            self.phase_seconds["release_recovery"] = (
-                                monotonic() - recovery_started
+            with self._listen(
+                lambda frame: self._master_returned(address, frame),
+                transmitting=True,
+            ) as wait:
+                for attempt, timeout in enumerate((1.5, 1.5)):
+                    with self._reader_condition:
+                        if self._wait_result is not None:
+                            self.release_failed = False
+                            return
+                        if attempt == 0 or not (
+                            self.other_live_packets or self.other_release_offers
+                        ):
+                            self._send_frame(
+                                Datagram(address, SELF_ADDRESS, 0x0600).encode(), 2
                             )
-                        self.release_recoveries += 1
+                            self.release_attempts += 1
+                            last_send = monotonic()
+                    try:
+                        wait(timeout)
+                    except TimeoutError:
+                        if attempt == 1:
+                            self.release_deadline_misses += 1
+                            remaining = CONTROLLER_INACTIVITY_SECONDS - (
+                                monotonic() - last_send
+                            )
+                            recovery_started = monotonic()
+                            try:
+                                wait(remaining)
+                            finally:
+                                self.phase_seconds["release_recovery"] = (
+                                    monotonic() - recovery_started
+                                )
+                            self.release_recoveries += 1
+                            self.release_failed = False
+                            return
+                    else:
                         self.release_failed = False
                         return
-                else:
-                    self.release_failed = False
-                    return
         except (OSError, VBusError) as error:
             raise VBusTransientError(
                 "VBus release not confirmed", "release", command=0x0600
@@ -1148,8 +1340,9 @@ def open_vbus(host, password, *, continuous=True):
 def open_passive_vbus(host, password):
     """Own a dedicated authenticated socket and expose only broadcast receive.
 
-    Connection lifetime and reconnect policy belong to the caller. The existing
-    active parameter session retains exclusive grant and transaction ownership.
+    The caller continuously consumes the socket; no background reader or
+    response waiter competes for its bytes. The existing active parameter
+    session retains exclusive grant and transaction ownership.
     """
-    with open_vbus(host, password) as session:
+    with open_vbus(host, password, continuous=False) as session:
         yield session.receive_packet

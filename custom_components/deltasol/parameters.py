@@ -1935,10 +1935,17 @@ def _observed_values(observed, expected):
     }
 
 
-def _checked_parameters(session, profile, changeset, expected):
+def _checked_parameters(session, profile, changeset, expected, *, schema=None):
     """Resolve dynamically and verify the reference layout."""
+    if schema is not None:
+        expected = {"Schema": schema, **expected}
     found = session.read_parameter_observations(
-        profile.address, expected, changeset, strict=True, expected=expected
+        profile.address,
+        expected,
+        changeset,
+        strict=True,
+        expected=expected,
+        **({"schema": schema} if schema is not None else {}),
     )
     if any(
         result.status == "layout_mismatch"
@@ -1946,9 +1953,12 @@ def _checked_parameters(session, profile, changeset, expected):
         for name, result in found.items()
     ):
         raise VBusError("Unrecognized controller parameter layout")
-    return {
+    values = {
         name: result.value for name, result in found.items() if result.status == "read"
     }
+    if schema is not None and "Schema" not in values:
+        raise VBusError("Unrecognized controller parameter layout")
+    return values
 
 
 def _read_actor_dependencies(
@@ -2568,17 +2578,36 @@ def _group_capabilities(group, controller, device, numbers, changeset, values, s
 
 
 def _read_group(
-    session, profile, changeset, group, controller, device, numbers, module_flags=None
+    session,
+    profile,
+    changeset,
+    group,
+    controller,
+    device,
+    numbers,
+    module_flags=None,
+    *,
+    verify_schema=False,
 ):
     """Read presence and registration before any module relay parameters."""
     flags = dict(group.flags)
+    schema = profile.schema_index if verify_schema else None
+    expected = {"Schema": schema, **flags} if flags and schema is not None else flags
     observed = (
         session.read_parameter_observations(
-            profile.address, flags, changeset, expected=flags
+            profile.address,
+            expected,
+            changeset,
+            expected=expected,
+            **({"schema": schema} if schema is not None else {}),
         )
         if flags
         else {}
     )
+    if flags and schema is not None:
+        anchor = observed.pop("Schema", None)
+        if anchor is None or anchor.index != schema or anchor.status != "read":
+            raise VBusError("Unrecognized controller parameter layout")
     status, source, evidence = _group_registration(
         profile, changeset, group, controller, device, observed
     )
@@ -2587,7 +2616,11 @@ def _read_group(
     if source is None:
         return status, {}
     values = _checked_parameters(
-        session, profile, changeset, _relay_parameters(group, numbers)
+        session,
+        profile,
+        changeset,
+        _relay_parameters(group, numbers),
+        schema=schema if not flags else None,
     )
     return _group_capabilities(
         group, controller, device, numbers, changeset, values, source
@@ -2859,6 +2892,14 @@ class RelayParameters:
         """Return an immutable snapshot without blocking the event loop."""
         return self._health
 
+    def broadcast_snapshot(self):
+        """Observe the current connection without waiting for the grant lock."""
+        session = self._connection_session
+        if session is None:
+            return None
+        snapshot = session.broadcast_snapshot()
+        return snapshot if session is self._connection_session else None
+
     def timing(self):
         """Effective timing, without acquiring a transport grant."""
         profile = self._timing_profile
@@ -3055,8 +3096,31 @@ class RelayParameters:
             if real_session and isinstance(session.acquisition_stats, dict)
             else None
         )
+        wire = session.wire_diagnostics() if real_session else None
+        if isinstance(wire, dict):
+            wire = {
+                **wire,
+                "connection_epoch": previous["tcp_connections"] + int(not reused),
+                "session_finished_at": finished_at,
+            }
+        else:
+            wire = None
         self._health = {
             **previous,
+            "last_wire_trace": wire,
+            "last_failed_wire_trace": (
+                wire
+                if error is not None and wire is not None
+                else previous.get("last_failed_wire_trace")
+            ),
+            "last_successful_mutation_wire_trace": (
+                wire
+                if mutation
+                and error is None
+                and wire is not None
+                and session.mutation_requests > 0
+                else previous.get("last_successful_mutation_wire_trace")
+            ),
             "active_session_started_at": None,
             "last_session_started_at": previous["active_session_started_at"],
             "last_session_finished_at": finished_at,
@@ -3091,6 +3155,7 @@ class RelayParameters:
                     "release_recovered": bool(
                         real_session and session.release_recoveries
                     ),
+                    "release_offer": (session.release_offer if real_session else None),
                     "phase_seconds": {k: round(v, 3) for k, v in phases.items()},
                 },
             ),
@@ -3238,30 +3303,40 @@ class RelayParameters:
                 self._health = {**self._health, "last_inter_grant_seconds": inter_grant}
 
     def _read_only_session(self, address, operation, *, probe_gap=None):
-        """One bounded same-connection resync after a confirmed release."""
-        with self._session(
-            address, acquire=False, reuse=True, probe_gap=probe_gap
-        ) as session:
-            session.read_resync_attempts = 0
-            session.read_resync_successes = 0
+        """One bounded read-only resync on a fresh TCP reply epoch."""
+        resync = False
+        with self._lock:
             try:
-                with session.bus(address), session.read_only_lookup_cache():
-                    result = operation(session)
-            except VBusTransientError as error:
-                if (
-                    error.phase != "response"
-                    or session.release_failed is not False
-                    or session.release_confirmation
-                    not in ("controller_offer", "controller_live_packet")
-                ):
+                with self._session(
+                    address, acquire=False, reuse=True, probe_gap=probe_gap
+                ) as session:
+                    try:
+                        with session.bus(address), session.read_only_lookup_cache():
+                            return operation(session)
+                    except VBusTransientError as error:
+                        resync = (
+                            error.phase == "response"
+                            and session.release_failed is False
+                            and session.release_confirmation
+                            in ("controller_offer", "controller_live_packet")
+                        )
+                        if resync:
+                            session.read_resync_attempts += 1
+                        # The failed session closes before another grant.
+                        raise
+            except VBusTransientError:
+                if not resync:
                     raise
-                session.read_resync_attempts += 1
-                # The earlier bus grant has ended. Await a new offer, then
-                # restart the entire read-only operation, not just one value.
+            # A release alone cannot disambiguate a delayed same-key reply.
+            # Restart the entire read-only operation on a new socket, never
+            # replay any mutation or transfer an uncertain grant.
+            with self._session(
+                address, acquire=False, reuse=True, probe_gap=probe_gap
+            ) as session:
                 with session.bus(address), session.read_only_lookup_cache():
                     result = operation(session)
                 session.read_resync_successes += 1
-            return result
+                return result
 
     def discover(
         self,
@@ -4424,7 +4499,8 @@ class RelayParameters:
                     profile.address, reuse=True, mutation=True
                 ) as session:
                     try:
-                        current = current_contract(session, wanted)
+                        with session.read_only_lookup_cache():
+                            current = current_contract(session, wanted)
                     except ConfigurationConstraintRejected as error:
                         # A rejected request has not written anything. Let the
                         # context manager prove release before reporting it.
@@ -4506,10 +4582,9 @@ class RelayParameters:
             changeset = session.read(profile.address, 0)
             if changeset != capability.changeset:
                 raise VBusError("Controller changeset changed; rediscover first")
-            if "Schema" not in _checked_parameters(
-                session, profile, changeset, {"Schema": profile.schema_index}
-            ):
-                raise VBusError("Unrecognized controller parameter layout")
+            # The first scoped precondition batch includes the exact Schema
+            # anchor, avoiding a separate pair of changeset reads. Module
+            # presence still precedes relay reads, and no value is cached.
             _, relays = _read_group(
                 session,
                 profile,
@@ -4518,6 +4593,7 @@ class RelayParameters:
                 controller,
                 capability.device,
                 (capability.number,),
+                verify_schema=True,
             )
             current = relays.get(capability.unique_id)
             if current is None or current.index != capability.index:

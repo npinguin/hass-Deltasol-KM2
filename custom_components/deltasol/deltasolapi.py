@@ -321,6 +321,12 @@ class DeltasolApi:
         product = self.product or (self.product_details or {}).get("product")
         return self._parameters is not None and product in ("km2", "dl2plus")
 
+    def passive_broadcast_snapshot(self):
+        """Observe broadcasts on the existing authenticated parameter socket."""
+        if self.supports_parameter_access:
+            return self._parameters.broadcast_snapshot()
+        return None
+
     def parameter_transport_health(self):
         """Cached, sanitized transport metrics, independent of HTTP state."""
         return self._parameters.transport_health() if self._parameters else None
