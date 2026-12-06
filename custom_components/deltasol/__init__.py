@@ -287,7 +287,10 @@ async def _async_setup_coordinator(hass, config_entry, coordinator):
         command_only=config_entry.options.get(CONF_VBUS_COMMAND_ONLY) is True,
         performance_test=VBusPerformanceTest(
             periodic=config_entry.options.get(CONF_VBUS_PERFORMANCE, True),
-            keep_connected=config_entry.options.get(CONF_KEEP_CONNECTED, True),
+            keep_connected=(
+                config_entry.options.get(CONF_KEEP_CONNECTED, True)
+                and not coordinator.api.dedicated_passive_stream
+            ),
             maximum_load=config_entry.options.get(CONF_VBUS_MAX_LOAD, 0),
             release_version=str(integration.version) if integration.version else None,
             gateway_revision=tuple(
@@ -2386,6 +2389,16 @@ class DeltasolTelemetryCoordinator(DataUpdateCoordinator):
             or (not self.api.dedicated_passive_stream and task is None)
         ):
             return
+        performance = self._http_runtime.performance_test
+        retain = (
+            self.api.parameter_timing().get("connection_retention")
+            == "until_fault_or_unload"
+        )
+        if performance.keep_connected != retain:
+            if performance.active:
+                performance.finish("context_changed", datetime.now(UTC))
+            performance.keep_connected = retain
+            self.api.configure_parameter_timing(None)
         self._passive_connection_task = self.hass.async_create_task(
             run_parameter_job(self.hass, self.api.refresh_passive_connection)
         )
@@ -5552,7 +5565,9 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                     self._protocol_test_stop = None
                 self._protocol_test_task = None
 
-        self._protocol_test_task = self.hass.async_create_task(run())
+        self._protocol_test_task = self.hass.async_create_task(
+            run(), eager_start=False
+        )
         return self.protocol_test_status(user_id)
 
     def protocol_test_status(self, user_id):
@@ -5580,7 +5595,8 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
         """Read one immutable completed result row, without issuing a command."""
         status = self.protocol_test_status(user_id)
         if (
-            status.get("run_id") != run_id
+            not run_id
+            or status.get("run_id") != run_id
             or self._protocol_test_task is not None
         ):
             raise HomeAssistantError("Protocol test result is unavailable")
