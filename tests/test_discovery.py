@@ -61,6 +61,66 @@ def menu():
     </root>""".encode()
 
 
+class PacketCatalogTests(unittest.TestCase):
+    def test_signed_scaled_and_truncated_field(self):
+        field = catalog.PacketField(
+            "000_2_0",
+            "DegreesCelsius",
+            1,
+            1,
+            ((0, 0, 255, 0, 1), (1, 0, 255, 1, 256)),
+        )
+        self.assertEqual(field.decode(bytes.fromhex("85ff")), -12.3)
+        self.assertEqual(field.decode(bytes.fromhex("0000")), 0)
+        self.assertIsNone(field.decode(bytes.fromhex("85")))
+        with self.assertRaisesRegex(catalog.CatalogError, "digest"):
+            catalog.parse_packet_catalog(b"invalid")
+
+    @unittest.skipUnless(
+        os.environ.get("VBUS_SPECIFICATION"), "real VBus specification not provided"
+    )
+    def test_pinned_vbus_packet_catalog(self):
+        parsed = catalog.load_packet_catalog(os.environ["VBUS_SPECIFICATION"])
+        self.assertEqual(len(parsed.templates), 360)
+        self.assertEqual(sum(len(row.fields) for row in parsed.templates), 6157)
+        routes = (
+            (0x0010, 0x7112, 0x0100, 41),
+            (0x0010, 0x7113, 0x0100, 12),
+            (0x0010, 0x7131, 0x0100, 5),
+            (0x0010, 0x7E61, 0x0100, 11),
+            (0x6651, 0x7112, 0x0200, 26),
+            (0x7112, 0x6651, 0x0100, 6),
+            (0x6654, 0x7112, 0x0200, 26),
+        )
+        for destination, source, command, count in routes:
+            with self.subTest(route=(destination, source, command)):
+                packet = vbus.Packet(destination, source, command, b"")
+                self.assertEqual(len(parsed.fields_for(packet)), count)
+                self.assertEqual(parsed.decode(packet), {})
+        payload = bytearray(72)
+        payload[:4] = bytes.fromhex("85ffd700")
+        payload[36:38] = bytes.fromhex("7b00")
+        payload[40] = 80
+        payload[52] = 0x82
+        packet = vbus.Packet(0x0010, 0x7112, 0x0100, bytes(payload))
+        values = parsed.decode(packet)
+        self.assertEqual(len(values), 41)
+        self.assertEqual(values["000_2_0"], -12.3)
+        self.assertEqual(values["002_2_0"], 21.5)
+        self.assertEqual(values["036_2_0"], 1.23)
+        self.assertEqual(values["040_1_0"], 80)
+        self.assertEqual(values["052_4_0"], 130)
+        self.assertEqual(values["052_1_1"], 0)
+        self.assertEqual(values["052_1_2"], 1)
+        self.assertEqual(values["052_1_128"], 1)
+        self.assertEqual(
+            parsed.decode(replace(packet, payload=bytes(payload[:3]))),
+            {"000_2_0": -12.3},
+        )
+        self.assertEqual(parsed.decode(replace(packet, source=0x0001)), {})
+        self.assertEqual(parsed.decode(vbus.Datagram(0x10, 0x7112, 0x0100)), {})
+
+
 class CommunicationDiagnosticsTests(unittest.TestCase):
     def test_error_rates_require_completed_evidence(self):
         empty = diagnostics.communication_error_rates(0, 0, ())

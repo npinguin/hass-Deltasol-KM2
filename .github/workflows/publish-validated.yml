@@ -254,6 +254,9 @@ jobs:
           RPT="$RUNNER_TEMP/BXPLUS_2.08.zip"
           curl --fail --location --retry 2 --connect-timeout 10 --max-time 60 https://www.mastersolar.rs/wp-content/uploads/2021/02/BXPLUS_2.08.zip -o "$RPT"
           echo "1bcc59cac3d4176c68de255fced3b95840bada06db33b0bdae0cddb007a9f079  $RPT" | sha256sum -c -
+          VSF="$RUNNER_TEMP/vbus_specification.vsf"
+          curl --fail --location --retry 1 --connect-timeout 10 --max-time 30 https://raw.githubusercontent.com/danielwippermann/resol-vbus/ca988669c4bdb4f264f1432075523e77c6740d84/src/vbus_specification.vsf -o "$VSF"
+          echo "5895a28248adc88c099a562d2754f61c0dac5c3106f3cfc53c76351b367a8cbe  $VSF" | sha256sum -c -
       - name: Source regression — discovery and commissioning
         if: ${{ !cancelled() && steps.catalogue.outcome == 'success' }}
         run: bash tests/qualify_phase.sh regression discovery
@@ -726,6 +729,9 @@ jobs:
           RPT="$RUNNER_TEMP/BXPLUS_2.08.zip"
           curl --fail --location --retry 1 --connect-timeout 10 --max-time 30 https://www.mastersolar.rs/wp-content/uploads/2021/02/BXPLUS_2.08.zip -o "$RPT"
           echo "1bcc59cac3d4176c68de255fced3b95840bada06db33b0bdae0cddb007a9f079  $RPT" | sha256sum -c -
+          VSF="$RUNNER_TEMP/vbus_specification.vsf"
+          curl --fail --location --retry 1 --connect-timeout 10 --max-time 30 https://raw.githubusercontent.com/danielwippermann/resol-vbus/ca988669c4bdb4f264f1432075523e77c6740d84/src/vbus_specification.vsf -o "$VSF"
+          echo "5895a28248adc88c099a562d2754f61c0dac5c3106f3cfc53c76351b367a8cbe  $VSF" | sha256sum -c -
       - uses: astral-sh/ruff-action@v4.1.0
         with:
           version: "0.17.6"

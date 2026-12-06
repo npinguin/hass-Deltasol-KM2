@@ -4,6 +4,7 @@ import hashlib
 import io
 import os
 import re
+import struct
 import tempfile
 import xml.etree.ElementTree as ET
 import zipfile
@@ -15,13 +16,18 @@ from urllib.error import URLError
 from urllib.parse import urlsplit
 from urllib.request import urlopen
 
-from .vbus import parameter_hash
+from .vbus import Packet, parameter_hash
 
 BX_PLUS_SHA256 = "1bcc59cac3d4176c68de255fced3b95840bada06db33b0bdae0cddb007a9f079"
 BX_PLUS_MENU = "BXPLUS_2.08/BXPlus_208-Menu.xml"
 BX_PLUS_CHANGESET = 0x2734DABC
 MAX_ARCHIVE = 32 * 1024 * 1024
 MAX_XML = 64 * 1024 * 1024
+VBUS_SPECIFICATION_SHA256 = (
+    "5895a28248adc88c099a562d2754f61c0dac5c3106f3cfc53c76351b367a8cbe"
+)
+VBUS_SPECIFICATION_SIZE = 647548
+VBUS_SPECIFICATION_DATECODE = 20240922
 SENSITIVE = re.compile(
     r"passw|kennwort|pin(code)?|secret|credential|auth|token|api.?key|"
     r"zugangscode|zugriffscode|servicecode|installercode|access.?code|"
@@ -68,6 +74,182 @@ class CatalogMissing(CatalogError):
 
 class CatalogUnavailable(CatalogError):
     """Temporary catalogue I/O failure, distinct from rejected content."""
+
+
+@dataclass(frozen=True)
+class PacketField:
+    """Native wire metadata, not canonical property identity or availability."""
+
+    field_id: str
+    unit_code: str | None
+    precision: int
+    type_id: int
+    # Offset, right shift, mask, signed byte, integer weight.
+    parts: tuple[tuple[int, int, int, int, int], ...]
+
+    def decode(self, payload):
+        """Decode only complete fields; never turn a truncated value into zero."""
+        if not self.parts or any(offset >= len(payload) for offset, *_ in self.parts):
+            return None
+        value = 0
+        for offset, shift, mask, signed, factor in self.parts:
+            byte = payload[offset]
+            if signed and byte >= 128:
+                byte -= 256
+            if mask != 255:
+                byte &= mask
+            value += (byte >> shift) * factor
+        return value / 10**self.precision if self.precision else value
+
+
+@dataclass(frozen=True)
+class PacketTemplate:
+    """One exact native route mask and field definition set."""
+
+    destination: int
+    destination_mask: int
+    source: int
+    source_mask: int
+    command: int
+    fields: tuple[PacketField, ...]
+
+    def matches(self, packet):
+        return (
+            packet.destination & self.destination_mask
+            == self.destination & self.destination_mask
+            and packet.source & self.source_mask == self.source & self.source_mask
+            and packet.command == self.command
+        )
+
+
+@dataclass(frozen=True)
+class PacketCatalog:
+    """Static VBus 1.0 specification; no value cache or HA ownership."""
+
+    templates: tuple[PacketTemplate, ...]
+
+    def fields_for(self, packet):
+        if not isinstance(packet, Packet):
+            return ()
+        matches = [template for template in self.templates if template.matches(packet)]
+        # Ambiguous routes cannot authorize a semantic mapping.
+        return matches[0].fields if len(matches) == 1 else ()
+
+    def decode(self, packet):
+        return {
+            field.field_id: value
+            for field in self.fields_for(packet)
+            if (value := field.decode(packet.payload)) is not None
+        }
+
+
+def parse_packet_catalog(data):
+    """Read pinned VSF 20240922; do not bundle or execute vendor data.
+
+    Format reference: MIT resol-vbus specification-file.js at
+    ca988669c4bdb4f264f1432075523e77c6740d84. The existing semantic mapping
+    remains authoritative; field IDs alone do not specify byte encoding.
+    """
+    if (
+        len(data) != VBUS_SPECIFICATION_SIZE
+        or hashlib.sha256(data).hexdigest() != VBUS_SPECIFICATION_SHA256
+    ):
+        raise CatalogError("Unsupported VBus specification digest")
+    return _parse_verified_packet_catalog(data)
+
+
+@lru_cache(maxsize=1)
+def _parse_verified_packet_catalog(data):
+    def table(count, offset, layout):
+        row = struct.Struct(layout)
+        end = offset + count * row.size
+        if count < 0 or offset < 0 or end > len(data):
+            raise CatalogError("Invalid VBus specification table")
+        return row.iter_unpack(memoryview(data)[offset:end])
+
+    try:
+        checksum_a, checksum_b, length, version, offset = struct.unpack_from(
+            "<HHIII", data
+        )
+        if checksum_a != checksum_b or length != len(data) or version != 1:
+            raise CatalogError("Invalid VBus specification header")
+        (
+            datecode,
+            text_count,
+            text_offset,
+            _localized_count,
+            _localized_offset,
+            unit_count,
+            unit_offset,
+            _device_count,
+            _device_offset,
+            packet_count,
+            packet_offset,
+        ) = struct.unpack_from("<11i", data, offset)
+        if datecode != VBUS_SPECIFICATION_DATECODE:
+            raise CatalogError("Unsupported VBus specification datecode")
+        text_pointers = tuple(row[0] for row in table(text_count, text_offset, "<i"))
+
+        def text(index):
+            if not 0 <= index < len(text_pointers):
+                raise CatalogError("Invalid VBus specification text index")
+            start = text_pointers[index]
+            if not 0 <= start < len(data):
+                raise CatalogError("Invalid VBus specification text offset")
+            return data[start : data.index(b"\x00", start)].decode("utf-8")
+
+        units = {
+            unit_id: text(code)
+            for unit_id, _, code, _ in table(unit_count, unit_offset, "<4i")
+        }
+        templates = []
+        for dest, dest_mask, src, src_mask, command, count, start in table(
+            packet_count, packet_offset, "<HHHHH2xii"
+        ):
+            fields = []
+            seen = set()
+            for field, _, unit, precision, type_id, parts_count, parts_offset in table(
+                count, start, "<7i"
+            ):
+                field_id = text(field)
+                parts = tuple(table(parts_count, parts_offset, "<IbBBxq"))
+                if (
+                    field_id in seen
+                    or not 0 <= precision <= 6
+                    or not parts
+                    or any(
+                        byte >= 508
+                        or not 0 <= shift <= 7
+                        or not mask
+                        or signed not in (0, 1)
+                        for byte, shift, mask, signed, _ in parts
+                    )
+                ):
+                    raise CatalogError("Invalid VBus specification field")
+                seen.add(field_id)
+                fields.append(
+                    PacketField(field_id, units.get(unit), precision, type_id, parts)
+                )
+            templates.append(
+                PacketTemplate(dest, dest_mask, src, src_mask, command, tuple(fields))
+            )
+        return PacketCatalog(tuple(templates))
+    except (struct.error, UnicodeError, ValueError) as err:
+        if isinstance(err, CatalogError):
+            raise
+        raise CatalogError("Invalid VBus specification") from err
+
+
+def load_packet_catalog(path):
+    """Load exact locally acquired metadata, independently of live values."""
+    try:
+        with open(path, "rb") as stream:
+            data = stream.read(VBUS_SPECIFICATION_SIZE + 1)
+    except FileNotFoundError as err:
+        raise CatalogMissing("VBus specification not cached") from err
+    except OSError as err:
+        raise CatalogUnavailable("VBus specification unavailable") from err
+    return parse_packet_catalog(data)
 
 
 def source_for(address, changeset):
