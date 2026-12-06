@@ -3232,6 +3232,55 @@ class ParameterTests(unittest.TestCase):
         )
         self.assertEqual({cap.setting.owner_relay for cap in observed.values()}, {1})
 
+    def test_fixed_relay_dependency_reads_settle_only_verified_inactive_controls(self):
+        self.session.read.return_value = 0x2734DABC
+        self.activate_modules()
+        settings = bx_plus.BX_PLUS_PUMP_SETTINGS[10:12]
+        role = settings[0].optional_role
+        self.values[role.name] = (role.index, 2)
+        for setting, value in zip(settings, (30, 80), strict=True):
+            self.values[setting.name] = (setting.index, value)
+        data = {**telemetry(), **module(1)}
+        hints = {role.name: parameters.ParameterObservation(role.index, 2, "read")}
+        initial = self.api.discover(data, hints)
+        names = {setting.name for setting in settings}
+        self.assertTrue(
+            names.issubset(cap.setting.name for cap in initial.configuration.values())
+        )
+        previous = initial.invalidate_configuration(names)
+        for speed, mode, inactive in (
+            (0, 2, True),
+            (0, 4, True),
+            (None, 2, False),
+            (1, 3, False),
+            (1, 2, False),
+        ):
+            with self.subTest(speed=speed, mode=mode):
+                self.values[M1_NAME] = (2173, mode)
+                if speed is None:
+                    self.values.pop(M1_SPEED, None)
+                else:
+                    self.values[M1_SPEED] = (2169, speed)
+                result = self.api.discover(
+                    data,
+                    hints,
+                    previous=previous,
+                    scope=parameters.RefreshScope(names=frozenset(names)),
+                ).reconcile(previous)
+                self.assertEqual(
+                    {
+                        name
+                        for name in names
+                        if result.property_reasons.get(name) == "inactive"
+                    },
+                    names if inactive else set(),
+                )
+                self.assertEqual(
+                    result.unresolved_control_reads(previous, names),
+                    set() if inactive or (speed == 1 and mode == 2) else names,
+                )
+        self.session.write_verified.assert_not_called()
+
     def test_pump_speed_requires_registered_speed_controlled_pump_and_pair(self):
         self.session.read.return_value = 0x2734DABC
         self.activate_modules()

@@ -658,6 +658,8 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
                 setting, state, confirmed=bool(cap and availability == "available")
             )
             role, priority = capability_role(setting, state, depth)
+            if row.unique_id == f"{entry.entry_id}_configuration_discovery":
+                role = "configuration_discovery"
             if routes and all(
                 "/command/" in capability_identities.get(key, "")
                 for key, _, _ in routes

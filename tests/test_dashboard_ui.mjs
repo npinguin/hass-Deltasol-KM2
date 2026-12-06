@@ -20,7 +20,7 @@ function model(admin=false,engineering=false){
     {entity_id:"sensor.temperature",depth:"status",section:"overview",kind:"sensor"},
     {entity_id:"select.heating",depth:"controls",section:"heating",kind:"select",control:true},
     {entity_id:"text.week",depth:"settings",section:"schedule",kind:"text",control:admin,schedule:true},
-    {entity_id:"button.discovery",depth:"engineering",section:"overview",kind:"button",control:engineering}
+    {entity_id:"button.discovery",depth:"engineering",section:"overview",role:"configuration_discovery",kind:"button",control:engineering}
   ]}]}];
   panel._hass={language:"nl",states:{"sensor.temperature":{state:"42",attributes:{unit_of_measurement:"°C"}},"select.heating":{state:"Auto",attributes:{}},"text.week":{state:"08:00-10:00",attributes:{}},"button.discovery":{state:"unknown",attributes:{}}}};
   return panel;
@@ -688,6 +688,14 @@ test("capture failure and retry progress are independent from live selector cove
   assert.ok(p.summary().includes(p.t("capture_pause_requested")));
   p.current().health.capture={status:"incomplete",scanned:128,total:512,error:"parameter_error"};
   assert.ok(p.summary().includes(p.t("capture_incomplete")));
+  assert.ok(p.summary().includes('data-action="button.discovery"'));
+  p.current().health.capture={status:"complete",scanned:512,total:512};
+  assert.ok(p.summary().includes('data-action="button.discovery"'));
+  assert.ok(!p.cards().includes('data-action="button.discovery"'));
+  delete p.current().health.capture;
+  assert.ok(p.summary().includes('data-action="button.discovery"'));
+  p.row("button.discovery").control=false;
+  assert.ok(!p.summary().includes('data-action="button.discovery"'));
   p.tab="overview";
   assert.ok(p.summary().includes(p.t("telemetry_ok")));
   assert.ok(!p.summary().includes("parameter_error"));
