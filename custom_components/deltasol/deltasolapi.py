@@ -273,8 +273,7 @@ class DeltasolApi:
                         # Only the firmware with positive dual-stream field
                         # evidence gets the new topology. Legacy stays intact.
                         self._parameters.fresh_grants = (
-                            product == "km2"
-                            and product_details["version"] == "2.0.8"
+                            product == "km2" and product_details["version"] == "2.0.8"
                         )
                     _LOGGER.debug(f"Product Details: {product_details}")
                 else:
