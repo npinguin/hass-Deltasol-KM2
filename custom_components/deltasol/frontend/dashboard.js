@@ -1524,6 +1524,11 @@ class ResolDashboard extends HTMLElement {
         body+=metric(load,"Communication load","observed_percent"," %");
         if(timing.connection_retention)body+=metric(timing,"Active TCP","connection_retention");
         else body+=metric(a,"Connection reuse","connection_reuse_percent"," %");
+        const passive=a.passive_observation||{};
+        if(passive.status){
+          body+=metric(passive,"Passive telemetry","status");
+          technical+=metric(passive,"Passive source","source")+metric(passive,"Observed packets","packet_count")+metric(passive,"Observed packet routes","route_count")+metric(passive,"Matched fields","matched_field_count")+metric(passive,"Relevant HTTP fields","relevant_http_field_count")+metric(passive,"Equal sampled values","equal_value_count")+metric(passive,"Different sampled values","different_value_count")+metric(passive,"Oldest matched receipt","oldest_matched_receipt_seconds"," s")+metric(passive,"Newest matched receipt","newest_matched_receipt_seconds"," s");
+        }
         technical+=metric(load,"Effective communication load","target_percent"," %")+metric(a,"Connection reuse","connection_reuse_percent"," %");
         if(a.post_write_recovery)technical+=dateLine("Last write release",a.post_write_recovery.released_at)+dateLine("Renewal completed",a.post_write_recovery.finished_at);
         technical+=metric(load,"Maximum communication load","maximum_percent"," %")+metric(load,"Benchmark communication load","benchmark_percent"," %")+metric(load,"Load observation window","window_seconds"," s")+metric(load,"Own grant time","occupied_seconds"," s")+metric(timing,"Operating refresh target","operational_target_seconds"," s")+metric(timing,"Coordinator refresh interval","coordinator_refresh_seconds"," s");
