@@ -3463,6 +3463,7 @@ class RelayParameters:
                     self._connection_session = context.__enter__()
                     self._connection_context = context
                 session = self._connection_session
+                session.single_release = self.fresh_grants
                 connect_seconds = 0.0 if reused else monotonic() - started
                 if reused:
                     session.reset_operation_metrics()
