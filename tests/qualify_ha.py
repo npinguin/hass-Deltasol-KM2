@@ -8791,8 +8791,12 @@ async def keep_connected_lifecycle(
         with patch.object(
             type(retiring), "async_update_listeners", new=observe_publication
         ):
+            visible = result["data_schema"].schema
+            submitted = {
+                key: value for key, value in options.items() if key in visible
+            }
             result = await flow.async_configure(
-                result["flow_id"], {**options, "keep_connected": enabled}
+                result["flow_id"], {**submitted, "keep_connected": enabled}
             )
             assert result["type"] == "create_entry"
             await hass.async_block_till_done()
