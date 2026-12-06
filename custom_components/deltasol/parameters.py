@@ -3403,7 +3403,9 @@ class RelayParameters:
                 if test_stop is not None and test_stop.is_set():
                     raise VBusError("Protocol test stopped")
                 if acquire:
-                    grant = session.bus(address, raw_test=True) if raw_test else session.bus(address)
+                    grant = (
+                    session.bus(address, raw_test=True) if raw_test else session.bus(address)
+                )
                     with grant:
                         yield session
                 else:
@@ -4792,7 +4794,7 @@ class RelayParameters:
         """Use the existing serialized session with no native parameter discovery."""
         mutation = kind == "grant" and any(raw_mutation(frame) for frame, _ in commands)
         if stop.is_set():
-            return None
+            return
         with self._lock:
             if passive and self._test_observer is None:
                 context = open_passive_vbus(
@@ -4837,7 +4839,6 @@ class RelayParameters:
             finally:
                 if self._test_observer is not None:
                     result["passive"] = self._test_observer[1]()
-        return None
 
     def protocol_test_step(
         self, telemetry, capability, kind, commands, reuse, passive, stop, result
