@@ -173,6 +173,32 @@ def http_communication_summary(telemetry):
     }
 
 
+def selector_wait_reason(runtime):
+    """Explain current pending live Discovery using existing admission evidence."""
+    relay = runtime.vbus_coordinator
+    if not relay or not relay.data or not relay.data.selector_coverage["pending"]:
+        return None
+    if not runtime.coordinator.last_update_success:
+        return "telemetry_unavailable"
+    api = runtime.coordinator.api
+    if (
+        not relay.last_update_success
+        or (api.parameter_transport_health() or {}).get(
+            "consecutive_transport_failures", 0
+        )
+    ):
+        return "parameter_unavailable"
+    if relay.has_priority_control_work():
+        return "selectors_wait_controls"
+    if relay._capture_waiting:
+        return "selectors_wait_capture"
+    if relay._commissioning or runtime.performance_test.active:
+        return "selectors_wait_calibration"
+    if api.parameter_load_wait() > 0:
+        return "selectors_wait_budget"
+    return None
+
+
 def vbus_communication_summary(runtime):
     """Read the existing immutable transport snapshot; do not open a grant."""
     health = runtime.coordinator.api.parameter_transport_health() or {}
@@ -1120,6 +1146,7 @@ async def async_get_config_entry_diagnostics(hass, entry):
             "live_selector_coverage": (
                 discovery or RelayDiscovery(None, {}, {})
             ).selector_coverage,
+            "live_selector_wait_reason": selector_wait_reason(runtime),
             "comparison_checkpoint_rejected": runtime.rejected_previous is not None,
             "transport": api.parameter_transport_health(),
             "communication": vbus_communication_summary(runtime),
