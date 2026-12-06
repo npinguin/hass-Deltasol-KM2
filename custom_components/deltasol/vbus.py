@@ -157,6 +157,7 @@ class VBusSession:
         self.connection = connection
         self.buffer = bytearray()
         self._read_lookup_cache = None
+        self._initial_changeset = None
         self.reset_operation_metrics()
 
     def reset_operation_metrics(self):
@@ -278,28 +279,21 @@ class VBusSession:
             if predicate(packet):
                 return packet
 
-    def request(self, address, command, index=0, value=0, *, replies=(0x0100,)):
-        """Send exactly once and correlate the response to its address and ID."""
-        if command == 0x1100:
-            self.lookup_requests += 1
-        elif command & 0xFF80 == 0x0300:
-            self.read_requests += 1
+    def request(
+        self, address, command, index=0, value=0, *, replies=(0x0100,), acquisition=False
+    ):
+        """Correlate replies; only established read requests may retransmit."""
+        self._initial_changeset = None
         mutating = command & 0xFF80 in (0x0200, 0x0400, 0x1500) or command in (
             0x1400,
             0x1402,
             0x1404,
         )
-        self.connection.settimeout(2)
-        try:
-            self.connection.sendall(
-                Datagram(address, SELF_ADDRESS, command, index, value).encode()
-            )
-        except OSError as error:
-            if mutating:
-                raise VBusError("VBus write outcome uncertain") from error
-            raise VBusTransientError(
-                "VBus command send failed", "send", command=command, index=index
-            ) from error
+        read_only = command in (0x1100, 0x1300) or command & 0xFF80 == 0x0300
+        # The offer window is not a reusable grant. The initial changeset
+        # request is sent once; a missed response requires passive recovery.
+        timeouts = (0.5,) if acquisition else (0.5, 1.0, 1.5) if read_only else (1.5,)
+        frame = Datagram(address, SELF_ADDRESS, command, index, value).encode()
 
         def matches(packet):
             return (
@@ -313,17 +307,37 @@ class VBusSession:
                 )
             )
 
-        try:
-            return self.receive_matching(matches, 2)
-        except (OSError, VBusError) as error:
-            if mutating:
-                raise VBusError("VBus write outcome uncertain") from error
-            raise VBusTransientError(
-                "VBus parameter response failed",
-                "response",
-                command=command,
-                index=index,
-            ) from error
+        for attempt, timeout in enumerate(timeouts):
+            if command == 0x1100:
+                self.lookup_requests += 1
+            elif command & 0xFF80 == 0x0300:
+                self.read_requests += 1
+            self.connection.settimeout(timeout)
+            try:
+                self.connection.sendall(frame)
+            except OSError as error:
+                if mutating:
+                    raise VBusError("VBus write outcome uncertain") from error
+                raise VBusTransientError(
+                    "VBus command send failed", "send", command=command, index=index
+                ) from error
+            try:
+                return self.receive_matching(matches, timeout)
+            except (OSError, VBusError) as error:
+                if mutating:
+                    raise VBusError("VBus write outcome uncertain") from error
+                timed_out = isinstance(error, TimeoutError) or (
+                    isinstance(error, VBusTransientError)
+                    and str(error) == "VBus response timed out"
+                )
+                if timed_out and attempt + 1 < len(timeouts):
+                    continue
+                raise VBusTransientError(
+                    "VBus parameter response failed",
+                    "response",
+                    command=command,
+                    index=index,
+                ) from error
 
     def resolve(self, address, name):
         """Resolve a known parameter name to the actual controller index."""
@@ -372,6 +386,11 @@ class VBusSession:
         """
         if type(subindex) is not int or not 0 <= subindex <= 127:
             raise VBusError("Invalid VBus parameter subindex")
+        if index == 0 and subindex == 0 and self._initial_changeset is not None:
+            owner, changeset = self._initial_changeset
+            self._initial_changeset = None
+            if owner == address:
+                return changeset
         ack = 0x0100 | subindex
         reply = self.request(
             address,
@@ -449,7 +468,8 @@ class VBusSession:
 
     @contextmanager
     def bus(self, address):
-        """Acquire only the expected controller's offer; release in all cases."""
+        """Acquire by a correlated changeset response, not by an offer alone."""
+        self._initial_changeset = None
         started = monotonic()
         self._acquisition_address = address
         self.acquisition_stats = {
@@ -487,6 +507,22 @@ class VBusSession:
             self.phase_seconds["acquire"] = monotonic() - started
         started = monotonic()
         try:
+            changeset = self.request(address, 0x0300, acquisition=True).value
+        except (OSError, VBusError) as error:
+            # The first request might have arrived but the response may be
+            # lost. Do not transmit a release or any other request on assumed
+            # ownership. The controller returns after inactivity; observe
+            # normal traffic before the outer owner can open another grant.
+            try:
+                self._wait_for_master(address, 10)
+            except (OSError, VBusError):
+                pass
+            raise VBusTransientError(
+                "VBus bus acquisition failed", "acquire", command=0x0300, index=0
+            ) from error
+        self.phase_seconds["grant_confirmation"] = monotonic() - started
+        self._initial_changeset = (address, changeset)
+        try:
             yield self
         except BaseException as error:
             self.phase_seconds["operation"] = monotonic() - started
@@ -499,6 +535,7 @@ class VBusSession:
             self.phase_seconds["operation"] = monotonic() - started
             self._release(address)
         finally:
+            self._initial_changeset = None
             self.grant_intervals.append((started, monotonic()))
 
     def _release(self, address):
@@ -514,7 +551,7 @@ class VBusSession:
         self.other_live_packets = 0
         self.other_release_offers = 0
         try:
-            for attempt, timeout in enumerate((1.5, 4.5)):
+            for attempt, timeout in enumerate((1.5, 1.5)):
                 if attempt == 0 or not (
                     self.other_live_packets or self.other_release_offers
                 ):

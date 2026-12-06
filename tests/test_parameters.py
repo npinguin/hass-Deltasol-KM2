@@ -8012,7 +8012,7 @@ class ParameterTests(unittest.TestCase):
                 )
                 self.assertEqual(api.transport_health()["read_resync_successes"], 0)
 
-    def test_keep_connected_reuses_only_confirmed_read_grants(self):
+    def test_keep_connected_reuses_confirmed_read_and_relay_write_grants(self):
         self.api.keep_connected = True
         self.session.release_failed = False
         self.session.release_confirmation = "controller_live_packet"
@@ -8027,10 +8027,35 @@ class ParameterTests(unittest.TestCase):
                 self.assertEqual(health["sessions"], 3)
                 self.assertEqual(health["tcp_connections"], 1)
                 self.assertEqual(health["reused_connections"], 2)
+                with self.api._session(0x7112, reuse=True, mutation=True):
+                    pass
+                self.connect.assert_called_once()
+                self.assertFalse(self.api._last_read_released)
                 with self.api._session(0x7112):
                     pass
                 self.assertEqual(self.connect.call_count, 2)
                 self.assertEqual(self.ctx.__exit__.call_count, 2)
+            finally:
+                self.api.close()
+
+    def test_keep_connected_repeated_relay_set_and_auto(self):
+        self.api.keep_connected = True
+        self.session.release_failed = False
+        self.session.release_confirmation = "controller_live_packet"
+        with patch.object(parameters, "Timer"):
+            try:
+                cap = self.discover()[UID]
+                for _ in range(10):
+                    self.session.write_verified.return_value = 4
+                    cap = self.api.set_mode(telemetry(), cap, "On")
+                    self.assertEqual(cap.current_option, "On")
+                    self.values[NAME] = (2019, 4)
+                    self.session.write_verified.return_value = 2
+                    cap = self.api.set_mode(telemetry(), cap, "Auto")
+                    self.assertEqual(cap.current_option, "Auto")
+                    self.values[NAME] = (2019, 2)
+                self.connect.assert_called_once()
+                self.assertEqual(self.session.write_verified.call_count, 20)
             finally:
                 self.api.close()
 

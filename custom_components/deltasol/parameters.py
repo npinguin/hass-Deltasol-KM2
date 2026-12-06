@@ -2956,14 +2956,18 @@ class RelayParameters:
         }
 
     @contextmanager
-    def _session(self, address, *, acquire=True, reuse=False, probe_gap=None):
-        """Serialize grants; reuse only a positively released read connection."""
+    def _session(
+        self, address, *, acquire=True, reuse=False, mutation=False, probe_gap=None
+    ):
+        """Serialize grants; retain only a positively released connection."""
         with self._lock:
             waiting = monotonic()
-            if probe_gap is not None and (not reuse or not 0 <= probe_gap <= 5):
+            if probe_gap is not None and (
+                not reuse or mutation or not 0 <= probe_gap <= 5
+            ):
                 raise ValueError("Invalid read-only timing trial")
             delay = self.cooldown_remaining(probe_gap=probe_gap)
-            if not reuse and self._last_session_end is not None:
+            if (not reuse or mutation) and self._last_session_end is not None:
                 # Scalar read probes do not establish post-write settling or
                 # safe accelerated mutation/reconnect behavior.
                 delay = max(
@@ -3039,6 +3043,7 @@ class RelayParameters:
                     self._close_connection()
                 self._last_read_released = (
                     reuse
+                    and not mutation
                     and failure is None
                     and session is not None
                     and session.release_failed is False
@@ -4212,7 +4217,9 @@ class RelayParameters:
             attempted = False
             try:
                 rejection = None
-                with self._session(profile.address) as session:
+                with self._session(
+                    profile.address, reuse=True, mutation=True
+                ) as session:
                     try:
                         current = current_contract(session, wanted)
                     except ConfigurationConstraintRejected as error:
@@ -4292,7 +4299,9 @@ class RelayParameters:
             raise VBusError("Relay capability or controller identity changed")
         if option not in capability.options:
             raise VBusError("Unsupported relay mode")
-        with self._session(profile.address) as session:
+        with self._session(
+            profile.address, reuse=True, mutation=True
+        ) as session:
             changeset = session.read(profile.address, 0)
             if changeset != capability.changeset:
                 raise VBusError("Controller changeset changed; rediscover first")
