@@ -205,6 +205,7 @@ class HttpConnectionReuseTests(unittest.TestCase):
                 "_http_request",
                 "_reset_http_connection",
                 "close_http_connection",
+                "close_passive_connection",
                 "fetch_data",
             )
         ]
@@ -231,7 +232,9 @@ class HttpConnectionReuseTests(unittest.TestCase):
         session_factory.return_value.close.assert_called_once_with()
         client._http_request("GET", "http://test")
         self.assertEqual(session_factory.call_count, 2)
+        client._parameters = SimpleNamespace(close_passive=Mock())
         client.close_http_connection()
+        client._parameters.close_passive.assert_called_once_with()
         with self.assertRaisesRegex(RuntimeError, "closed"):
             client._http_request("GET", "http://test")
         self.assertEqual(session_factory.call_count, 2)
