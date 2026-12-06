@@ -8597,6 +8597,85 @@ class ParameterTests(unittest.TestCase):
         finally:
             self.api.close()
 
+    def test_fresh_relay_set_auto_uses_separate_released_grants(self):
+        self.api.fresh_grants = True
+        self.api.keep_connected = True
+        self.session.release_failed = False
+        self.session.release_confirmation = "controller_live_packet"
+        self.activate_modules()
+        self.values[M1_SPEED] = (2169, 0)
+        data = {**telemetry(), **module(1)}
+        for uid, name, index in (
+            (UID, NAME, 2019),
+            (M1_UID, M1_NAME, 2173),
+        ):
+            cap = self.discover(data)[uid]
+            for option, value in (("On", 4), ("Auto", 2), ("Off", 0), ("Auto", 2)):
+                with self.subTest(uid=uid, option=option):
+                    self.connect.reset_mock()
+                    self.ctx.__exit__.reset_mock()
+                    self.session.write_ack.reset_mock()
+                    self.session.read_parameter_observations.reset_mock()
+
+                    def ack(address, actual_index, wanted, *, name=name, index=index):
+                        self.assertEqual((address, actual_index), (0x7112, index))
+                        self.assertEqual(self.connect.call_count, 1)
+                        self.ctx.__exit__.assert_not_called()
+                        self.values[name] = (index, wanted)
+
+                    def observe(address, names, changeset, **kwargs):
+                        if self.session.write_ack.called:
+                            self.assertEqual(self.connect.call_count, 2)
+                            self.ctx.__exit__.assert_called_once()
+                        return self.observe_parameters(
+                            address, names, changeset, **kwargs
+                        )
+
+                    self.session.write_ack.side_effect = ack
+                    self.session.read_parameter_observations.side_effect = observe
+                    cap = self.api.set_mode(data, cap, option)
+                    self.assertEqual(cap.current_option, option)
+                    self.assertEqual(cap.value, value)
+                    self.assertEqual(self.connect.call_count, 2)
+                    self.assertEqual(self.ctx.__exit__.call_count, 2)
+                    self.session.write_ack.assert_called_once_with(0x7112, index, value)
+                    self.session.write_verified.assert_not_called()
+                    self.session.read_parameter_observations.side_effect = (
+                        self.observe_parameters
+                    )
+            self.connect.reset_mock()
+            self.session.write_ack.reset_mock()
+            self.assertEqual(self.api.set_mode(data, cap, "Auto").value, 2)
+            self.connect.assert_called_once()
+            self.session.write_ack.assert_not_called()
+
+    def test_fresh_relay_readback_failure_never_replays_write(self):
+        self.api.fresh_grants = True
+        self.session.release_failed = False
+        self.session.release_confirmation = "controller_live_packet"
+        cap = self.discover()[UID]
+        self.connect.reset_mock()
+        # The write ACK alone cannot establish the requested mode.
+        with self.assertRaisesRegex(parameters.VBusError, "readback differs"):
+            self.api.set_mode(telemetry(), cap, "On")
+        self.assertEqual(self.connect.call_count, 2)
+        self.session.write_ack.assert_called_once_with(0x7112, 2019, 4)
+        self.session.write_verified.assert_not_called()
+
+    def test_fresh_relay_unconfirmed_release_prevents_readback(self):
+        self.api.fresh_grants = True
+        self.session.release_failed = False
+        self.session.release_confirmation = "controller_live_packet"
+        cap = self.discover()[UID]
+        self.connect.reset_mock()
+        self.session.bus.return_value.__exit__.side_effect = (
+            parameters.VBusTransientError("VBus release not confirmed", "release")
+        )
+        with self.assertRaisesRegex(parameters.VBusError, "release not confirmed"):
+            self.api.set_mode(telemetry(), cap, "On")
+        self.connect.assert_called_once()
+        self.session.write_ack.assert_called_once_with(0x7112, 2019, 4)
+
     def test_keep_connected_repeated_relay_set_and_auto(self):
         self.api.keep_connected = True
         self.session.release_failed = False
