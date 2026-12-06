@@ -3530,8 +3530,15 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
         test = self.runtime.performance_test
         if not test.due(datetime.now(UTC)):
             return
-        for index in range(PERFORMANCE_REPEATS):
+        # The first grant may establish adjacency without contributing a gap
+        # sample. Use one more already-planned workload grant only if needed.
+        for index in range(PERFORMANCE_REPEATS + 1):
             if index:
+                if index == PERFORMANCE_REPEATS and all(
+                    test._timing_sample(sample)
+                    for sample in test.samples[-PERFORMANCE_REPEATS:]
+                ):
+                    break
                 # A repeat is not entitled to another grant simply because
                 # a benchmark is running. Preserve the existing observation
                 # deadline and leave the owner available to foreground work.
@@ -3971,6 +3978,12 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                         and (
                             test.commissioning_status == "not_started" or test.due(now)
                         )
+                        and (
+                            test.active
+                            or self._commissioning
+                            or test.commissioning_status == "not_started"
+                            or not previous.selector_coverage["pending"]
+                        )
                         and not self._calibration_block_reason(previous)
                         and self.api.parameter_load_wait() <= 0
                         and bool(
@@ -4036,6 +4049,10 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                             rotate
                             and previous.inventory_cursor is None
                             and previous.inventory_pending is None
+                            and (
+                                not previous.capabilities
+                                or not previous.selector_coverage["pending"]
+                            )
                         ),
                         rotate_inventory=rotate,
                         monitoring_disabled=disabled,
@@ -4888,11 +4905,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             # A verified readback can coexist with stale HTTP. Refresh the
             # required identity before a new command, never bypass it.
             try:
-                live = await self.telemetry.async_action_telemetry(
-                    capability,
-                    refresh=capability.registration_source
-                    == "activation_and_observed_module",
-                )
+                live = await self.telemetry.async_action_telemetry(capability)
             except HomeAssistantError:
                 if not self.closing and not self.runtime.closing:
                     self._pending_relay_recovery.add(unique_id)

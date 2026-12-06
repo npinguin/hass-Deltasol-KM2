@@ -8702,6 +8702,7 @@ class ActionCompletionTests(unittest.IsolatedAsyncioTestCase):
             namespace,
         )
         await namespace["_async_set_mode"](owner, uid, "Auto")
+        owner.telemetry.async_action_telemetry.assert_awaited_once_with(prior)
         owner._async_confirm_action_dependencies.assert_awaited_once()
         job.assert_awaited_once()
         owner.hass.async_create_task.assert_not_called()
@@ -9067,6 +9068,7 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
             "inventory_cursor_pending",
             "timed_startup",
             "timed_queued",
+            "timed_pending_discovery",
             "timed_active",
             "timed_capture",
             "timed_manual",
@@ -9452,6 +9454,32 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                     snapshot.due_scope.return_value = parameters.RefreshScope(
                         names=frozenset({"operating"})
                     )
+                    if phase == "timed_pending_discovery":
+                        snapshot.selector_coverage = {"pending": 153}
+                        snapshot.capabilities = {"relay": snapshot.known_relays["relay"]}
+                        order = []
+
+                        async def pending_read(*_, **kwargs):
+                            selected = kwargs["scope"]
+                            order.append("P3" if selected.rotate_inventory else "P1")
+                            self.assertFalse(selected.relays)
+                            if selected.rotate_inventory:
+                                snapshot.selector_coverage = {"pending": 137}
+                            return snapshot
+
+                        namespace["refresh_relay_modes"] = AsyncMock(
+                            side_effect=pending_read
+                        )
+                        try:
+                            self.assertIs(await refresh(owner), snapshot)
+                            self.assertEqual(order, ["P1", "P3"])
+                            self.assertEqual(snapshot.selector_coverage["pending"], 137)
+                            self.assertIsNone(owner._last_full_attempt)
+                            owner._async_performance_cycle.assert_awaited_once()
+                        finally:
+                            snapshot.selector_coverage = {"pending": 0}
+                            snapshot.capabilities = {}
+                        continue
                     if phase.startswith("timed_mixed_fallback"):
                         # No published fallback value yet: an admitted P2 read
                         # must defeat a pending optional timing reservation.
@@ -10157,6 +10185,13 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
             compile(ast.Module(body=[method], type_ignores=[]), str(path), "exec"),
             namespace,
         )
+        owner = SimpleNamespace(
+            action_telemetry=fresh,
+            has_action_identity=lambda _cap, live: live is fresh,
+            async_refresh=AsyncMock(),
+        )
+        self.assertIs(await namespace["async_action_telemetry"](owner, capability), fresh)
+        owner.async_refresh.assert_not_awaited()
         for replacement in (False, True):
             with self.subTest(replacement=replacement):
                 owner = SimpleNamespace(

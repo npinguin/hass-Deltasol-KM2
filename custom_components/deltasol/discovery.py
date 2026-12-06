@@ -469,7 +469,10 @@ class HttpTiming:
                 and duration < 0.8 * lower
                 and age <= lower
                 and self.last_attempt is not None
-                and now >= self.last_attempt + timedelta(minutes=5)
+                and (
+                    self.status == "measured"
+                    or now >= self.last_attempt + timedelta(minutes=5)
+                )
             ):
                 self.next_lower_candidate = lower
                 self.request()
