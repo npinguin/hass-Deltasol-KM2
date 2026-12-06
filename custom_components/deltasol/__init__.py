@@ -5569,9 +5569,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                     self._protocol_test_stop = None
                 self._protocol_test_task = None
 
-        self._protocol_test_task = self.hass.async_create_task(
-            run(), eager_start=False
-        )
+        self._protocol_test_task = self.hass.async_create_task(run(), eager_start=False)
         return self.protocol_test_status(user_id)
 
     def protocol_test_status(self, user_id):
@@ -5647,7 +5645,10 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
         )
         if mutation and not confirmed:
             raise ValueError("Confirm safe installation before raw mutation")
-        if self._protocol_test_stop is not None and self._protocol_test_stop is not stop:
+        if (
+            self._protocol_test_stop is not None
+            and self._protocol_test_stop is not stop
+        ):
             raise HomeAssistantError("Protocol test already running")
         stop = stop if stop is not None else Event()
         self._protocol_test_stop = stop
@@ -5672,9 +5673,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                 try:
                     guard()
                     self._check_open()
-                    await run_parameter_job(
-                        self.hass, self.api.begin_protocol_test
-                    )
+                    await run_parameter_job(self.hass, self.api.begin_protocol_test)
                     for cycle in range(repeats):
                         for kind, commands in groups:
                             guard()
@@ -5761,13 +5760,25 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
         return result
 
     async def async_protocol_test(
-        self, unique_id, script, repeats, reuse, isolate_http, passive, guard, *, stop=None
+        self,
+        unique_id,
+        script,
+        repeats,
+        reuse,
+        isolate_http,
+        passive,
+        guard,
+        *,
+        stop=None,
     ):
         """Exclusive bounded diagnostics using native relay authority and publication."""
         groups = parse_protocol_test(script)
         if type(repeats) is not int or not 1 <= repeats <= 10:
             raise ValueError("Repeat count must be between 1 and 10")
-        if self._protocol_test_stop is not None and self._protocol_test_stop is not stop:
+        if (
+            self._protocol_test_stop is not None
+            and self._protocol_test_stop is not stop
+        ):
             raise HomeAssistantError("Protocol test already running")
         stop = stop if stop is not None else Event()
         self._protocol_test_stop = stop
@@ -5802,9 +5813,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                     ):
                         raise ValueError("Mode is not supported by this relay")
                     await self._async_post_write_recovery(new_request=True)
-                    await run_parameter_job(
-                        self.hass, self.api.begin_protocol_test
-                    )
+                    await run_parameter_job(self.hass, self.api.begin_protocol_test)
                     for cycle in range(repeats):
                         for kind, commands in groups:
                             guard()
