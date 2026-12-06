@@ -8549,6 +8549,7 @@ class WeeklyReviewTests(unittest.IsolatedAsyncioTestCase):
             last_update_success=True,
             telemetry=SimpleNamespace(last_update_success=True),
             data=SimpleNamespace(configuration={"week": cap}),
+            _async_post_write_recovery=AsyncMock(),
         )
         review = parameters_configuration.WeeklyReview("week", "08:00-10:00", "owners")
         async with coordinator._lock:
@@ -8621,6 +8622,7 @@ class ActionCompletionTests(unittest.IsolatedAsyncioTestCase):
         names = {
             "async_set_configuration",
             "_async_set_configuration",
+            "_async_mutation_job",
             "_async_action_failed",
             "_publish_verified_action",
             "_invalidate_uncertain_control",
@@ -8713,6 +8715,7 @@ class ActionCompletionTests(unittest.IsolatedAsyncioTestCase):
                         observed_inventory={},
                         async_action_telemetry=AsyncMock(return_value=live),
                         has_action_identity=Mock(return_value=current),
+                        post_write_packet_baseline=Mock(return_value={}),
                     ),
                     api=SimpleNamespace(
                         set_configuration=Mock(),
@@ -8723,6 +8726,7 @@ class ActionCompletionTests(unittest.IsolatedAsyncioTestCase):
                     hass=object(),
                     _configuration_catalog=Mock(return_value=None),
                     _async_save_change=AsyncMock(),
+                    _async_post_write_recovery=AsyncMock(),
                     _publish_action=Mock(),
                     _async_confirm_action_dependencies=AsyncMock(),
                     _pending_names=set(),
@@ -8802,6 +8806,83 @@ class ActionCompletionTests(unittest.IsolatedAsyncioTestCase):
                 else:
                     coordinator.async_update_listeners.assert_not_called()
 
+    async def test_shared_mutation_gate_requires_actual_released_write(self):
+        path = (
+            Path(__file__).resolve().parents[1]
+            / "custom_components/deltasol/__init__.py"
+        )
+        method = next(
+            node
+            for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
+            if isinstance(node, ast.AsyncFunctionDef)
+            and node.name == "_async_mutation_job"
+        )
+        for requests, success, release in (
+            (1, True, "controller_offer"),
+            (1, True, "controller_live_packet"),
+            (0, True, "controller_offer"),
+            (1, False, "controller_offer"),
+            (1, True, None),
+        ):
+            with self.subTest(requests=requests, success=success, release=release):
+                capability = object()
+                result = object()
+                job = AsyncMock(return_value=result)
+                namespace = {"run_parameter_job": job, "datetime": datetime}
+                exec(  # noqa: S102
+                    compile(
+                        ast.Module(body=[method], type_ignores=[]), str(path), "exec"
+                    ),
+                    namespace,
+                )
+                stamp = datetime.now(UTC)
+                owner = SimpleNamespace(
+                    api=SimpleNamespace(
+                        parameter_transport_health=Mock(
+                            side_effect=[
+                                {"sessions": 1},
+                                {
+                                    "sessions": 2,
+                                    "recent_sessions": (
+                                        {
+                                            "mutation_requests": requests,
+                                            "success": success,
+                                            "release_confirmation": release,
+                                            "finished_at": stamp.isoformat(),
+                                        },
+                                    ),
+                                },
+                            ]
+                        )
+                    ),
+                    telemetry=SimpleNamespace(
+                        post_write_packet_baseline=Mock(
+                            side_effect=[
+                                {"source": {"packet": 1}},
+                                {"source": {"packet": 2}},
+                            ]
+                        )
+                    ),
+                    hass=object(),
+                    _post_write=None,
+                    post_write_status=None,
+                )
+                operation = Mock()
+                actual = await namespace["_async_mutation_job"](
+                    owner, capability, operation, "value"
+                )
+                self.assertIs(actual, result)
+                job.assert_awaited_once_with(owner.hass, operation, "value")
+                if requests and success and release:
+                    self.assertEqual(
+                        owner._post_write, (capability, {"source": {"packet": 2}}, stamp)
+                    )
+                    self.assertEqual(
+                        owner.post_write_status["status"], "waiting_for_renewal"
+                    )
+                else:
+                    self.assertIsNone(owner._post_write)
+
     async def test_auto_reset_completes_dependencies_before_returning(self):
         path = (
             Path(__file__).resolve().parents[1]
@@ -8864,6 +8945,8 @@ class ActionCompletionTests(unittest.IsolatedAsyncioTestCase):
 
         owner._async_confirm_action_dependencies.side_effect = confirm
         job = AsyncMock(side_effect=[prior, verified])
+        owner._async_mutation_job = job
+        owner._async_post_write_recovery = AsyncMock()
         namespace = {"run_parameter_job": job}
         exec(  # noqa: S102
             compile(ast.Module(body=[method], type_ignores=[]), str(path), "exec"),
@@ -8991,6 +9074,8 @@ class ActionCompletionTests(unittest.IsolatedAsyncioTestCase):
                     return verified
 
                 job = AsyncMock(side_effect=run)
+                owner._async_mutation_job = job
+                owner._async_post_write_recovery = AsyncMock()
                 namespace = {
                     "asyncio": asyncio,
                     "HomeAssistantError": ValueError,
@@ -9414,6 +9499,7 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
             "timed_mixed_fallback_verified",
             "timed_missing_context",
             "capture_handoff",
+            "post_write_pending",
         ):
             with self.subTest(phase=phase):
                 owner = RelayOwner(
@@ -9445,6 +9531,8 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                     _observations_restored=True,
                     _routine_priority=None,
                     _capture_waiting=False,
+                    _post_write=None,
+                    _post_write_ready=Mock(return_value=True),
                     _capture_turn=asyncio.Event(),
                     _commissioning=False,
                     _inventory_revision=0,
@@ -9473,6 +9561,14 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                 health = owner.api.parameter_transport_health
                 health.return_value = {"consecutive_transport_failures": 1}
                 owner._async_refresh_missing_measurements = AsyncMock()
+                if phase == "post_write_pending":
+                    owner._post_write_ready.return_value = False
+                    owner._pending_names.add("dependent")
+                    self.assertIs(await refresh(owner), snapshot)
+                    self.assertEqual(owner._pending_names, {"dependent"})
+                    owner._async_restore_initial_observations.assert_not_awaited()
+                    owner._async_refresh_missing_measurements.assert_not_awaited()
+                    continue
                 if phase == "capture_handoff":
                     owner._capture_waiting = True
                     owner._capture_turn.set()
