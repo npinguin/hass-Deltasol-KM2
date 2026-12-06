@@ -325,8 +325,17 @@ class TelemetryContinuityTests(unittest.TestCase):
             "Endpoint",
             "value unit bus_src bus_dest product_details packet_at snapshot_at "
             "parameter_mapping http_packet_at",
-        )(20, "°C", "BX Plus", "Datalogger", {"serial": "gateway"}, INITIAL_TIME,
-          INITIAL_TIME, None, None)
+        )(
+            20,
+            "°C",
+            "BX Plus",
+            "Datalogger",
+            {"serial": "gateway"},
+            INITIAL_TIME,
+            INITIAL_TIME,
+            None,
+            None,
+        )
         key = "00_0010_7112_0100__000_2_0"
         other = "00_0010_7113_0100__000_2_0"
         wrong_channel = "01_0010_7112_0100__000_2_0"
@@ -348,7 +357,9 @@ class TelemetryContinuityTests(unittest.TestCase):
             field_id="000_2_0", unit_code="DegreesCelsius", unit_text="°C", type_id=1
         )
         second = SimpleNamespace(**{**vars(field), "field_id": "002_2_0"})
-        catalog = SimpleNamespace(decode_fields=Mock(return_value=((field, 21.5), (second, 22))))
+        catalog = SimpleNamespace(
+            decode_fields=Mock(return_value=((field, 21.5), (second, 22)))
+        )
         packet = SimpleNamespace(source=0x7112, destination=0x10, command=0x100)
         result = candidates(owner, catalog, packet, 0, "gateway")
         self.assertEqual(set(result), {key})

@@ -92,9 +92,13 @@ class PacketCatalogTests(unittest.TestCase):
                     catalog.load_packet_catalog(path)
                 request.assert_not_called()
                 parsed = catalog.load_packet_catalog(path, acquire=True)
-                request.assert_called_once_with(catalog.VBUS_SPECIFICATION_URL, timeout=15)
+                request.assert_called_once_with(
+                    catalog.VBUS_SPECIFICATION_URL, timeout=15
+                )
                 self.assertEqual(path.read_bytes(), raw)
-                self.assertEqual(catalog.load_packet_catalog(path, acquire=True), parsed)
+                self.assertEqual(
+                    catalog.load_packet_catalog(path, acquire=True), parsed
+                )
                 self.assertEqual(request.call_count, 1)
                 response.read.return_value = b"invalid specification"
                 with self.assertRaisesRegex(catalog.CatalogError, "digest"):
@@ -133,7 +137,10 @@ class PacketCatalogTests(unittest.TestCase):
         payload[52] = 0x82
         packet = vbus.Packet(0x0010, 0x7112, 0x0100, bytes(payload))
         values = parsed.decode(packet)
-        decoded = {field.field_id: (field, value) for field, value in parsed.decode_fields(packet)}
+        decoded = {
+            field.field_id: (field, value)
+            for field, value in parsed.decode_fields(packet)
+        }
         temperature, value = decoded["000_2_0"]
         self.assertEqual(temperature.unit_code, "DegreesCelsius")
         self.assertEqual(temperature.unit_text.strip(), "°C")
