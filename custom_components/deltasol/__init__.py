@@ -4922,10 +4922,14 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             if timing is not None:
                 timing["published"] = monotonic()
             if dependents or owners:
-                # The relay readback and release are already confirmed. Only
-                # its invalidated dependencies wait for the next scoped grant.
-                # Existing refresh planning gives these demands priority and
-                # preserves them on supersession or transport failure.
-                self._pending_names.update(dependents)
-                self._pending_weekly_owners.update(owners)
-                self.hass.async_create_task(self.async_request_refresh())
+                if option == "Auto":
+                    # Reset must restore usable dependent controls before an
+                    # immediate native Apply. Reuse the exact read-only path;
+                    # the relay readback is already verified and never replayed.
+                    await self._async_confirm_action_dependencies(dependents, owners)
+                else:
+                    # Manual mode readback is already published; reconcile
+                    # its withdrawn dependencies through the same owner.
+                    self._pending_names.update(dependents)
+                    self._pending_weekly_owners.update(owners)
+                    self.hass.async_create_task(self.async_request_refresh())
