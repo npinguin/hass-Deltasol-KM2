@@ -8618,7 +8618,11 @@ class ActionCompletionTests(unittest.IsolatedAsyncioTestCase):
             Path(__file__).resolve().parents[1]
             / "custom_components/deltasol/__init__.py"
         )
-        names = {"_async_set_mode", "_publish_verified_action"}
+        names = {
+            "_async_set_mode",
+            "_publish_verified_action",
+            "_invalidate_uncertain_relay",
+        }
         methods = [
             node
             for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
@@ -8642,6 +8646,7 @@ class ActionCompletionTests(unittest.IsolatedAsyncioTestCase):
             "telemetry",
             "preflight",
             "cancel",
+            "transport",
         ):
             with self.subTest(fault=fault):
                 live = telemetry()
@@ -8654,6 +8659,7 @@ class ActionCompletionTests(unittest.IsolatedAsyncioTestCase):
                     telemetry=SimpleNamespace(
                         last_update_success=True,
                         data=live,
+                        observed_inventory={},
                         async_action_telemetry=AsyncMock(return_value=live),
                         has_action_identity=Mock(return_value=True),
                     ),
@@ -8683,6 +8689,10 @@ class ActionCompletionTests(unittest.IsolatedAsyncioTestCase):
                         owner.telemetry.last_update_success = False
                     elif fault == "cancel":
                         raise asyncio.CancelledError
+                    elif fault == "transport":
+                        raise parameters.VBusTransientError(
+                            "VBus release not confirmed", "release"
+                        )
                     return verified
 
                 job = AsyncMock(side_effect=run)
@@ -8690,6 +8700,10 @@ class ActionCompletionTests(unittest.IsolatedAsyncioTestCase):
                     "asyncio": asyncio,
                     "HomeAssistantError": ValueError,
                     "VBusError": parameters.VBusError,
+                    "VBusTransientError": parameters.VBusTransientError,
+                    "ERROR_CODES": parameters.ERROR_CODES,
+                    "find_profile": Mock(return_value=(None, identity)),
+                    "find_device": Mock(return_value=identity),
                     "run_parameter_job": job,
                 }
                 exec(  # noqa: S102
@@ -8715,11 +8729,19 @@ class ActionCompletionTests(unittest.IsolatedAsyncioTestCase):
                     owner._request_control_recovery.assert_called_once()
                     job.assert_not_awaited()
                     continue
-                elif fault == "cancel":
-                    with self.assertRaises(asyncio.CancelledError):
+                elif fault in ("cancel", "transport"):
+                    expected = (
+                        asyncio.CancelledError
+                        if fault == "cancel"
+                        else parameters.VBusTransientError
+                    )
+                    with self.assertRaises(expected):
                         await owner._async_set_mode(uid, "On")
-                    owner._publish_action.assert_not_called()
-                    owner.async_set_update_error.assert_called_once()
+                    owner._publish_action.assert_called_once()
+                    published = owner._publish_action.call_args.args[0]
+                    self.assertNotIn(uid, published.capabilities)
+                    self.assertEqual(published.last_observation(uid)[0], capability)
+                    owner.async_set_update_error.assert_not_called()
                     self.assertEqual(owner._pending_relay_recovery, {uid})
                     owner._request_control_recovery.assert_called_once()
                 else:

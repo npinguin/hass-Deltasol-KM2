@@ -398,7 +398,7 @@ class HttpTiming:
         previous_context = self.latest["context"] if self.latest else self.context
         if context is not None and context != previous_context:
             self.healthy_windows = 0
-            if not self._context_confirmed(context):
+            if previous_context is not None and not self._context_confirmed(context):
                 return True
             self.pending_context = None
             self.pending_context_windows = 0
