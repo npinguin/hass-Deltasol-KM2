@@ -9564,8 +9564,10 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                 owner._async_refresh_missing_measurements = AsyncMock()
                 if phase == "post_write_pending":
                     owner._post_write_ready.return_value = False
+                    owner.telemetry.async_request_refresh = AsyncMock()
                     owner._pending_names.add("dependent")
                     self.assertIs(await refresh(owner), snapshot)
+                    owner.telemetry.async_request_refresh.assert_awaited_once()
                     self.assertEqual(owner._pending_names, {"dependent"})
                     owner._async_restore_initial_observations.assert_not_awaited()
                     owner._async_refresh_missing_measurements.assert_not_awaited()

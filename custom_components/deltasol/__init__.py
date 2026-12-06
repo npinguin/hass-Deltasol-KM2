@@ -3939,12 +3939,15 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             if self.runtime.closing:
                 raise UpdateFailed("Parameter owner is unloading")
             if not self._post_write_ready():
-                # No active grants until the existing independent HTTP poller
-                # has seen the required source renew. Retain all read demand.
-                self.update_interval = timedelta(seconds=MIN_SCAN_INTERVAL)
-                if self.last_update_success and self.telemetry.last_update_success:
-                    return self.data
-                raise UpdateFailed("Controller telemetry is unavailable")
+                # A timed-out or cancelled action must not leave the gate
+                # waiting for the ordinary (possibly much slower) poll period.
+                # Reuse the native HTTP request coalescer on this existing turn.
+                await self.telemetry.async_request_refresh()
+                if not self._post_write_ready():
+                    self.update_interval = timedelta(seconds=MIN_SCAN_INTERVAL)
+                    if self.last_update_success and self.telemetry.last_update_success:
+                        return self.data
+                    raise UpdateFailed("Controller telemetry is unavailable")
             await self._async_restore_initial_observations()
             if self.runtime.closing:
                 raise UpdateFailed("Parameter owner is unloading")
