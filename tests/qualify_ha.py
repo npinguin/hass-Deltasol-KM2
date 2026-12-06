@@ -8693,6 +8693,23 @@ async def keep_connected_lifecycle(
     capture_marker = (capture.started_at, capture.offset)
     options = dict(entry.options)
     flow = hass.config_entries.options
+    # The native HA selector takes string IDs; persisted load is an integer.
+    options["vbus_maximum_load"] = str(options.get("vbus_maximum_load", 0))
+    with patch.object(
+        type(relay.api), "dedicated_passive_stream", property(lambda _: True)
+    ):
+        # Isolate the options presentation policy only; this does not assert
+        # that the legacy peer implements the new physical transport.
+        dedicated_form = await flow.async_init(entry.entry_id)
+        dedicated_schema = dedicated_form["data_schema"].schema
+        assert "keep_connected" not in dedicated_schema
+        assert "scan_interval" in dedicated_schema
+        assert "vbus_maximum_load" in dedicated_schema
+        assert ("vbus_command_only_test" in dedicated_schema) == bool(
+            entry.options.get("show_engineering")
+            or entry.options.get("vbus_command_only_test")
+        )
+        flow.async_abort(dedicated_form["flow_id"])
 
     def assert_parity(snapshot, *, live):
         current = snapshot.configuration if live else snapshot.known_settings
@@ -8741,6 +8758,7 @@ async def keep_connected_lifecycle(
         retiring = vbus_owner(entry.runtime_data)
         result = await flow.async_init(entry.entry_id)
         assert "keep_connected" in result["data_schema"].schema
+        assert "vbus_maximum_load" in result["data_schema"].schema
         if exercise_overlap and enabled:
             # Reproduce the qualification race with a real observation while
             # the Options Flow is open. Do not assign a synthetic timestamp.
@@ -8780,6 +8798,10 @@ async def keep_connected_lifecycle(
             await hass.async_block_till_done()
             await await_parameter_start(entry)
             assert bool(entry.options["keep_connected"]) == enabled
+            assert type(entry.options["vbus_maximum_load"]) is int
+            assert entry.options["vbus_maximum_load"] == int(
+                options["vbus_maximum_load"]
+            )
             assert entry.runtime_data.capture.status == "complete"
             restored = entry.runtime_data.capture
             assert (restored.started_at, restored.offset) == capture_marker
