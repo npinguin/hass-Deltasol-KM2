@@ -515,7 +515,7 @@ class VBusSession:
             }
 
     def begin_test_trace(self, address, index):
-        """Keep only approved relay wire values in the explicit test result."""
+        """Capture binary DATA-mode traffic in an explicit engineering test."""
         with self._reader_condition:
             if self._test_route is None:
                 self._raw_chunks.clear()
@@ -524,11 +524,13 @@ class VBusSession:
             if self._reader is None and self.buffer:
                 self._capture_chunk("rx", bytes(self.buffer), self._received_at)
 
-    def end_test_trace(self):
+    def end_test_trace(self, *, retain=False):
         with self._reader_condition:
             result = self.wire_diagnostics(include_test=True)
-            self._test_route = None
+            if not retain:
+                self._test_route = None
             self._raw_chunks.clear()
+            self._raw_chunk_evictions = 0
             for row in self._wire_trace:
                 row.pop("hex", None)
                 row.pop("value", None)
@@ -686,6 +688,49 @@ class VBusSession:
             lambda frame: self._datagram_matches(predicate, frame), offer=True
         ) as wait:
             return wait(timeout)
+
+    def raw_exchange(self, frame, timeout, reply_command=None):
+        """Transmit one exact datagram, never retry or synthesize a readback."""
+        packet = Datagram.decode(frame)
+        command = packet.command
+        if (
+            packet.source != SELF_ADDRESS
+            or packet.destination != self._target_address
+        ):
+            raise VBusError("Raw datagram must use the active grant target and client")
+        if command in (0x0500, 0x0600):
+            raise VBusError("Use ACQUIRE and RELEASE for bus ownership")
+        if command == 0x1100:
+            self.lookup_requests += 1
+        elif command & 0xFF80 == 0x0300:
+            self.read_requests += 1
+        elif command != 0x1300:
+            self.mutation_requests += 1
+
+        def matches(reply):
+            return (
+                isinstance(reply, Datagram)
+                and reply.source == packet.destination
+                and reply.destination == SELF_ADDRESS
+                and (reply_command is None or reply.command == reply_command)
+                and (
+                    reply.value == packet.value
+                    if command == 0x1100
+                    else command == 0x1300 or reply.index == packet.index
+                )
+            )
+
+        with self._listen(matches, transmitting=True) as wait:
+            try:
+                self._send_frame(frame, timeout)
+                return wait(timeout)
+            except (OSError, VBusError) as error:
+                raise VBusTransientError(
+                    "Raw command response failed",
+                    "response",
+                    command=command,
+                    index=packet.index,
+                ) from error
 
     def request(
         self,
@@ -959,7 +1004,7 @@ class VBusSession:
             wait(timeout)
 
     @contextmanager
-    def bus(self, address, *, master_address=None):
+    def bus(self, address, *, master_address=None, raw_test=False):
         """Acquire the verified offering master for an explicit parameter target.
 
         The caller must positively identify a distinct master before using
@@ -1054,13 +1099,13 @@ class VBusSession:
         except BaseException as error:
             self.phase_seconds["operation"] = monotonic() - started
             try:
-                self._release(master)
+                self._release(master, single=True) if raw_test else self._release(master)
             except (OSError, VBusError):
                 error.add_note("VBus bus release also failed")
             raise
         else:
             self.phase_seconds["operation"] = monotonic() - started
-            self._release(master)
+            self._release(master, single=True) if raw_test else self._release(master)
         finally:
             self._initial_changeset = None
             self._master_address = None
@@ -1068,7 +1113,7 @@ class VBusSession:
             self._master_contacted_at = None
             self.grant_intervals.append((started, monotonic()))
 
-    def _release(self, address):
+    def _release(self, address, *, single=False):
         """Keep one armed release waiter across the bounded recovery windows."""
         started = monotonic()
         self.release_failed = True
@@ -1082,7 +1127,8 @@ class VBusSession:
                 lambda frame: self._master_returned(address, frame),
                 transmitting=True,
             ) as wait:
-                for attempt, timeout in enumerate((1.5, 1.5)):
+                windows = (CONTROLLER_INACTIVITY_SECONDS,) if single else (1.5, 1.5)
+                for attempt, timeout in enumerate(windows):
                     with self._reader_condition:
                         if self._wait_result is not None:
                             self.release_failed = False
@@ -1098,6 +1144,9 @@ class VBusSession:
                     try:
                         wait(timeout)
                     except TimeoutError:
+                        if single:
+                            self.release_deadline_misses += 1
+                            raise
                         if attempt == 1:
                             self.release_deadline_misses += 1
                             remaining = CONTROLLER_INACTIVITY_SECONDS - (

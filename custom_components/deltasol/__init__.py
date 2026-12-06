@@ -111,6 +111,7 @@ from .parameters import (
     module_temperature_groups,
     parameter_read_slot,
     parse_protocol_test,
+    raw_mutation,
     reconcile_http_routes,
     refresh_relay_modes,
     run_parameter_job,
@@ -5483,6 +5484,104 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             self._protocol_test_stop.set()
             return True
         return False
+
+    async def async_raw_protocol_test(
+        self, address, script, repeats, reuse, isolate_http, passive, confirmed, timeout, guard
+    ):
+        """Run explicit raw commands independently of live HA parameter authority."""
+        groups = parse_protocol_test(script, raw_address=address)
+        if not 0 < address <= 0x7F7F or not 1 <= repeats <= 10 or not 0.1 <= timeout <= 5:
+            raise ValueError("Invalid controller address, repeat count or timeout")
+        mutation = any(
+            kind == "grant" and any(raw_mutation(frame) for frame, _ in commands)
+            for kind, commands in groups
+        )
+        if mutation and not confirmed:
+            raise ValueError("Confirm safe installation before raw mutation")
+        if self._protocol_test_stop is not None:
+            raise HomeAssistantError("Protocol test already running")
+        stop = Event()
+        self._protocol_test_stop = stop
+        result = {
+            "status": "running",
+            "mode": "raw",
+            "address": address,
+            "timeout": timeout,
+            "script": script,
+            "reuse": reuse,
+            "isolate_http": isolate_http,
+            "passive": passive,
+            "started_at": datetime.now(UTC).isoformat(),
+            "steps": [],
+        }
+        started = monotonic()
+        attempted_mutation = False
+        try:
+            async with self._lock:
+                try:
+                    guard()
+                    self._check_open()
+                    await run_parameter_job(self.hass, self.api.close_parameter_connection)
+                    for cycle in range(repeats):
+                        for kind, commands in groups:
+                            guard()
+                            self._check_open()
+                            if stop.is_set() or monotonic() - started >= 180:
+                                result["status"] = "stopped" if stop.is_set() else "time_limit"
+                                return result
+                            row = {"cycle": cycle + 1, "kind": kind, "steps": []}
+                            result["steps"].append(row)
+                            if kind == "wait":
+                                await run_parameter_job(self.hass, stop.wait, commands)
+                                row["seconds"] = commands
+                                continue
+                            attempted_mutation |= kind == "grant" and any(
+                                raw_mutation(frame) for frame, _ in commands
+                            )
+                            job = asyncio.create_task(run_parameter_job(
+                                self.hass, self.api.raw_protocol_step, address, kind,
+                                commands, reuse, isolate_http, passive, stop, row, timeout
+                            ))
+                            try:
+                                await asyncio.shield(job)
+                            except asyncio.CancelledError:
+                                stop.set()
+                                drained = asyncio.gather(job, return_exceptions=True)
+                                while not drained.done():
+                                    try:
+                                        await asyncio.shield(drained)
+                                    except asyncio.CancelledError:
+                                        continue
+                                raise
+                            if row.get("refused"):
+                                result["status"] = "refused"
+                                return result
+                    result["status"] = "stopped" if stop.is_set() else "complete"
+                finally:
+                    evidence = await run_parameter_job(self.hass, self.api.close_parameter_connection)
+                    if evidence is not None:
+                        result["passive_final"] = evidence
+                    if attempted_mutation and self.data is not None:
+                        # Raw values are evidence, not native control authority.
+                        self._pending_relay_recovery.update(self.data.known_relays)
+                        self._pending_names.update(
+                            cap.setting.name for cap in self.data.known_settings.values()
+                        )
+                        self._command_only_bootstrapped = False
+                        self.async_set_update_error(VBusError("Raw mutation requires native recovery"))
+                        self._prioritize_control_recovery()
+        except (VBusError, HomeAssistantError, ValueError, OSError) as error:
+            result["status"] = "stopped" if stop.is_set() else "failed"
+            result["error"] = ERROR_CODES.get(str(error), "protocol_test_failed")
+            result["reason"] = str(error)
+            result["error_type"] = type(error).__name__
+            result["phase"] = getattr(error, "phase", None)
+        finally:
+            self._protocol_test_stop = None
+            result["finished_at"] = datetime.now(UTC).isoformat()
+            if not self.closing and not self.runtime.closing:
+                self.hass.async_create_task(self.async_request_refresh())
+        return result
 
     async def async_protocol_test(
         self, unique_id, script, repeats, reuse, isolate_http, passive, guard

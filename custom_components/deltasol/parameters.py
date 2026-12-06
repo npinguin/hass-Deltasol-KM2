@@ -45,6 +45,8 @@ from .configuration import (
 from .const import VBUS_LOAD_LIMITS
 from .vbus import (
     ERROR_CODES,
+    SELF_ADDRESS,
+    Datagram,
     ParameterObservation,
     VBusError,
     VBusTransientError,
@@ -2837,7 +2839,55 @@ async def refresh_relay_modes(
         batches.close()
 
 
-def parse_protocol_test(script):
+def raw_mutation(frame):
+    command = Datagram.decode(frame).command
+    return command not in (0x1100, 0x1300) and command & 0xFF80 != 0x0300
+
+
+def parse_raw_command(command, args, address):
+    """Build exact datagrams from numeric input or validate supplied wire bytes."""
+    def number(token):
+        return int(token, 16) if token.lower().startswith("0x") else int(token)
+
+    try:
+        if command == "RAW" and len(args) in (1, 2):
+            frame = bytes.fromhex(args[0])
+            packet = Datagram.decode(frame)
+            expected = number(args[1]) if len(args) == 2 else None
+        else:
+            index = 0
+            value = 0
+            if command in ("GET", "READBACK") and len(args) <= 1:
+                if args and args[0].upper() != "CHANGESET":
+                    index = number(args[0])
+                code, expected = 0x0300, None
+            elif command in ("SET", "SAVE") and len(args) == 2:
+                index, value = map(number, args)
+                if 0x80000000 <= value <= 0xFFFFFFFF:
+                    value -= 0x100000000
+                code, expected = (0x0200 if command == "SET" else 0x0400), None
+            elif command == "LOOKUP" and len(args) == 1:
+                value = number(args[0])
+                if 0x80000000 <= value <= 0xFFFFFFFF:
+                    value -= 0x100000000
+                code, expected = 0x1100, None
+            else:
+                raise ValueError("Invalid raw command")
+            packet = Datagram(address, SELF_ADDRESS, code, index, value)
+            frame = packet.encode()
+        if (
+            packet.source != SELF_ADDRESS
+            or packet.destination != address
+            or packet.command in (0x0500, 0x0600)
+            or (expected is not None and not 0 <= expected <= 0xFFFF)
+        ):
+            raise ValueError("Raw datagram must target the selected controller/client")
+    except (ValueError, VBusError, struct.error) as error:
+        raise ValueError(f"Invalid {command}: {error}") from None
+    return frame, expected
+
+
+def parse_protocol_test(script, *, raw_address=None):
     """Validate all commands before acquiring any physical bus grant."""
     if not isinstance(script, str) or len(script) > 4096:
         raise ValueError("Invalid protocol test sequence")
@@ -2855,7 +2905,12 @@ def parse_protocol_test(script):
         args = words[1:]
         if command == "ACQUIRE" and not args and active is None:
             active = []
-        elif command == "RELEASE" and not args and active:
+        elif (
+            command == "RELEASE"
+            and not args
+            and active is not None
+            and (active or raw_address is not None)
+        ):
             groups.append(("grant", tuple(active)))
             active = None
         elif command == "WAIT" and len(args) == 1 and active is None:
@@ -2875,7 +2930,9 @@ def parse_protocol_test(script):
                 raise ValueError("LISTEN requires seconds between 0.1 and 5")
             groups.append(("listen", delay))
         elif active is not None and len(active) < 12:
-            if command in ("GET", "READBACK") and not args:
+            if raw_address is not None:
+                active.append(parse_raw_command(command, args, raw_address))
+            elif command in ("GET", "READBACK") and not args:
                 active.append(("GET", None))
             elif command == "GET" and [arg.upper() for arg in args] == ["CHANGESET"]:
                 active.append(("CHANGESET", None))
@@ -3283,6 +3340,7 @@ class RelayParameters:
         test_trace=None,
         test_index=None,
         test_stop=None,
+        raw_test=False,
     ):
         """Serialize grants; retain only a positively released connection."""
         with self._lock:
@@ -3345,7 +3403,8 @@ class RelayParameters:
                 if test_stop is not None and test_stop.is_set():
                     raise VBusError("Protocol test stopped")
                 if acquire:
-                    with session.bus(address):
+                    grant = session.bus(address, raw_test=True) if raw_test else session.bus(address)
+                    with grant:
                         yield session
                 else:
                     yield session
@@ -3366,7 +3425,7 @@ class RelayParameters:
                     self._failure_streak = 0
             finally:
                 if test_trace is not None and session is not None:
-                    test_trace["active"] = session.end_test_trace()
+                    test_trace["active"] = session.end_test_trace(retain=retain and failure is None)
                     test_trace["reused_tcp"] = reused
                     test_trace["acquisition"] = session.acquisition_stats
                     test_trace["release_confirmation"] = session.release_confirmation
@@ -4726,6 +4785,59 @@ class RelayParameters:
             current = self._verified_relay(session, profile, controller, capability)
             current = self._write_relay(session, profile, current, option)
         return current
+
+    def raw_protocol_step(
+        self, address, kind, commands, reuse, passive, stop, result, timeout
+    ):
+        """Use the existing serialized session with no native parameter discovery."""
+        mutation = kind == "grant" and any(raw_mutation(frame) for frame, _ in commands)
+        if stop.is_set():
+            return None
+        with self._lock:
+            if passive and self._test_observer is None:
+                context = open_passive_vbus(
+                    self.host, self.password, trace=True, test_route=(address, None)
+                )
+                self._test_observer = context, context.__enter__()
+            try:
+                with self._session(
+                    address,
+                    acquire=kind == "grant",
+                    reuse=reuse,
+                    mutation=mutation,
+                    test_trace=result,
+                    test_stop=stop,
+                    raw_test=True,
+                ) as session:
+                    if kind == "listen":
+                        stop.wait(commands)
+                    else:
+                        result["steps"].append({"command": "ACQUIRE"})
+                        for frame, expected in commands:
+                            if stop.is_set():
+                                break
+                            reply = session.raw_exchange(frame, timeout, expected)
+                            result["steps"].append(
+                                {
+                                    "tx": frame.hex(),
+                                    "response": {
+                                        "source": reply.source,
+                                        "destination": reply.destination,
+                                        "command": reply.command,
+                                        "index": reply.index,
+                                        "value": reply.value,
+                                    },
+                                }
+                            )
+                            if reply.command & 0xFF80 == 0x4300:
+                                result["refused"] = True
+                                break
+                if kind == "grant":
+                    result["steps"].append({"command": "RELEASE"})
+            finally:
+                if self._test_observer is not None:
+                    result["passive"] = self._test_observer[1]()
+        return None
 
     def protocol_test_step(
         self, telemetry, capability, kind, commands, reuse, passive, stop, result
