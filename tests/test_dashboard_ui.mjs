@@ -146,6 +146,22 @@ test("Diagnostics is reachable and reads native states without Engineering",()=>
   p._hass.language="en";
   assert.equal(p.visibleRows(asset).length,1);
 });
+test("Diagnostics separates passive evidence and fresh active TCP from legacy reuse",()=>{
+  const p=model(true,false),asset=p.current().objects[0];
+  asset.capabilities.push({entity_id:"sensor.bus",depth:"diagnostics",section:"diagnostics",kind:"sensor",role:"vbus_communication"});
+  p._hass.language="en";
+  p._hass.states["sensor.bus"]={state:"waiting",attributes:{connection_reuse_percent:75,effective_timing:{connection_retention:"per_grant",idle_seconds:0},passive_observation:{status:"observing",source:"dedicated_passive_socket",matched_field_count:8,relevant_http_field_count:12}}};
+  p.tab="diagnostics";
+  const rendered=p.diagnosticsView();
+  assert.ok(rendered.includes("Passive telemetry"));
+  assert.ok(rendered.includes("observing"));
+  assert.ok(rendered.includes("per grant"));
+  assert.ok(rendered.includes("dedicated passive socket"));
+  assert.ok(rendered.includes("Matched fields"));
+  assert.ok(!rendered.includes("TCP idle timeout"));
+  assert.ok(!rendered.includes("VBus Protocol Test"));
+});
+
 test("Diagnostics distinguishes completed VBus attempts from applied timing",()=>{
   const p=model(true,false),asset=p.current().objects[0];
   asset.capabilities.push({entity_id:"sensor.bus",depth:"diagnostics",section:"diagnostics",kind:"sensor",role:"vbus_communication"},{entity_id:"sensor.calibration",depth:"diagnostics",section:"diagnostics",kind:"sensor",role:"vbus_performance"});
