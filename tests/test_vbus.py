@@ -1326,6 +1326,28 @@ class VBusTests(unittest.TestCase):
         ]
         self.assertEqual([p.command for p in sent], [0x0200, 0x0300, 0x0300])
 
+    def test_write_ack_sends_only_one_correlated_mutation(self):
+        for save in (False, True):
+            with self.subTest(save=save):
+                conn = Mock()
+                conn.recv.return_value = response(0x0100, 1321, 2)
+                session = vbus.VBusSession(conn)
+                session.write_ack(ADDRESS, 1321, 2, save=save)
+                sent = vbus.Datagram.decode(conn.sendall.call_args.args[0])
+                self.assertEqual(sent.command, 0x0400 if save else 0x0200)
+                self.assertEqual(conn.sendall.call_count, 1)
+                self.assertEqual(session.read_requests, 0)
+                self.assertEqual(session.mutation_requests, 1)
+
+    def test_write_ack_rejects_mismatch_without_read_or_replay(self):
+        conn = Mock()
+        conn.recv.return_value = response(0x0100, 1321, 0)
+        session = vbus.VBusSession(conn)
+        with self.assertRaisesRegex(vbus.VBusError, "acknowledgement differs"):
+            session.write_ack(ADDRESS, 1321, 2)
+        self.assertEqual(conn.sendall.call_count, 1)
+        self.assertEqual(session.read_requests, 0)
+
     def test_write_readback_success(self):
         conn = Mock()
         conn.recv.return_value = (
