@@ -8659,8 +8659,7 @@ class ActionCompletionTests(unittest.IsolatedAsyncioTestCase):
         method = next(
             node
             for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
-            if isinstance(node, ast.AsyncFunctionDef)
-            and node.name == "_async_set_mode"
+            if isinstance(node, ast.AsyncFunctionDef) and node.name == "_async_set_mode"
         )
         identity = parameters.DeviceIdentity(0, 0x7112, "controller", "gateway")
         prior = parameters.RelayCapability(
