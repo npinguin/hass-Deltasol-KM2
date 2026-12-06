@@ -2137,6 +2137,47 @@ class StartupCommissioningTests(unittest.IsolatedAsyncioTestCase):
 
 
 class DiscoveryTests(unittest.TestCase):
+    def test_selector_wait_reason_uses_actual_pending_work(self):
+        relay = SimpleNamespace(
+            data=SimpleNamespace(selector_coverage={"pending": 153}),
+            last_update_success=True,
+            has_priority_control_work=MagicMock(return_value=False),
+            _capture_waiting=False,
+            _commissioning=False,
+        )
+        api = SimpleNamespace(
+            parameter_transport_health=MagicMock(return_value={}),
+            parameter_load_wait=MagicMock(return_value=0),
+        )
+        runtime = SimpleNamespace(
+            vbus_coordinator=relay,
+            coordinator=SimpleNamespace(last_update_success=True, api=api),
+            performance_test=SimpleNamespace(active=False),
+        )
+        reason = diagnostics.selector_wait_reason
+        self.assertIsNone(reason(runtime))
+        runtime.coordinator.last_update_success = False
+        self.assertEqual(reason(runtime), "telemetry_unavailable")
+        runtime.coordinator.last_update_success = True
+        api.parameter_transport_health.return_value = {
+            "consecutive_transport_failures": 1
+        }
+        self.assertEqual(reason(runtime), "parameter_unavailable")
+        api.parameter_transport_health.return_value = {}
+        relay.has_priority_control_work.return_value = True
+        self.assertEqual(reason(runtime), "selectors_wait_controls")
+        relay.has_priority_control_work.return_value = False
+        relay._capture_waiting = True
+        self.assertEqual(reason(runtime), "selectors_wait_capture")
+        relay._capture_waiting = False
+        runtime.performance_test.active = True
+        self.assertEqual(reason(runtime), "selectors_wait_calibration")
+        runtime.performance_test.active = False
+        api.parameter_load_wait.return_value = 10
+        self.assertEqual(reason(runtime), "selectors_wait_budget")
+        relay.data.selector_coverage["pending"] = 0
+        self.assertIsNone(reason(runtime))
+
     def test_telemetry_inventory_retains_routes_without_private_labels(self):
         diagnostics = importlib.import_module(f"{PACKAGE}.diagnostics")
         key = "00_0010_7112_0100__000_2_0"
