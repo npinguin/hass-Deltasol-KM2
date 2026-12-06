@@ -251,9 +251,9 @@ class HttpTimingTests(unittest.TestCase):
         )
         priority = namespace["has_priority_control_work"]
         self.assertFalse(priority(owner))
+        # Pending HTTP renewal is diagnostic evidence, not bus demand.
         owner._post_write = object()
-        self.assertTrue(priority(owner))
-        owner._post_write = None
+        self.assertFalse(priority(owner))
         for demand in (
             owner._pending_relay_recovery,
             owner._pending_names,
