@@ -4722,9 +4722,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                 ).result()
 
             try:
-                live = await self.telemetry.async_action_telemetry(
-                    capability, refresh=True
-                )
+                live = await self.telemetry.async_action_telemetry(capability)
             except HomeAssistantError:
                 if not self.closing and not self.runtime.closing:
                     self._pending_names.add(capability.setting.name)
