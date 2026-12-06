@@ -1158,16 +1158,19 @@ class RelayDiscovery:
                     snapshot.selector_hints[name] = ParameterObservation(
                         index, value, status
                     )
-                snapshot.cached_selectors = frozenset(snapshot.selector_hints)
-                snapshot.selector_total = len(layout)
                 cursor = stored.get("selector_cursor")
-                if (
+                valid_cursor = (
                     type(cursor) is int
                     and 0 <= cursor < len(layout)
                     and stored.get("selector_total") == len(layout)
                     and len(snapshot.selector_hints) == len(cached)
-                ):
-                    snapshot.selector_cursor = cursor
+                )
+                snapshot = replace(
+                    snapshot,
+                    cached_selectors=frozenset(snapshot.selector_hints),
+                    selector_total=len(layout),
+                    selector_cursor=cursor if valid_cursor else 0,
+                )
         for setting in settings_contracts:
             key = (setting.name, setting.index, setting.kind)
             contracts.setdefault(key, []).append(setting)
