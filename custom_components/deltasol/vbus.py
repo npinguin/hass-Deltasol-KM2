@@ -299,6 +299,7 @@ class VBusSession:
         self._wait_offers = False
         self._pending_offer = None
         self._wire_trace = deque(maxlen=MAX_WIRE_TRACE)
+        self._wire_trace_evictions = 0
         self._parser_rejections = {"invalid": 0, "unknown": 0, "resync_bytes": 0}
         # Bounded wire observations, not a second semantic telemetry store.
         # The active waiter never consumes these independent broadcast copies.
@@ -397,12 +398,15 @@ class VBusSession:
 
     def _trace(self, direction, frame, disposition):
         """Retain bounded wire metadata, never credentials or parameter values."""
+        if len(self._wire_trace) == MAX_WIRE_TRACE:
+            self._wire_trace_evictions += 1
         self._wire_trace.append(
             {
                 "direction": direction,
                 "sequence": self._sequence,
                 "monotonic": round(monotonic(), 6),
                 "ingress": self._frame_started_at if direction == "rx" else None,
+                "receipt": self._received_at if direction == "rx" else None,
                 "source": frame.source,
                 "destination": frame.destination,
                 "protocol": (
@@ -472,6 +476,7 @@ class VBusSession:
                 "received_bytes": self._reader_bytes,
                 "rx_sequence": self._sequence,
                 "parser_rejections": dict(self._parser_rejections),
+                "trace_evictions": self._wire_trace_evictions,
                 "frames": list(self._wire_trace),
             }
 
@@ -868,9 +873,7 @@ class VBusSession:
 
     def receive_packet(self, timeout=5):
         """Receive a broadcast only, with local monotonic receipt evidence."""
-        with self._listen(
-            lambda frame: isinstance(frame, (Packet, Telegram))
-        ) as wait:
+        with self._listen(lambda frame: isinstance(frame, (Packet, Telegram))) as wait:
             return wait(timeout), self._last_frame_received_at
 
     def _master_returned(self, address, frame):

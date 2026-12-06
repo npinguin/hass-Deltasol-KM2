@@ -3097,9 +3097,23 @@ class RelayParameters:
             else None
         )
         wire = session.wire_diagnostics() if real_session else None
+        if isinstance(wire, dict):
+            wire = {
+                **wire,
+                "connection_epoch": previous["tcp_connections"] + int(not reused),
+                "session_finished_at": finished_at,
+            }
+        else:
+            wire = None
         self._health = {
             **previous,
-            "last_wire_trace": wire if isinstance(wire, dict) else None,
+            "last_wire_trace": wire,
+            "last_failed_wire_trace": (
+                wire if error is not None else previous.get("last_failed_wire_trace")
+            ),
+            "last_mutation_wire_trace": (
+                wire if mutation else previous.get("last_mutation_wire_trace")
+            ),
             "active_session_started_at": None,
             "last_session_started_at": previous["active_session_started_at"],
             "last_session_finished_at": finished_at,
