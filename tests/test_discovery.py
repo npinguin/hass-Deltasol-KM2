@@ -2160,7 +2160,17 @@ class DiscoveryTests(unittest.TestCase):
             http_packet_times={key: (stamp, stamp)},
             equivalent_sensor_routes={},
         )
-        fields = diagnostics.telemetry_field_inventory(telemetry, None, None, None)
+        snapshot = diagnostics.snapshot_telemetry(telemetry)
+        fields = diagnostics.telemetry_field_inventory(snapshot, None, None, None)
+        # Later coordinator updates cannot alter the exported field evidence.
+        telemetry.data.clear()
+        telemetry.telemetry_observations.clear()
+        telemetry.stale_http_keys.add(key)
+        telemetry.http_packet_times.clear()
+        self.assertEqual(
+            diagnostics.telemetry_field_inventory(snapshot, None, None, None),
+            fields,
+        )
         self.assertEqual(len(fields), 2)
         self.assertEqual(fields[0]["quality"], "http_present")
         self.assertEqual(fields[1]["quality"], "historical")
