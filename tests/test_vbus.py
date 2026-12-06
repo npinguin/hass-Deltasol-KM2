@@ -4,7 +4,7 @@ import importlib.util
 import sys
 import unittest
 from pathlib import Path
-from unittest.mock import Mock
+from unittest.mock import MagicMock, Mock, patch
 
 SOURCE = Path(__file__).resolve().parents[1] / "custom_components/deltasol/vbus.py"
 SPEC = importlib.util.spec_from_file_location("deltasol_vbus_test", SOURCE)
@@ -26,6 +26,63 @@ def live_packet():
 
 
 class VBusTests(unittest.TestCase):
+    def test_passive_reference_packet_payload(self):
+        # Independent literal frame: addresses 0010/7112, command 0100,
+        # four payload bytes 00 80 ff 7f with the two high bits in the septet.
+        frame = bytes.fromhex("aa10001271100001015a00007f7f067b")
+        self.assertEqual(
+            vbus.Packet.decode(frame),
+            vbus.Packet(0x0010, ADDRESS, 0x0100, bytes.fromhex("0080ff7f")),
+        )
+        with self.assertRaises(vbus.VBusError):
+            vbus.Packet.decode(frame[:-1])
+        with self.assertRaises(vbus.VBusError):
+            vbus.Packet.decode(frame[:-1] + bytes([frame[-1] ^ 1]))
+        with self.assertRaises(vbus.VBusError):
+            vbus.Packet.decode(frame[:-1] + b"\x80")
+
+    def test_passive_stream_resync_and_no_bus_transmission(self):
+        conn = Mock()
+        header = bytes.fromhex("100012711000017f")
+        truncated = b"\xaa" + header + bytes([127 - (sum(header) & 127)])
+        valid = live_packet()
+        corrupt = valid[:-1] + bytes([valid[-1] ^ 1])
+        conn.recv.side_effect = [
+            b"noise" + response(0x0100, 10, 7) + corrupt + truncated + valid[:3],
+            valid[3:] + valid,
+            b"",
+        ]
+        session = vbus.VBusSession(conn)
+        first, received_at = session.receive_packet()
+        second, second_received_at = session.receive_packet()
+        self.assertEqual(first, vbus.Packet(0x0010, ADDRESS, 0x0100, b""))
+        self.assertEqual(second, first)
+        self.assertEqual(second_received_at, received_at)
+        self.assertIsInstance(received_at, float)
+        with self.assertRaisesRegex(vbus.VBusTransientError, "connection closed"):
+            session.receive_packet()
+        conn.sendall.assert_not_called()
+
+    def test_dedicated_passive_connection_uses_only_handshake(self):
+        conn = MagicMock()
+        conn.__enter__.return_value = conn
+        conn.recv.side_effect = [
+            b"+HELLO\r\n",
+            b"+OK\r\n",
+            b"+DATA\r\n" + live_packet(),
+        ]
+        with patch.object(vbus.socket, "create_connection", return_value=conn) as connect:
+            with vbus.open_passive_vbus("test-gateway", "test") as receive:
+                packet, received_at = receive()
+                self.assertEqual(packet.source, ADDRESS)
+                self.assertIsInstance(received_at, float)
+        connect.assert_called_once_with(("test-gateway", vbus.VBUS_PORT), timeout=5)
+        self.assertEqual(
+            [call.args[0] for call in conn.sendall.call_args_list],
+            [b"PASS test\r\n", b"DATA\r\n"],
+        )
+        conn.__exit__.assert_called_once()
+
     def test_read_only_mapping_reuse_does_not_cache_values_or_cross_grants(self):
         session = vbus.VBusSession(Mock())
         session.resolve = Mock(return_value=10)

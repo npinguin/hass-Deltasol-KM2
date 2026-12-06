@@ -144,6 +144,46 @@ class Datagram:
         return cls(destination, source, command, index, value)
 
 
+@dataclass(frozen=True)
+class Packet:
+    """Validated VBus 1.0 broadcast, with restored eight-bit payload bytes."""
+
+    destination: int
+    source: int
+    command: int
+    payload: bytes
+
+    @staticmethod
+    def size(header):
+        """Return frame size from a complete, validated ten-byte header."""
+        if (
+            len(header) != 10
+            or header[0] != 0xAA
+            or header[5] != 0x10
+            or any(byte > 127 for byte in header[1:])
+            or (sum(header[1:]) & 127) != 127
+        ):
+            raise VBusError("Invalid VBus packet header")
+        return 10 + 6 * header[8]
+
+    @classmethod
+    def decode(cls, frame):
+        """Validate every frame before restoring its septet-encoded payload."""
+        if len(frame) != cls.size(frame[:10]):
+            raise VBusError("Invalid VBus packet length")
+        payload = bytearray()
+        for start in range(10, len(frame), 6):
+            row = frame[start : start + 6]
+            if any(byte > 127 for byte in row) or (sum(row) & 127) != 127:
+                raise VBusError("Invalid VBus packet frame")
+            payload.extend(
+                byte | (((row[4] >> index) & 1) << 7)
+                for index, byte in enumerate(row[:4])
+            )
+        destination, source, _, command = struct.unpack("<HHBH", frame[1:8])
+        return cls(destination, source, command, bytes(payload))
+
+
 def parameter_hash(name):
     """Calculate the RESOL hash of a known semantic parameter identifier."""
     result = 0
@@ -158,6 +198,7 @@ class VBusSession:
     def __init__(self, connection):
         self.connection = connection
         self.buffer = bytearray()
+        self._received_at = None
         self._read_lookup_cache = None
         self._initial_changeset = None
         self._offer_received = None
@@ -210,6 +251,7 @@ class VBusSession:
         data = self.connection.recv(4096)
         if not data:
             raise VBusTransientError("VBus connection closed", "receive")
+        self._received_at = monotonic()
         if self._acquiring:
             self.acquisition_stats["received_bytes"] += len(data)
         return data
@@ -422,69 +464,85 @@ class VBusSession:
             raise VBusReadRefused("Controller refused parameter read")
         return reply.value
 
-    def _wait_for_master(self, address, timeout):
-        """Observe the expected master return via live data or a fresh offer."""
-        deadline = monotonic() + timeout
+    def _next_live_frame(self, deadline):
+        """Read one validated broadcast or datagram; resync at the next sync."""
         while True:
             if monotonic() >= deadline:
-                raise TimeoutError("VBus release not confirmed")
+                raise TimeoutError("VBus response timed out")
             start = self.buffer.find(b"\xaa")
             if start == -1:
                 self.buffer.clear()
             elif start:
                 del self.buffer[:start]
-            if len(self.buffer) >= 6 and self.buffer[5] == 0x20:
-                if len(self.buffer) < 16:
+            if len(self.buffer) < 6:
+                self.buffer.extend(self._receive(deadline))
+                continue
+            version = self.buffer[5]
+            if version == 0x10:
+                if len(self.buffer) < 10:
                     self.buffer.extend(self._receive(deadline))
                     continue
                 try:
-                    packet = Datagram.decode(self.buffer[:16])
+                    size = Packet.size(self.buffer[:10])
                 except VBusError:
                     del self.buffer[0]
                     continue
-                del self.buffer[:16]
-                # A new bus offer is also positive evidence that the master
-                # has resumed scheduling. RPT resynchronizes on 0x0500.
-                # Never consume another master's offer as our own authority.
-                if packet.command == 0x0500:
-                    if packet.source == address and packet.destination in (
+                decode = Packet.decode
+            elif version == 0x20:
+                size = 16
+                decode = Datagram.decode
+            else:
+                # Unknown versions cannot supply a VBus 1.0 observation.
+                del self.buffer[0]
+                continue
+            next_sync = self.buffer.find(b"\xaa", 1, size)
+            if next_sync != -1:
+                del self.buffer[:next_sync]
+                continue
+            if len(self.buffer) < size:
+                self.buffer.extend(self._receive(deadline))
+                continue
+            try:
+                frame = decode(self.buffer[:size])
+            except VBusError:
+                del self.buffer[0]
+                continue
+            del self.buffer[:size]
+            return frame
+
+    def receive_packet(self, timeout=5):
+        """Receive a broadcast only, with local monotonic receipt evidence.
+
+        This does not transmit on the bus. A copied active reply never becomes
+        a broadcast or authorizes a transaction on another connection.
+        Receipt time is not a controller measurement timestamp.
+        """
+        deadline = monotonic() + timeout
+        while True:
+            frame = self._next_live_frame(deadline)
+            if isinstance(frame, Packet):
+                return frame, self._received_at
+
+    def _wait_for_master(self, address, timeout):
+        """Observe the expected master return via live data or a fresh offer."""
+        deadline = monotonic() + timeout
+        while True:
+            frame = self._next_live_frame(deadline)
+            if isinstance(frame, Datagram):
+                # A new offer is evidence of resumed scheduling, not our grant.
+                if frame.command == 0x0500:
+                    if frame.source == address and frame.destination in (
                         0,
                         SELF_ADDRESS,
                     ):
                         self.release_confirmation = "controller_offer"
                         return
                     self.other_release_offers += 1
-                continue
-            if len(self.buffer) >= 10:
-                header = self.buffer[:10]
-                if (
-                    header[5] == 0x10
-                    and all(byte < 128 for byte in header[1:])
-                    and (sum(header[1:]) & 127) == 127
-                ):
-                    size = 10 + 6 * header[8]
-                    next_sync = self.buffer.find(b"\xaa", 1, size)
-                    if next_sync != -1:
-                        del self.buffer[:next_sync]
-                        continue
-                    if len(self.buffer) < size:
-                        self.buffer.extend(self._receive(deadline))
-                        continue
-                    frame = self.buffer[:size]
-                    del self.buffer[:size]
-                    if all(
-                        all(byte < 128 for byte in frame[i : i + 6])
-                        and (sum(frame[i : i + 6]) & 127) == 127
-                        for i in range(10, size, 6)
-                    ):
-                        if int.from_bytes(header[3:5], "little") == address:
-                            self.release_confirmation = "controller_live_packet"
-                            return
-                        self.other_live_packets += 1
-                else:
-                    del self.buffer[0]
-                continue
-            self.buffer.extend(self._receive(deadline))
+            elif frame.source == address:
+                self.release_confirmation = "controller_live_packet"
+                return
+            else:
+                self.other_live_packets += 1
 
     @contextmanager
     def bus(self, address):
@@ -886,3 +944,14 @@ def open_vbus(host, password):
                 "VBus gateway handshake failed", "handshake"
             ) from error
         yield session
+
+
+@contextmanager
+def open_passive_vbus(host, password):
+    """Own a dedicated authenticated socket and expose only broadcast receive.
+
+    Connection lifetime and reconnect policy belong to the caller. The existing
+    active parameter session retains exclusive grant and transaction ownership.
+    """
+    with open_vbus(host, password) as session:
+        yield session.receive_packet
