@@ -3040,11 +3040,7 @@ class RelayParameters:
     def refresh_passive_connection(self):
         """Maintain the single receive-only socket on existing telemetry demand."""
         with self._passive_lock:
-            if (
-                not self.fresh_grants
-                or self._passive_suspended
-                or self._passive_closed
-            ):
+            if not self.fresh_grants or self._passive_suspended or self._passive_closed:
                 self._close_passive()
                 return
             if (
