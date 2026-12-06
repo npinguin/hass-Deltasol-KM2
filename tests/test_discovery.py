@@ -2137,6 +2137,51 @@ class StartupCommissioningTests(unittest.IsolatedAsyncioTestCase):
 
 
 class DiscoveryTests(unittest.TestCase):
+    def test_http_route_renewal_is_distinct_from_packet_age(self):
+        path = (
+            Path(__file__).resolve().parents[1]
+            / "custom_components/deltasol/__init__.py"
+        )
+        method = next(
+            node
+            for node in ast.parse(path.read_text(encoding="utf-8")).body
+            if isinstance(node, ast.FunctionDef)
+            and node.name == "http_renewal_evidence"
+        )
+        namespace = {"http_field_identity": diagnostics.http_field_identity}
+        exec(  # noqa: S102
+            compile(ast.Module(body=[method], type_ignores=[]), str(path), "exec"),
+            namespace,
+        )
+        keys = (
+            "00_0010_7112_0100__000_2_0",
+            "00_0010_7112_0100__002_2_0",
+            "00_0010_7E61_0100__000_2_0",
+            "00_0010_7131_0100__000_4_0",
+            "00_0010_7131_0100__004_4_0",
+        )
+        endpoint = SimpleNamespace(
+            product_details={"serial": "private-serial"}, bus_src="private-name"
+        )
+        start = datetime.now(UTC)
+        previous = dict.fromkeys(keys, (start, start + timedelta(seconds=2)))
+        snapshot = start + timedelta(seconds=24)
+        current = dict.fromkeys(keys, endpoint)
+        times = {
+            key: (start + timedelta(seconds=advance), snapshot)
+            for key, advance in zip(keys, (12, 12, 0, 20, 21), strict=True)
+        }
+        evidence = namespace["http_renewal_evidence"](previous, current, times, set())
+        self.assertEqual(evidence["compared_packets"], 2)
+        self.assertEqual(evidence["renewed_packets"], 1)
+        routes = {route["source_address"]: route for route in evidence["routes"]}
+        self.assertEqual(routes["7112"]["advance_seconds"], 12)
+        self.assertEqual(routes["7112"]["packet_age_seconds"], 12)
+        self.assertEqual(routes["7112"]["status"], "renewed")
+        self.assertEqual(routes["7E61"]["status"], "not_renewed")
+        self.assertEqual(routes["7131"]["status"], "conflicting_timestamps")
+        self.assertNotIn("private-", json.dumps(evidence))
+
     def test_selector_wait_reason_uses_actual_pending_work(self):
         relay = SimpleNamespace(
             data=SimpleNamespace(selector_coverage={"pending": 153}),
