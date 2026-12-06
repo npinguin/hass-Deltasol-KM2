@@ -9118,7 +9118,9 @@ def make_relay_observations_due(relay):
     )
 
 
-async def await_native_control_recovery(relay, expected=(), *, timeout=90):
+async def await_native_control_recovery(
+    relay, expected=(), *, timeout=90, require_idle=False
+):
     """Observe autonomous HA polling; do not trigger recovery from the test."""
     # The exact predecessor and candidate must regain the same positive
     # native capability set before the shared lifecycle continues.
@@ -9129,6 +9131,10 @@ async def await_native_control_recovery(relay, expected=(), *, timeout=90):
                 not relay.last_update_success
                 or getattr(relay, "_control_recovery", False)
                 or relay._pending_relay_recovery
+                or (
+                    require_idle
+                    and (relay._pending_names or relay._pending_weekly_owners)
+                )
                 or relay.data is None
                 or not expected
                 <= (relay.data.capabilities.keys() | relay.data.configuration.keys())
@@ -9154,6 +9160,13 @@ async def await_native_control_recovery(relay, expected=(), *, timeout=90):
                 "control_recovery": getattr(relay, "_control_recovery", False),
                 "pending_relays": sorted(relay._pending_relay_recovery),
                 "pending_properties": sorted(relay._pending_names),
+                "pending_weekly_owners": sorted(relay._pending_weekly_owners),
+                "pending_property_reasons": {
+                    name: snapshot.property_reasons.get(name)
+                    for name in sorted(relay._pending_names)
+                }
+                if snapshot is not None
+                else {},
                 "known_inventory": len(known),
                 "missing_from_known_inventory": sorted(expected - live - known),
                 "inventory_deadline": relay._last_full_attempt,
@@ -10241,11 +10254,15 @@ async def native_priority_control_recovery(hass, entry, registry, uid):
         previous_manual = hass.states.get(manual).state
         assert previous_manual != "unavailable"
         await set_mode(manual, "Min")
-        # A confirmed relay action can queue secondary property reads. Finish
-        # that demand before injecting a fault into the next relay observation.
-        # A property-only partial refresh has a different availability contract.
-        await relay.async_refresh()
-        await hass.async_block_till_done()
+        # The verified relay action queues separate read-only dependencies.
+        # Observe their actual autonomous completion, as in the pump-control
+        # journey. A single explicit refresh is not a completion boundary.
+        # Inject the relay fault only after the priority read debt is empty.
+        prepared_mutations = (Peer.writes, Peer.saves, Peer.bulk_saves)
+        await await_native_control_recovery(relay, timeout=30, require_idle=True)
+        assert entry.runtime_data is runtime
+        assert hass.states.get(manual).state == "Min"
+        assert (Peer.writes, Peer.saves, Peer.bulk_saves) == prepared_mutations
         assert relay.last_update_success and not relay._control_recovery
         assert not relay._pending_names and not relay._pending_weekly_owners
         cohort = operational_ids(relay.data)
