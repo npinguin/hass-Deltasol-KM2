@@ -5032,8 +5032,9 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                     # the relay readback is already verified and never replayed.
                     await self._async_confirm_action_dependencies(dependents, owners)
                 else:
-                    # Manual mode readback is already published; reconcile
-                    # its withdrawn dependencies through the same owner.
+                    # Manual readback is already confirmed. Its dependent
+                    # controls were withdrawn above; keep exact read demand
+                    # for the next existing poll, rather than immediately
+                    # occupying a new grant before a user's follow-up Reset.
                     self._pending_names.update(dependents)
                     self._pending_weekly_owners.update(owners)
-                    self.hass.async_create_task(self.async_request_refresh())
