@@ -744,11 +744,16 @@ test("protocol console requires Engineering and sends the selected bounded seque
   const s=p.protocolState();
   assert.ok(p.protocolView().includes("VBus Protocol Test"));
   assert.ok(p.protocolView().includes("select.relay"));
-  s.raw=false;s.entity="select.relay";s.confirmed=true;s.script="ACQUIRE\nGET\nRELEASE";s.repeats=3;s.reuse=false;s.isolate=true;s.passive=true;
+  s.checked=true;s.raw=false;s.entity="select.relay";s.confirmed=true;s.script="ACQUIRE\nGET\nRELEASE";s.repeats=3;s.reuse=false;s.isolate=true;s.passive=true;
   const calls=[];
-  p._hass.callWS=async request=>{calls.push(request);return {status:"complete",steps:[{value:"Auto"}]};};
+  p._hass.callWS=async request=>{
+    calls.push(request);
+    if(request.operation==="status")return {status:"complete",run_id:"run",step_count:1,result:{status:"complete"}};
+    if(request.operation==="evidence")return {value:"Auto"};
+    return {status:"running",run_id:"run"};
+  };
   await p.protocolAction();
-  assert.equal(calls.length,1);
+  assert.equal(calls.length,3);
   assert.equal(calls[0].type,"deltasol/dashboard/protocol_test");
   assert.equal(calls[0].script,s.script);
   assert.equal(calls[0].repeats,3);
@@ -759,11 +764,13 @@ test("protocol console requires Engineering and sends the selected bounded seque
   assert.equal(s.confirmed,false);
   assert.ok(p.protocolView().includes("Auto"));
   await p.protocolAction(true);
-  assert.equal(calls[1].operation,"stop");
+  assert.equal(calls[1].operation,"status");
+  assert.equal(calls[2].operation,"evidence");
+  assert.equal(calls[3].operation,"stop");
   p.current().engineering=false;
   assert.equal(p.protocolView(),"");
   await p.protocolAction();
-  assert.equal(calls.length,2);
+  assert.equal(calls.length,6);
 });
 
 
@@ -788,11 +795,13 @@ test("protocol clipboard copies and pastes exact text without starting wire oper
 test("protocol console preserves original frames and structured websocket errors",async()=>{
   const p=model(true,true);p.render=()=>{};
   const s=p.protocolState();
-  s.entity="select.relay";s.confirmed=true;
+  s.checked=true;s.entity="select.relay";s.confirmed=true;
   const error={code:"unknown_error",message:"Observer failed",details:{phase:"handshake"}};
   p._hass.callWS=async()=>{throw error;};
   await p.protocolAction();
-  assert.deepEqual(JSON.parse(p.protocolTrace(s.result)),{status:"failed",error});
+  assert.deepEqual(JSON.parse(p.protocolTrace(s.result)),{status:"admission_unknown",error});
+  assert.equal(s.running,true);
+  assert.equal(s.checked,false);
   const result={status:"complete",steps:[{active:{raw_chunks:[{direction:"rx",hex:"aaff00"}],frames:[{disposition:"unmatched"}]}}]};
   assert.deepEqual(JSON.parse(p.protocolTrace(result)),result);
 });
@@ -802,11 +811,39 @@ test("raw protocol console starts without any relay, preserves raw address and t
   const p=model(true,true);p.render=()=>{};
   const s=p.protocolState(),calls=[];
   assert.equal(s.raw,true);assert.equal(s.entity,"");assert.equal(s.confirmed,false);
+  assert.ok(p.protocolView().includes("data-protocol-run disabled"));
+  s.checked=true;
   assert.ok(p.protocolView().includes("data-protocol-run >"));
   s.address="0x7112";s.timeout=2.3;s.script="ACQUIRE\nGET CHANGESET\nRELEASE";
-  p._hass.callWS=async request=>{calls.push(request);return {status:"complete",steps:[]};};
+  p._hass.callWS=async request=>{
+    calls.push(request);
+    return request.operation==="status"?{status:"complete",run_id:"run",step_count:0,result:{status:"complete"}}:{status:"running"};
+  };
   await p.protocolAction();
-  assert.equal(calls.length,1);assert.equal(calls[0].raw,true);
+  assert.equal(calls.length,2);assert.equal(calls[0].raw,true);
   assert.equal(calls[0].entity_id,"");assert.equal(calls[0].address,"0x7112");
   assert.equal(calls[0].timeout,2.3);assert.equal(calls[0].confirmed,false);
+});
+
+
+test("protocol console recovers backend evidence after admission disconnect without replay",async()=>{
+  const p=model(true,true);p.render=()=>{};
+  const s=p.protocolState(),calls=[];
+  s.checked=true;
+  p._hass.callWS=async request=>{
+    calls.push(request);
+    if(request.operation==="run")throw {code:3,message:"Connection lost"};
+    if(request.operation==="status")return {status:"complete",run_id:"retained",step_count:1,has_passive_final:true,result:{status:"complete"}};
+    return request.step===-1?{rx_sequence:26}:{steps:[{response:{value:2}}]};
+  };
+  await p.protocolAction();
+  assert.equal(s.result.status,"admission_unknown");
+  await p.protocolAction();
+  assert.equal(calls.length,1);
+  await p.protocolRefresh();
+  assert.equal(s.running,false);
+  assert.equal(s.checked,true);
+  assert.equal(s.result.steps[0].steps[0].response.value,2);
+  assert.equal(s.result.passive_final.rx_sequence,26);
+  assert.equal(calls.filter(r=>r.operation==="run").length,1);
 });
