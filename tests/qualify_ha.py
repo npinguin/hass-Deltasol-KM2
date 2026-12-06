@@ -542,6 +542,7 @@ class Peer:
     secondary_timed = False
     generic_filtered_reads: ClassVar[Counter] = Counter()
     temperature_missing = False
+    controller_packet_missing = False
     temperature_refused = False
     refuse_after_save = None
     refused_dependency_reads = 0
@@ -921,7 +922,12 @@ class VBusHandler(socketserver.StreamRequestHandler):
                     Peer.hqm_power_lookups += 1
                 if value == 613666522:
                     Peer.events.append("missing")
-                if value == 463603356 and Peer.silence_relay_response:
+                if value == 463603356 and (
+                    Peer.silence_relay_response or resync_pending
+                ):
+                    # Silence every retransmission within this grant. Only
+                    # release and a fresh offer on the same connection end
+                    # the injected response fault.
                     Peer.silence_relay_response = False
                     resync_pending = True
                     continue
@@ -1690,6 +1696,21 @@ class HttpHandler(BaseHTTPRequestHandler):
                             ],
                         }
                     )
+            if Peer.controller_packet_missing and self.server.server_port == 18080:
+                # The gateway still answers successfully with independent
+                # sources. Remove every BX Plus controller source packet,
+                # preserving exact header/packet alignment.
+                remaining = [
+                    (header, packet)
+                    for header, packet in zip(
+                        result["headers"],
+                        result["headersets"][0]["packets"],
+                        strict=True,
+                    )
+                    if header["id"].split("_")[2] != "7112"
+                ]
+                result["headers"] = [header for header, _ in remaining]
+                result["headersets"][0]["packets"] = [packet for _, packet in remaining]
             if self.server.server_port in GENERIC_GATEWAYS or (
                 Peer.secondary_unknown and self.server.server_port == 18081
             ):
@@ -9731,6 +9752,96 @@ async def native_failed_action_recovery(
         stale_roundtrip=stale_roundtrip,
         exercise_browser=exercise_browser,
     )
+
+    # Exercise an exact correlated refusal on each relay family through the
+    # actual independent peer. A healthy sibling must still accept commands.
+    for target, sibling, index in (
+        (select, em, RELAY),
+        (em, select, EM_RELAY),
+    ):
+        await await_native_control_recovery(relay, expected)
+        assert hass.states.get(target).state == "Auto"
+        assert hass.states.get(sibling).state == "Auto"
+        unit_before = hass.states.get(display).state
+        before = (Peer.writes, Peer.saves, Peer.bulk_saves)
+
+        def refuse_target_read(*args, index=index, **kwargs):
+            Peer.refuse_after_save = (index, Peer.saves, 0)
+            return set_relay_mode(*args, **kwargs)
+
+        try:
+            with patch.object(api, "set_relay_mode", new=refuse_target_read):
+                try:
+                    await set_mode(target, "On")
+                except HomeAssistantError as error:
+                    assert "Relay parameter is no longer supported" in str(error)
+                else:
+                    raise AssertionError("Refused relay preflight reported success")
+            assert hass.states.get(target).state == "unavailable"
+            assert relay.last_update_success
+            assert hass.states.get(sibling).state == "Auto"
+            assert hass.states.get(display).state == unit_before
+            assert (Peer.writes, Peer.saves, Peer.bulk_saves) == before
+            await set_mode(sibling, "On")
+            await set_mode(sibling, "Auto")
+            assert hass.states.get(target).state == "unavailable"
+            assert hass.states.get(display).state == unit_before
+            assert (Peer.writes, Peer.saves, Peer.bulk_saves) == (
+                before[0] + 2,
+                before[1],
+                before[2],
+            )
+        finally:
+            Peer.refuse_after_save = None
+        await await_native_control_recovery(relay, expected)
+        assert hass.states.get(target).state == "Auto"
+        assert (Peer.writes, Peer.saves, Peer.bulk_saves) == (
+            before[0] + 2,
+            before[1],
+            before[2],
+        )
+        print(f"NATIVE_CONTRACT scoped relay refusal PASS {target}", flush=True)
+
+    # Successful HTTP transport is not proof of a complete source snapshot.
+    # A missing commissioned BX Plus source must not erase the independent
+    # HQM/EM observations or manufacture command authority.
+    telemetry = relay.telemetry
+    hqm = registry.async_get_entity_id(
+        "sensor", "deltasol", f"isolated-gateway_{HQM_SENSOR_UID}"
+    )
+    module_sensor = registry.async_get_entity_id(
+        "sensor", "deltasol", f"isolated-gateway_{EM_SENSOR_UID}"
+    )
+    assert hqm and module_sensor
+    independent = {
+        entity: hass.states.get(entity).state for entity in (hqm, module_sensor)
+    }
+    assert all(
+        value not in ("unknown", "unavailable") for value in independent.values()
+    )
+    before = (Peer.writes, Peer.saves, Peer.bulk_saves)
+    Peer.controller_packet_missing = True
+    try:
+        await telemetry.async_refresh()
+        assert telemetry.last_update_success
+        assert telemetry.http_recovery_reason == "controller_identity_unconfirmed"
+        assert telemetry.update_interval.total_seconds() == 5
+        assert hass.states.get(select).state == "unavailable"
+        assert hass.states.get(em).state == "unavailable"
+        assert all(
+            hass.states.get(entity).state == value
+            for entity, value in independent.items()
+        )
+        assert (Peer.writes, Peer.saves, Peer.bulk_saves) == before
+    finally:
+        Peer.controller_packet_missing = False
+        await telemetry.async_refresh()
+    assert telemetry.http_recovery_reason is None
+    await await_native_control_recovery(relay, expected)
+    assert hass.states.get(select).state == "Auto"
+    assert hass.states.get(em).state == "Auto"
+    assert (Peer.writes, Peer.saves, Peer.bulk_saves) == before
+    print("NATIVE_CONTRACT partial HTTP controller-source recovery PASS", flush=True)
 
     # Real cancellation after dispatch, before the held physical grant has
     # returned. The executor must drain and release, and recovery must read

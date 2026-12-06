@@ -468,6 +468,42 @@ class HttpTimingTests(unittest.TestCase):
         timing.start("gateway", 2, self.now, duration=0.3)
         self.assertEqual(timing.candidate, 1)
 
+    def test_partial_route_renewal_gets_one_nonqualifying_window(self):
+        for repeated in (False, True):
+            with self.subTest(repeated=repeated):
+                timing = discovery.HttpTiming(minimum_interval=0, periodic=False)
+                timing.start("gateway", 2, self.now, duration=4)
+                evidence = {
+                    "compared_packets": 2,
+                    "renewed_packets": 1,
+                    "routes": [
+                        {"status": "renewed"},
+                        {"status": "not_renewed"},
+                    ],
+                }
+                self.now += timedelta(seconds=5)
+                timing.observe("gateway", 2, evidence, 5, 0.1, 2, self.now)
+                self.assertEqual(timing.candidate, 5)
+                self.assertFalse(timing.samples[-1]["passed"])
+                self.assertEqual(timing.consecutive, 0)
+                self.assertEqual(
+                    timing.samples[-1]["reason"], "partial_renewal_pending"
+                )
+                if repeated:
+                    self.now += timedelta(seconds=5)
+                    timing.observe("gateway", 2, evidence, 5, 0.1, 2, self.now)
+                    self.assertEqual(timing.candidate, 10)
+                    self.assertIsNone(timing.latest)
+                else:
+                    for spacing in (5, 5, 6, 6):
+                        self.sample(timing, spacing)
+                    self.assertEqual(timing.interval("gateway"), 6)
+                    self.assertTrue(
+                        all(
+                            sample["passed"] for sample in timing.latest["samples"][-2:]
+                        )
+                    )
+
     def test_renewal_only_widening_can_reprobe_lower_and_restore_on_failure(self):
         timing = self.timing
         timing.periodic = False
@@ -477,7 +513,7 @@ class HttpTimingTests(unittest.TestCase):
         for spacing in (20, 20, 23, 23):
             self.sample(timing, spacing)
         self.assertEqual(timing.interval("gateway"), 23)
-        self.now += timedelta(minutes=5)
+        # Newly verified healthy cadence can converge without waiting five minutes.
         for _ in range(2):
             self.now += timedelta(seconds=23)
             timing.check_health(
@@ -496,6 +532,18 @@ class HttpTimingTests(unittest.TestCase):
         self.assertEqual(timing.status, "lower_trial_rejected")
         self.assertEqual(timing.interval("gateway"), 23)
         self.assertFalse(timing.due(self.now))
+        for _ in range(2):
+            self.now += timedelta(seconds=23)
+            timing.check_health(
+                "gateway",
+                2,
+                {"compared_packets": 2, "renewed_packets": 2},
+                23,
+                0.2,
+                1,
+                self.now,
+            )
+        self.assertFalse(timing.requested)
         self.now += timedelta(minutes=5)
         for _ in range(2):
             self.now += timedelta(seconds=23)
@@ -1984,7 +2032,7 @@ class StartupCommissioningTests(unittest.IsolatedAsyncioTestCase):
             compile(ast.Module(body=[method], type_ignores=[]), str(path), "exec"),
             namespace,
         )
-        for remaining, expected in ((30, 3), (2, 1)):
+        for remaining, expected in ((30, 4), (2, 1)):
             with self.subTest(remaining=remaining):
                 fixture = VBusPerformanceTests()
                 fixture.setUp()

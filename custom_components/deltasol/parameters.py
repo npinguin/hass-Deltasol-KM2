@@ -824,6 +824,9 @@ class RelayDiscovery:
     # Runtime-only consecutive unresolved property observations. Transport
     # failures and unattempted/deferred work have their own existing evidence.
     retry_counts: dict[str, int] = field(default_factory=dict)
+    # Provenance only: restored hints share the existing scheduling map,
+    # but must not be reported or consumed as live observations.
+    cached_selectors: frozenset[str] = frozenset()
 
     def discovery_suspended(self, name):
         return self.retry_counts.get(name, 0) >= PROPERTY_RETRY_LIMIT
@@ -831,12 +834,17 @@ class RelayDiscovery:
     @property
     def selector_coverage(self):
         """Separate attempted selectors from positively read observations."""
-        counts = Counter(item.status for item in self.selector_hints.values())
+        counts = Counter(
+            item.status
+            for name, item in self.selector_hints.items()
+            if name not in self.cached_selectors
+        )
         attempted = len(self.selector_hints)
         return {
             "total": self.selector_total,
             "attempted": attempted,
             "observed": counts["read"],
+            "cached": len(self.cached_selectors & self.selector_hints.keys()),
             "refused": counts["read_refused"],
             "unresolved": counts["not_resolved"],
             "layout_mismatch": counts["layout_mismatch"],
@@ -1023,6 +1031,13 @@ class RelayDiscovery:
             }
 
         return {
+            "selectors": {
+                name: [row.index, row.value, row.status]
+                for name, row in self.selector_hints.items()
+                if row.status in ("read", "read_refused", "not_resolved")
+            },
+            "selector_cursor": self.selector_cursor,
+            "selector_total": self.selector_total,
             "relays": [
                 {
                     **observation(cap),
@@ -1110,7 +1125,53 @@ class RelayDiscovery:
                 continue
 
         contracts = {}
-        for setting in profile.settings_for(changeset, catalog):
+        settings_contracts = tuple(profile.settings_for(changeset, catalog))
+        if catalog is not None and changeset == profile.configuration_changeset:
+            layout = dict(selector_layout(profile, settings_contracts))
+            cached = stored.get("selectors")
+            if isinstance(cached, dict):
+                for name, row in cached.items():
+                    if name not in layout or not isinstance(row, list) or len(row) != 3:
+                        continue
+                    index, value, status = row
+                    if status == "read":
+                        if (
+                            type(index) is not int
+                            or index != layout[name]
+                            or type(value) is not int
+                            or not -(2**31) <= value < 2**31
+                        ):
+                            continue
+                    elif status == "read_refused":
+                        if (
+                            type(index) is not int
+                            or index != layout[name]
+                            or value is not None
+                        ):
+                            continue
+                    elif (
+                        status != "not_resolved"
+                        or index is not None
+                        or value is not None
+                    ):
+                        continue
+                    snapshot.selector_hints[name] = ParameterObservation(
+                        index, value, status
+                    )
+                cursor = stored.get("selector_cursor")
+                valid_cursor = (
+                    type(cursor) is int
+                    and 0 <= cursor < len(layout)
+                    and stored.get("selector_total") == len(layout)
+                    and len(snapshot.selector_hints) == len(cached)
+                )
+                snapshot = replace(
+                    snapshot,
+                    cached_selectors=frozenset(snapshot.selector_hints),
+                    selector_total=len(layout),
+                    selector_cursor=cursor if valid_cursor else 0,
+                )
+        for setting in settings_contracts:
             key = (setting.name, setting.index, setting.kind)
             contracts.setdefault(key, []).append(setting)
         settings = stored.get("settings", [])
@@ -1167,10 +1228,23 @@ class RelayDiscovery:
             for uid, row in restored.retained_settings.items()
             if uid not in self.known_settings
         }
-        if not relays and not settings:
+        selectors = {
+            name: row
+            for name, row in restored.selector_hints.items()
+            if name not in self.selector_hints
+        }
+        if not relays and not settings and not selectors:
             return self
         return replace(
             self,
+            selector_hints={**self.selector_hints, **selectors},
+            cached_selectors=self.cached_selectors.union(selectors),
+            selector_total=max(self.selector_total, restored.selector_total),
+            selector_cursor=(
+                self.selector_cursor
+                if self.selector_hints
+                else restored.selector_cursor
+            ),
             retained_relays={**self.retained_relays, **relays},
             retained_settings={**self.retained_settings, **settings},
         )
@@ -1259,6 +1333,7 @@ class RelayDiscovery:
         }
         capabilities = self.capabilities
         selector_hints = self.selector_hints
+        cached_selectors = self.cached_selectors
         if isinstance(capability, ConfigurationCapability):
             configuration[uid] = capability
             name = capability.setting.name
@@ -1269,6 +1344,7 @@ class RelayDiscovery:
                         capability.setting.index, capability.raw, "read"
                     ),
                 }
+                cached_selectors = cached_selectors - {name}
         else:
             capabilities = {**capabilities, uid: capability}
         return replace(
@@ -1276,6 +1352,7 @@ class RelayDiscovery:
             capabilities=capabilities,
             configuration=configuration,
             selector_hints=selector_hints,
+            cached_selectors=cached_selectors,
             retry_counts={
                 name: count
                 for name, count in self.retry_counts.items()
@@ -1408,6 +1485,27 @@ SETTINGS_PER_GRANT = 32
 OPERATING_NAMES_PER_REFRESH = 8
 ROUTINE_NAMES_PER_GRANT = 12
 FAILED_OBJECTS_PER_REFRESH = 1
+
+
+def selector_layout(profile, contracts):
+    """Use one exact selector contract for rotation and checkpoint restoration."""
+    selectors = sorted(
+        {
+            (setting.installed_by.name, setting.installed_by.index)
+            for setting in contracts
+            if setting.installed_by and setting.weekly_slot is None
+        },
+        key=lambda item: item[1],
+    )
+    if any(setting.weekly_slot is not None for setting in contracts):
+        selectors.extend(
+            sorted(
+                {(owner.name, owner.index) for owner in profile.weekly_owners}
+                - set(selectors),
+                key=lambda item: item[1],
+            )
+        )
+    return selectors
 
 
 def scheduled_setting_names(contracts, hints):
@@ -1671,15 +1769,15 @@ def routine_settings_batch(
         batches = tuple(setting_batches(candidates, controller_address))
         return batches[0] if len(batches) == 1 else None
 
-    if scope.rotate_inventory:
-        # Only original due adaptable properties may share the existing
-        # relay planning grant; optional rotation remains separate.
-        if not scope.relays:
-            return None
+    if scope.rotate_inventory and scope.relays:
+        # Only original due adaptable properties may share a relay grant.
+        # A selector-only turn can instead finish its own bounded batch.
         live_names = {cap.setting.name for cap in previous.configuration.values()}
         settings = tuple(
             setting for setting in settings if setting.name in scope.names & live_names
         )
+    elif scope.rotate_inventory and scope.names:
+        return None
 
     if scope.relays and scope.names:
         combined = bounded_batch(settings, SETTINGS_PER_GRANT)
@@ -1945,6 +2043,8 @@ def _read_settings(
     inventory,
     requested=None,
     reasons=None,
+    *,
+    schema_verified=False,
 ):
     """Re-read exact hashes and conditional dependencies, never probe writes."""
     # Reuse only same-grant relay registration evidence. Both polling and
@@ -2005,14 +2105,15 @@ def _read_settings(
             expected[name] = index
     if not expected:
         return {}
-    # Keep the complete native function assignment context for both
-    # observation and independent action validation.
+    # Only an explicitly verified anchor in this same read-only grant
+    # may replace the duplicate Schema check. All hashes and values still
+    # receive their live changeset checks; actions never use this shortcut.
     observed = session.read_parameter_observations(
         profile.address,
         expected,
         changeset,
         expected=expected,
-        schema=profile.schema_index,
+        schema=None if schema_verified else profile.schema_index,
     )
     values = _observed_values(observed, expected)
     # The first phase verified the exact live Schema in this grant.
@@ -3224,36 +3325,45 @@ class RelayParameters:
             # A completed capture is historical. Rotate a small number of
             # exact, authorized selectors through normal polling so a native
             # installer change is discovered without a new 12,812-item scan.
+            cached_selectors = frozenset()
             if catalog is not None:
-                selectors = sorted(
-                    {
-                        (setting.installed_by.name, setting.installed_by.index)
-                        for setting in contracts
-                        if setting.installed_by and setting.weekly_slot is None
-                    },
-                    key=lambda item: item[1],
-                )
+                selectors = selector_layout(profile, contracts)
                 if (
                     previous is not None
                     and previous.controller == controller
                     and previous.changeset == changeset
                 ):
-                    selector_hints.update(previous.selector_hints)
-                    cursor = previous.selector_cursor
-                if any(setting.weekly_slot is not None for setting in contracts):
-                    # Discover installed functions before the potentially much
-                    # larger weekly-owner reference set. Both remain bounded.
-                    known = set(selectors)
-                    selectors.extend(
-                        sorted(
-                            {
-                                (owner.name, owner.index)
-                                for owner in profile.weekly_owners
-                            }
-                            - known,
-                            key=lambda item: item[1],
+                    layout = dict(selectors)
+                    selector_hints.update(
+                        (name, row)
+                        for name, row in previous.selector_hints.items()
+                        if name in layout
+                        and (
+                            row.index is None
+                            or row.index == layout[name]
+                            or row.status == "layout_mismatch"
                         )
                     )
+                    cached_selectors = previous.cached_selectors.intersection(
+                        selector_hints
+                    )
+                    cursor = previous.selector_cursor
+                # A compatible capture can seed exact successful historical
+                # selector hints, not live coverage or command permission.
+                # Unknown or mismatched capture rows still need a live turn.
+                historical = {
+                    name: row
+                    for name, index in selectors
+                    if name not in selector_hints
+                    and (row := (configuration_hints or {}).get(name)) is not None
+                    and row.status == "read"
+                    and type(row.index) is int
+                    and row.index == index
+                    and type(row.value) is int
+                    and -(2**31) <= row.value < 2**31
+                }
+                selector_hints.update(historical)
+                cached_selectors = cached_selectors.union(historical)
                 if selectors:
                     missing = [
                         (name, index)
@@ -3277,7 +3387,14 @@ class RelayParameters:
                         profile.address, batch, changeset, expected=batch
                     )
                     selector_hints.update(fresh_selectors)
-            return selector_hints, fresh_selectors, batch, cursor, len(selectors)
+            return (
+                selector_hints,
+                fresh_selectors,
+                batch,
+                cursor,
+                len(selectors),
+                cached_selectors.difference(fresh_selectors),
+            )
 
         def verify_scoped_layout(session):
             changeset = previous.changeset
@@ -3420,6 +3537,7 @@ class RelayParameters:
             contracts = profile.settings_for(changeset, catalog)
             hints = {**(configuration_hints or {}), **previous.selector_hints}
             selector_hints = dict(previous.selector_hints)
+            cached_selectors = previous.cached_selectors
             selector_cursor = previous.selector_cursor
             selector_total = previous.selector_total
             inventory_cursor = previous.inventory_cursor
@@ -3429,9 +3547,14 @@ class RelayParameters:
             selectors_unchanged = False
             resume = previous.inventory_pending if scope.rotate_inventory else None
             if scope.rotate_inventory and resume is None:
-                selector_hints, fresh, _, selector_cursor, selector_total = (
-                    read_selectors(session, changeset, contracts)
-                )
+                (
+                    selector_hints,
+                    fresh,
+                    _,
+                    selector_cursor,
+                    selector_total,
+                    cached_selectors,
+                ) = read_selectors(session, changeset, contracts)
                 live_names = {
                     cap.setting.name for cap in previous.configuration.values()
                 }
@@ -3515,7 +3638,7 @@ class RelayParameters:
             candidates.update(known_names)
             rotation_stable = (
                 scope.rotate_inventory
-                and scope.relays
+                and (scope.relays or (not scope.names and bool(fresh)))
                 and selectors_unchanged
                 and not invalidated
                 and not (new_names & scope.names)
@@ -3593,6 +3716,7 @@ class RelayParameters:
                 times.update(dict.fromkeys(capabilities, relay_stamp))
             if catalog is not None and selector_total:
                 selector_hints.update(observed)
+                cached_selectors = cached_selectors.difference(observed)
             snapshot = replace(
                 previous,
                 capabilities=capabilities,
@@ -3601,6 +3725,7 @@ class RelayParameters:
                 configuration=configuration,
                 observation_times=times,
                 selector_hints=selector_hints,
+                cached_selectors=cached_selectors,
                 selector_cursor=selector_cursor,
                 selector_total=selector_total,
                 inventory_cursor=inventory_cursor,
@@ -3655,6 +3780,7 @@ class RelayParameters:
                         controller,
                         inventory,
                         reasons=quality,
+                        schema_verified=True,
                     )
                     completed = batch, observed, quality, datetime.now(UTC)
             return snapshot, settings, hints, completed
@@ -3669,9 +3795,14 @@ class RelayParameters:
                 raise VBusError("Unrecognized controller parameter layout")
             capabilities, status, module_flags = read_relays(session, changeset)
             contracts = profile.settings_for(changeset, catalog)
-            selector_hints, fresh_selectors, batch, cursor, total = read_selectors(
-                session, changeset, contracts
-            )
+            (
+                selector_hints,
+                fresh_selectors,
+                batch,
+                cursor,
+                total,
+                cached_selectors,
+            ) = read_selectors(session, changeset, contracts)
             effective_hints = {
                 **(configuration_hints or {}),
                 **selector_hints,
@@ -3715,6 +3846,7 @@ class RelayParameters:
                 cursor,
                 total,
                 property_reasons=reasons,
+                cached_selectors=cached_selectors,
             )
             return snapshot, settings, effective_hints, None
 

@@ -1974,9 +1974,19 @@ def http_renewal_evidence(previous, current, packet_times, excluded):
     }
 
 
-def http_recovery_reason(current):
-    """Packet age alone is not an HTTP communication failure."""
-    return None if current else "empty_snapshot"
+def http_recovery_reason(current, expected_controller=None):
+    """Distinguish a missing commissioned owner from old packet evidence."""
+    if not current:
+        return "empty_snapshot"
+    if (
+        expected_controller is not None
+        and find_profile(device_inventory(current))[1] is None
+    ):
+        # An HTTP response can succeed while the commissioned controller
+        # source is missing or ambiguous. Do not treat unknown generic
+        # installations or absent optional module routes as an outage.
+        return "controller_identity_unconfirmed"
+    return None
 
 
 def reconcile_telemetry(
@@ -2583,7 +2593,10 @@ class DeltasolHttpCoordinator(DataUpdateCoordinator):
                     self.unobserved_module_keys.clear()
                     self.http_statistics["comparable_poll_windows"] = 0
                     self.http_statistics["renewal_evidence"] = None
-                self._update_http_cadence(http_recovery_reason(data))
+                runtime = self._http_runtime
+                relay = runtime.vbus_coordinator if runtime else None
+                expected = relay.data.controller if relay and relay.data else None
+                self._update_http_cadence(http_recovery_reason(data, expected))
                 return data
 
 
@@ -2908,7 +2921,6 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             or not self.telemetry.has_action_identity(verified, self.telemetry.data)
         ):
             error = uncertain or VBusError("Readback confirmed")
-            self.async_set_update_error(error)
             if (
                 not self.closing
                 and not self.runtime.closing
@@ -2917,18 +2929,15 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                 and verified.controller == self.data.controller
                 and verified.changeset == self.data.changeset
             ):
-                # Preserve confirmed evidence for the same existing property.
-                # The failed coordinator still grants no live authority.
-                if unique_id in self.data.configuration:
-                    self._pending_names.add(verified.setting.name)
-                    self._pending_weekly_owners.update(verified.owners)
-                else:
-                    self._pending_relay_recovery.add(unique_id)
+                # Keep the actual readback as historical evidence if its
+                # owner is no longer live. A missing module is not a failure
+                # of the other positively identified controls.
                 self.data = self.data.after_action(verified, dependents)
                 self._pending_names.update(dependents)
                 self._pending_weekly_owners.update(owners)
-                self._request_control_recovery()
-                self.async_update_listeners()
+                self._invalidate_uncertain_control(unique_id, verified, error)
+            else:
+                self.async_set_update_error(error)
             raise HomeAssistantError(
                 f"{error}; live identity no longer current"
             ) from error
@@ -2974,9 +2983,12 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             # Do not delay the next legal control grant behind HTTP polling.
             self.hass.async_create_task(self.telemetry.async_request_refresh())
 
-    def _request_control_recovery(self):
-        """Use the existing HA refresh request after an external grant fault."""
-        self._prioritize_control_recovery()
+    def _request_control_recovery(self, *, scoped=False):
+        """Queue read-only recovery, without widening a local fault."""
+        if scoped:
+            self.update_interval = self._recovery_interval()
+        else:
+            self._prioritize_control_recovery()
         if not self.runtime.closing:
             self.hass.async_create_task(self.async_request_refresh())
 
@@ -3038,8 +3050,12 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                 # owner. Withdraw live authority, retaining only read demand.
                 self.async_set_update_error(error)
                 self._request_control_recovery()
-            elif isinstance(error, VBusTransientError) and observed == identity:
-                self._request_control_recovery()
+            elif observed == identity and (
+                isinstance(error, VBusTransientError)
+                or ERROR_CODES.get(str(error))
+                in ("unsupported_parameter", "read_refused")
+            ):
+                self._request_control_recovery(scoped=True)
             else:
                 self.async_set_update_error(error)
             raise HomeAssistantError(
@@ -3060,12 +3076,26 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             )
             and (name in names or previous.property_reasons.get(name) != reason)
         }
-        if failed:
-            self._pending_names.update(names | failed)
+        # A known dependent with no new observation is not reconciled
+        # merely because the scoped grant returned without throwing.
+        failed.update(snapshot.unresolved_control_reads(previous, names))
+        unresolved_owners = {
+            owner
+            for owner in owners
+            if owner in snapshot.cached_selectors
+            or (
+                (row := snapshot.selector_hints.get(owner)) is not None
+                and row.status not in ("read", "layout_mismatch")
+            )
+        }
+        if failed or unresolved_owners:
+            self._pending_names.difference_update(names)
+            self._pending_names.update(failed)
             self._pending_weekly_owners.update(owners)
             health = self.api.parameter_transport_health() or {}
-            if health.get("consecutive_transport_failures", 0):
-                self._request_control_recovery()
+            self._request_control_recovery(
+                scoped=not health.get("consecutive_transport_failures", 0)
+            )
             raise HomeAssistantError(f"{outcome}; dependent reconciliation incomplete")
         try:
             await self._async_wait_action_entities(
@@ -3077,6 +3107,10 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             raise HomeAssistantError(
                 f"{outcome}; dependent native entities not ready"
             ) from error
+        # The exact read has completed under the same owner. Do not repeat
+        # dependency demand left by a preceding manual relay action.
+        self._pending_names.difference_update(names)
+        self._pending_weekly_owners.difference_update(owners)
 
     async def _async_wait_action_entities(self, snapshot, uids):
         """Wait for native platform registration, not a second refresh or write."""
@@ -3530,8 +3564,15 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
         test = self.runtime.performance_test
         if not test.due(datetime.now(UTC)):
             return
-        for index in range(PERFORMANCE_REPEATS):
+        # The first grant may establish adjacency without contributing a gap
+        # sample. Use one more already-planned workload grant only if needed.
+        for index in range(PERFORMANCE_REPEATS + 1):
             if index:
+                if index == PERFORMANCE_REPEATS and all(
+                    test._timing_sample(sample)
+                    for sample in test.samples[-PERFORMANCE_REPEATS:]
+                ):
+                    break
                 # A repeat is not entitled to another grant simply because
                 # a benchmark is running. Preserve the existing observation
                 # deadline and leave the owner available to foreground work.
@@ -3971,6 +4012,12 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                         and (
                             test.commissioning_status == "not_started" or test.due(now)
                         )
+                        and (
+                            test.active
+                            or self._commissioning
+                            or test.commissioning_status == "not_started"
+                            or not previous.selector_coverage["pending"]
+                        )
                         and not self._calibration_block_reason(previous)
                         and self.api.parameter_load_wait() <= 0
                         and bool(
@@ -4036,6 +4083,10 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                             rotate
                             and previous.inventory_cursor is None
                             and previous.inventory_pending is None
+                            and (
+                                not previous.capabilities
+                                or not previous.selector_coverage["pending"]
+                            )
                         ),
                         rotate_inventory=rotate,
                         monitoring_disabled=disabled,
@@ -4151,10 +4202,11 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                         self._background_read_gap
                         if was_current
                         and not self.initial_refresh
-                        and not recovering_controls
                         and not restoring_controls
-                        and not names
-                        and not owners
+                        and (
+                            (active_scope and active_scope.routine)
+                            or (not recovering_controls and not names and not owners)
+                        )
                         else None
                     ),
                     progress=(
@@ -4168,6 +4220,57 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                 )
 
             result = self.data if skip_discovery else await read_scope(scope, previous)
+            # A correlated local refusal can remain unresolved even though
+            # the controller and the released bus grant are healthy. Give
+            # the existing due-control planner a turn after that priority
+            # read, rather than starving independently observed siblings.
+            fair_scope = None
+            if (
+                scope
+                and not scope.routine
+                and not scope.control_recovery
+                and was_current
+                and result.controller == identity
+                and result.changeset == previous.changeset
+                and (result.capabilities or result.configuration)
+                and (
+                    scope.recovery_relays - result.capabilities.keys()
+                    or (
+                        scope.names
+                        and result.unresolved_control_reads(previous, scope.names)
+                    )
+                )
+            ):
+                async with self._lock:
+                    guard()
+                    health = self.api.parameter_transport_health() or {}
+                    if not health.get("consecutive_transport_failures", 0):
+                        disabled = disabled_static_setting_names(
+                            result,
+                            er.async_entries_for_config_entry(
+                                er.async_get(self.hass), self.telemetry.entry_id
+                            ),
+                            dr.async_get(self.hass),
+                            self.telemetry.entry_id,
+                        )
+                        due = result.due_scope(
+                            datetime.now(UTC),
+                            self._operational_refresh_interval(),
+                            INVENTORY_REFRESH_INTERVAL,
+                            lead=self._operational_refresh_lead(),
+                            excluded_names=disabled,
+                        )
+                        if due.names or due.relays:
+                            publish_progress(result)
+                            result = self.data
+                            fair_scope = RefreshScope(
+                                names=due.names,
+                                relays=due.relays,
+                                monitoring_disabled=disabled,
+                                routine=True,
+                            )
+                if fair_scope:
+                    result = await read_scope(fair_scope, expected_snapshot)
             if optional_scope and not grant_metrics["deferred"]:
                 async with self._lock:
                     guard()
@@ -4315,8 +4418,12 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                             unresolved
                             or result.incomplete
                             or any(
-                                (row := result.selector_hints.get(owner)) is not None
-                                and row.status not in ("read", "layout_mismatch")
+                                owner in result.cached_selectors
+                                or (
+                                    (row := result.selector_hints.get(owner))
+                                    is not None
+                                    and row.status not in ("read", "layout_mismatch")
+                                )
                                 for owner in requested_owners
                             )
                         )
@@ -4693,7 +4800,14 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                     self._async_save_change(unique_id, prepared), loop
                 ).result()
 
-            live = await self.telemetry.async_action_telemetry(capability, refresh=True)
+            try:
+                live = await self.telemetry.async_action_telemetry(capability)
+            except HomeAssistantError:
+                if not self.closing and not self.runtime.closing:
+                    self._pending_names.add(capability.setting.name)
+                    self._pending_weekly_owners.update(capability.owners)
+                    self._request_control_recovery(scoped=True)
+                raise
             if self.closing:
                 raise HomeAssistantError("Configuration capability is unavailable")
             uncertain = None
@@ -4712,12 +4826,11 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                 # A non-relay mutation can also have completed after its
                 # caller was cancelled. Recover read-only, never replay.
                 if not self.closing and not self.runtime.closing:
-                    self._pending_names.add(capability.setting.name)
-                    self._pending_weekly_owners.update(capability.owners)
-                    self.async_set_update_error(
-                        VBusError("Configuration outcome uncertain")
+                    self._invalidate_uncertain_control(
+                        unique_id,
+                        capability,
+                        VBusError("Configuration outcome uncertain"),
                     )
-                    self._request_control_recovery()
                 raise
             except ConfigurationConstraintRejected:
                 # No command was sent and the bus was released. Revalidate
@@ -4739,6 +4852,32 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                     else None
                 )
                 if verified is None or verified.value is None:
+                    code = ERROR_CODES.get(str(error))
+                    cause_code = ERROR_CODES.get(str(error.__cause__))
+                    if cause_code not in (
+                        "authentication",
+                        "invalid_credentials",
+                        "changeset_changed",
+                        "unsupported_layout",
+                        "unknown_changeset",
+                    ) and (
+                        isinstance(
+                            error, (ConfigurationWriteUncertain, VBusTransientError)
+                        )
+                        or code
+                        in (
+                            "unsupported_parameter",
+                            "read_refused",
+                            "identity_changed",
+                            "readback_mismatch",
+                            "acknowledgement_mismatch",
+                            "write_outcome_uncertain",
+                        )
+                    ):
+                        self._invalidate_uncertain_control(unique_id, capability, error)
+                        # Recovery was queued for the exact affected scope.
+                        # Do not synchronously start a second broad refresh.
+                        raise HomeAssistantError(str(error)) from error
                     health = self.api.parameter_transport_health() or {}
                     if (
                         isinstance(error, ConfigurationWriteUncertain)
@@ -4846,29 +4985,46 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                 self.last_relay_action,
             )
 
-    def _invalidate_uncertain_relay(self, unique_id, capability, error):
-        """Preserve unrelated live observations for an exact same-owner fault."""
+    def _invalidate_uncertain_control(self, unique_id, capability, error):
+        """Withdraw only the affected control while the shared owner is live."""
         if (
-            self.data
-            and self.last_update_success
-            and self.telemetry.last_update_success
-            and self.data.controller == capability.controller
-            and find_profile(self.telemetry.observed_inventory)[1]
-            == capability.controller
-            and find_device(
-                self.telemetry.observed_inventory, capability.device.address
-            )
-            == capability.device
+            self.data is None
+            or self.data.controller != capability.controller
+            or self.data.changeset != capability.changeset
         ):
+            self.async_set_update_error(error)
+            return
+        if unique_id in self.data.known_settings:
+            setting = capability.setting
+            timer = setting.timer_reference
+            names, _, owners = self.data.affected_configuration(
+                setting.name, timer_owner=timer.name if timer else None
+            )
+            names.add(setting.name)
+            owners.update(capability.owners)
+            snapshot = self.data.invalidate_configuration(names)
+        else:
             names, _, owners = self.data.affected_configuration(capability.name)
             self._pending_relay_recovery.add(unique_id)
-            self._pending_names.update(names)
-            self._pending_weekly_owners.update(owners)
-            self._publish_action(self.data.invalidate_relay(unique_id, names))
+            snapshot = self.data.invalidate_relay(unique_id, names)
+        self._pending_names.update(names)
+        self._pending_weekly_owners.update(owners)
+        if (
+            self.last_update_success
+            and self.telemetry.last_update_success
+            and find_profile(self.telemetry.observed_inventory)[1]
+            == capability.controller
+        ):
+            # Module loss or a refused property does not invalidate another
+            # device's independently verified observations. The command path
+            # still verifies its own exact identity, layout and bus release.
+            self._publish_action(snapshot)
+            self._request_control_recovery(scoped=True)
         else:
+            self.data = snapshot
             self.async_set_update_error(error)
-            self._pending_relay_recovery.add(unique_id)
-        self._request_control_recovery()
+            self.async_update_listeners()
+            self._request_control_recovery()
 
     async def _async_set_mode(self, unique_id, option, *, timing=None):
         if self.closing:
@@ -4888,15 +5044,11 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             # A verified readback can coexist with stale HTTP. Refresh the
             # required identity before a new command, never bypass it.
             try:
-                live = await self.telemetry.async_action_telemetry(
-                    capability,
-                    refresh=capability.registration_source
-                    == "activation_and_observed_module",
-                )
+                live = await self.telemetry.async_action_telemetry(capability)
             except HomeAssistantError:
                 if not self.closing and not self.runtime.closing:
                     self._pending_relay_recovery.add(unique_id)
-                    self._request_control_recovery()
+                    self._request_control_recovery(scoped=True)
                 raise
             if self.closing:
                 raise HomeAssistantError("Relay capability is unavailable")
@@ -4914,7 +5066,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                 # The worker drains before releasing ownership. Its mutation
                 # may have completed even though the caller lost the result.
                 if not self.closing and not self.runtime.closing:
-                    self._invalidate_uncertain_relay(
+                    self._invalidate_uncertain_control(
                         unique_id, prior, VBusError("Relay outcome uncertain")
                     )
                 raise
@@ -4924,8 +5076,13 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                     "write_outcome_uncertain",
                     "acknowledgement_mismatch",
                     "readback_mismatch",
+                    "unsupported_parameter",
+                    "options_changed",
+                    "read_refused",
+                    "unsupported_mode",
+                    "identity_changed",
                 ):
-                    self._invalidate_uncertain_relay(unique_id, prior, error)
+                    self._invalidate_uncertain_control(unique_id, prior, error)
                 else:
                     self.async_set_update_error(error)
                     if code == "authentication":
@@ -4956,8 +5113,9 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                     # the relay readback is already verified and never replayed.
                     await self._async_confirm_action_dependencies(dependents, owners)
                 else:
-                    # Manual mode readback is already published; reconcile
-                    # its withdrawn dependencies through the same owner.
+                    # Manual readback is already confirmed. Its dependent
+                    # controls were withdrawn above; keep exact read demand
+                    # for the next existing poll, rather than immediately
+                    # occupying a new grant before a user's follow-up Reset.
                     self._pending_names.update(dependents)
                     self._pending_weekly_owners.update(owners)
-                    self.hass.async_create_task(self.async_request_refresh())
