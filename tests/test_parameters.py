@@ -10371,6 +10371,60 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
             owner._next_session = 110
             self.assertEqual(owner.cooldown_remaining(5), 10)
 
+    def test_partial_http_loss_recovers_only_commissioned_controller(self):
+        path = (
+            Path(__file__).resolve().parents[1]
+            / "custom_components/deltasol/__init__.py"
+        )
+        methods = [
+            node
+            for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
+            if isinstance(node, ast.FunctionDef)
+            and node.name in ("http_recovery_reason", "_update_http_cadence")
+        ]
+        namespace = {
+            "find_profile": parameters.find_profile,
+            "device_inventory": parameters.device_inventory,
+            "timedelta": timedelta,
+            "MIN_SCAN_INTERVAL": 5,
+        }
+        exec(  # noqa: S102
+            compile(ast.Module(body=methods, type_ignores=[]), str(path), "exec"),
+            namespace,
+        )
+        reason = namespace["http_recovery_reason"]
+        cadence = namespace["_update_http_cadence"]
+        controller = telemetry()
+        identity = parameters.find_profile(parameters.device_inventory(controller))[1]
+        self.assertIsNotNone(identity)
+        module_only = module(1)
+        self.assertIsNone(reason(module_only))
+        self.assertIsNone(reason(controller, identity))
+        self.assertIsNone(reason({**controller, **module_only}, identity))
+        self.assertEqual(reason({}, identity), "empty_snapshot")
+        self.assertEqual(
+            reason(module_only, identity), "controller_identity_unconfirmed"
+        )
+        self.assertEqual(
+            reason({**controller, **telemetry(channel="01")}, identity),
+            "controller_identity_unconfirmed",
+        )
+        # The existing HTTP owner remains independent, retains its configured
+        # cadence and never promotes the missing controller to live authority.
+        owner = SimpleNamespace(
+            update_interval=timedelta(seconds=33),
+            _normal_http_interval=None,
+            http_recovery_reason=None,
+        )
+        for _ in range(2):
+            cadence(owner, reason(module_only, identity))
+            self.assertEqual(owner.update_interval, timedelta(seconds=5))
+            self.assertEqual(owner._normal_http_interval, timedelta(seconds=33))
+        cadence(owner, reason(controller, identity))
+        self.assertEqual(owner.update_interval, timedelta(seconds=33))
+        self.assertIsNone(owner._normal_http_interval)
+        self.assertIsNone(owner.http_recovery_reason)
+
     async def test_command_preflight_renews_within_inactivity_cycle_not_wrong_identity(
         self,
     ):
