@@ -299,6 +299,7 @@ class VBusSession:
         self._wait_offers = False
         self._pending_offer = None
         self._wire_trace = deque(maxlen=MAX_WIRE_TRACE)
+        self._test_route = None
         self._wire_trace_evictions = 0
         self._parser_rejections = {"invalid": 0, "unknown": 0, "resync_bytes": 0}
         # Bounded wire observations, not a second semantic telemetry store.
@@ -396,7 +397,7 @@ class VBusSession:
                 self._reader_error = error
                 condition.notify_all()
 
-    def _trace(self, direction, frame, disposition):
+    def _trace(self, direction, frame, disposition, raw=None):
         """Retain bounded wire metadata, never credentials or parameter values."""
         if len(self._wire_trace) == MAX_WIRE_TRACE:
             self._wire_trace_evictions += 1
@@ -421,6 +422,20 @@ class VBusSession:
                 "disposition": disposition,
             }
         )
+        if self._test_route is not None and isinstance(frame, Datagram):
+            address, index = self._test_route
+            if (
+                (frame.source == address and frame.destination in (0, SELF_ADDRESS)
+                 or frame.source == SELF_ADDRESS and frame.destination == address)
+                and (
+                    frame.command in (0x0500, 0x0600) and frame.index == 0
+                    or frame.command in (0x0100, 0x0200, 0x0300, 0x4300)
+                    and frame.index in (0, index)
+                )
+                and raw is not None
+            ):
+                self._wire_trace[-1]["hex"] = raw.hex()
+                self._wire_trace[-1]["value"] = frame.value
 
     def _match_frame(self, frame, started_at, received_at):
         """Match at ingress under the single receive condition."""
@@ -467,9 +482,9 @@ class VBusSession:
         disposition = self._match_frame(
             frame, self._frame_started_at, self._received_at
         )
-        self._trace("rx", frame, disposition)
+        self._trace("rx", frame, disposition, self._frame_bytes)
 
-    def wire_diagnostics(self):
+    def wire_diagnostics(self, *, include_test=False):
         """Safe bounded evidence independent of active response consumption."""
         with self._reader_condition:
             return {
@@ -477,8 +492,27 @@ class VBusSession:
                 "rx_sequence": self._sequence,
                 "parser_rejections": dict(self._parser_rejections),
                 "trace_evictions": self._wire_trace_evictions,
-                "frames": list(self._wire_trace),
+                "frames": [
+                    dict(row)
+                    if include_test
+                    else {k: v for k, v in row.items() if k not in ("hex", "value")}
+                    for row in self._wire_trace
+                ],
             }
+
+    def begin_test_trace(self, address, index):
+        """Keep only approved relay wire values in the explicit test result."""
+        with self._reader_condition:
+            self._test_route = (address, index)
+
+    def end_test_trace(self):
+        with self._reader_condition:
+            result = self.wire_diagnostics(include_test=True)
+            self._test_route = None
+            for row in self._wire_trace:
+                row.pop("hex", None)
+                row.pop("value", None)
+            return result
 
     def broadcast_snapshot(self):
         """Read bounded live wire evidence without taking a grant or event."""
@@ -516,7 +550,7 @@ class VBusSession:
                     raise VBusTransientError("VBus connection closed", "receive")
                 self._not_before = monotonic()
                 self._pending_offer = None
-                self._trace("tx", Datagram.decode(frame), "send_attempt")
+                self._trace("tx", Datagram.decode(frame), "send_attempt", frame)
         self.connection.sendall(frame)
 
     @contextmanager
@@ -851,7 +885,8 @@ class VBusSession:
             if len(self.buffer) < size:
                 return None
             try:
-                frame = decode(self.buffer[:size])
+                raw = bytes(self.buffer[:size])
+                frame = decode(raw)
             except VBusError:
                 self._parser_rejections["invalid"] += 1
                 self._drop_prefix(1)
@@ -859,6 +894,7 @@ class VBusSession:
             self._frame_started_at = (
                 self._origins[0] if self._origins else self._received_at
             )
+            self._frame_bytes = raw
             self._drop_prefix(size)
             return frame
 
@@ -1337,12 +1373,17 @@ def open_vbus(host, password, *, continuous=True):
 
 
 @contextmanager
-def open_passive_vbus(host, password):
+def open_passive_vbus(host, password, *, trace=False, test_route=None):
     """Own a dedicated authenticated socket and expose only broadcast receive.
 
     The caller continuously consumes the socket; no background reader or
     response waiter competes for its bytes. The existing active parameter
     session retains exclusive grant and transaction ownership.
     """
-    with open_vbus(host, password, continuous=False) as session:
-        yield session.receive_packet
+    with open_vbus(host, password, continuous=trace) as session:
+        if trace:
+            if test_route is not None:
+                session.begin_test_trace(*test_route)
+            yield lambda: session.wire_diagnostics(include_test=True)
+        else:
+            yield session.receive_packet

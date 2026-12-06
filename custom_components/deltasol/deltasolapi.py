@@ -8,6 +8,7 @@ import datetime
 import logging
 import re
 from collections import namedtuple
+from contextlib import nullcontext
 from threading import RLock
 
 import requests
@@ -477,6 +478,20 @@ class DeltasolApi:
         if not self.supports_parameter_access:
             raise VBusError("VBus parameter access is not configured")
         return self._parameters.set_mode(telemetry, capability, option)
+
+    def protocol_test_step(
+        self, telemetry, capability, kind, commands, reuse, isolate_http,
+        passive, stop, result,
+    ):
+        """Use the same parameter owner; optionally exclude HTTP wire traffic."""
+        if not self.supports_parameter_access:
+            raise VBusError("VBus parameter access is not configured")
+        if passive and (self.product_details or {}).get("product") != "km2":
+            raise VBusError("Independent passive test requires KM2")
+        with self._http_lock if isolate_http else nullcontext():
+            return self._parameters.protocol_test_step(
+                telemetry, capability, kind, commands, reuse, passive, stop, result
+            )
 
     def fetch_data_km2(self):
         """Use the existing KM2 batch RPC endpoints and per-poll login."""

@@ -48,6 +48,7 @@ from .vbus import (
     ParameterObservation,
     VBusError,
     VBusTransientError,
+    open_passive_vbus,
     open_vbus,
 )
 
@@ -2836,6 +2837,62 @@ async def refresh_relay_modes(
         batches.close()
 
 
+def parse_protocol_test(script):
+    """Validate all commands before acquiring any physical bus grant."""
+    if not isinstance(script, str) or len(script) > 4096:
+        raise ValueError("Invalid protocol test sequence")
+    groups = []
+    active = None
+    count = 0
+    for line in script.splitlines():
+        words = line.split("#", 1)[0].split()
+        if not words:
+            continue
+        count += 1
+        if count > 64:
+            raise ValueError("At most 64 commands per sequence")
+        command = words[0].upper()
+        args = words[1:]
+        if command == "ACQUIRE" and not args and active is None:
+            active = []
+        elif command == "RELEASE" and not args and active:
+            groups.append(("grant", tuple(active)))
+            active = None
+        elif command == "WAIT" and len(args) == 1 and active is None:
+            try:
+                delay = float(args[0])
+            except ValueError:
+                raise ValueError("WAIT requires seconds between 0 and 5") from None
+            if not 0 <= delay <= 5:
+                raise ValueError("WAIT requires seconds between 0 and 5")
+            groups.append(("wait", delay))
+        elif command == "LISTEN" and len(args) == 1 and active is None:
+            try:
+                delay = float(args[0])
+            except ValueError:
+                raise ValueError("LISTEN requires seconds between 0.1 and 5") from None
+            if not 0.1 <= delay <= 5:
+                raise ValueError("LISTEN requires seconds between 0.1 and 5")
+            groups.append(("listen", delay))
+        elif active is not None and len(active) < 12:
+            if command in ("GET", "READBACK") and not args:
+                active.append(("GET", None))
+            elif command == "GET" and [arg.upper() for arg in args] == ["CHANGESET"]:
+                active.append(("CHANGESET", None))
+            elif command in ("SET", "EXPECT") and len(args) == 1:
+                option = args[0].capitalize()
+                if option not in MODE_VALUES:
+                    raise ValueError("Unknown relay mode")
+                active.append((command, option))
+            else:
+                raise ValueError(f"Invalid command on line {count}")
+        else:
+            raise ValueError(f"Invalid command or grant boundary on line {count}")
+    if active is not None or not groups or len(groups) > 12:
+        raise ValueError("Use complete ACQUIRE/RELEASE groups (maximum 12 steps)")
+    return tuple(groups)
+
+
 class RelayParameters:
     """One serialized owner for all relay groups on the controller."""
 
@@ -3204,7 +3261,15 @@ class RelayParameters:
 
     @contextmanager
     def _session(
-        self, address, *, acquire=True, reuse=False, mutation=False, probe_gap=None
+        self,
+        address,
+        *,
+        acquire=True,
+        reuse=False,
+        mutation=False,
+        probe_gap=None,
+        test_trace=None,
+        test_index=None,
     ):
         """Serialize grants; retain only a positively released connection."""
         with self._lock:
@@ -3230,7 +3295,7 @@ class RelayParameters:
             session = None
             failure = None
             reused = False
-            retain = reuse and self.keep_connected
+            retain = reuse and (self.keep_connected or test_trace is not None)
             try:
                 if not retain:
                     self._close_connection()
@@ -3250,6 +3315,8 @@ class RelayParameters:
                 connect_seconds = 0.0 if reused else monotonic() - started
                 if reused:
                     session.reset_operation_metrics()
+                if test_trace is not None:
+                    session.begin_test_trace(address, test_index)
                 if acquire:
                     with session.bus(address):
                         yield session
@@ -3270,13 +3337,18 @@ class RelayParameters:
             else:
                 self._failure_streak = 0
             finally:
+                if test_trace is not None and session is not None:
+                    test_trace["active"] = session.end_test_trace()
                 if not (
                     retain
                     and failure is None
                     and session is not None
                     and session.release_failed is False
-                    and session.release_confirmation
-                    in ("controller_offer", "controller_live_packet")
+                    and (
+                        not acquire and test_trace is not None
+                        or session.release_confirmation
+                        in ("controller_offer", "controller_live_packet")
+                    )
                 ):
                     self._close_connection()
                 self._last_read_released = (
@@ -4566,7 +4638,7 @@ class RelayParameters:
                 raise ConfigurationWriteUncertain(outcome, confirmed) from error
         return verified
 
-    def set_mode(self, telemetry, capability, option):
+    def _relay_target(self, telemetry, capability):
         inventory = device_inventory(telemetry)
         profile, controller = find_profile(inventory)
         if (
@@ -4576,38 +4648,133 @@ class RelayParameters:
             or not capability.matches(inventory)
         ):
             raise VBusError("Relay capability or controller identity changed")
+        return profile, controller
+
+    def _verified_relay(self, session, profile, controller, capability):
+        changeset = session.read(profile.address, 0)
+        if changeset != capability.changeset:
+            raise VBusError("Controller changeset changed; rediscover first")
+        _, relays = _read_group(
+            session,
+            profile,
+            changeset,
+            capability.group,
+            controller,
+            capability.device,
+            (capability.number,),
+            verify_schema=True,
+        )
+        current = relays.get(capability.unique_id)
+        if current is None or current.index != capability.index:
+            raise VBusError("Relay parameter is no longer supported")
+        if (
+            current.registration_source != capability.registration_source
+            or current.options != capability.options
+        ):
+            raise VBusError("Relay options changed; rediscover first")
+        return current
+
+    def _write_relay(self, session, profile, current, option):
+        if option not in current.options:
+            raise VBusError("Unsupported relay mode")
+        wanted = MODE_VALUES[option]
+        if current.value != wanted:
+            value = session.write_verified(
+                profile.address, current.index, wanted, current.changeset
+            )
+            current = replace(current, value=value)
+        return current
+
+    def set_mode(self, telemetry, capability, option):
+        profile, controller = self._relay_target(telemetry, capability)
         if option not in capability.options:
             raise VBusError("Unsupported relay mode")
         with self._session(profile.address, reuse=True, mutation=True) as session:
-            changeset = session.read(profile.address, 0)
-            if changeset != capability.changeset:
-                raise VBusError("Controller changeset changed; rediscover first")
-            # The first scoped precondition batch includes the exact Schema
-            # anchor, avoiding a separate pair of changeset reads. Module
-            # presence still precedes relay reads, and no value is cached.
-            _, relays = _read_group(
-                session,
-                profile,
-                changeset,
-                capability.group,
-                controller,
-                capability.device,
-                (capability.number,),
-                verify_schema=True,
-            )
-            current = relays.get(capability.unique_id)
-            if current is None or current.index != capability.index:
-                raise VBusError("Relay parameter is no longer supported")
-            if (
-                current.registration_source != capability.registration_source
-                or current.options != capability.options
-                or option not in current.options
-            ):
-                raise VBusError("Relay options changed; rediscover first")
-            wanted = MODE_VALUES[option]
-            if current.value != wanted:
-                value = session.write_verified(
-                    profile.address, current.index, wanted, changeset
+            current = self._verified_relay(session, profile, controller, capability)
+            current = self._write_relay(session, profile, current, option)
+        return current
+
+    def protocol_test_step(
+        self, telemetry, capability, kind, commands, reuse, passive, stop, result
+    ):
+        """Run one bounded experiment through the existing serialized writer."""
+        profile, controller = self._relay_target(telemetry, capability)
+        mutation = kind == "grant" and any(cmd == "SET" for cmd, _ in commands)
+        if kind == "grant" and any(
+            cmd in ("SET", "EXPECT") and value not in capability.options
+            for cmd, value in commands
+        ):
+            raise VBusError("Unsupported relay mode")
+        if stop.is_set():
+            return capability
+        current = capability
+        with self._lock:
+            observer = (
+                open_passive_vbus(
+                    self.host, self.password, trace=True,
+                    test_route=(profile.address, capability.index),
                 )
-                current = replace(current, value=value)
+                if passive
+                else nullcontext(None)
+            )
+            with observer as snapshot:
+                try:
+                    with self._session(
+                        profile.address,
+                        acquire=kind == "grant",
+                        reuse=reuse,
+                        mutation=mutation,
+                        test_trace=result,
+                        test_index=capability.index,
+                    ) as session:
+                        if kind == "listen":
+                            stop.wait(commands)
+                        elif not stop.is_set():
+                            current = self._verified_relay(
+                                session, profile, controller, capability
+                            )
+                            result["steps"].append(
+                                {"command": "ACQUIRE", "value": current.changeset}
+                            )
+                            for command, value in commands:
+                                if stop.is_set():
+                                    break
+                                if command == "SET":
+                                    # Recheck the same native contract before each
+                                    # independent physical change in this grant.
+                                    current = self._verified_relay(
+                                        session, profile, controller, current
+                                    )
+                                    current = self._write_relay(
+                                        session, profile, current, value
+                                    )
+                                    observed = current.current_option
+                                elif command == "CHANGESET":
+                                    observed = session.read(profile.address, 0)
+                                    if observed != current.changeset:
+                                        raise VBusError(
+                                            "Controller changeset changed; rediscover first"
+                                        )
+                                else:
+                                    raw = session.read(profile.address, current.index)
+                                    current = replace(current, value=raw)
+                                    observed = current.current_option
+                                    if observed is None:
+                                        raise VBusError("Unsupported current relay mode")
+                                result["steps"].append(
+                                    {
+                                        "command": command,
+                                        "requested": value,
+                                        "value": observed,
+                                        "monotonic": monotonic(),
+                                    }
+                                )
+                                if command == "EXPECT" and observed != value:
+                                    result["expectation_failed"] = True
+                                    break
+                    if kind == "grant":
+                        result["steps"].append({"command": "RELEASE"})
+                finally:
+                    if snapshot is not None:
+                        result["passive"] = snapshot()
         return current
