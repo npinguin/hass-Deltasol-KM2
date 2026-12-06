@@ -9774,7 +9774,10 @@ async def native_failed_action_recovery(
                 try:
                     await set_mode(target, "On")
                 except HomeAssistantError as error:
-                    assert "Relay parameter is no longer supported" in str(error)
+                    # This peer injects a correlated negative read response.
+                    # Strict capability reads preserve that precise refusal,
+                    # rather than returning an unresolved relay capability.
+                    assert str(error) == "Controller refused parameter read"
                 else:
                     raise AssertionError("Refused relay preflight reported success")
             assert hass.states.get(target).state == "unavailable"
