@@ -4255,6 +4255,19 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                         and result.group_status.get(cap.group.key)
                         != "not_registered_or_present"
                     )
+                    # A local uncertain action does not need a second full
+                    # relay pass after exact, released readback. A previously
+                    # lost channel still restores the missing known controls.
+                    if (
+                        was_current
+                        and recovery <= result.capabilities.keys()
+                        and result.known_relays.keys() <= result.capabilities.keys()
+                        and not self._pending_relay_recovery
+                        and not (self.api.parameter_transport_health() or {}).get(
+                            "consecutive_transport_failures", 0
+                        )
+                    ):
+                        self._control_recovery = False
                     self.update_interval = self._recovery_interval()
                 elif (
                     scope
