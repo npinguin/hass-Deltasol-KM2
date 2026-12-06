@@ -8665,7 +8665,14 @@ class ActionCompletionTests(unittest.IsolatedAsyncioTestCase):
         group = parameters.PROFILES[0].groups[1]
         device = parameters.DeviceIdentity(0, group.address, "EM1", "gateway")
         prior = parameters.RelayCapability(
-            group, 1, group.indices[0], 123, identity, device, False, 4,
+            group,
+            1,
+            group.indices[0],
+            123,
+            identity,
+            device,
+            False,
+            4,
             "activation_and_observed_module",
         )
         verified = replace(prior, value=2)
@@ -9459,7 +9466,9 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                     )
                     if phase == "timed_pending_discovery":
                         snapshot.selector_coverage = {"pending": 153}
-                        snapshot.capabilities = {"relay": snapshot.known_relays["relay"]}
+                        snapshot.capabilities = {
+                            "relay": snapshot.known_relays["relay"]
+                        }
                         order = []
 
                         async def pending_read(*_, order=order, **kwargs):
@@ -10193,7 +10202,9 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
             has_action_identity=lambda _cap, live: live is fresh,
             async_refresh=AsyncMock(),
         )
-        self.assertIs(await namespace["async_action_telemetry"](owner, capability), fresh)
+        self.assertIs(
+            await namespace["async_action_telemetry"](owner, capability), fresh
+        )
         owner.async_refresh.assert_not_awaited()
         for replacement in (False, True):
             with self.subTest(replacement=replacement):
