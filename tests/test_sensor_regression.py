@@ -267,7 +267,8 @@ class TelemetryContinuityTests(unittest.TestCase):
             node
             for node in owner.body
             if isinstance(node, ast.FunctionDef)
-            and node.name in (
+            and node.name
+            in (
                 "publish_parameter_fallbacks",
                 "withdraw_parameter_fallbacks",
             )

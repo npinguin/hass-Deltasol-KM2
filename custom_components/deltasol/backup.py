@@ -218,9 +218,7 @@ def _capture_record(capture, row):
     if len(words) > row.size // 4 or words[0] != observed.value:
         return "invalid", None, ()
     words = tuple(
-        word
-        if type(word) is int and -(1 << 31) <= word <= 0xFFFFFFFF
-        else None
+        word if type(word) is int and -(1 << 31) <= word <= 0xFFFFFFFF else None
         for word in words
     )
     if len(words) != row.size // 4 or None in words:

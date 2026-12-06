@@ -2380,8 +2380,8 @@ class DeltasolTelemetryCoordinator(DataUpdateCoordinator):
             if key not in self.telemetry_observations:
                 continue
             self.data[alternate] = self.data.pop(key)
-            self.telemetry_observations[alternate] = (
-                self.telemetry_observations.pop(key)
+            self.telemetry_observations[alternate] = self.telemetry_observations.pop(
+                key
             )
             self.source_routes[alternate] = self.source_routes.pop(key, key)
             if key in self.stale_http_keys:
@@ -2394,7 +2394,6 @@ class DeltasolTelemetryCoordinator(DataUpdateCoordinator):
         if aliases:
             self._inventory_source = None
             self._module_groups_data = None
-
 
     def withdraw_parameter_fallbacks(self, keys=None):
         """Withdraw live active-read authority without erasing history."""

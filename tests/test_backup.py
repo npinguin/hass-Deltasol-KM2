@@ -223,9 +223,7 @@ class BackupEndpointTests(unittest.IsolatedAsyncioTestCase):
         self.connection.user.is_admin = True
 
     async def test_admin_snapshot_and_native_upload_are_read_only(self):
-        await self.endpoint(
-            self.hass, self.connection, {"id": 1, "entry_id": "entry"}
-        )
+        await self.endpoint(self.hass, self.connection, {"id": 1, "entry_id": "entry"})
         self.report.assert_called_once_with(self.entry.runtime_data.capture, True, None)
         self.connection.send_result.assert_called_once_with(1, {"format": "backup"})
         self.report.reset_mock()
@@ -240,9 +238,7 @@ class BackupEndpointTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_denial_and_malformed_upload_never_run_report(self):
         self.connection.user.is_admin = False
-        await self.endpoint(
-            self.hass, self.connection, {"id": 1, "entry_id": "entry"}
-        )
+        await self.endpoint(self.hass, self.connection, {"id": 1, "entry_id": "entry"})
         self.connection.send_error.assert_called_once()
         self.report.assert_not_called()
         self.connection.reset_mock()
