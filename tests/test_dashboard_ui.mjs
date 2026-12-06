@@ -680,6 +680,7 @@ test("capture failure and retry progress are independent from live selector cove
   p.current().health={telemetry:true,parameter_access:true,parameter_current:true,selector_coverage:{total:169,attempted:169,observed:156,unresolved:12,refused:1,pending:0},capture:{status:"recovering",scanned:128,total:512,error:"bus_acquisition",retry_count:3,retry_in_seconds:10,pause_requested:false}};
   let summary=p.summary();
   assert.ok(summary.includes(p.t("capture_recovering")));
+  assert.ok(summary.includes(p.t("capture_pause")));
   assert.ok(summary.includes("128 / 512"));
   assert.ok(summary.includes("bus_acquisition"));
   assert.ok(summary.includes(p.t("capture_retry_delay")+": 10"));
@@ -689,11 +690,14 @@ test("capture failure and retry progress are independent from live selector cove
   p.current().health.capture={status:"incomplete",scanned:128,total:512,error:"parameter_error"};
   assert.ok(p.summary().includes(p.t("capture_incomplete")));
   assert.ok(p.summary().includes('data-action="button.discovery"'));
+  assert.ok(p.summary().includes(p.t("capture_resume")));
   p.current().health.capture={status:"complete",scanned:512,total:512};
   assert.ok(p.summary().includes('data-action="button.discovery"'));
+  assert.ok(p.summary().includes(p.t("capture_restart")));
   assert.ok(!p.cards().includes('data-action="button.discovery"'));
   delete p.current().health.capture;
   assert.ok(p.summary().includes('data-action="button.discovery"'));
+  assert.ok(p.summary().includes(p.t("capture_start")));
   p.row("button.discovery").control=false;
   assert.ok(!p.summary().includes('data-action="button.discovery"'));
   p.tab="overview";
