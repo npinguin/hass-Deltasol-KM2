@@ -117,7 +117,21 @@ class VBusTests(unittest.TestCase):
                     expected,
                 )
                 self.assertFalse(session.buffer)
-        self.assertEqual(expected[-1].encode(), datagram_wire)
+        self.assertEqual(
+            tuple(frame.encode() for frame in expected),
+            (packet_wire, telegram_wire, datagram_wire),
+        )
+
+    def test_packet_and_telegram_encoder_reject_invalid_wire_data(self):
+        for frame in (
+            vbus.Packet(ADDRESS, 0x20, 0x0100, b"\x00"),
+            vbus.Packet(ADDRESS, 0x20, 0x0100, bytes(512)),
+            vbus.Packet(0x7180, 0x20, 0x0100, b""),
+            vbus.Telegram(ADDRESS, 0x20, 0x25, b""),
+            vbus.Telegram(ADDRESS, 0x20, 0x80, b""),
+        ):
+            with self.subTest(frame=frame), self.assertRaises(vbus.VBusError):
+                frame.encode()
 
     def test_telegram_does_not_confirm_release_or_active_reply(self):
         telegram = bytes.fromhex("aa7177112030251160182b040000000454")
@@ -132,6 +146,8 @@ class VBusTests(unittest.TestCase):
 
     def test_independent_sockets_observe_and_complete_two_active_grants(self):
         # Real local sockets, independent scripted peer, no gateway claims.
+        # Field-pattern order: SET, ordinary GET, SET Auto, ordinary GET.
+        # Each grant requires a distinct offer; a release offer is not reused.
         passive, passive_peer = socket.socketpair()
         active, active_peer = socket.socketpair()
         changeset = 12345
@@ -161,21 +177,22 @@ class VBusTests(unittest.TestCase):
         def peer():
             handshake(passive_peer)
             handshake(active_peer)
-            for value in (4, 2):
+            for write, value in ((True, 4), (False, 4), (True, 2), (False, 2)):
                 passive_peer.sendall(live_packet())
                 active_peer.sendall(response(0x0500))
                 command(vbus.Datagram(ADDRESS, 0x20, 0x0300))
                 active_peer.sendall(response(0x0100, 0, changeset))
-                command(vbus.Datagram(ADDRESS, 0x20, 0x0200, index, value))
-                ack = response(0x0100, index, value)
-                passive_peer.sendall(ack)
-                active_peer.sendall(ack)
-                command(vbus.Datagram(ADDRESS, 0x20, 0x0300))
-                active_peer.sendall(response(0x0100, 0, changeset))
+                if write:
+                    command(vbus.Datagram(ADDRESS, 0x20, 0x0200, index, value))
+                    ack = response(0x0100, index, value)
+                    passive_peer.sendall(ack)
+                    active_peer.sendall(ack)
+                    command(vbus.Datagram(ADDRESS, 0x20, 0x0300))
+                    active_peer.sendall(response(0x0100, 0, changeset))
                 command(vbus.Datagram(ADDRESS, 0x20, 0x0300, index))
                 active_peer.sendall(response(0x0100, index, value))
                 command(vbus.Datagram(ADDRESS, 0x20, 0x0600))
-                active_peer.sendall(live_packet())
+                active_peer.sendall(response(0x0500) if write else live_packet())
             passive_peer.sendall(live_packet())
             # After both transactions the passive owner must have sent
             # no bytes after the handshake, even when active replies arrived.
@@ -194,19 +211,23 @@ class VBusTests(unittest.TestCase):
                 vbus.open_passive_vbus("test-gateway", "test") as receive,
                 vbus.open_vbus("test-gateway", "test") as session,
             ):
-                for value in (4, 2):
+                for write, value in ((True, 4), (False, 4), (True, 2), (False, 2)):
                     packet, _ = receive()
                     self.assertEqual(packet.source, ADDRESS)
                     session.reset_operation_metrics()
                     with session.bus(ADDRESS):
-                        self.assertEqual(
-                            session.write_verified(ADDRESS, index, value, changeset),
-                            value,
-                        )
-                    self.assertEqual(session.mutation_requests, 1)
+                        if write:
+                            actual = session.write_verified(
+                                ADDRESS, index, value, changeset
+                            )
+                        else:
+                            actual = session.read(ADDRESS, index)
+                        self.assertEqual(actual, value)
+                    self.assertEqual(session.mutation_requests, int(write))
                     self.assertEqual(session.release_attempts, 1)
                     self.assertEqual(
-                        session.release_confirmation, "controller_live_packet"
+                        session.release_confirmation,
+                        "controller_offer" if write else "controller_live_packet",
                     )
                 # Consume the final copied reply and subsequent broadcast.
                 self.assertEqual(receive()[0].source, ADDRESS)
@@ -764,6 +785,38 @@ class VBusTests(unittest.TestCase):
             pass
         self.assertEqual(session.release_attempts, 1)
         self.assertEqual(session.other_live_packets, 1)
+
+    def test_release_telegram_prevents_retry_but_does_not_confirm(self):
+        telegram = bytes.fromhex("aa7177112030251160182b040000000454")
+        for master_returns in (True, False):
+            with self.subTest(master_returns=master_returns):
+                conn = Mock()
+                conn.recv.side_effect = [
+                    response(0x0500),
+                    response(0x0100, 0, 12345),
+                    telegram,
+                    TimeoutError(),
+                    *(
+                        [live_packet()]
+                        if master_returns
+                        else [TimeoutError(), TimeoutError()]
+                    ),
+                ]
+                session = vbus.VBusSession(conn)
+                if master_returns:
+                    with session.bus(ADDRESS):
+                        pass
+                    self.assertEqual(
+                        session.release_confirmation, "controller_live_packet"
+                    )
+                    self.assertFalse(session.release_failed)
+                else:
+                    with self.assertRaises(vbus.VBusTransientError), session.bus(ADDRESS):
+                        pass
+                    self.assertIsNone(session.release_confirmation)
+                    self.assertTrue(session.release_failed)
+                self.assertEqual(session.release_attempts, 1)
+                self.assertEqual(session.other_live_packets, 1)
 
     def test_release_accepts_correlated_offer_without_second_release(self):
         for destination in (0, vbus.SELF_ADDRESS):

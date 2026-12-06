@@ -114,6 +114,32 @@ def _checked(body):
     return all(byte < 128 for byte in body) and (sum(body) & 127) == 127
 
 
+def _with_checksum(body):
+    """Append the VBus V0 checksum, excluding the sync byte."""
+    return body + bytes([127 - (sum(body) & 127)])
+
+
+def _wire_header(header):
+    """Reject unrepresentable wire address or command bytes."""
+    if any(byte > 127 for byte in header):
+        raise VBusError("Invalid VBus header")
+    return header
+
+
+def _extract_septet(payload):
+    """Pack up to seven full-width payload bytes into wire bytes and septet."""
+    septet = sum((byte >> 7) << i for i, byte in enumerate(payload))
+    return bytes(byte & 127 for byte in payload) + bytes([septet])
+
+
+def _encode_payload(payload, data_size):
+    """Encode complete payload groups with their own checksums."""
+    return b"".join(
+        _with_checksum(_extract_septet(payload[start : start + data_size]))
+        for start in range(0, len(payload), data_size)
+    )
+
+
 def _restore_septet(low, septet):
     """Restore original payload bytes, independently of field semantics."""
     return bytes(byte | (((septet >> i) & 1) << 7) for i, byte in enumerate(low))
@@ -142,13 +168,11 @@ class Datagram:
 
     def encode(self):
         """Encode with septet and checksum."""
-        header = struct.pack("<HHBH", self.destination, self.source, 0x20, self.command)
-        if any(byte > 127 for byte in header):
-            raise VBusError("Invalid VBus header")
+        header = _wire_header(
+            struct.pack("<HHBH", self.destination, self.source, 0x20, self.command)
+        )
         payload = struct.pack("<Hi", self.index, self.value)
-        septet = sum((byte >> 7) << i for i, byte in enumerate(payload))
-        body = header + bytes(byte & 127 for byte in payload) + bytes([septet])
-        return b"\xaa" + body + bytes([127 - (sum(body) & 127)])
+        return b"\xaa" + _with_checksum(header + _extract_septet(payload))
 
     @classmethod
     def decode(cls, frame):
@@ -174,6 +198,18 @@ class Packet:
     source: int
     command: int
     payload: bytes
+
+    def encode(self):
+        """Serialize a packet for offline codec parity; no bus access."""
+        count, remainder = divmod(len(self.payload), 4)
+        if remainder or count > 127:
+            raise VBusError("Invalid VBus packet payload length")
+        header = _wire_header(
+            struct.pack(
+                "<HHBHB", self.destination, self.source, 0x10, self.command, count
+            )
+        )
+        return b"\xaa" + _with_checksum(header) + _encode_payload(self.payload, 4)
 
     @staticmethod
     def size(header):
@@ -204,6 +240,15 @@ class Telegram:
     source: int
     command: int
     payload: bytes
+
+    def encode(self):
+        """Serialize a telegram for offline codec parity; no bus access."""
+        if len(self.payload) != 7 * ((self.command >> 5) & 3):
+            raise VBusError("Invalid VBus telegram payload length")
+        header = _wire_header(
+            struct.pack("<HHBB", self.destination, self.source, 0x30, self.command)
+        )
+        return b"\xaa" + _with_checksum(header) + _encode_payload(self.payload, 7)
 
     @staticmethod
     def size(header):
@@ -675,7 +720,9 @@ class VBusSession:
             elif isinstance(frame, Packet) and frame.source == address:
                 self.release_confirmation = "controller_live_packet"
                 return
-            elif isinstance(frame, Packet):
+            elif isinstance(frame, (Packet, Telegram)):
+                # Any validated broadcast means the stream is not silent.
+                # A telegram is never proof of the expected master's return.
                 self.other_live_packets += 1
 
     @contextmanager
