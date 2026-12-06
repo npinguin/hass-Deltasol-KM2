@@ -256,9 +256,7 @@ class VBusTests(unittest.TestCase):
 
         def peer():
             observed = 2
-            for (write, value), (_, connection) in zip(
-                workload, sockets, strict=True
-            ):
+            for (write, value), (_, connection) in zip(workload, sockets, strict=True):
                 connection.settimeout(3)
                 connection.sendall(b"+HELLO\r\n")
                 self.assertEqual(read_exact(connection, 11), b"PASS test\r\n")
@@ -278,9 +276,7 @@ class VBusTests(unittest.TestCase):
                     )
                     observed = value
                 else:
-                    self.assertEqual(
-                        frame, vbus.Datagram(ADDRESS, 0x20, 0x0300, 1321)
-                    )
+                    self.assertEqual(frame, vbus.Datagram(ADDRESS, 0x20, 0x0300, 1321))
                     self.assertEqual(observed, value)
                 connection.sendall(response(0x0100, 1321, observed))
                 # Reject any hidden GET after SET, or additional mutation.
@@ -306,9 +302,7 @@ class VBusTests(unittest.TestCase):
                                 if write:
                                     session.write_ack(ADDRESS, 1321, value)
                                 else:
-                                    self.assertEqual(
-                                        session.read(ADDRESS, 1321), value
-                                    )
+                                    self.assertEqual(session.read(ADDRESS, 1321), value)
                             self.assertEqual(session.mutation_requests, int(write))
                             self.assertEqual(session.release_attempts, 1)
                             self.assertEqual(
