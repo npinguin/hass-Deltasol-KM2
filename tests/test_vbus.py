@@ -919,6 +919,41 @@ class VBusTests(unittest.TestCase):
         packet = vbus.Datagram.decode(conn.sendall.call_args.args[0])
         self.assertEqual(packet.command, 0x0600)
 
+    def test_native_single_release_accepts_full_packet_or_fails_without_replay(self):
+        for confirmed in (True, False):
+            with self.subTest(confirmed=confirmed):
+                conn = Mock()
+                conn.recv.side_effect = [
+                    response(0x0500),
+                    response(0x0100, 0, 12345),
+                    *(
+                        [live_packet()[:5], live_packet()[5:]]
+                        if confirmed
+                        else [TimeoutError()]
+                    ),
+                ]
+                session = vbus.VBusSession(conn)
+                session.single_release = True
+                if confirmed:
+                    with session.bus(ADDRESS):
+                        pass
+                    self.assertEqual(
+                        session.release_confirmation, "controller_live_packet"
+                    )
+                    self.assertFalse(session.release_failed)
+                else:
+                    with self.assertRaises(vbus.VBusTransientError), session.bus(
+                        ADDRESS
+                    ):
+                        pass
+                    self.assertTrue(session.release_failed)
+                sent = [
+                    vbus.Datagram.decode(call.args[0]).command
+                    for call in conn.sendall.call_args_list
+                ]
+                self.assertEqual(sent, [0x0300, 0x0600])
+                self.assertEqual(session.release_attempts, 1)
+
     def test_release_retries_only_release_on_silence(self):
         conn = Mock()
         conn.recv.side_effect = [
