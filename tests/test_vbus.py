@@ -1,8 +1,10 @@
 """Test the real VBus protocol implementation without physical equipment."""
 
 import importlib.util
+import socket
 import sys
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest.mock import MagicMock, Mock, patch
 
@@ -124,6 +126,85 @@ class VBusTests(unittest.TestCase):
         with self.assertRaises(TimeoutError):
             session._wait_for_master(0x2011, 1)
         self.assertIsNone(session.release_confirmation)
+
+    def test_independent_sockets_observe_and_complete_two_active_grants(self):
+        # Real local sockets, independent scripted peer, no gateway claims.
+        passive, passive_peer = socket.socketpair()
+        active, active_peer = socket.socketpair()
+        changeset = 12345
+        index = 1321
+
+        def read_exact(connection, count):
+            result = bytearray()
+            while len(result) < count:
+                chunk = connection.recv(count - len(result))
+                if not chunk:
+                    raise EOFError("Peer disconnected")
+                result.extend(chunk)
+            return bytes(result)
+
+        def handshake(connection):
+            connection.settimeout(3)
+            connection.sendall(b"+HELLO\r\n")
+            self.assertEqual(read_exact(connection, 11), b"PASS test\r\n")
+            connection.sendall(b"+OK\r\n")
+            self.assertEqual(read_exact(connection, 6), b"DATA\r\n")
+            connection.sendall(b"+DATA\r\n")
+
+        def command(expected):
+            wire = read_exact(active_peer, 16)
+            self.assertEqual(vbus.Datagram.decode(wire), expected)
+
+        def peer():
+            handshake(passive_peer)
+            handshake(active_peer)
+            for value in (4, 2):
+                passive_peer.sendall(live_packet())
+                active_peer.sendall(response(0x0500))
+                command(vbus.Datagram(ADDRESS, 0x20, 0x0300))
+                active_peer.sendall(response(0x0100, 0, changeset))
+                command(vbus.Datagram(ADDRESS, 0x20, 0x0200, index, value))
+                ack = response(0x0100, index, value)
+                passive_peer.sendall(ack)
+                active_peer.sendall(ack)
+                command(vbus.Datagram(ADDRESS, 0x20, 0x0300))
+                active_peer.sendall(response(0x0100, 0, changeset))
+                command(vbus.Datagram(ADDRESS, 0x20, 0x0300, index))
+                active_peer.sendall(response(0x0100, index, value))
+                command(vbus.Datagram(ADDRESS, 0x20, 0x0600))
+                active_peer.sendall(live_packet())
+            # After both transactions the passive owner must have sent
+            # no bytes after the handshake, even when active replies arrived.
+            self.assertEqual(passive_peer.recv(1), b"")
+
+        with (
+            passive_peer,
+            active_peer,
+            ThreadPoolExecutor(max_workers=1) as executor,
+        ):
+            result = executor.submit(peer)
+            with (
+                patch.object(
+                    vbus.socket, "create_connection", side_effect=[passive, active]
+                ),
+                vbus.open_passive_vbus("test-gateway", "test") as receive,
+                vbus.open_vbus("test-gateway", "test") as session,
+            ):
+                for value in (4, 2):
+                    packet, _ = receive()
+                    self.assertEqual(packet.source, ADDRESS)
+                    session.reset_operation_metrics()
+                    with session.bus(ADDRESS):
+                        self.assertEqual(
+                            session.write_verified(ADDRESS, index, value, changeset),
+                            value,
+                        )
+                    self.assertEqual(session.mutation_requests, 1)
+                    self.assertEqual(session.release_attempts, 1)
+                    self.assertEqual(
+                        session.release_confirmation, "controller_live_packet"
+                    )
+            result.result(timeout=5)
 
     def test_read_only_mapping_reuse_does_not_cache_values_or_cross_grants(self):
         session = vbus.VBusSession(Mock())
