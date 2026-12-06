@@ -241,6 +241,85 @@ class VBusTests(unittest.TestCase):
                 self.assertEqual(receive()[0].source, ADDRESS)
             result.result(timeout=5)
 
+    def test_fresh_socket_set_release_get_release_wire_order(self):
+        workload = ((True, 4), (False, 4), (True, 2), (False, 2))
+        sockets = [socket.socketpair() for _ in workload]
+
+        def read_exact(connection, count):
+            result = bytearray()
+            while len(result) < count:
+                chunk = connection.recv(count - len(result))
+                if not chunk:
+                    raise EOFError("Peer disconnected")
+                result.extend(chunk)
+            return bytes(result)
+
+        def peer():
+            observed = 2
+            for (write, value), (_, connection) in zip(
+                workload, sockets, strict=True
+            ):
+                connection.settimeout(3)
+                connection.sendall(b"+HELLO\r\n")
+                self.assertEqual(read_exact(connection, 11), b"PASS test\r\n")
+                connection.sendall(b"+OK\r\n")
+                self.assertEqual(read_exact(connection, 6), b"DATA\r\n")
+                connection.sendall(b"+DATA\r\n")
+                connection.sendall(response(0x0500))
+                self.assertEqual(
+                    vbus.Datagram.decode(read_exact(connection, 16)),
+                    vbus.Datagram(ADDRESS, 0x20, 0x0300),
+                )
+                connection.sendall(response(0x0100, 0, 12345))
+                frame = vbus.Datagram.decode(read_exact(connection, 16))
+                if write:
+                    self.assertEqual(
+                        frame, vbus.Datagram(ADDRESS, 0x20, 0x0200, 1321, value)
+                    )
+                    observed = value
+                else:
+                    self.assertEqual(
+                        frame, vbus.Datagram(ADDRESS, 0x20, 0x0300, 1321)
+                    )
+                    self.assertEqual(observed, value)
+                connection.sendall(response(0x0100, 1321, observed))
+                # Reject any hidden GET after SET, or additional mutation.
+                self.assertEqual(
+                    vbus.Datagram.decode(read_exact(connection, 16)),
+                    vbus.Datagram(ADDRESS, 0x20, 0x0600),
+                )
+                connection.sendall(live_packet())
+                self.assertEqual(connection.recv(1), b"")
+
+        try:
+            with ThreadPoolExecutor(max_workers=1) as executor:
+                result = executor.submit(peer)
+                with patch.object(
+                    vbus.socket,
+                    "create_connection",
+                    side_effect=[active for active, _ in sockets],
+                ):
+                    for write, value in workload:
+                        with vbus.open_vbus("test-gateway", "test") as session:
+                            session.single_release = True
+                            with session.bus(ADDRESS):
+                                if write:
+                                    session.write_ack(ADDRESS, 1321, value)
+                                else:
+                                    self.assertEqual(
+                                        session.read(ADDRESS, 1321), value
+                                    )
+                            self.assertEqual(session.mutation_requests, int(write))
+                            self.assertEqual(session.release_attempts, 1)
+                            self.assertEqual(
+                                session.release_confirmation, "controller_live_packet"
+                            )
+                result.result(timeout=5)
+        finally:
+            for active, connection in sockets:
+                active.close()
+                connection.close()
+
     def test_active_reader_preserves_fresh_idle_offer_and_rejects_old_reply(self):
         active, peer = socket.socketpair()
         session = vbus.VBusSession(active)
