@@ -8792,9 +8792,7 @@ async def keep_connected_lifecycle(
             type(retiring), "async_update_listeners", new=observe_publication
         ):
             visible = result["data_schema"].schema
-            submitted = {
-                key: value for key, value in options.items() if key in visible
-            }
+            submitted = {key: value for key, value in options.items() if key in visible}
             result = await flow.async_configure(
                 result["flow_id"], {**submitted, "keep_connected": enabled}
             )
