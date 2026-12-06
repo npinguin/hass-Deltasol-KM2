@@ -5629,8 +5629,8 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             result["status"] = "stopped" if stop.is_set() else "failed"
             result["error"] = ERROR_CODES.get(str(error), "protocol_test_failed")
             result["phase"] = getattr(error, "phase", None)
-            if isinstance(error, ValueError):
-                result["reason"] = str(error)
+            result["reason"] = str(error)
+            result["error_type"] = type(error).__name__
         finally:
             self._protocol_test_stop = None
             result["finished_at"] = datetime.now(UTC).isoformat()

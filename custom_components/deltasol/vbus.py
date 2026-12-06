@@ -300,6 +300,8 @@ class VBusSession:
         self._pending_offer = None
         self._wire_trace = deque(maxlen=MAX_WIRE_TRACE)
         self._test_route = None
+        self._raw_chunks = deque(maxlen=512)
+        self._raw_chunk_evictions = 0
         self._wire_trace_evictions = 0
         self._parser_rejections = {"invalid": 0, "unknown": 0, "resync_bytes": 0}
         # Bounded wire observations, not a second semantic telemetry store.
@@ -388,6 +390,7 @@ class VBusSession:
                 if not data:
                     raise VBusTransientError("VBus connection closed", "receive")
                 with condition:
+                    self._capture_chunk("rx", data, received_at)
                     self._received_at = received_at
                     self._reader_bytes += len(data)
                     self.buffer.extend(data)
@@ -396,6 +399,16 @@ class VBusSession:
             with condition:
                 self._reader_error = error
                 condition.notify_all()
+
+    def _capture_chunk(self, direction, data, at):
+        # Only binary DATA-mode traffic in an explicit admin test, never PASS.
+        if self._test_route is None or not data:
+            return
+        if len(self._raw_chunks) == self._raw_chunks.maxlen:
+            self._raw_chunk_evictions += 1
+        self._raw_chunks.append(
+            {"direction": direction, "monotonic": at, "hex": data.hex()}
+        )
 
     def _trace(self, direction, frame, disposition, raw=None):
         """Retain bounded wire metadata, never credentials or parameter values."""
@@ -422,24 +435,9 @@ class VBusSession:
                 "disposition": disposition,
             }
         )
-        if self._test_route is not None and isinstance(frame, Datagram):
-            address, index = self._test_route
-            if (
-                (
-                    frame.source == address
-                    and frame.destination in (0, SELF_ADDRESS)
-                    or frame.source == SELF_ADDRESS
-                    and frame.destination == address
-                )
-                and (
-                    frame.command in (0x0500, 0x0600)
-                    and frame.index == 0
-                    or frame.command in (0x0100, 0x0200, 0x0300, 0x4300)
-                    and frame.index in (0, index)
-                )
-                and raw is not None
-            ):
-                self._wire_trace[-1]["hex"] = raw.hex()
+        if self._test_route is not None and raw is not None:
+            self._wire_trace[-1]["hex"] = raw.hex()
+            if isinstance(frame, Datagram):
                 self._wire_trace[-1]["value"] = frame.value
 
     def _match_frame(self, frame, started_at, received_at):
@@ -497,6 +495,17 @@ class VBusSession:
                 "rx_sequence": self._sequence,
                 "parser_rejections": dict(self._parser_rejections),
                 "trace_evictions": self._wire_trace_evictions,
+                **(
+                    {
+                        "raw_chunks": list(self._raw_chunks),
+                        "raw_chunk_evictions": self._raw_chunk_evictions,
+                        "reader_error": (
+                            str(self._reader_error) if self._reader_error else None
+                        ),
+                    }
+                    if include_test
+                    else {}
+                ),
                 "frames": [
                     dict(row)
                     if include_test
@@ -508,12 +517,18 @@ class VBusSession:
     def begin_test_trace(self, address, index):
         """Keep only approved relay wire values in the explicit test result."""
         with self._reader_condition:
+            if self._test_route is None:
+                self._raw_chunks.clear()
+                self._raw_chunk_evictions = 0
             self._test_route = (address, index)
+            if self._reader is None and self.buffer:
+                self._capture_chunk("rx", bytes(self.buffer), self._received_at)
 
     def end_test_trace(self):
         with self._reader_condition:
             result = self.wire_diagnostics(include_test=True)
             self._test_route = None
+            self._raw_chunks.clear()
             for row in self._wire_trace:
                 row.pop("hex", None)
                 row.pop("value", None)
@@ -555,6 +570,7 @@ class VBusSession:
                     raise VBusTransientError("VBus connection closed", "receive")
                 self._not_before = monotonic()
                 self._pending_offer = None
+                self._capture_chunk("tx", frame, self._not_before)
                 self._trace("tx", Datagram.decode(frame), "send_attempt", frame)
         self.connection.sendall(frame)
 
