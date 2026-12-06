@@ -150,7 +150,7 @@ class VBusTests(unittest.TestCase):
             session._wait_for_master(0x2011, 1)
         self.assertIsNone(session.release_confirmation)
 
-    def test_independent_sockets_observe_and_complete_two_active_grants(self):
+    def test_independent_sockets_observe_ten_consecutive_control_cycles(self):
         # Real local sockets, independent scripted peer, no gateway claims.
         # Field-pattern order: SET, ordinary GET, SET Auto, ordinary GET.
         # Each grant requires a distinct offer; a release offer is not reused.
@@ -158,6 +158,7 @@ class VBusTests(unittest.TestCase):
         active, active_peer = socket.socketpair()
         changeset = 12345
         index = 1321
+        workload = ((True, 4), (False, 4), (True, 2), (False, 2)) * 10
 
         def read_exact(connection, count):
             result = bytearray()
@@ -183,7 +184,7 @@ class VBusTests(unittest.TestCase):
         def peer():
             handshake(passive_peer)
             handshake(active_peer)
-            for write, value in ((True, 4), (False, 4), (True, 2), (False, 2)):
+            for write, value in workload:
                 passive_peer.sendall(live_packet())
                 active_peer.sendall(response(0x0500))
                 command(vbus.Datagram(ADDRESS, 0x20, 0x0300))
@@ -200,7 +201,7 @@ class VBusTests(unittest.TestCase):
                 command(vbus.Datagram(ADDRESS, 0x20, 0x0600))
                 active_peer.sendall(response(0x0500) if write else live_packet())
             passive_peer.sendall(live_packet())
-            # After both transactions the passive owner must have sent
+            # After all forty grants the passive owner must have sent
             # no bytes after the handshake, even when active replies arrived.
             self.assertEqual(passive_peer.recv(1), b"")
 
@@ -217,7 +218,7 @@ class VBusTests(unittest.TestCase):
                 vbus.open_passive_vbus("test-gateway", "test") as receive,
                 vbus.open_vbus("test-gateway", "test") as session,
             ):
-                for write, value in ((True, 4), (False, 4), (True, 2), (False, 2)):
+                for write, value in workload:
                     packet, _ = receive()
                     self.assertEqual(packet.source, ADDRESS)
                     session.reset_operation_metrics()
