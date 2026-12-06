@@ -13,6 +13,7 @@ from datetime import UTC, datetime, timedelta
 from math import ceil, isfinite
 from threading import Event
 from time import monotonic
+from uuid import uuid4
 
 import voluptuous as vol
 from homeassistant.components.sensor import PLATFORM_SCHEMA_BASE
@@ -286,7 +287,10 @@ async def _async_setup_coordinator(hass, config_entry, coordinator):
         command_only=config_entry.options.get(CONF_VBUS_COMMAND_ONLY) is True,
         performance_test=VBusPerformanceTest(
             periodic=config_entry.options.get(CONF_VBUS_PERFORMANCE, True),
-            keep_connected=config_entry.options.get(CONF_KEEP_CONNECTED, True),
+            keep_connected=(
+                config_entry.options.get(CONF_KEEP_CONNECTED, True)
+                and not coordinator.api.dedicated_passive_stream
+            ),
             maximum_load=config_entry.options.get(CONF_VBUS_MAX_LOAD, 0),
             release_version=str(integration.version) if integration.version else None,
             gateway_revision=tuple(
@@ -315,10 +319,15 @@ async def _async_setup_coordinator(hass, config_entry, coordinator):
         if runtime.observation_task:
             await asyncio.gather(runtime.observation_task, return_exceptions=True)
         if relay:
+            task = relay._protocol_test_task
+            if task is not None:
+                await asyncio.gather(task, return_exceptions=True)
             async with relay._lock:
+                await run_parameter_job(hass, relay.api.close_parameter_connection)
                 await _async_save_observations(runtime)
         else:
             await _async_save_observations(runtime)
+        await run_parameter_job(hass, coordinator.api.close_passive_connection)
 
     config_entry.async_on_unload(
         hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STOP, save_on_stop)
@@ -2041,6 +2050,7 @@ class DeltasolTelemetryCoordinator(DataUpdateCoordinator):
         self.telemetry_observations = {}
         self.source_routes = {}
         self._passive_catalog = None
+        self._passive_connection_task = None
         self.passive_observation = {"status": "not_started"}
         # Live alternative-route authority is never restored from checkpoint.
         self.fallback_keys = set()
@@ -2374,8 +2384,32 @@ class DeltasolTelemetryCoordinator(DataUpdateCoordinator):
             lambda: load_packet_catalog(path, acquire=True)
         )
 
+    def schedule_passive_connection(self):
+        """Use existing telemetry demand, never delay HTTP or a parameter grant."""
+        task = self._passive_connection_task
+        if (
+            not self._http_timing_allowed()
+            or (task is not None and not task.done())
+            or (not self.api.dedicated_passive_stream and task is None)
+        ):
+            return
+        performance = self._http_runtime.performance_test
+        retain = (
+            self.api.parameter_timing().get("connection_retention")
+            == "until_fault_or_unload"
+        )
+        if performance.keep_connected != retain:
+            if performance.active:
+                performance.finish("context_changed", datetime.now(UTC))
+            performance.keep_connected = retain
+            self.api.configure_parameter_timing(None)
+        self._passive_connection_task = self.hass.async_create_task(
+            run_parameter_job(self.hass, self.api.refresh_passive_connection)
+        )
+
     async def async_prepare_passive_observation(self):
         """Acquire the pinned metadata once, independently of parameter startup."""
+        self.schedule_passive_connection()
         self.passive_observation = {"status": "loading_catalog"}
         try:
             self._passive_catalog = await self.async_passive_catalog()
@@ -2429,7 +2463,11 @@ class DeltasolTelemetryCoordinator(DataUpdateCoordinator):
         }
         self.passive_observation = {
             "status": "observing" if packets else "waiting_for_broadcast",
-            "source": "shared_active_socket",
+            "source": (
+                "dedicated_passive_socket"
+                if self.api.dedicated_passive_stream
+                else "shared_active_socket"
+            ),
             "channel": 0,
             "packet_count": count,
             "route_count": len(packets),
@@ -2744,6 +2782,7 @@ class DeltasolTelemetryCoordinator(DataUpdateCoordinator):
                 stats["last_error"] = error
                 stats["comparable_poll_windows"] = 0
             if error is not None or completed:
+                self.schedule_passive_connection()
                 duration = round(monotonic() - started, 3)
                 stats["last_duration_seconds"] = duration
                 stats["maximum_duration_seconds"] = max(
@@ -2906,6 +2945,11 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
         self.initial_refresh = True
         self._command_only_bootstrapped = False
         self._protocol_test_stop = None
+        self._protocol_test_task = None
+        self._protocol_test_run_id = None
+        self._protocol_test_user = None
+        self._protocol_test_guard = None
+        self._protocol_test_result = None
         self._observations_restored = False
         self._routine_priority = None
         self._capture_waiting = False
@@ -3560,6 +3604,9 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
     async def async_close(self):
         self.closing = True
         self.stop_protocol_test()
+        task = self._protocol_test_task
+        if task is not None:
+            await asyncio.gather(task, return_exceptions=True)
         # Drain any already-running command; do not let a replacement owner
         # reconnect before the physical gateway cooldown has elapsed.
         async with self._lock:
@@ -5478,6 +5525,90 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             self.async_update_listeners()
             self._request_control_recovery()
 
+    def start_protocol_test(self, user_id, guard, operation, *args):
+        """Reserve one bounded run, owned by the backend rather than a browser."""
+        self._check_open()
+        guard()
+        if self._protocol_test_stop is not None or self._protocol_test_task is not None:
+            raise HomeAssistantError("Protocol test already running")
+        stop = Event()
+        self._protocol_test_stop = stop
+        self._protocol_test_run_id = uuid4().hex
+        self._protocol_test_user = user_id
+        self._protocol_test_guard = guard
+        self._protocol_test_result = {
+            "status": "running",
+            "started_at": datetime.now(UTC).isoformat(),
+            "steps": [],
+        }
+
+        async def run():
+            try:
+                self._protocol_test_result = await operation(*args, guard, stop=stop)
+            except asyncio.CancelledError:
+                self._protocol_test_result["status"] = "stopped"
+                raise
+            except (ValueError, VBusError, HomeAssistantError, OSError) as error:
+                self._protocol_test_result.update(
+                    status="stopped" if stop.is_set() else "failed",
+                    reason=str(error),
+                    error_type=type(error).__name__,
+                    phase=getattr(error, "phase", None),
+                )
+            finally:
+                # Unexpected exceptions still propagate to HA's task handler;
+                # the retained result must not remain running.
+                if self._protocol_test_result["status"] == "running":
+                    self._protocol_test_result.update(
+                        status="failed", error="protocol_test_failed"
+                    )
+                self._protocol_test_result.setdefault(
+                    "finished_at", datetime.now(UTC).isoformat()
+                )
+                if self._protocol_test_stop is stop:
+                    self._protocol_test_stop = None
+                self._protocol_test_task = None
+
+        self._protocol_test_task = self.hass.async_create_task(run(), eager_start=False)
+        return self.protocol_test_status(user_id)
+
+    def protocol_test_status(self, user_id):
+        """Return small status metadata; trace rows are retrieved separately."""
+        running = self._protocol_test_task is not None
+        if self._protocol_test_user != user_id:
+            return {"status": "busy" if running else "idle"}
+        result = self._protocol_test_result
+        if result is None:
+            return {"status": "idle"}
+        self._protocol_test_guard()
+        return {
+            "run_id": self._protocol_test_run_id,
+            "status": "running" if running else result["status"],
+            "step_count": len(result.get("steps", ())),
+            "has_passive_final": "passive_final" in result,
+            "result": {
+                key: value
+                for key, value in result.items()
+                if key not in ("steps", "passive_final")
+            },
+        }
+
+    def protocol_test_evidence(self, user_id, run_id, step):
+        """Read one immutable completed result row, without issuing a command."""
+        status = self.protocol_test_status(user_id)
+        if (
+            not run_id
+            or status.get("run_id") != run_id
+            or self._protocol_test_task is not None
+        ):
+            raise HomeAssistantError("Protocol test result is unavailable")
+        result = self._protocol_test_result
+        if step == -1 and "passive_final" in result:
+            return result["passive_final"]
+        if 0 <= step < status["step_count"]:
+            return result["steps"][step]
+        raise HomeAssistantError("Protocol test evidence row is unavailable")
+
     def stop_protocol_test(self):
         """Stop after the in-flight wire command and controlled release."""
         if self._protocol_test_stop is not None:
@@ -5496,6 +5627,8 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
         confirmed,
         timeout,
         guard,
+        *,
+        stop=None,
     ):
         """Run explicit raw commands independently of live HA parameter authority."""
         if (
@@ -5512,9 +5645,12 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
         )
         if mutation and not confirmed:
             raise ValueError("Confirm safe installation before raw mutation")
-        if self._protocol_test_stop is not None:
+        if (
+            self._protocol_test_stop is not None
+            and self._protocol_test_stop is not stop
+        ):
             raise HomeAssistantError("Protocol test already running")
-        stop = Event()
+        stop = stop if stop is not None else Event()
         self._protocol_test_stop = stop
         result = {
             "status": "running",
@@ -5528,6 +5664,8 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             "started_at": datetime.now(UTC).isoformat(),
             "steps": [],
         }
+        if self._protocol_test_task is not None:
+            self._protocol_test_result = result
         started = monotonic()
         attempted_mutation = False
         try:
@@ -5535,9 +5673,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                 try:
                     guard()
                     self._check_open()
-                    await run_parameter_job(
-                        self.hass, self.api.close_parameter_connection
-                    )
+                    await run_parameter_job(self.hass, self.api.begin_protocol_test)
                     for cycle in range(repeats):
                         for kind, commands in groups:
                             guard()
@@ -5588,7 +5724,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                     result["status"] = "stopped" if stop.is_set() else "complete"
                 finally:
                     evidence = await run_parameter_job(
-                        self.hass, self.api.close_parameter_connection
+                        self.hass, self.api.end_protocol_test
                     )
                     if evidence is not None:
                         result["passive_final"] = evidence
@@ -5619,19 +5755,32 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             self._protocol_test_stop = None
             result["finished_at"] = datetime.now(UTC).isoformat()
             if not self.closing and not self.runtime.closing:
+                self.telemetry.schedule_passive_connection()
                 self.hass.async_create_task(self.async_request_refresh())
         return result
 
     async def async_protocol_test(
-        self, unique_id, script, repeats, reuse, isolate_http, passive, guard
+        self,
+        unique_id,
+        script,
+        repeats,
+        reuse,
+        isolate_http,
+        passive,
+        guard,
+        *,
+        stop=None,
     ):
         """Exclusive bounded diagnostics using native relay authority and publication."""
         groups = parse_protocol_test(script)
         if type(repeats) is not int or not 1 <= repeats <= 10:
             raise ValueError("Repeat count must be between 1 and 10")
-        if self._protocol_test_stop is not None:
+        if (
+            self._protocol_test_stop is not None
+            and self._protocol_test_stop is not stop
+        ):
             raise HomeAssistantError("Protocol test already running")
-        stop = Event()
+        stop = stop if stop is not None else Event()
         self._protocol_test_stop = stop
         result = {
             "status": "running",
@@ -5641,6 +5790,8 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             "passive": passive,
             "steps": [],
         }
+        if self._protocol_test_task is not None:
+            self._protocol_test_result = result
         started = monotonic()
         try:
             async with self._lock:
@@ -5662,9 +5813,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                     ):
                         raise ValueError("Mode is not supported by this relay")
                     await self._async_post_write_recovery(new_request=True)
-                    await run_parameter_job(
-                        self.hass, self.api.close_parameter_connection
-                    )
+                    await run_parameter_job(self.hass, self.api.begin_protocol_test)
                     for cycle in range(repeats):
                         for kind, commands in groups:
                             guard()
@@ -5759,7 +5908,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                 finally:
                     # No test connection or paused admission survives any exit.
                     evidence = await run_parameter_job(
-                        self.hass, self.api.close_parameter_connection
+                        self.hass, self.api.end_protocol_test
                     )
                     if evidence is not None:
                         result["passive_final"] = evidence
@@ -5773,6 +5922,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             self._protocol_test_stop = None
             result["finished_at"] = datetime.now(UTC).isoformat()
             if not self.closing and not self.runtime.closing:
+                self.telemetry.schedule_passive_connection()
                 self.hass.async_create_task(self.async_request_refresh())
         return result
 

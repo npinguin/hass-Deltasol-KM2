@@ -8693,6 +8693,21 @@ async def keep_connected_lifecycle(
     capture_marker = (capture.started_at, capture.offset)
     options = dict(entry.options)
     flow = hass.config_entries.options
+    if not comparison_only:
+        with patch.object(
+            type(relay.api), "dedicated_passive_stream", property(lambda _: True)
+        ):
+            # Isolate the presentation policy; the peer remains a legacy peer.
+            dedicated_form = await flow.async_init(entry.entry_id)
+            dedicated_schema = dedicated_form["data_schema"].schema
+            assert "keep_connected" not in dedicated_schema
+            assert "scan_interval" in dedicated_schema
+            assert "vbus_maximum_load" in dedicated_schema
+            assert ("vbus_command_only_test" in dedicated_schema) == bool(
+                entry.options.get("show_engineering")
+                or entry.options.get("vbus_command_only_test")
+            )
+            flow.async_abort(dedicated_form["flow_id"])
 
     def assert_parity(snapshot, *, live):
         current = snapshot.configuration if live else snapshot.known_settings
@@ -8741,6 +8756,7 @@ async def keep_connected_lifecycle(
         retiring = vbus_owner(entry.runtime_data)
         result = await flow.async_init(entry.entry_id)
         assert "keep_connected" in result["data_schema"].schema
+        assert "vbus_maximum_load" in result["data_schema"].schema
         if exercise_overlap and enabled:
             # Reproduce the qualification race with a real observation while
             # the Options Flow is open. Do not assign a synthetic timestamp.
@@ -8773,13 +8789,27 @@ async def keep_connected_lifecycle(
         with patch.object(
             type(retiring), "async_update_listeners", new=observe_publication
         ):
+            visible = result["data_schema"].schema
+            submitted = {key: value for key, value in options.items() if key in visible}
+            from homeassistant.helpers.selector import SelectSelector
+
+            load = options.get("vbus_maximum_load", 0)
+            submitted["vbus_maximum_load"] = (
+                str(load)
+                if isinstance(visible["vbus_maximum_load"], SelectSelector)
+                else int(load)
+            )
             result = await flow.async_configure(
-                result["flow_id"], {**options, "keep_connected": enabled}
+                result["flow_id"], {**submitted, "keep_connected": enabled}
             )
             assert result["type"] == "create_entry"
             await hass.async_block_till_done()
             await await_parameter_start(entry)
             assert bool(entry.options["keep_connected"]) == enabled
+            assert type(entry.options["vbus_maximum_load"]) is int
+            assert entry.options["vbus_maximum_load"] == int(
+                options.get("vbus_maximum_load", 0)
+            )
             assert entry.runtime_data.capture.status == "complete"
             restored = entry.runtime_data.capture
             assert (restored.started_at, restored.offset) == capture_marker
@@ -11067,14 +11097,22 @@ async def native_automatic_vbus_profile(hass, entry, registry):
         flow = hass.config_entries.options
         result = await flow.async_init(entry.entry_id)
         assert result["step_id"] == "init"
+        from homeassistant.helpers.selector import SelectSelector
+
+        visible = result["data_schema"].schema
         preferences = {
             **entry.options,
             "scan_interval": 0,
-            "vbus_maximum_load": 0,
+            "vbus_maximum_load": (
+                "0" if isinstance(visible["vbus_maximum_load"], SelectSelector) else 0
+            ),
             "periodic_vbus_performance_test": False,
             "keep_connected": False,
         }
-        result = await flow.async_configure(result["flow_id"], preferences)
+        result = await flow.async_configure(
+            result["flow_id"],
+            {key: value for key, value in preferences.items() if key in visible},
+        )
         assert result["type"] == "create_entry", result
         await hass.async_block_till_done()
         # The background startup task also performs optional commissioning

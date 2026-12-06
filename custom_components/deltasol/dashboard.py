@@ -1071,7 +1071,9 @@ async def ws_backup(hass, connection, msg):
     {
         vol.Required("type"): "deltasol/dashboard/protocol_test",
         vol.Required("entry_id"): str,
-        vol.Required("operation"): vol.In(("run", "stop")),
+        vol.Required("operation"): vol.In(("run", "stop", "status", "evidence")),
+        vol.Optional("run_id"): str,
+        vol.Optional("step", default=-1): vol.All(int, vol.Range(min=-1, max=119)),
         vol.Optional("entity_id"): str,
         vol.Optional("raw", default=False): bool,
         vol.Optional("address", default="0x7112"): str,
@@ -1101,11 +1103,27 @@ async def ws_protocol_test(hass, connection, msg):
     if msg["operation"] == "stop":
         connection.send_result(msg["id"], {"stopping": relay.stop_protocol_test()})
         return
+    # Retain the user/entry guard, not a disconnected WebSocket connection.
+    user = connection.user
+    if msg["operation"] in ("status", "evidence"):
+        try:
+            result = (
+                relay.protocol_test_status(user.id)
+                if msg["operation"] == "status"
+                else relay.protocol_test_evidence(
+                    user.id, msg.get("run_id"), msg["step"]
+                )
+            )
+        except HomeAssistantError as error:
+            connection.send_error(msg["id"], "protocol_test_rejected", str(error))
+            return
+        connection.send_result(msg["id"], result)
+        return
     if msg["raw"]:
 
         def raw_guard():
             if (
-                not engineering_enabled(entry, connection.user)
+                not engineering_enabled(entry, user)
                 or entry.runtime_data is not runtime
             ):
                 raise HomeAssistantError("Engineering is not enabled")
@@ -1113,7 +1131,10 @@ async def ws_protocol_test(hass, connection, msg):
         try:
             raw_guard()
             address = int(msg["address"], 0)
-            result = await relay.async_raw_protocol_test(
+            result = relay.start_protocol_test(
+                user.id,
+                raw_guard,
+                relay.async_raw_protocol_test,
                 address,
                 msg.get("script", ""),
                 msg["repeats"],
@@ -1122,9 +1143,7 @@ async def ws_protocol_test(hass, connection, msg):
                 msg["passive"],
                 msg["confirmed"],
                 msg["timeout"],
-                raw_guard,
             )
-            raw_guard()
         except (ValueError, VBusError, HomeAssistantError) as error:
             connection.send_error(msg["id"], "protocol_test_rejected", str(error))
             return
@@ -1134,16 +1153,12 @@ async def ws_protocol_test(hass, connection, msg):
 
     def guard():
         if (
-            not engineering_enabled(entry, connection.user)
+            not engineering_enabled(entry, user)
             or entry.runtime_data is not runtime
             or registered is None
             or registered.config_entry_id != entry.entry_id
-            or not connection.user.permissions.check_entity(
-                registered.entity_id, POLICY_CONTROL
-            )
-            or not connection.user.permissions.check_entity(
-                registered.entity_id, POLICY_READ
-            )
+            or not user.permissions.check_entity(registered.entity_id, POLICY_CONTROL)
+            or not user.permissions.check_entity(registered.entity_id, POLICY_READ)
             or (current := er.async_get(hass).async_get(registered.entity_id)) is None
             or current.unique_id != registered.unique_id
             or current.config_entry_id != entry.entry_id
@@ -1155,21 +1170,20 @@ async def ws_protocol_test(hass, connection, msg):
 
     try:
         guard()
-        row = scoped_control(
-            hass, connection.user, entry.entry_id, registered.entity_id
-        )
+        row = scoped_control(hass, user, entry.entry_id, registered.entity_id)
         if row.get("role") != "relay_mode" or not msg.get("confirmed"):
             raise HomeAssistantError("Select and confirm a safe native relay")
-        result = await relay.async_protocol_test(
+        result = relay.start_protocol_test(
+            user.id,
+            guard,
+            relay.async_protocol_test,
             registered.unique_id,
             msg.get("script", ""),
             msg["repeats"],
             msg["reuse"],
             msg["isolate_http"],
             msg["passive"],
-            guard,
         )
-        guard()
     except (ValueError, VBusError, HomeAssistantError) as error:
         connection.send_error(msg["id"], "protocol_test_rejected", str(error))
         return

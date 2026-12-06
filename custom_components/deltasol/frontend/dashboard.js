@@ -889,7 +889,7 @@ class ResolDashboard extends HTMLElement {
     this.shadowRoot.addEventListener("change", event => this.change(event));
     this.shadowRoot.addEventListener("input", event => {
       if(event.target.id==="technical-search"){this.query=event.target.value;this.page=0;this.renderInventory();}
-      if(event.target.id==="protocol-script")this.protocolState().script=event.target.value;
+      if(event.target.id==="protocol-script"){const state=this.protocolState();state.script=event.target.value;state.confirmed=false;const confirm=this.shadowRoot.querySelector("#protocol-confirm");if(confirm)confirm.checked=false;const start=this.shadowRoot.querySelector("[data-protocol-run]");if(start)start.disabled=state.running||state.checking||!state.checked||!state.script.trim()||!state.raw;}
     });
   }
   connectedCallback(){this.render();if(this._hass&&!this.loaded)this.load();this.subscribeProjection();this.loadNativeLabels();this.loadBrand();}
@@ -942,6 +942,7 @@ class ResolDashboard extends HTMLElement {
     this.loadNativeLabels();
     this.loadBrand();
     if(!this.loaded&&!this.loading){this.load();return;}
+    if(this.tab==="diagnostics"&&this.current()?.engineering&&previous?.connection!==hass.connection)this.protocolRefresh(true);
     const rows=this.rows();
     // Compatibility fallback for a connection without native subscriptions.
     if(!this.projectionSubscription&&this.installations.some(installation=>installation.objects.some(asset=>asset.capabilities.some(row=>previous?.states?.[row.entity_id]!==hass.states?.[row.entity_id])))){this.load();return;}
@@ -1028,7 +1029,7 @@ class ResolDashboard extends HTMLElement {
     const current=this.current(),action=this.actions?.get(this.context);
     if(oldContext!==this.context||action&&!this.row(action.id))this.notice="";
     const scopeChanged=oldContext!==this.context||before?.engineering!==current?.engineering||before?.settings!==current?.settings||scope(before)!==scope(current);
-    if(oldContext!==this.context||!current?.engineering){this.report=null;this.engineeringRequest=null;this.query="";this.filter="all";this.page=0;}
+    if(oldContext!==this.context||!current?.engineering){this.report=null;this.engineeringRequest=null;this.query="";this.filter="all";this.page=0;if(!current?.engineering)this.protocolTests?.delete(this.context);}
     if(!this.tabs().includes(this.tab))this.tab="overview";
     if(this.object&&!this.objectsForTab().some(asset=>asset.id===this.object))this.object="";
     if(this.editor&&(oldContext!==this.context||!this.row(this.editor.id)?.control))this.editor=null;
@@ -1043,6 +1044,7 @@ class ResolDashboard extends HTMLElement {
     if(scopeChanged||reviewChanged||!this.editor&&!this.shadowRoot?.activeElement?.matches("input,select,textarea"))this.render();
     else this.updateObservationLabels();
     if(this.tab==="engineering"&&current?.engineering&&!this.report&&!this.engineeringRequest)this.engineering();
+    if(this.tab==="diagnostics"&&current?.engineering&&!this.protocolState().checked&&!this.protocolState().checking)this.protocolRefresh(true);
   }
   tabs(){
     const installation=this.current();
@@ -1062,7 +1064,7 @@ class ResolDashboard extends HTMLElement {
     if(tab!=="engineering"){this.report=null;this.engineeringRequest=null;}
     if(this.object&&!this.objectsForTab(tab).some(asset=>asset.id===this.object))this.object="";
     this.editor=null;this.notice="";this.page=0;
-    this.render();if(tab==="engineering")this.engineering();
+    this.render();if(tab==="engineering")this.engineering();if(tab==="diagnostics"&&this.current()?.engineering)this.protocolRefresh(true);
   }
   selectObject(id){
     if(id&&!this.objectsForTab().some(asset=>asset.id===id))return;
@@ -1148,8 +1150,7 @@ class ResolDashboard extends HTMLElement {
     }
     return "";
   }
-  entityLink(row,body=""){
-    const label=this.capabilityLabel(row);
+  entityLink(row,body="",label=this.capabilityLabel(row)){
     return '<button class="inspect" title="'+escape(this.t("inspect")+": "+row.entity_id)+'" aria-label="'+escape(this.t("inspect")+": "+label)+'" data-inspect="'+escape(row.entity_id)+'">'+escape(label)+body+'</button>';
   }
   detail(row,control){
@@ -1355,17 +1356,37 @@ class ResolDashboard extends HTMLElement {
   }
   protocolState(){
     this.protocolTests??=new Map();
-    if(!this.protocolTests.has(this.context))this.protocolTests.set(this.context,{script:"ACQUIRE\nGET CHANGESET\nGET\nRELEASE\nWAIT 1\nACQUIRE\nGET\nRELEASE",entity:"",raw:true,address:"0x7112",timeout:1.5,repeats:1,reuse:true,isolate:false,passive:false,confirmed:false,running:false,result:null,clipboardNotice:""});
+    if(!this.protocolTests.has(this.context))this.protocolTests.set(this.context,{script:"ACQUIRE\nGET CHANGESET\nRELEASE",scripts:{native:"ACQUIRE\nGET\nRELEASE"},entity:"",raw:true,address:"0x7112",timeout:1.5,repeats:1,reuse:false,isolate:false,passive:false,confirmed:false,running:false,checking:false,checked:false,statusText:"",result:null,clipboardNotice:""});
     return this.protocolTests.get(this.context);
+  }
+  protocolMode(raw){
+    const state=this.protocolState();
+    if(state.running||state.checking||state.raw===raw)return;
+    state.scripts[state.raw?"raw":"native"]=state.script;
+    state.raw=raw;
+    state.script=state.scripts[raw?"raw":"native"];
+    state.confirmed=false;
+    state.clipboardNotice="";
+    this.render();
   }
   protocolView(){
     if(!this.current()?.engineering)return "";
     const state=this.protocolState();
     const relays=this.rows().filter(row=>row.role==="relay_mode"&&row.control);
-    const disabled=state.running?"disabled":"";
+    const disabled=state.running||state.checking?"disabled":"";
     const check=(id,label,checked)=>'<label><input id="'+id+'" type="checkbox" '+(checked?"checked":"")+' '+disabled+'> '+escape(label)+'</label>';
     const output=this.protocolTrace(state.result);
-    return '<section class="card"><h2>VBus Protocol Test</h2><p>Real controller commands. Normal active grants wait; RX continues. Never test mutations on a hot solid-fuel installation. Stop does not undo a completed write.</p><div class="toolbar">'+check("protocol-raw","Raw protocol mode (no entity required)",state.raw)+'<label>Controller <input id="protocol-address" value="'+escape(state.address)+'" '+(state.running||!state.raw?"disabled":"") +'></label><label>Response timeout (s) <input type="number" id="protocol-timeout" min="0.1" max="5" step="0.1" value="'+escape(state.timeout)+'" '+(state.running||!state.raw?"disabled":"")+'></label></div><div class="toolbar"><label>Relay <select id="protocol-relay" '+(state.running||state.raw?"disabled":"")+'><option value="">Select relay</option>'+relays.map(row=>'<option value="'+escape(row.entity_id)+'" '+(state.entity===row.entity_id?"selected":"")+'>'+escape(this.capabilityLabel(row))+' — '+escape(row.entity_id)+'</option>').join("")+'</select></label><label>Repeat <input id="protocol-repeats" type="number" min="1" max="10" value="'+escape(state.repeats)+'" '+disabled+'></label></div><div class="toolbar">'+check("protocol-reuse","Reuse TCP connection",state.reuse)+check("protocol-isolate","Isolate HTTP during protocol step",state.isolate)+check("protocol-passive","Independent passive KM2 observer (experimental)",state.passive)+'</div><p>ACQUIRE / RELEASE manage the grant. Raw: GET index (GET or GET CHANGESET = index 0), LOOKUP hash, SET or SAVE index value, RAW hex [reply command]; WAIT / LISTEN seconds outside a grant. Raw mode sends each requested datagram once, with no automatic readback. Native mode: GET / SET mode / READBACK / EXPECT mode.</p><div class="toolbar"><label for="protocol-script">Command sequence</label><button data-protocol-clipboard="copy-script">Copy</button><button data-protocol-clipboard="paste" '+disabled+'>Paste</button><button data-protocol-clipboard="clear" '+disabled+'>Clear</button></div><textarea id="protocol-script" rows="10" maxlength="4096" style="width:100%;font-family:monospace" '+disabled+'>'+escape(state.script)+'</textarea><div class="toolbar">'+check("protocol-confirm","I confirm the installation is safe for mutations",state.confirmed)+'<button data-protocol-run '+(state.running||(!state.raw&&(!state.entity||!state.confirmed))?"disabled":"")+'>Start Test</button><button data-protocol-stop '+(!state.running?"disabled":"")+'>Stop Test</button><button data-protocol-export '+(!state.result?"disabled":"")+'>Export result</button></div><p role="status">'+escape(state.running?"Running — normal operation resumes automatically":state.result?.status||"Ready")+'</p><div class="toolbar"><label for="protocol-output">RX / TX response trace</label><button data-protocol-clipboard="copy-output" '+(!state.result?"disabled":"")+'>Copy</button> </div><p role="status">'+escape(state.clipboardNotice||"")+'</p><textarea id="protocol-output" rows="18" readonly style="width:100%;font-family:monospace">'+escape(output)+'</textarea></section>';
+    const ready=state.checked&&!state.running&&!state.checking&&Boolean(state.script.trim())&&(state.raw||Boolean(state.entity&&state.confirmed));
+    const target=state.raw
+      ? '<label>Controller address <input id="protocol-address" value="'+escape(state.address)+'" '+disabled+'></label>'
+      : '<label>Relay <select id="protocol-relay" '+disabled+'><option value="">Select relay</option>'+relays.map(row=>'<option value="'+escape(row.entity_id)+'" '+(state.entity===row.entity_id?"selected":"")+'>'+escape(this.capabilityLabel(row))+' — '+escape(row.entity_id)+'</option>').join("")+'</select></label>'+(relays.length?"":'<span class="muted">No controllable relay available.</span>');
+    const help=state.raw
+      ? 'ACQUIRE / RELEASE · GET index or GET CHANGESET · LOOKUP hash · SET or SAVE index value · RAW hex [reply command] · WAIT / LISTEN seconds outside a grant. Raw sends each requested datagram once, without automatic readback.'
+      : 'ACQUIRE / RELEASE · GET · SET mode · READBACK · EXPECT mode · WAIT seconds outside a grant. Native mode uses the selected relay and existing controller validation.';
+    const advanced='<details data-disclosure="protocol-options"><summary>Advanced test options</summary><div class="toolbar"><label>Sequence repetitions <input id="protocol-repeats" type="number" min="1" max="10" value="'+escape(state.repeats)+'" '+disabled+'></label>'+(state.raw?'<label>Response timeout (s) <input type="number" id="protocol-timeout" min="0.1" max="5" step="0.1" value="'+escape(state.timeout)+'" '+disabled+'></label>':"")+'</div><div class="toolbar">'+check("protocol-reuse","Reuse active TCP between grants",state.reuse)+check("protocol-isolate","Isolate HTTP during each step",state.isolate)+check("protocol-passive","Independent passive observer (KM2 only)",state.passive)+'</div><p class="muted">These options apply to this test only. Repetitions repeat the entire sequence.</p></details>';
+    const status=state.statusText||(state.running?"Running":state.checked?"Ready":"Checking backend status");
+    const result=state.result,summary=result?'<div class="line"><span>Result</span><strong>'+escape(result.status||"unknown")+'</strong></div>'+(Array.isArray(result.steps)?'<div class="line"><span>Recorded steps</span><strong>'+escape(result.steps.length)+'</strong></div>':"")+(result.started_at&&result.finished_at?'<div class="line"><span>Duration</span><strong>'+escape(this.formatNumber((Date.parse(result.finished_at)-Date.parse(result.started_at))/1000))+' s</strong></div>':""):"";
+    return '<section class="card"><h2>VBus Protocol Test</h2><p class="muted">Engineering only. Real controller commands; normal active grants wait during the test.</p><div class="toolbar"><label>Test mode <select id="protocol-mode" '+disabled+'><option value="raw" '+(state.raw?"selected":"")+'>Raw VBus</option><option value="native" '+(!state.raw?"selected":"")+'>Native relay</option></select></label>'+target+'</div>'+advanced+'<div class="toolbar"><label for="protocol-script" class="grow">Command sequence</label><button data-protocol-clipboard="copy-script">Copy</button><button data-protocol-clipboard="paste" '+disabled+'>Paste</button><button data-protocol-clipboard="clear" '+disabled+'>Clear</button></div><textarea id="protocol-script" rows="8" maxlength="4096" style="width:100%;font-family:monospace" '+disabled+'>'+escape(state.script)+'</textarea><details data-disclosure="protocol-help"><summary>Command reference</summary><p>'+escape(help)+'</p></details><p>Never test mutations on a hot solid-fuel installation. Stop does not undo a completed write.</p><div class="toolbar">'+check("protocol-confirm",state.raw?"Confirm safe installation for mutation commands":"Confirm safe native relay test",state.confirmed)+'</div><div class="toolbar"><button data-protocol-run '+(ready?"":"disabled")+'>Start test</button><button data-protocol-stop '+(!state.running?"disabled":"")+'>Stop test</button><button data-protocol-refresh '+(state.checking?"disabled":"")+'>Retrieve status / result</button></div><p role="status">'+escape(status)+'</p>'+summary+'<div class="toolbar"><label for="protocol-output" class="grow">RX / TX response trace</label><button data-protocol-clipboard="copy-output" '+(!state.result?"disabled":"")+'>Copy</button><button data-protocol-export '+(!state.result?"disabled":"")+'>Export JSON</button></div><p role="status">'+escape(state.clipboardNotice||"")+'</p>'+(state.result?'<textarea id="protocol-output" rows="12" readonly style="width:100%;font-family:monospace">'+escape(output)+'</textarea>':'<p class="muted">No result retrieved.</p>')+'</section>';
   }
   protocolTrace(result){
     return result?JSON.stringify(result,null,2):"";
@@ -1407,20 +1428,67 @@ class ResolDashboard extends HTMLElement {
       field?.focus();field?.select();
     }
   }
+  async protocolRefresh(poll=false){
+    const state=this.protocolState(),entry=this.context;
+    if(!this.current()?.engineering||state.checking)return;
+    const request={type:"deltasol/dashboard/protocol_test",entry_id:entry};
+    const render=()=>{if(this.context===entry)this.render();};
+    state.checking=true;state.checked=true;render();
+    try{
+      while(true){
+        const status=await this._hass.callWS({...request,operation:"status"});
+        state.checked=true;
+        state.running=["running","busy"].includes(status.status);
+        if(state.running){
+          state.statusText=status.status==="busy"?"Another administrator owns the active test.":"Running on Home Assistant — "+status.step_count+" steps started";
+          render();
+          if(!poll||status.status==="busy"||this.context!==entry||!this.isConnected||this.tab!=="diagnostics"||!this.current()?.engineering)break;
+          await new Promise(resolve=>setTimeout(resolve,1000));
+          continue;
+        }
+        if(status.status==="idle"){
+          state.result=null;state.statusText="Ready";break;
+        }
+        const result={...status.result,steps:[]};
+        for(let step=0;step<status.step_count;step++){
+          result.steps.push(await this._hass.callWS({...request,operation:"evidence",run_id:status.run_id,step}));
+        }
+        if(status.has_passive_final)result.passive_final=await this._hass.callWS({...request,operation:"evidence",run_id:status.run_id,step:-1});
+        state.result=result;state.statusText=result.status;break;
+      }
+    }catch(error){
+      // A transport failure says nothing about the retained backend outcome.
+      state.running=true;
+      state.statusText="Result not retrieved — reconnect and retrieve status. Do not repeat an uncertain command.";
+      if(!state.result)state.result=this.protocolError(error,"result_unavailable");
+    }finally{state.checking=false;render();}
+  }
   async protocolAction(stop=false){
     const state=this.protocolState(),entry=this.context;
     if(!this.current()?.engineering)return;
     if(stop){
-      try{await this._hass.callWS({type:"deltasol/dashboard/protocol_test",entry_id:entry,operation:"stop"});}
-      catch(error){state.result=this.protocolError(error,"stop_request_failed");this.render();}
+      try{
+        await this._hass.callWS({type:"deltasol/dashboard/protocol_test",entry_id:entry,operation:"stop"});
+        await this.protocolRefresh();
+      }catch(error){
+        state.statusText="Stop request not confirmed — retrieve status.";
+        if(!state.result)state.result=this.protocolError(error,"stop_request_failed");
+        if(this.context===entry)this.render();
+      }
       return;
     }
-    if(state.running||(!state.raw&&(!state.entity||!state.confirmed)))return;
-    state.running=true;state.result=null;this.render();
+    if(state.running||state.checking||!state.checked||!state.script.trim()||(!state.raw&&(!state.entity||!state.confirmed)))return;
+    state.running=true;state.checked=false;state.result=null;state.statusText="Submitting test";this.render();
     try{
-      state.result=await this._hass.callWS({type:"deltasol/dashboard/protocol_test",entry_id:entry,operation:"run",entity_id:state.entity,raw:state.raw,address:state.address,timeout:Number(state.timeout),script:state.script,repeats:Number(state.repeats),reuse:state.reuse,isolate_http:state.isolate,passive:state.passive,confirmed:state.confirmed});
-    }catch(error){state.result=this.protocolError(error);}
-    finally{state.running=false;state.confirmed=false;if(this.context===entry)this.render();}
+      await this._hass.callWS({type:"deltasol/dashboard/protocol_test",entry_id:entry,operation:"run",entity_id:state.entity,raw:state.raw,address:state.address,timeout:Number(state.timeout),script:state.script,repeats:Number(state.repeats),reuse:state.reuse,isolate_http:state.isolate,passive:state.passive,confirmed:state.confirmed});
+      if(this.context===entry)await this.protocolRefresh(true);
+    }catch(error){
+      const rejected=error?.code==="protocol_test_rejected"||error?.error?.code==="protocol_test_rejected";
+      state.running=!rejected;
+      state.checked=rejected;
+      state.result=this.protocolError(error,rejected?"failed":"admission_unknown");
+      state.statusText=rejected?"Test rejected":"Admission not confirmed — retrieve status before starting another test.";
+    }finally{state.confirmed=false;if(this.context===entry)this.render();}
   }
   diagnosticsView(){
     const rows=this.rows().filter(row=>row.depth==="diagnostics");
@@ -1429,9 +1497,9 @@ class ResolDashboard extends HTMLElement {
     const metric=(attrs,label,key,unit="")=>line(label,attrs[key],unit);
     const timestamp=raw=>raw?new Date(raw).toLocaleString(this.language()):null;
     const dateLine=(label,raw)=>line(label,timestamp(raw));
-    const details=(row,body)=>'<details data-disclosure="'+escape(JSON.stringify(["diagnostics",row.entity_id]))+'"><summary>'+escape(this.t("details"))+'</summary>'+body+'</details>';
-    const rates=a=>metric(a,"Error rate","error_rate_percent"," %")+metric(a,"Recent error rate","recent_error_rate_percent"," %")+metric(a,"Recent attempts","recent_error_rate_attempts");
-    const rateDetails=a=>metric(a,"Completed attempts","error_rate_attempts")+metric(a,"Recent failures","recent_error_rate_failures")+dateLine("Recent window start",a.recent_error_rate_from)+dateLine("Recent window end",a.recent_error_rate_to);
+    const details=(row,body,label="details")=>'<details data-disclosure="'+escape(JSON.stringify(["diagnostics",row.entity_id,label]))+'"><summary>'+escape(this.t(label))+'</summary>'+body+'</details>';
+    const rates=a=>metric(a,"Recent error rate","recent_error_rate_percent"," %")+metric(a,"Recent attempts","recent_error_rate_attempts");
+    const rateDetails=a=>metric(a,"Error rate","error_rate_percent"," %")+metric(a,"Completed attempts","error_rate_attempts")+metric(a,"Recent failures","recent_error_rate_failures")+dateLine("Recent window start",a.recent_error_rate_from)+dateLine("Recent window end",a.recent_error_rate_to);
     const stageTable=report=>{
       if(!report)return '<p class="muted">'+escape(this.t("not_confirmed"))+'</p>';
       return line("Release",report.release_version)+line("Finished",report.finished_at)+line("Result",report.status)+line("Stop reason",report.reason)+line("Maximum verified batch",report.maximum_verified_batch)+'<table><thead><tr><th>'+escape(this.t("Batch"))+'</th><th>'+escape(this.t("Passed / samples"))+'</th><th>'+escape(this.t("Mean (s)"))+'</th><th>'+escape(this.t("Failed sessions"))+'</th><th>'+escape(this.t("Release failures"))+'</th></tr></thead><tbody>'+Object.entries(report.stages||{}).map(([size,s])=>'<tr><td>'+escape(size)+'</td><td>'+escape(s.passed+" / "+s.samples)+'</td><td>'+escape(value(s.mean_seconds))+'</td><td>'+escape(s.failed_sessions)+'</td><td>'+escape(s.release_failures)+'</td></tr>').join("")+'</tbody></table>';
@@ -1440,30 +1508,42 @@ class ResolDashboard extends HTMLElement {
       const state=this.state(row),a=state?.attributes||{};
       let body=line(this.t("status"),state?.state);
       if(row.role==="http_communication"){
-        body+=rates(a)+metric(a,"Effective polling","effective_poll_interval_seconds"," s")+metric(a,"Average response","average_duration_seconds"," s")+metric(a,"Calibration","timing_status")+dateLine("Last recalibration",a.last_recalibration_at)+metric(a,"Calibration result","last_recalibration_result")+dateLine("Last verified profile",a.last_verified_at)+dateLine("Next recalibration",a.next_recalibration_at);
+        body+=rates(a)+metric(a,"Effective polling","effective_poll_interval_seconds"," s")+metric(a,"Average response","average_duration_seconds"," s");
+        const calibration=metric(a,"Calibration","timing_status")+metric(a,"Calibration result","last_recalibration_result")+dateLine("Last recalibration",a.last_recalibration_at)+dateLine("Last verified profile",a.last_verified_at)+dateLine("Next recalibration",a.next_recalibration_at);
         let technical=metric(a,"Previous verified polling","previous_verified_interval_seconds"," s")+[["Minimum polling (0 = automatic)","desired_poll_interval_seconds"," s"],["Actual request spacing","last_spacing_seconds"," s"],["Last response","last_duration_seconds"," s"],["Maximum response","maximum_duration_seconds"," s"],["Successful polls","successful_polls"],["Failed polls","failed_polls"],["Last successful poll","last_success_at"],["Last error","last_error"],["Recovery reason","recovery_reason"],["Reported fields","reported_field_count"],["Relevant fields","relevant_field_count"],["Unobserved module fields","unobserved_module_field_count"],["Cached relevant fields","cached_relevant_field_count"],["Maximum reported packet age","maximum_reported_packet_age_seconds"," s"],["Recommended polling","recommended_poll_interval_seconds"," s"],["Recommendation evidence","recommendation_status"],["Comparable normal polling windows","comparable_poll_windows"]].map(([label,key,unit])=>metric(a,label,key,unit)).join("");
         if(a.renewal_evidence)technical+=line("Sampled packets",a.renewal_evidence.compared_packets)+line("Renewed packets",a.renewal_evidence.renewed_packets)+line("Minimum sampled timestamp advance",a.renewal_evidence.minimum_advance_seconds," s")+line("Maximum sampled timestamp advance",a.renewal_evidence.maximum_advance_seconds," s");
         if(Object.keys(a.module_presence||{}).length)technical+='<h3>'+escape(this.t("Module presence"))+'</h3>'+Object.entries(a.module_presence).map(([address,status])=>line(address,status)).join("");
-        body+=details(row,rateDetails(a)+technical);
-        const button=rows.find(item=>item.role==="vbus_performance_test"&&item.kind==="button");
-        if(button)body+=this.detail(button,true);
+        body+=details(row,calibration,"Calibration")+details(row,rateDetails(a)+technical);
       }else if(row.role==="vbus_communication"){
-        body+=rates(a)+metric(a,"Connection reuse","connection_reuse_percent"," %");
-        if(a.post_write_recovery)body+=line("Post-write recovery",a.post_write_recovery.status)+dateLine("Last write release",a.post_write_recovery.released_at)+dateLine("Renewal completed",a.post_write_recovery.finished_at);
+        body+=rates(a);
+        if(a.post_write_recovery)body+=line("Post-write recovery",a.post_write_recovery.status);
         let technical=[["Successful sessions","successful_sessions"],["Failed sessions","failed_sessions"],["TCP connections","tcp_connections"],["Reused connections","reused_connections"],["Reads","read_requests"],["Lookups","lookup_requests"],["Release failures","release_failures"],["Resync attempts","read_resync_attempts"],["Last session","last_session_finished_at"]].map(([label,key,unit])=>metric(a,label,key,unit)).join("");
         if(a.last_failure)technical+=line("Last error",a.last_failure.error)+line("Failure phase",a.last_failure.phase)+line("Failure observed",a.last_failure.observed_at);
         technical+='<h3>'+escape(this.t("Session timings"))+'</h3>'+Object.entries(a.phase_timings||{}).map(([phase,t])=>line(phase,t.average_seconds," s")+ '<small>'+escape(this.t("Maximum"))+': '+escape(value(t.maximum_seconds," s"))+' · '+escape(this.t("Last"))+': '+escape(value(t.last_seconds," s"))+'</small>').join("");
         const timing=a.effective_timing||{},load=timing.communication_load||{};
-        body+=metric(load,"Communication load","observed_percent"," %")+metric(load,"Effective communication load","target_percent"," %");
+        body+=metric(load,"Communication load","observed_percent"," %");
+        if(timing.connection_retention)body+=metric(timing,"Active TCP","connection_retention");
+        else body+=metric(a,"Connection reuse","connection_reuse_percent"," %");
+        const passive=a.passive_observation||{};
+        if(passive.status){
+          body+=metric(passive,"Passive telemetry","status");
+          technical+=metric(passive,"Passive source","source")+metric(passive,"Observed packets","packet_count")+metric(passive,"Observed packet routes","route_count")+metric(passive,"Matched fields","matched_field_count")+metric(passive,"Relevant HTTP fields","relevant_http_field_count")+metric(passive,"Equal sampled values","equal_value_count")+metric(passive,"Different sampled values","different_value_count")+metric(passive,"Oldest matched receipt","oldest_matched_receipt_seconds"," s")+metric(passive,"Newest matched receipt","newest_matched_receipt_seconds"," s");
+        }
+        technical+=metric(load,"Effective communication load","target_percent"," %")+metric(a,"Connection reuse","connection_reuse_percent"," %");
+        if(a.post_write_recovery)technical+=dateLine("Last write release",a.post_write_recovery.released_at)+dateLine("Renewal completed",a.post_write_recovery.finished_at);
         technical+=metric(load,"Maximum communication load","maximum_percent"," %")+metric(load,"Benchmark communication load","benchmark_percent"," %")+metric(load,"Load observation window","window_seconds"," s")+metric(load,"Own grant time","occupied_seconds"," s")+metric(timing,"Operating refresh target","operational_target_seconds"," s")+metric(timing,"Coordinator refresh interval","coordinator_refresh_seconds"," s");
-        body+=metric(timing,"Effective cooldown","cooldown_seconds"," s")+metric(timing,"Effective background gap","effective_background_gap_seconds"," s")+metric(timing,"TCP idle timeout","idle_seconds"," s")+metric(a,"Effective batch limit","capture_batch_limit")+details(row,rateDetails(a)+metric(a,"Batch limit source","capture_batch_source")+technical);
+        technical+=metric(timing,"Effective cooldown","cooldown_seconds"," s")+metric(timing,"Effective background gap","effective_background_gap_seconds"," s")+(timing.connection_retention==="per_grant"?"":metric(timing,"TCP idle timeout","idle_seconds"," s"))+metric(a,"Effective batch limit","capture_batch_limit");
+        body+=details(row,rateDetails(a)+metric(a,"Batch limit source","capture_batch_source")+technical);
       }else if(row.role==="vbus_performance"){
-        body+=metric(a,"Calibration","commissioning_status")+dateLine("Last recalibration",a.last_recalibration_at)+metric(a,"Calibration result","last_recalibration_result")+dateLine("Last verified profile",a.last_verified_at)+dateLine("Next recalibration",a.next_due);
-        const technical=metric(a,"Latest attempt applied","last_recalibration_applied")+dateLine("Rejected profile",a.rejected_timing_at)+[["Periodic","periodic"],["Wait reason","wait_reason"],["Active samples","active_sample_count"],["Comparable context","comparable"],["Comparison evidence","comparison_status"]].map(([label,key])=>metric(a,label,key)).join("");
-        body+=details(row,technical+'<h3>'+escape(this.t("Latest benchmark"))+'</h3>'+stageTable(a.latest)+'<h3>'+escape(this.t("Previous benchmark"))+'</h3>'+stageTable(a.previous));
+        body+=metric(a,"Calibration result","last_recalibration_result")+dateLine("Last verified profile",a.last_verified_at);
+        const technical=metric(a,"Calibration","commissioning_status")+dateLine("Last recalibration",a.last_recalibration_at)+dateLine("Next recalibration",a.next_due)+metric(a,"Latest attempt applied","last_recalibration_applied")+dateLine("Rejected profile",a.rejected_timing_at)+[["Periodic","periodic"],["Wait reason","wait_reason"],["Active samples","active_sample_count"],["Comparable context","comparable"],["Comparison evidence","comparison_status"]].map(([label,key])=>metric(a,label,key)).join("");
+        body+=details(row,technical+'<h3>'+escape(this.t("Latest benchmark"))+'</h3>'+stageTable(a.latest)+'<h3>'+escape(this.t("Previous benchmark"))+'</h3>'+stageTable(a.previous),"Calibration");
+        const button=rows.find(item=>item.role==="vbus_performance_test"&&item.kind==="button");
+        if(button)body+=this.detail(button,true);
       }
-      return '<section class="card"><h2>'+this.entityLink(row)+'</h2>'+body+'</section>';
-    }).join("")+'</div>'+this.protocolView();
+      const label={http_communication:"HTTP Communication",vbus_communication:"VBus Communication",vbus_performance:"Communication calibration"}[row.role];
+      return '<section class="card"><h2>'+this.entityLink(row,"",label?this.t(label):this.capabilityLabel(row))+'</h2>'+body+'</section>';
+    }).join("")+'</div>'+(!rows.some(row=>row.role==="vbus_performance"&&row.kind!=="button")?rows.filter(row=>row.kind==="button"&&row.role==="vbus_performance_test").map(row=>'<section class="card">'+this.detail(row,true)+'</section>').join(""):"")+this.protocolView();
   }
   technicalDetails(rows,asset){
     const deferred=row=>row.role==="module_command"||row.availability==="module_not_observed"||row.availability==="input_unconfirmed"&&!row.renamed;
@@ -1748,8 +1828,9 @@ class ResolDashboard extends HTMLElement {
   }
   change(event){
     const target=event.target;
-    if(target.id?.startsWith("protocol-")){const state=this.protocolState();const fields={"protocol-relay":"entity","protocol-raw":"raw","protocol-address":"address","protocol-timeout":"timeout","protocol-repeats":"repeats","protocol-reuse":"reuse","protocol-isolate":"isolate","protocol-passive":"passive","protocol-confirm":"confirmed","protocol-script":"script"};const field=fields[target.id];if(field){state[field]=target.type==="checkbox"?target.checked:target.value;if(field!=="script")this.render();}return;}
-    if(target.id==="installation"){this.context=target.value;this.notice="";this.object="";this.editor=null;this.report=null;this.engineeringRequest=null;if(!this.tabs().includes(this.tab))this.tab="overview";this.render();if(this.tab==="engineering")this.engineering();}
+    if(target.id==="protocol-mode"){this.protocolMode(target.value==="raw");return;}
+    if(target.id?.startsWith("protocol-")){const state=this.protocolState();const fields={"protocol-relay":"entity","protocol-address":"address","protocol-timeout":"timeout","protocol-repeats":"repeats","protocol-reuse":"reuse","protocol-isolate":"isolate","protocol-passive":"passive","protocol-confirm":"confirmed"};const field=fields[target.id];if(field){state[field]=target.type==="checkbox"?target.checked:target.value;if(field!=="confirmed")state.confirmed=false;this.render();}return;}
+    if(target.id==="installation"){this.context=target.value;this.notice="";this.object="";this.editor=null;this.report=null;this.engineeringRequest=null;if(!this.tabs().includes(this.tab))this.tab="overview";this.render();if(this.tab==="engineering")this.engineering();if(this.tab==="diagnostics"&&this.current()?.engineering)this.protocolRefresh(true);}
     if(target.id==="native-set"&&target.files?.[0])this.backup(target.files[0]);
     if(target.id==="object")this.selectObject(target.value);
     if(target.id==="technical-filter"){this.filter=target.value;this.page=0;this.renderInventory();}
@@ -1780,6 +1861,7 @@ class ResolDashboard extends HTMLElement {
     else if(d.protocolClipboard!==undefined){this.protocolClipboard(d.protocolClipboard);}
     else if(d.protocolRun!==undefined){this.protocolAction();}
     else if(d.protocolStop!==undefined){this.protocolAction(true);}
+    else if(d.protocolRefresh!==undefined){this.protocolRefresh(true);}
     else if(d.protocolExport!==undefined){const result=this.protocolState().result;if(result){const url=URL.createObjectURL(new Blob([JSON.stringify(result,null,2)],{type:"application/json"}));const a=document.createElement("a");a.href=url;a.download="resol-protocol-test.json";a.click();setTimeout(()=>URL.revokeObjectURL(url),0);}}
     else if(d.backupDownload!==undefined){this.backup();}
     else if(d.backupCompare!==undefined){this.shadowRoot.querySelector("#native-set")?.click();}

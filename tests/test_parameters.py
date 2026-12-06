@@ -8508,6 +8508,70 @@ class ParameterTests(unittest.TestCase):
                 )
                 self.assertEqual(api.transport_health()["read_resync_successes"], 0)
 
+    def test_fresh_grants_keep_one_independent_passive_reader(self):
+        self.api.keep_connected = True
+        self.api.fresh_grants = True
+        self.session.release_failed = False
+        self.session.release_confirmation = "controller_live_packet"
+        first, second = MagicMock(), MagicMock()
+        receive = Mock(return_value=(1, 0, ("live",)))
+        replacement = Mock(return_value=(2, 0, ("renewed",)))
+        first.__enter__.return_value = receive
+        second.__enter__.return_value = replacement
+        with patch.object(
+            parameters, "open_passive_vbus", side_effect=[first, second]
+        ) as passive:
+            try:
+                self.api.refresh_passive_connection()
+                self.api.refresh_passive_connection()
+                passive.assert_called_once_with("gateway", "secret", broadcast=True)
+                for _ in range(2):
+                    self.assertEqual(
+                        self.api._read_only_session(0x7112, lambda session: 42),
+                        42,
+                    )
+                    self.assertEqual(self.api.broadcast_snapshot(), (1, 0, ("live",)))
+                with self.api._session(0x7112, reuse=True, mutation=True):
+                    pass
+                self.assertEqual(self.connect.call_count, 3)
+                self.assertEqual(self.ctx.__exit__.call_count, 3)
+                self.session.prepare_for_grant.assert_not_called()
+                first.__exit__.assert_not_called()
+                self.assertEqual(self.api.timing()["connection_retention"], "per_grant")
+                receive.return_value = None
+                self.assertIsNone(self.api.broadcast_snapshot())
+                self.api.refresh_passive_connection()
+                first.__exit__.assert_called_once()
+                self.assertEqual(self.api.broadcast_snapshot(), (2, 0, ("renewed",)))
+                self.api.suspend_passive()
+                self.api.refresh_passive_connection()
+                second.__exit__.assert_called_once()
+                self.assertIsNone(self.api.broadcast_snapshot())
+                self.assertEqual(passive.call_count, 2)
+                self.api.close_passive()
+                self.api.resume_passive()
+                self.api.refresh_passive_connection()
+                self.assertEqual(passive.call_count, 2)
+            finally:
+                self.api.close()
+                self.api.close_passive()
+
+    def test_passive_handshake_failure_never_blocks_active_grant(self):
+        self.api.fresh_grants = True
+        self.session.release_failed = False
+        self.session.release_confirmation = "controller_live_packet"
+        ctx = MagicMock()
+        ctx.__enter__.side_effect = parameters.VBusTransientError(
+            "VBus gateway handshake failed", "handshake"
+        )
+        with patch.object(parameters, "open_passive_vbus", return_value=ctx):
+            self.api.refresh_passive_connection()
+            self.assertIsNone(self.api.broadcast_snapshot())
+            self.assertEqual(
+                self.api._read_only_session(0x7112, lambda session: 42), 42
+            )
+            self.ctx.__exit__.assert_called_once()
+
     def test_keep_connected_reuses_confirmed_read_and_relay_write_grants(self):
         self.api.keep_connected = True
         self.session.release_failed = False
@@ -8896,6 +8960,87 @@ class WeeklyReviewTests(unittest.IsolatedAsyncioTestCase):
 
 
 class ActionCompletionTests(unittest.IsolatedAsyncioTestCase):
+    async def test_protocol_run_retains_evidence_for_reconnected_owner(self):
+        from uuid import uuid4
+
+        path = (
+            Path(__file__).resolve().parents[1]
+            / "custom_components/deltasol/__init__.py"
+        )
+        names = {
+            "start_protocol_test",
+            "protocol_test_status",
+            "protocol_test_evidence",
+            "stop_protocol_test",
+        }
+        methods = [
+            node
+            for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
+            if isinstance(node, ast.FunctionDef) and node.name in names
+        ]
+        namespace = {
+            "asyncio": asyncio,
+            "datetime": datetime,
+            "UTC": UTC,
+            "Event": Event,
+            "uuid4": uuid4,
+            "HomeAssistantError": ValueError,
+            "VBusError": parameters.VBusError,
+            "_LOGGER": Mock(),
+        }
+        exec(  # noqa: S102
+            compile(ast.Module(body=methods, type_ignores=[]), str(path), "exec"),
+            namespace,
+        )
+        owner = type("Owner", (), {name: namespace[name] for name in names})()
+        owner._check_open = Mock()
+        owner.hass = SimpleNamespace(
+            async_create_task=lambda coro, **kwargs: asyncio.create_task(coro)
+        )
+        owner._protocol_test_stop = owner._protocol_test_task = None
+        owner._protocol_test_user = owner._protocol_test_result = None
+        owner._protocol_test_run_id = owner._protocol_test_guard = None
+        guard = Mock()
+        entered, release = asyncio.Event(), asyncio.Event()
+        trace = {"active": {"frames": [{"direction": "rx", "hex": "aaff"}]}}
+        passive = {"frames": [{"direction": "rx", "hex": "aa00"}]}
+
+        async def operation(check, *, stop):
+            check()
+            entered.set()
+            await release.wait()
+            self.assertTrue(stop.is_set())
+            return {"status": "stopped", "steps": [trace], "passive_final": passive}
+
+        accepted = owner.start_protocol_test("owner", guard, operation)
+        self.assertEqual(accepted["status"], "running")
+        run_id = accepted["run_id"]
+        await asyncio.wait_for(entered.wait(), 1)
+        self.assertEqual(owner.protocol_test_status("other"), {"status": "busy"})
+        with self.assertRaises(ValueError):
+            owner.start_protocol_test("owner", guard, operation)
+        with self.assertRaises(ValueError):
+            owner.protocol_test_evidence("owner", run_id, 0)
+        self.assertTrue(owner.stop_protocol_test())
+        task = owner._protocol_test_task
+        release.set()
+        await asyncio.wait_for(task, 1)
+        status = owner.protocol_test_status("owner")
+        self.assertEqual(status["run_id"], run_id)
+        self.assertEqual(status["status"], "stopped")
+        self.assertEqual(status["step_count"], 1)
+        self.assertNotIn("steps", status["result"])
+        self.assertEqual(owner.protocol_test_evidence("owner", run_id, 0), trace)
+        self.assertEqual(owner.protocol_test_evidence("owner", run_id, -1), passive)
+        self.assertEqual(owner.protocol_test_status("other"), {"status": "idle"})
+        with self.assertRaises(ValueError):
+            owner.protocol_test_evidence("other", run_id, 0)
+        with self.assertRaises(ValueError):
+            owner.protocol_test_evidence("owner", "old-run", 0)
+        guard.side_effect = ValueError("permission revoked")
+        with self.assertRaises(ValueError):
+            owner.protocol_test_status("owner")
+
     async def test_retiring_owner_rejects_new_and_queued_actions(self):
         path = (
             Path(__file__).resolve().parents[1]

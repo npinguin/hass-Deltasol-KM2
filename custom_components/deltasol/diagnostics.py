@@ -231,6 +231,9 @@ def vbus_communication_summary(runtime):
             "relays": len(getattr(relay, "_pending_relay_recovery", ())),
         },
         "post_write_recovery": getattr(relay, "post_write_status", None),
+        "passive_observation": dict(
+            getattr(runtime.coordinator, "passive_observation", {})
+        ),
         **{
             name: health.get(name, 0)
             for name in (

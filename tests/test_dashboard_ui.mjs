@@ -146,6 +146,22 @@ test("Diagnostics is reachable and reads native states without Engineering",()=>
   p._hass.language="en";
   assert.equal(p.visibleRows(asset).length,1);
 });
+test("Diagnostics separates passive evidence and fresh active TCP from legacy reuse",()=>{
+  const p=model(true,false),asset=p.current().objects[0];
+  asset.capabilities.push({entity_id:"sensor.bus",depth:"diagnostics",section:"diagnostics",kind:"sensor",role:"vbus_communication"});
+  p._hass.language="en";
+  p._hass.states["sensor.bus"]={state:"waiting",attributes:{connection_reuse_percent:75,effective_timing:{connection_retention:"per_grant",idle_seconds:0},passive_observation:{status:"observing",source:"dedicated_passive_socket",matched_field_count:8,relevant_http_field_count:12}}};
+  p.tab="diagnostics";
+  const rendered=p.diagnosticsView();
+  assert.ok(rendered.includes("Passive telemetry"));
+  assert.ok(rendered.includes("observing"));
+  assert.ok(rendered.includes("per grant"));
+  assert.ok(rendered.includes("dedicated passive socket"));
+  assert.ok(rendered.includes("Matched fields"));
+  assert.ok(!rendered.includes("TCP idle timeout"));
+  assert.ok(!rendered.includes("VBus Protocol Test"));
+});
+
 test("Diagnostics distinguishes completed VBus attempts from applied timing",()=>{
   const p=model(true,false),asset=p.current().objects[0];
   asset.capabilities.push({entity_id:"sensor.bus",depth:"diagnostics",section:"diagnostics",kind:"sensor",role:"vbus_communication"},{entity_id:"sensor.calibration",depth:"diagnostics",section:"diagnostics",kind:"sensor",role:"vbus_performance"});
@@ -743,12 +759,20 @@ test("protocol console requires Engineering and sends the selected bounded seque
   p.render=()=>{};
   const s=p.protocolState();
   assert.ok(p.protocolView().includes("VBus Protocol Test"));
+  assert.ok(!p.protocolView().includes('id="protocol-relay"'));
+  p.protocolMode(false);
   assert.ok(p.protocolView().includes("select.relay"));
-  s.raw=false;s.entity="select.relay";s.confirmed=true;s.script="ACQUIRE\nGET\nRELEASE";s.repeats=3;s.reuse=false;s.isolate=true;s.passive=true;
+  assert.ok(!p.protocolView().includes('id="protocol-address"'));
+  s.checked=true;s.entity="select.relay";s.confirmed=true;s.script="ACQUIRE\nGET\nRELEASE";s.repeats=3;s.reuse=false;s.isolate=true;s.passive=true;
   const calls=[];
-  p._hass.callWS=async request=>{calls.push(request);return {status:"complete",steps:[{value:"Auto"}]};};
+  p._hass.callWS=async request=>{
+    calls.push(request);
+    if(request.operation==="status")return {status:"complete",run_id:"run",step_count:1,result:{status:"complete"}};
+    if(request.operation==="evidence")return {value:"Auto"};
+    return {status:"running",run_id:"run"};
+  };
   await p.protocolAction();
-  assert.equal(calls.length,1);
+  assert.equal(calls.length,3);
   assert.equal(calls[0].type,"deltasol/dashboard/protocol_test");
   assert.equal(calls[0].script,s.script);
   assert.equal(calls[0].repeats,3);
@@ -759,11 +783,13 @@ test("protocol console requires Engineering and sends the selected bounded seque
   assert.equal(s.confirmed,false);
   assert.ok(p.protocolView().includes("Auto"));
   await p.protocolAction(true);
-  assert.equal(calls[1].operation,"stop");
+  assert.equal(calls[1].operation,"status");
+  assert.equal(calls[2].operation,"evidence");
+  assert.equal(calls[3].operation,"stop");
   p.current().engineering=false;
   assert.equal(p.protocolView(),"");
   await p.protocolAction();
-  assert.equal(calls.length,2);
+  assert.equal(calls.length,6);
 });
 
 
@@ -788,11 +814,13 @@ test("protocol clipboard copies and pastes exact text without starting wire oper
 test("protocol console preserves original frames and structured websocket errors",async()=>{
   const p=model(true,true);p.render=()=>{};
   const s=p.protocolState();
-  s.entity="select.relay";s.confirmed=true;
+  s.checked=true;s.entity="select.relay";s.confirmed=true;
   const error={code:"unknown_error",message:"Observer failed",details:{phase:"handshake"}};
   p._hass.callWS=async()=>{throw error;};
   await p.protocolAction();
-  assert.deepEqual(JSON.parse(p.protocolTrace(s.result)),{status:"failed",error});
+  assert.deepEqual(JSON.parse(p.protocolTrace(s.result)),{status:"admission_unknown",error});
+  assert.equal(s.running,true);
+  assert.equal(s.checked,false);
   const result={status:"complete",steps:[{active:{raw_chunks:[{direction:"rx",hex:"aaff00"}],frames:[{disposition:"unmatched"}]}}]};
   assert.deepEqual(JSON.parse(p.protocolTrace(result)),result);
 });
@@ -802,11 +830,77 @@ test("raw protocol console starts without any relay, preserves raw address and t
   const p=model(true,true);p.render=()=>{};
   const s=p.protocolState(),calls=[];
   assert.equal(s.raw,true);assert.equal(s.entity,"");assert.equal(s.confirmed,false);
+  assert.ok(p.protocolView().includes("data-protocol-run disabled"));
+  s.checked=true;
   assert.ok(p.protocolView().includes("data-protocol-run >"));
   s.address="0x7112";s.timeout=2.3;s.script="ACQUIRE\nGET CHANGESET\nRELEASE";
-  p._hass.callWS=async request=>{calls.push(request);return {status:"complete",steps:[]};};
+  p._hass.callWS=async request=>{
+    calls.push(request);
+    return request.operation==="status"?{status:"complete",run_id:"run",step_count:0,result:{status:"complete"}}:{status:"running"};
+  };
   await p.protocolAction();
-  assert.equal(calls.length,1);assert.equal(calls[0].raw,true);
+  assert.equal(calls.length,2);assert.equal(calls[0].raw,true);
   assert.equal(calls[0].entity_id,"");assert.equal(calls[0].address,"0x7112");
   assert.equal(calls[0].timeout,2.3);assert.equal(calls[0].confirmed,false);
+});
+
+
+test("protocol console recovers backend evidence after admission disconnect without replay",async()=>{
+  const p=model(true,true);p.render=()=>{};
+  const s=p.protocolState(),calls=[];
+  s.checked=true;
+  p._hass.callWS=async request=>{
+    calls.push(request);
+    if(request.operation==="run")throw {code:3,message:"Connection lost"};
+    if(request.operation==="status")return {status:"complete",run_id:"retained",step_count:1,has_passive_final:true,result:{status:"complete"}};
+    return request.step===-1?{rx_sequence:26}:{steps:[{response:{value:2}}]};
+  };
+  await p.protocolAction();
+  assert.equal(s.result.status,"admission_unknown");
+  await p.protocolAction();
+  assert.equal(calls.length,1);
+  await p.protocolRefresh();
+  assert.equal(s.running,false);
+  assert.equal(s.checked,true);
+  assert.equal(s.result.steps[0].steps[0].response.value,2);
+  assert.equal(s.result.passive_final.rx_sequence,26);
+  assert.equal(calls.filter(r=>r.operation==="run").length,1);
+});
+
+
+test("Diagnostics protocol modes keep independent drafts and relevant fields",()=>{
+  const p=model(true,true);p.render=()=>{};
+  const s=p.protocolState();
+  assert.equal(s.reuse,false);
+  assert.equal(s.repeats,1);
+  assert.equal(s.script,"ACQUIRE\nGET CHANGESET\nRELEASE");
+  assert.ok(p.protocolView().includes("Advanced test options"));
+  assert.ok(p.protocolView().includes("Command reference"));
+  assert.ok(p.protocolView().includes('id="protocol-address"'));
+  assert.ok(!p.protocolView().includes('id="protocol-relay"'));
+  s.script="ACQUIRE\nGET 2173\nRELEASE";s.confirmed=true;
+  p.protocolMode(false);
+  assert.equal(s.confirmed,false);
+  assert.equal(s.script,"ACQUIRE\nGET\nRELEASE");
+  assert.ok(p.protocolView().includes('id="protocol-relay"'));
+  assert.ok(!p.protocolView().includes('id="protocol-address"'));
+  assert.ok(!p.protocolView().includes('id="protocol-timeout"'));
+  s.script="ACQUIRE\nREADBACK\nRELEASE";
+  p.protocolMode(true);
+  assert.equal(s.script,"ACQUIRE\nGET 2173\nRELEASE");
+  p.protocolMode(false);
+  assert.equal(s.script,"ACQUIRE\nREADBACK\nRELEASE");
+  s.running=true;p.protocolMode(true);assert.equal(s.raw,false);
+});
+
+test("Diagnostics opens the retained protocol status instead of Engineering",()=>{
+  const p=model(true,true);p.render=()=>{};
+  p.current().objects[0].capabilities.push({entity_id:"sensor.bus",depth:"diagnostics",section:"diagnostics",kind:"sensor",role:"vbus_communication"});
+  const calls=[];
+  p.engineering=()=>calls.push("engineering");
+  p.protocolRefresh=poll=>calls.push(["status",poll]);
+  p.selectTab("diagnostics");
+  assert.deepEqual(calls,[["status",true]]);
+  p.selectTab("engineering");
+  assert.deepEqual(calls,[["status",true],"engineering"]);
 });

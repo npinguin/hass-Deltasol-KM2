@@ -286,6 +286,7 @@ class VBusSession:
 
     def __init__(self, connection):
         self.connection = connection
+        self.single_release = False
         self.buffer = bytearray()
         self._received_at = None
         self._frame_started_at = None
@@ -1008,6 +1009,7 @@ class VBusSession:
         it. The default retains the existing same-controller route.
         """
         master = address if master_address is None else master_address
+        single_release = raw_test or self.single_release
         self._initial_changeset = None
         started = monotonic()
         self._acquisition_address = master
@@ -1096,13 +1098,13 @@ class VBusSession:
         except BaseException as error:
             self.phase_seconds["operation"] = monotonic() - started
             try:
-                self._release(master, **({"single": True} if raw_test else {}))
+                self._release(master, **({"single": True} if single_release else {}))
             except (OSError, VBusError):
                 error.add_note("VBus bus release also failed")
             raise
         else:
             self.phase_seconds["operation"] = monotonic() - started
-            self._release(master, **({"single": True} if raw_test else {}))
+            self._release(master, **({"single": True} if single_release else {}))
         finally:
             self._initial_changeset = None
             self._master_address = None
@@ -1442,15 +1444,19 @@ def open_vbus(host, password, *, continuous=True, test_route=None):
 
 
 @contextmanager
-def open_passive_vbus(host, password, *, trace=False, test_route=None):
-    """Own a dedicated authenticated socket and expose only broadcast receive.
+def open_passive_vbus(host, password, *, trace=False, test_route=None, broadcast=False):
+    """Expose receive-only access to the existing decoder, never a VBus writer.
 
-    The caller continuously consumes the socket; no background reader or
-    response waiter competes for its bytes. The existing active parameter
-    session retains exclusive grant and transaction ownership.
+    A continuous production reader exposes the existing bounded route snapshot.
+    Explicit engineering traces retain raw evidence; the legacy synchronous
+    packet consumer remains available. Each socket has exactly one reader.
     """
-    with open_vbus(host, password, continuous=trace, test_route=test_route) as session:
+    with open_vbus(
+        host, password, continuous=trace or broadcast, test_route=test_route
+    ) as session:
         if trace:
             yield lambda: session.wire_diagnostics(include_test=True)
+        elif broadcast:
+            yield session.broadcast_snapshot
         else:
             yield session.receive_packet

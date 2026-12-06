@@ -2962,6 +2962,13 @@ class RelayParameters:
         self._connection_context = None
         self._connection_session = None
         self._test_observer = None
+        # A separate receive-only connection is never part of a grant.
+        self.fresh_grants = False
+        self._passive_lock = RLock()
+        self._passive_context = None
+        self._passive_snapshot = None
+        self._passive_suspended = False
+        self._passive_closed = False
         self._next_session = 0.0
         self._last_session_end = None
         self._last_read_released = False
@@ -3009,27 +3016,80 @@ class RelayParameters:
         return self._health
 
     def broadcast_snapshot(self):
-        """Observe the current connection without waiting for the grant lock."""
+        """Observe one reader without waiting for the grant or connection lock."""
+        if self.fresh_grants:
+            receive = self._passive_snapshot
+            if receive is None:
+                return None
+            snapshot = receive()
+            return snapshot if receive is self._passive_snapshot else None
         session = self._connection_session
         if session is None:
             return None
         snapshot = session.broadcast_snapshot()
         return snapshot if session is self._connection_session else None
 
+    def _close_passive(self):
+        """Detach observation before closing, under the passive lifecycle lock."""
+        context = self._passive_context
+        self._passive_context = None
+        self._passive_snapshot = None
+        if context is not None:
+            context.__exit__(None, None, None)
+
+    def refresh_passive_connection(self):
+        """Maintain the single receive-only socket on existing telemetry demand."""
+        with self._passive_lock:
+            if not self.fresh_grants or self._passive_suspended or self._passive_closed:
+                self._close_passive()
+                return
+            if (
+                self._passive_snapshot is not None
+                and self._passive_snapshot() is not None
+            ):
+                return
+            self._close_passive()
+            context = open_passive_vbus(self.host, self.password, broadcast=True)
+            try:
+                receive = context.__enter__()
+            except (OSError, VBusError):
+                # HTTP remains authoritative. Never borrow the active writer.
+                return
+            self._passive_context = context
+            self._passive_snapshot = receive
+
+    def suspend_passive(self):
+        """An explicit engineering experiment owns the observer slot."""
+        with self._passive_lock:
+            self._passive_suspended = True
+            self._close_passive()
+
+    def resume_passive(self):
+        """Permit the existing telemetry lifecycle to reconnect after the test."""
+        with self._passive_lock:
+            self._passive_suspended = False
+
+    def close_passive(self):
+        """Prevent late reconnect on shutdown, independently of active cleanup."""
+        with self._passive_lock:
+            self._passive_closed = True
+            self._close_passive()
+
     def timing(self):
         """Effective timing, without acquiring a transport grant."""
         profile = self._timing_profile
+        retain = self.keep_connected and not self.fresh_grants
         return {
             "communication_load": self.communication_load(),
             "minimum_cooldown_seconds": 0,
             "default_idle_seconds": SESSION_IDLE_SECONDS,
             "cooldown_seconds": self._cooldown(),
             "background_gap_seconds": profile["gap"] if profile else None,
-            "idle_seconds": None if self.keep_connected else 0,
-            "verified_reuse_window_seconds": profile["idle"] if profile else None,
-            "connection_retention": (
-                "until_fault_or_unload" if self.keep_connected else "per_grant"
+            "idle_seconds": None if retain else 0,
+            "verified_reuse_window_seconds": (
+                profile["idle"] if profile and retain else None
             ),
+            "connection_retention": "until_fault_or_unload" if retain else "per_grant",
             "report": profile["report"] if profile else None,
             "rejected_report": self._rejected_timing,
         }
@@ -3373,7 +3433,10 @@ class RelayParameters:
             session = None
             failure = None
             reused = False
-            retain = reuse and (self.keep_connected or test_trace is not None)
+            retain = reuse and (
+                test_trace is not None
+                or (self.keep_connected and not self.fresh_grants)
+            )
             try:
                 if not retain:
                     self._close_connection()
@@ -3396,6 +3459,7 @@ class RelayParameters:
                     self._connection_session = context.__enter__()
                     self._connection_context = context
                 session = self._connection_session
+                session.single_release = self.fresh_grants
                 connect_seconds = 0.0 if reused else monotonic() - started
                 if reused:
                     session.reset_operation_metrics()
