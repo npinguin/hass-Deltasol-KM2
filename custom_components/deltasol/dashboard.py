@@ -1243,11 +1243,14 @@ def action_error_code(error, dispatched):
         "Relay options changed; rediscover first",
         "Request rejected; dependent reconciliation incomplete",
         "Request rejected; dependent native entities not ready",
+        "Previous mutation HTTP renewal pending; request not dispatched",
     ):
         return "action_rejected"
     if message in (
         "Mutation verified; dependent reconciliation incomplete",
         "Mutation verified; dependent native entities not ready",
+        "Mutation verified; HTTP renewal pending",
+        "Mutation verified; target telemetry unavailable",
         "Readback confirmed; live identity no longer current",
         "Configuration readback confirmed; change record pending",
     ):
