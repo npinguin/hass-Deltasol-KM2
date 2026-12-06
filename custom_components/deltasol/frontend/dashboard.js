@@ -882,12 +882,14 @@ class ResolDashboard extends HTMLElement {
     this.filter = "all";
     this.page = 0;
     this.editor = null;
+    this.protocolTests = new Map();
     this.brandUrl = "";
     this.brandTheme = null;
     this.shadowRoot.addEventListener("click", event => this.click(event));
     this.shadowRoot.addEventListener("change", event => this.change(event));
     this.shadowRoot.addEventListener("input", event => {
       if(event.target.id==="technical-search"){this.query=event.target.value;this.page=0;this.renderInventory();}
+      if(event.target.id==="protocol-script")this.protocolState().script=event.target.value;
     });
   }
   connectedCallback(){this.render();if(this._hass&&!this.loaded)this.load();this.subscribeProjection();this.loadNativeLabels();this.loadBrand();}
@@ -1351,6 +1353,35 @@ class ResolDashboard extends HTMLElement {
     }catch(error){message=this.t(["action_rejected","action_confirmed_incomplete"].includes(error?.code)?error.code:"action_uncertain");}
     finally{this.finishAction(pending,message);if(this.context===pending.context)await this.load();}
   }
+  protocolState(){
+    this.protocolTests??=new Map();
+    if(!this.protocolTests.has(this.context))this.protocolTests.set(this.context,{script:"ACQUIRE\nGET CHANGESET\nGET\nRELEASE\nWAIT 1\nACQUIRE\nGET\nRELEASE",entity:"",repeats:1,reuse:true,isolate:false,passive:false,confirmed:false,running:false,result:null});
+    return this.protocolTests.get(this.context);
+  }
+  protocolView(){
+    if(!this.current()?.engineering)return "";
+    const state=this.protocolState();
+    const relays=this.rows().filter(row=>row.role==="relay_mode"&&row.control);
+    const disabled=state.running?"disabled":"";
+    const check=(id,label,checked)=>'<label><input id="'+id+'" type="checkbox" '+(checked?"checked":"")+' '+disabled+'> '+escape(label)+'</label>';
+    const output=state.result?JSON.stringify(state.result,null,2):"";
+    return '<section class="card"><h2>VBus Protocol Test</h2><p>Real controller commands. Select a safe, non-critical relay. Normal active grants wait during the test; RX continues. Never test a hot solid-fuel installation. Stop does not undo a completed write.</p><div class="toolbar"><label>Relay <select id="protocol-relay" '+disabled+'><option value="">Select relay</option>'+relays.map(row=>'<option value="'+escape(row.entity_id)+'" '+(state.entity===row.entity_id?"selected":"")+'>'+escape(this.capabilityLabel(row))+' — '+escape(row.entity_id)+'</option>').join("")+'</select></label><label>Repeat <input id="protocol-repeats" type="number" min="1" max="10" value="'+escape(state.repeats)+'" '+disabled+'></label></div><div class="toolbar">'+check("protocol-reuse","Reuse TCP connection",state.reuse)+check("protocol-isolate","Isolate HTTP during protocol step",state.isolate)+check("protocol-passive","Independent passive KM2 observer (experimental)",state.passive)+'</div><p>ACQUIRE waits for a fresh offer and confirms the grant. GET / GET CHANGESET / SET mode / READBACK / EXPECT mode / RELEASE. WAIT seconds or LISTEN seconds outside a grant. SET always verifies readback; use only modes supported by the selected relay.</p><label for="protocol-script">Command sequence</label><textarea id="protocol-script" rows="10" maxlength="4096" style="width:100%;font-family:monospace" '+disabled+'>'+escape(state.script)+'</textarea><div class="toolbar">'+check("protocol-confirm","I confirm this relay is safe to test",state.confirmed)+'<button data-protocol-run '+(state.running||!state.entity||!state.confirmed?"disabled":"")+'>Start Test</button><button data-protocol-stop '+(!state.running?"disabled":"")+'>Stop Test</button><button data-protocol-export '+(!state.result?"disabled":"")+'>Export result</button></div><p role="status">'+escape(state.running?"Running — normal operation resumes automatically":state.result?.status||"Ready")+'</p><label for="protocol-output">RX / TX response trace</label><textarea id="protocol-output" rows="18" readonly style="width:100%;font-family:monospace">'+escape(output)+'</textarea></section>';
+  }
+  async protocolAction(stop=false){
+    const state=this.protocolState(),entry=this.context;
+    if(!this.current()?.engineering)return;
+    if(stop){
+      try{await this._hass.callWS({type:"deltasol/dashboard/protocol_test",entry_id:entry,operation:"stop"});}
+      catch(error){state.result={status:"stop_request_failed",error:String(error?.message||error)};this.render();}
+      return;
+    }
+    if(state.running||!state.entity||!state.confirmed)return;
+    state.running=true;state.result=null;this.render();
+    try{
+      state.result=await this._hass.callWS({type:"deltasol/dashboard/protocol_test",entry_id:entry,operation:"run",entity_id:state.entity,script:state.script,repeats:Number(state.repeats),reuse:state.reuse,isolate_http:state.isolate,passive:state.passive,confirmed:state.confirmed});
+    }catch(error){state.result={status:"failed",error:String(error?.message||error)};}
+    finally{state.running=false;state.confirmed=false;if(this.context===entry)this.render();}
+  }
   diagnosticsView(){
     const rows=this.rows().filter(row=>row.depth==="diagnostics");
     const value=(raw,unit="")=>raw==null?this.t("not_confirmed"):typeof raw==="number"?this.formatNumber(raw)+unit:typeof raw==="boolean"?this.optionLabel(raw?"On":"Off"):this.t(String(raw))===String(raw)?String(raw).replaceAll("_"," "):this.t(String(raw));
@@ -1392,7 +1423,7 @@ class ResolDashboard extends HTMLElement {
         body+=details(row,technical+'<h3>'+escape(this.t("Latest benchmark"))+'</h3>'+stageTable(a.latest)+'<h3>'+escape(this.t("Previous benchmark"))+'</h3>'+stageTable(a.previous));
       }
       return '<section class="card"><h2>'+this.entityLink(row)+'</h2>'+body+'</section>';
-    }).join("")+'</div>';
+    }).join("")+'</div>'+this.protocolView();
   }
   technicalDetails(rows,asset){
     const deferred=row=>row.role==="module_command"||row.availability==="module_not_observed"||row.availability==="input_unconfirmed"&&!row.renamed;
@@ -1677,6 +1708,7 @@ class ResolDashboard extends HTMLElement {
   }
   change(event){
     const target=event.target;
+    if(target.id?.startsWith("protocol-")){const state=this.protocolState();const fields={"protocol-relay":"entity","protocol-repeats":"repeats","protocol-reuse":"reuse","protocol-isolate":"isolate","protocol-passive":"passive","protocol-confirm":"confirmed","protocol-script":"script"};const field=fields[target.id];if(field){state[field]=target.type==="checkbox"?target.checked:target.value;if(field!=="script")this.render();}return;}
     if(target.id==="installation"){this.context=target.value;this.notice="";this.object="";this.editor=null;this.report=null;this.engineeringRequest=null;if(!this.tabs().includes(this.tab))this.tab="overview";this.render();if(this.tab==="engineering")this.engineering();}
     if(target.id==="native-set"&&target.files?.[0])this.backup(target.files[0]);
     if(target.id==="object")this.selectObject(target.value);
@@ -1705,6 +1737,9 @@ class ResolDashboard extends HTMLElement {
     else if(d.preview!==undefined&&this.editor){this.action(this.row(this.editor.id),this.editor.windows.map(pair=>pair.join("-")).join(", "),true);}
     else if(d.save!==undefined&&this.editor?.review){this.action(this.row(this.editor.id),this.editor.review.value);}
     else if(d.reportRefresh!==undefined){this.engineering();}
+    else if(d.protocolRun!==undefined){this.protocolAction();}
+    else if(d.protocolStop!==undefined){this.protocolAction(true);}
+    else if(d.protocolExport!==undefined){const result=this.protocolState().result;if(result){const url=URL.createObjectURL(new Blob([JSON.stringify(result,null,2)],{type:"application/json"}));const a=document.createElement("a");a.href=url;a.download="resol-protocol-test.json";a.click();setTimeout(()=>URL.revokeObjectURL(url),0);}}
     else if(d.backupDownload!==undefined){this.backup();}
     else if(d.backupCompare!==undefined){this.shadowRoot.querySelector("#native-set")?.click();}
     else if(d.page!==undefined){this.page+=Number(d.page);this.renderInventory();}

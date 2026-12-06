@@ -11,6 +11,7 @@ import unittest
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from threading import Event, Thread
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, Mock, patch
 
@@ -60,6 +61,141 @@ class QualificationFixtureTests(unittest.TestCase):
         cls.fixture = vars(module)
         module.additional_relays()
         module.additional_configuration()
+
+    def test_protocol_console_real_tcp_grants_and_selected_wire_trace(self):
+        peer = self.fixture["Peer"]
+        server_type = self.fixture["VBusServer"]
+        handler = self.fixture["VBusHandler"]
+        transport = importlib.import_module(f"{PACKAGE}.vbus")
+        data = telemetry()
+        profile, device = parameters.find_profile(parameters.device_inventory(data))
+        cap = parameters.RelayCapability(
+            profile.groups[0],
+            4,
+            2019,
+            self.fixture["CHANGESET"],
+            device,
+            device,
+            False,
+            2,
+        )
+        initial = (peer.mode, peer.keep_connected, peer.grants, peer.writes)
+        try:
+            peer.mode = 2
+            peer.keep_connected = True
+            with server_type(("127.0.0.1", 0), handler) as server:
+                thread = Thread(target=server.serve_forever, daemon=True)
+                thread.start()
+                try:
+                    with patch.object(transport, "VBUS_PORT", server.server_address[1]):
+                        for reuse in (True, False):
+                            owner = parameters.RelayParameters(
+                                "127.0.0.1", "local-test"
+                            )
+                            try:
+                                for commands in (
+                                    (
+                                        ("SET", "On"),
+                                        ("SET", "Auto"),
+                                        ("EXPECT", "Auto"),
+                                    ),
+                                    (("SET", "On"), ("SET", "Auto")),
+                                ):
+                                    row = {"steps": []}
+                                    cap = owner.protocol_test_step(
+                                        data,
+                                        cap,
+                                        "grant",
+                                        commands,
+                                        reuse,
+                                        False,
+                                        Event(),
+                                        row,
+                                    )
+                                    self.assertEqual(cap.current_option, "Auto")
+                                    self.assertEqual(row["mutation_requests"], 2)
+                                    self.assertEqual(
+                                        row["acquisition"]["confirmed_grants"], 1
+                                    )
+                                    self.assertIn(
+                                        row["release_confirmation"],
+                                        (
+                                            "controller_offer",
+                                            "controller_live_packet",
+                                        ),
+                                    )
+                                    writes = [
+                                        frame
+                                        for frame in row["active"]["frames"]
+                                        if frame["direction"] == "tx"
+                                        and frame["command"] == 0x0200
+                                        and "hex" in frame
+                                    ]
+                                    self.assertEqual(
+                                        [
+                                            transport.Datagram.decode(
+                                                bytes.fromhex(f["hex"])
+                                            ).value
+                                            for f in writes
+                                        ],
+                                        [4, 2],
+                                    )
+                                    self.assertTrue(
+                                        all(
+                                            "hex" not in f
+                                            for f in owner.transport_health()[
+                                                "last_wire_trace"
+                                            ]["frames"]
+                                        )
+                                    )
+                                health = owner.transport_health()
+                                self.assertEqual(
+                                    health["tcp_connections"], 1 if reuse else 2
+                                )
+                                self.assertEqual(health["sessions"], 2)
+                            finally:
+                                owner.close()
+                finally:
+                    server.shutdown()
+                    thread.join(timeout=3)
+            self.assertEqual(peer.grants - initial[2], 4)
+            self.assertEqual(peer.writes - initial[3], 8)
+            self.assertEqual(peer.mode, 2)
+            self.assertFalse(peer.owner.locked())
+        finally:
+            peer.mode, peer.keep_connected, peer.grants, peer.writes = initial
+
+    def test_protocol_console_validates_entire_sequence_before_admission(self):
+        parse = parameters.parse_protocol_test
+        self.assertEqual(
+            parse(
+                "ACQUIRE\nGET CHANGESET\nSET On\nREADBACK\nEXPECT On\nRELEASE\nWAIT 1"
+            ),
+            (
+                (
+                    "grant",
+                    (
+                        ("CHANGESET", None),
+                        ("SET", "On"),
+                        ("GET", None),
+                        ("EXPECT", "On"),
+                    ),
+                ),
+                ("wait", 1.0),
+            ),
+        )
+        for invalid in (
+            "SET On",
+            "ACQUIRE\nSET On",
+            "ACQUIRE\nRELEASE",
+            "WAIT nan",
+            "ACQUIRE\nWAIT 5\nRELEASE",
+            "ACQUIRE\nSET 123\nRELEASE",
+            "ACQUIRE\nGET\nRELEASE\nRAW AA",
+            "LISTEN 10",
+        ):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                parse(invalid)
 
     def test_shared_recovery_wait_supports_predecessor_and_candidate(self):
         wait = self.fixture["await_native_control_recovery"]
