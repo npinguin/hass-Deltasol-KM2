@@ -28,7 +28,7 @@ from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
 
 from . import measurement_value, reserved_temperature
-from .backup import MAX_SET_SIZE, BackupError, backup_report
+from .backup import MAX_SET_SIZE, backup_report
 from .catalog import CatalogError, configuration_evidence, is_sensitive
 from .configuration import (
     ActorReferences,
@@ -43,6 +43,7 @@ from .configuration_entity import configuration_name
 from .const import CONF_DASHBOARD, CONF_ENGINEERING, DOMAIN
 from .diagnostics import (
     async_get_config_entry_diagnostics,
+    capture_identity_current,
     menu_parameter_reason,
     selector_wait_reason,
     snapshot_capture,
@@ -1039,17 +1040,7 @@ async def ws_backup(hass, connection, msg):
     telemetry = runtime.coordinator
     discovery = relay.data if relay else None
     controller = find_profile(device_inventory(telemetry.data))[1]
-    current = bool(
-        telemetry.last_update_success
-        and capture
-        and not runtime.capture_needs_confirmation
-        and capture.controller == controller
-        and relay
-        and relay.last_update_success
-        and discovery
-        and discovery.controller == controller
-        and discovery.changeset == capture.changeset
-    )
+    current = capture_identity_current(runtime, capture, controller, discovery)
     try:
         # Capture the immutable observations before leaving the HA thread.
         def build():
@@ -1061,7 +1052,7 @@ async def ws_backup(hass, connection, msg):
             return pack_engineering_report(backup_report(capture, current, native))
 
         payload = await hass.async_add_executor_job(build)
-    except (BackupError, CatalogError, ValueError, HomeAssistantError):
+    except (ValueError, HomeAssistantError):
         connection.send_error(
             msg["id"], "backup_unavailable", "Invalid SET or unavailable capture"
         )
