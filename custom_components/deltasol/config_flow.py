@@ -401,7 +401,8 @@ class ResolOptionsFlow(OptionsFlow):
                         self.config_entry.options.get(CONF_KEEP_CONNECTED, True),
                     ),
                     CONF_VBUS_COMMAND_ONLY: user_input.get(
-                        CONF_VBUS_COMMAND_ONLY, options.get(CONF_VBUS_COMMAND_ONLY, False)
+                        CONF_VBUS_COMMAND_ONLY,
+                        options.get(CONF_VBUS_COMMAND_ONLY, False),
                     ),
                     CONF_DASHBOARD: user_input.get(CONF_DASHBOARD, False),
                     CONF_ENGINEERING: user_input.get(CONF_ENGINEERING, False),
