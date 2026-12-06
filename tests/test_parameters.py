@@ -8713,7 +8713,9 @@ class ActionCompletionTests(unittest.IsolatedAsyncioTestCase):
                     coordinator._publish_action.assert_called_once()
                     published = coordinator._publish_action.call_args.args[0]
                     self.assertNotIn(uid, published.configuration)
-                    self.assertEqual(published.configuration[sibling.unique_id], sibling)
+                    self.assertEqual(
+                        published.configuration[sibling.unique_id], sibling
+                    )
                     self.assertEqual(
                         published.last_observation(sibling.unique_id),
                         snapshot.last_observation(sibling.unique_id),
@@ -8727,10 +8729,14 @@ class ActionCompletionTests(unittest.IsolatedAsyncioTestCase):
                     coordinator._async_confirm_action_dependencies.assert_not_called()
                 coordinator.async_refresh.assert_not_awaited()
                 coordinator._prioritize_control_recovery.assert_not_called()
-                self.assertEqual(
-                    coordinator._request_control_recovery.call_count,
-                    int(not observed or not current),
-                )
+                if not observed:
+                    coordinator._request_control_recovery.assert_called_once_with(
+                        scoped=True
+                    )
+                elif not current:
+                    coordinator._request_control_recovery.assert_called_once_with()
+                else:
+                    coordinator._request_control_recovery.assert_not_called()
                 self.assertEqual(
                     coordinator._pending_names,
                     {"Example"} if not observed or not current else set(),
@@ -8952,7 +8958,9 @@ class ActionCompletionTests(unittest.IsolatedAsyncioTestCase):
                     owner._publish_action.assert_not_called()
                     owner.async_set_update_error.assert_not_called()
                     self.assertEqual(owner._pending_relay_recovery, {uid})
-                    owner._request_control_recovery.assert_called_once()
+                    owner._request_control_recovery.assert_called_once_with(
+                        scoped=True
+                    )
                     job.assert_not_awaited()
                     continue
                 elif fault in ("cancel", "transport", "refused", "module"):
@@ -8979,7 +8987,9 @@ class ActionCompletionTests(unittest.IsolatedAsyncioTestCase):
                     )
                     owner.async_set_update_error.assert_not_called()
                     self.assertEqual(owner._pending_relay_recovery, {uid})
-                    owner._request_control_recovery.assert_called_once()
+                    owner._request_control_recovery.assert_called_once_with(
+                        scoped=True
+                    )
                 else:
                     with self.assertRaisesRegex(
                         ValueError, "identity no longer current"
@@ -9845,6 +9855,49 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
             {name: namespace[name] for name in names},
         )
         return owner(**fields)
+
+    async def test_scoped_recovery_does_not_expand_pending_demand(self):
+        path = (
+            Path(__file__).resolve().parents[1]
+            / "custom_components/deltasol/__init__.py"
+        )
+        method = next(
+            node
+            for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
+            if isinstance(node, ast.FunctionDef)
+            and node.name == "_request_control_recovery"
+        )
+        namespace = {}
+        exec(  # noqa: S102
+            compile(ast.Module(body=[method], type_ignores=[]), str(path), "exec"),
+            namespace,
+        )
+        coordinator = self.recovery_owner(
+            _control_recovery=False,
+            _pending_relay_recovery=set(),
+            _pending_names={"target"},
+            last_update_success=True,
+            data=SimpleNamespace(
+                known_relays={"manual": SimpleNamespace(current_option="Min")}
+            ),
+            _recovery_interval=Mock(return_value=timedelta(seconds=10)),
+            runtime=SimpleNamespace(closing=False),
+            hass=SimpleNamespace(async_create_task=Mock()),
+            telemetry=SimpleNamespace(async_request_refresh=Mock()),
+            async_request_refresh=Mock(),
+        )
+        request = namespace["_request_control_recovery"]
+        request(coordinator, scoped=True)
+        self.assertFalse(coordinator._control_recovery)
+        self.assertEqual(coordinator._pending_names, {"target"})
+        self.assertFalse(coordinator._pending_relay_recovery)
+        coordinator.telemetry.async_request_refresh.assert_not_called()
+        coordinator.async_request_refresh.assert_called_once()
+        self.assertEqual(coordinator.update_interval, timedelta(seconds=10))
+        # A real shared fault still enters normal transport recovery.
+        request(coordinator)
+        self.assertTrue(coordinator._control_recovery)
+        self.assertEqual(coordinator._pending_relay_recovery, {"manual"})
 
     async def test_later_recovery_fault_does_not_restart_manual_pass(self):
         coordinator = self.recovery_owner(
