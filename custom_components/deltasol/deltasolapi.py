@@ -351,7 +351,8 @@ class DeltasolApi:
 
     def close_parameter_connection(self):
         if self._parameters:
-            self._parameters.close()
+            return self._parameters.close()
+        return None
 
     def fetch_relay_modes(
         self, telemetry, configuration_hints=None, catalog=None, previous=None

@@ -5620,9 +5620,11 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                     result["status"] = "stopped" if stop.is_set() else "complete"
                 finally:
                     # No test connection or paused admission survives any exit.
-                    await run_parameter_job(
+                    evidence = await run_parameter_job(
                         self.hass, self.api.close_parameter_connection
                     )
+                    if evidence is not None:
+                        result["passive_final"] = evidence
         except (VBusError, HomeAssistantError, ValueError, OSError) as error:
             result["status"] = "stopped" if stop.is_set() else "failed"
             result["error"] = ERROR_CODES.get(str(error), "protocol_test_failed")

@@ -1107,9 +1107,15 @@ async def ws_protocol_test(hass, connection, msg):
             or not connection.user.permissions.check_entity(
                 registered.entity_id, POLICY_CONTROL
             )
+            or not connection.user.permissions.check_entity(
+                registered.entity_id, POLICY_READ
+            )
             or (current := er.async_get(hass).async_get(registered.entity_id)) is None
             or current.unique_id != registered.unique_id
             or current.config_entry_id != entry.entry_id
+            or current.disabled_by is not None
+            or current.hidden_by is not None
+            or current.platform != DOMAIN
         ):
             raise HomeAssistantError("Control is unavailable or not permitted")
 

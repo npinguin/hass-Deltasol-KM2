@@ -1355,7 +1355,7 @@ class VBusSession:
 
 
 @contextmanager
-def open_vbus(host, password, *, continuous=True):
+def open_vbus(host, password, *, continuous=True, test_route=None):
     """Open a fresh, local VBus session independent of HTTP sensor polling."""
     try:
         connection = socket.create_connection((host, VBUS_PORT), timeout=5)
@@ -1369,6 +1369,8 @@ def open_vbus(host, password, *, continuous=True):
             raise VBusTransientError(
                 "VBus gateway handshake failed", "handshake"
             ) from error
+        if test_route is not None:
+            session.begin_test_trace(*test_route)
         if continuous:
             session.start_reader()
         try:
@@ -1385,10 +1387,10 @@ def open_passive_vbus(host, password, *, trace=False, test_route=None):
     response waiter competes for its bytes. The existing active parameter
     session retains exclusive grant and transaction ownership.
     """
-    with open_vbus(host, password, continuous=trace) as session:
+    with open_vbus(
+        host, password, continuous=trace, test_route=test_route
+    ) as session:
         if trace:
-            if test_route is not None:
-                session.begin_test_trace(*test_route)
             yield lambda: session.wire_diagnostics(include_test=True)
         else:
             yield session.receive_packet

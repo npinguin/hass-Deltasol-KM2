@@ -70,8 +70,14 @@ class QualificationFixtureTests(unittest.TestCase):
         data = telemetry()
         profile, device = parameters.find_profile(parameters.device_inventory(data))
         cap = parameters.RelayCapability(
-            profile.groups[0], 4, 2019, self.fixture["CHANGESET"],
-            device, device, False, 2,
+            profile.groups[0],
+            4,
+            2019,
+            self.fixture["CHANGESET"],
+            device,
+            device,
+            False,
+            2,
         )
         initial = (peer.mode, peer.keep_connected, peer.grants, peer.writes)
         try:
@@ -83,39 +89,69 @@ class QualificationFixtureTests(unittest.TestCase):
                 try:
                     with patch.object(transport, "VBUS_PORT", server.server_address[1]):
                         for reuse in (True, False):
-                            owner = parameters.RelayParameters("127.0.0.1", "local-test")
+                            owner = parameters.RelayParameters(
+                                "127.0.0.1", "local-test"
+                            )
                             try:
                                 for commands in (
-                                    (("SET", "On"), ("SET", "Auto"), ("EXPECT", "Auto")),
+                                    (
+                                        ("SET", "On"),
+                                        ("SET", "Auto"),
+                                        ("EXPECT", "Auto"),
+                                    ),
                                     (("SET", "On"), ("SET", "Auto")),
                                 ):
                                     row = {"steps": []}
                                     cap = owner.protocol_test_step(
-                                        data, cap, "grant", commands, reuse,
-                                        False, Event(), row,
+                                        data,
+                                        cap,
+                                        "grant",
+                                        commands,
+                                        reuse,
+                                        False,
+                                        Event(),
+                                        row,
                                     )
                                     self.assertEqual(cap.current_option, "Auto")
                                     self.assertEqual(row["mutation_requests"], 2)
-                                    self.assertEqual(row["acquisition"]["confirmed_grants"], 1)
-                                    self.assertIn(row["release_confirmation"], (
-                                        "controller_offer", "controller_live_packet",
-                                    ))
+                                    self.assertEqual(
+                                        row["acquisition"]["confirmed_grants"], 1
+                                    )
+                                    self.assertIn(
+                                        row["release_confirmation"],
+                                        (
+                                            "controller_offer",
+                                            "controller_live_packet",
+                                        ),
+                                    )
                                     writes = [
-                                        frame for frame in row["active"]["frames"]
+                                        frame
+                                        for frame in row["active"]["frames"]
                                         if frame["direction"] == "tx"
                                         and frame["command"] == 0x0200
                                         and "hex" in frame
                                     ]
                                     self.assertEqual(
-                                        [transport.Datagram.decode(bytes.fromhex(f["hex"])).value
-                                         for f in writes], [4, 2],
+                                        [
+                                            transport.Datagram.decode(
+                                                bytes.fromhex(f["hex"])
+                                            ).value
+                                            for f in writes
+                                        ],
+                                        [4, 2],
                                     )
-                                    self.assertTrue(all(
-                                        "hex" not in f
-                                        for f in owner.transport_health()["last_wire_trace"]["frames"]
-                                    ))
+                                    self.assertTrue(
+                                        all(
+                                            "hex" not in f
+                                            for f in owner.transport_health()[
+                                                "last_wire_trace"
+                                            ]["frames"]
+                                        )
+                                    )
                                 health = owner.transport_health()
-                                self.assertEqual(health["tcp_connections"], 1 if reuse else 2)
+                                self.assertEqual(
+                                    health["tcp_connections"], 1 if reuse else 2
+                                )
                                 self.assertEqual(health["sessions"], 2)
                             finally:
                                 owner.close()
@@ -132,14 +168,31 @@ class QualificationFixtureTests(unittest.TestCase):
     def test_protocol_console_validates_entire_sequence_before_admission(self):
         parse = parameters.parse_protocol_test
         self.assertEqual(
-            parse("ACQUIRE\nGET CHANGESET\nSET On\nREADBACK\nEXPECT On\nRELEASE\nWAIT 1"),
-            (("grant", (("CHANGESET", None), ("SET", "On"), ("GET", None),
-                        ("EXPECT", "On"))), ("wait", 1.0)),
+            parse(
+                "ACQUIRE\nGET CHANGESET\nSET On\nREADBACK\nEXPECT On\nRELEASE\nWAIT 1"
+            ),
+            (
+                (
+                    "grant",
+                    (
+                        ("CHANGESET", None),
+                        ("SET", "On"),
+                        ("GET", None),
+                        ("EXPECT", "On"),
+                    ),
+                ),
+                ("wait", 1.0),
+            ),
         )
         for invalid in (
-            "SET On", "ACQUIRE\nSET On", "ACQUIRE\nRELEASE", "WAIT nan",
-            "ACQUIRE\nWAIT 5\nRELEASE", "ACQUIRE\nSET 123\nRELEASE",
-            "ACQUIRE\nGET\nRELEASE\nRAW AA", "LISTEN 10",
+            "SET On",
+            "ACQUIRE\nSET On",
+            "ACQUIRE\nRELEASE",
+            "WAIT nan",
+            "ACQUIRE\nWAIT 5\nRELEASE",
+            "ACQUIRE\nSET 123\nRELEASE",
+            "ACQUIRE\nGET\nRELEASE\nRAW AA",
+            "LISTEN 10",
         ):
             with self.subTest(invalid=invalid), self.assertRaises(ValueError):
                 parse(invalid)

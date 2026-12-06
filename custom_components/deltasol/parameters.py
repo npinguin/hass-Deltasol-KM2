@@ -2903,6 +2903,7 @@ class RelayParameters:
         self._lock = RLock()
         self._connection_context = None
         self._connection_session = None
+        self._test_observer = None
         self._next_session = 0.0
         self._last_session_end = None
         self._last_read_released = False
@@ -3091,9 +3092,20 @@ class RelayParameters:
             context.__exit__(None, None, None)
 
     def close(self):
-        """Drain and close the connection when the config entry unloads."""
+        """Drain both the normal socket and any explicitly started observer."""
         with self._lock:
-            self._close_connection()
+            observer = self._test_observer
+            self._test_observer = None
+            try:
+                self._close_connection()
+            finally:
+                if observer is not None:
+                    context, snapshot = observer
+                    try:
+                        evidence = snapshot()
+                    finally:
+                        context.__exit__(None, None, None)
+            return evidence if observer is not None else None
 
     def _record_session(
         self,
@@ -3315,7 +3327,13 @@ class RelayParameters:
                     else:
                         reused = True
                 if self._connection_session is None:
-                    context = open_vbus(self.host, self.password)
+                    context = (
+                        open_vbus(
+                            self.host, self.password, test_route=(address, test_index)
+                        )
+                        if test_trace is not None
+                        else open_vbus(self.host, self.password)
+                    )
                     self._connection_session = context.__enter__()
                     self._connection_context = context
                 session = self._connection_session
@@ -3344,7 +3362,8 @@ class RelayParameters:
                         self._timing_profile = None
                 raise
             else:
-                self._failure_streak = 0
+                if acquire or test_trace is None:
+                    self._failure_streak = 0
             finally:
                 if test_trace is not None and session is not None:
                     test_trace["active"] = session.end_test_trace()
@@ -4723,77 +4742,76 @@ class RelayParameters:
             return capability
         current = capability
         with self._lock:
-            observer = (
-                open_passive_vbus(
+            if passive and self._test_observer is None:
+                context = open_passive_vbus(
                     self.host,
                     self.password,
                     trace=True,
                     test_route=(profile.address, capability.index),
                 )
-                if passive
-                else nullcontext(None)
-            )
-            with observer as snapshot:
-                try:
-                    with self._session(
-                        profile.address,
-                        acquire=kind == "grant",
-                        reuse=reuse,
-                        mutation=mutation,
-                        test_trace=result,
-                        test_index=capability.index,
-                        test_stop=stop,
-                    ) as session:
-                        if kind == "listen":
-                            stop.wait(commands)
-                        elif not stop.is_set():
+                self._test_observer = context, context.__enter__()
+            try:
+            with self._session(
+                profile.address,
+                acquire=kind == "grant",
+                reuse=reuse,
+                mutation=mutation,
+                test_trace=result,
+                test_index=capability.index,
+                test_stop=stop,
+            ) as session:
+                if kind == "listen":
+                    stop.wait(commands)
+                elif not stop.is_set():
+                    current = self._verified_relay(
+                        session, profile, controller, capability
+                    )
+                    result["steps"].append(
+                        {"command": "ACQUIRE", "value": current.changeset}
+                    )
+                    for command, value in commands:
+                        if stop.is_set():
+                            break
+                        if command == "SET":
+                            # Recheck the same native contract before each
+                            # independent physical change in this grant.
                             current = self._verified_relay(
-                                session, profile, controller, capability
+                                session, profile, controller, current
                             )
-                            result["steps"].append(
-                                {"command": "ACQUIRE", "value": current.changeset}
+                            if stop.is_set():
+                                break
+                            current = self._write_relay(
+                                session, profile, current, value
                             )
-                            for command, value in commands:
-                                if stop.is_set():
-                                    break
-                                if command == "SET":
-                                    # Recheck the same native contract before each
-                                    # independent physical change in this grant.
-                                    current = self._verified_relay(
-                                        session, profile, controller, current
-                                    )
-                                    current = self._write_relay(
-                                        session, profile, current, value
-                                    )
-                                    observed = current.current_option
-                                elif command == "CHANGESET":
-                                    observed = session.read(profile.address, 0)
-                                    if observed != current.changeset:
-                                        raise VBusError(
-                                            "Controller changeset changed; rediscover first"
-                                        )
-                                else:
-                                    raw = session.read(profile.address, current.index)
-                                    current = replace(current, value=raw)
-                                    observed = current.current_option
-                                    if observed is None:
-                                        raise VBusError(
-                                            "Unsupported current relay mode"
-                                        )
-                                result["steps"].append(
-                                    {
-                                        "command": command,
-                                        "requested": value,
-                                        "value": observed,
-                                        "monotonic": monotonic(),
-                                    }
+                            observed = current.current_option
+                        elif command == "CHANGESET":
+                            observed = session.read(profile.address, 0)
+                            if observed != current.changeset:
+                                raise VBusError(
+                                    "Controller changeset changed; rediscover first"
                                 )
-                                if command == "EXPECT" and observed != value:
-                                    result["expectation_failed"] = True
-                                    break
-                    if kind == "grant":
-                        result["steps"].append({"command": "RELEASE"})
-                finally:
-                    if snapshot is not None:
-                        result["passive"] = snapshot()
+                        else:
+                            raw = session.read(profile.address, current.index)
+                            current = replace(current, value=raw)
+                            observed = current.current_option
+                            if observed is None:
+                                raise VBusError(
+                                    "Unsupported current relay mode"
+                                )
+                        result["steps"].append(
+                            {
+                                "command": command,
+                                "requested": value,
+                                "value": observed,
+                                "monotonic": monotonic(),
+                            }
+                        )
+                        if command == "EXPECT" and observed != value:
+                            result["expectation_failed"] = True
+                            break
+            if kind == "grant":
+                result["steps"].append({"command": "RELEASE"})
+            finally:
+                if self._test_observer is not None:
+                    result["passive"] = self._test_observer[1]()
         return current
