@@ -650,9 +650,11 @@ class VBusTests(unittest.TestCase):
         conn = Mock()
         conn.recv.side_effect = [response(0x0500), TimeoutError(), live_packet()]
         session = vbus.VBusSession(conn)
-        with self.assertRaisesRegex(vbus.VBusTransientError, "acquisition"):
-            with session.bus(ADDRESS):
-                self.fail("Offer alone cannot authorize an operation")
+        with (
+            self.assertRaisesRegex(vbus.VBusTransientError, "acquisition"),
+            session.bus(ADDRESS),
+        ):
+            self.fail("Offer alone cannot authorize an operation")
         sent = [
             vbus.Datagram.decode(call.args[0]) for call in conn.sendall.call_args_list
         ]
