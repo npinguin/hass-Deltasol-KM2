@@ -8574,6 +8574,7 @@ class ActionCompletionTests(unittest.IsolatedAsyncioTestCase):
             "_async_set_configuration",
             "_async_action_failed",
             "_publish_verified_action",
+            "_invalidate_uncertain_control",
             "_parameter_grant_failed",
         }
         methods = [
@@ -8601,6 +8602,7 @@ class ActionCompletionTests(unittest.IsolatedAsyncioTestCase):
             controller=identity,
             changeset=123,
             configuration={uid: capability, sibling.unique_id: sibling},
+            observed_at=datetime.now(UTC),
         )
         for success, observed, current, streak, cancelled in (
             (True, confirmed, True, 0, False),
@@ -8638,6 +8640,8 @@ class ActionCompletionTests(unittest.IsolatedAsyncioTestCase):
                     "ConfigurationConstraintRejected": parameters.ConfigurationConstraintRejected,
                     "encode_action": parameters.encode_action,
                     "run_parameter_job": run,
+                    "ERROR_CODES": parameters.ERROR_CODES,
+                    "find_profile": Mock(return_value=(None, identity if current else None)),
                 }
                 exec(  # noqa: S102
                     compile(
@@ -8655,6 +8659,7 @@ class ActionCompletionTests(unittest.IsolatedAsyncioTestCase):
                     telemetry=SimpleNamespace(
                         last_update_success=True,
                         data=live,
+                        observed_inventory={},
                         async_action_telemetry=AsyncMock(return_value=live),
                         has_action_identity=Mock(return_value=current),
                     ),
@@ -8702,30 +8707,27 @@ class ActionCompletionTests(unittest.IsolatedAsyncioTestCase):
                     )
                     coordinator.async_set_update_error.assert_not_called()
                     coordinator._async_confirm_action_dependencies.assert_awaited_once()
+                elif current:
+                    coordinator._publish_action.assert_called_once()
+                    published = coordinator._publish_action.call_args.args[0]
+                    self.assertNotIn(uid, published.configuration)
+                    self.assertEqual(published.configuration[sibling.unique_id], sibling)
+                    self.assertEqual(
+                        published.last_observation(sibling.unique_id),
+                        snapshot.last_observation(sibling.unique_id),
+                    )
+                    self.assertEqual(published.last_observation(uid)[0], capability)
+                    coordinator.async_set_update_error.assert_not_called()
+                    coordinator._async_confirm_action_dependencies.assert_not_called()
                 else:
                     coordinator._publish_action.assert_not_called()
-                    if cancelled:
-                        coordinator.async_set_update_error.assert_called_once()
-                        self.assertEqual(
-                            str(coordinator.async_set_update_error.call_args.args[0]),
-                            "Configuration outcome uncertain",
-                        )
-                    else:
-                        coordinator.async_set_update_error.assert_called_once_with(
-                            error
-                        )
+                    coordinator.async_set_update_error.assert_called_once_with(error)
                     coordinator._async_confirm_action_dependencies.assert_not_called()
-                self.assertEqual(
-                    coordinator.async_refresh.await_count,
-                    int(not observed and not cancelled),
-                )
-                self.assertEqual(
-                    coordinator._prioritize_control_recovery.call_count,
-                    int(not observed and not cancelled),
-                )
+                coordinator.async_refresh.assert_not_awaited()
+                coordinator._prioritize_control_recovery.assert_not_called()
                 self.assertEqual(
                     coordinator._request_control_recovery.call_count,
-                    int(cancelled or not current),
+                    int(not observed or not current),
                 )
                 self.assertEqual(
                     coordinator._pending_names,
@@ -8814,7 +8816,7 @@ class ActionCompletionTests(unittest.IsolatedAsyncioTestCase):
         names = {
             "_async_set_mode",
             "_publish_verified_action",
-            "_invalidate_uncertain_relay",
+            "_invalidate_uncertain_control",
         }
         methods = [
             node
@@ -8826,11 +8828,13 @@ class ActionCompletionTests(unittest.IsolatedAsyncioTestCase):
         capability = parameters.RelayCapability(
             parameters.PROFILES[0].groups[0], 4, 2019, 123, identity, identity, False, 2
         )
-        verified = replace(capability, value=4)
-        uid = capability.unique_id
-        snapshot = parameters.RelayDiscovery(
-            None, {uid: capability}, {}, controller=identity, changeset=123
+        group = parameters.PROFILES[0].groups[1]
+        module_identity = parameters.DeviceIdentity(0, group.address, "EM1", "gateway")
+        module_relay = parameters.RelayCapability(
+            group, 1, group.indices[0], 123, identity, module_identity,
+            False, 2, "activation_and_observed_module"
         )
+        controller_relay = capability
         for fault in (
             None,
             "identity",
@@ -8840,8 +8844,22 @@ class ActionCompletionTests(unittest.IsolatedAsyncioTestCase):
             "preflight",
             "cancel",
             "transport",
+            "refused",
+            "module",
         ):
             with self.subTest(fault=fault):
+                capability = module_relay if fault == "module" else controller_relay
+                sibling = controller_relay if fault == "module" else module_relay
+                verified = replace(capability, value=4)
+                uid = capability.unique_id
+                snapshot = parameters.RelayDiscovery(
+                    None,
+                    {uid: capability, sibling.unique_id: sibling},
+                    {},
+                    controller=identity,
+                    changeset=123,
+                    observed_at=datetime.now(UTC),
+                )
                 live = telemetry()
                 owner = SimpleNamespace(
                     _lock=asyncio.Lock(),
@@ -8872,7 +8890,7 @@ class ActionCompletionTests(unittest.IsolatedAsyncioTestCase):
                     )
 
                 async def run(*_, fault=fault, owner=owner):
-                    if fault == "identity":
+                    if fault in ("identity", "module"):
                         owner.telemetry.has_action_identity.return_value = False
                     elif fault == "closing":
                         owner.runtime.closing = True
@@ -8886,6 +8904,8 @@ class ActionCompletionTests(unittest.IsolatedAsyncioTestCase):
                         raise parameters.VBusTransientError(
                             "VBus release not confirmed", "release"
                         )
+                    elif fault == "refused":
+                        raise parameters.VBusError("Controller refused parameter read")
                     return verified
 
                 job = AsyncMock(side_effect=run)
@@ -8895,7 +8915,7 @@ class ActionCompletionTests(unittest.IsolatedAsyncioTestCase):
                     "VBusError": parameters.VBusError,
                     "VBusTransientError": parameters.VBusTransientError,
                     "ERROR_CODES": parameters.ERROR_CODES,
-                    "find_profile": Mock(return_value=(None, identity)),
+                    "find_profile": Mock(return_value=(None, None if fault == "identity" else identity)),
                     "find_device": Mock(return_value=identity),
                     "run_parameter_job": job,
                 }
@@ -8922,18 +8942,28 @@ class ActionCompletionTests(unittest.IsolatedAsyncioTestCase):
                     owner._request_control_recovery.assert_called_once()
                     job.assert_not_awaited()
                     continue
-                elif fault in ("cancel", "transport"):
+                elif fault in ("cancel", "transport", "refused", "module"):
                     expected = (
                         asyncio.CancelledError
                         if fault == "cancel"
-                        else parameters.VBusTransientError
+                        else ValueError
+                        if fault == "module"
+                        else parameters.VBusError
                     )
                     with self.assertRaises(expected):
                         await owner._async_set_mode(uid, "On")
                     owner._publish_action.assert_called_once()
                     published = owner._publish_action.call_args.args[0]
                     self.assertNotIn(uid, published.capabilities)
-                    self.assertEqual(published.last_observation(uid)[0], capability)
+                    self.assertEqual(
+                        published.last_observation(uid)[0],
+                        verified if fault == "module" else capability,
+                    )
+                    self.assertEqual(published.capabilities[sibling.unique_id], sibling)
+                    self.assertEqual(
+                        published.last_observation(sibling.unique_id),
+                        snapshot.last_observation(sibling.unique_id),
+                    )
                     owner.async_set_update_error.assert_not_called()
                     self.assertEqual(owner._pending_relay_recovery, {uid})
                     owner._request_control_recovery.assert_called_once()
@@ -8973,6 +9003,7 @@ class ActionCompletionTests(unittest.IsolatedAsyncioTestCase):
             "HomeAssistantError": ValueError,
             "VBusError": parameters.VBusError,
             "VBusTransientError": parameters.VBusTransientError,
+            "ERROR_CODES": parameters.ERROR_CODES,
             "RefreshScope": parameters.RefreshScope,
             "find_profile": observed,
             "refresh_relay_modes": refresh,
@@ -8987,6 +9018,7 @@ class ActionCompletionTests(unittest.IsolatedAsyncioTestCase):
             "http_lost",
             "replacement",
             "transient",
+            "refused",
             "cancelled",
         ):
             with self.subTest(fault=fault):
@@ -9002,6 +9034,10 @@ class ActionCompletionTests(unittest.IsolatedAsyncioTestCase):
                     if fault == "transient"
                     else parameters.VBusError("read failed")
                 )
+                if fault == "refused":
+                    refresh.side_effect = parameters.VBusError(
+                        "Controller refused parameter read"
+                    )
                 if fault == "cancelled":
                     refresh.side_effect = asyncio.CancelledError()
                 coordinator = SimpleNamespace(
@@ -9047,11 +9083,11 @@ class ActionCompletionTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIs(coordinator.data, snapshot)
                 self.assertEqual(
                     coordinator.async_set_update_error.call_count,
-                    int(fault not in ("transient", "cancelled")),
+                    int(fault not in ("transient", "refused", "cancelled")),
                 )
                 self.assertEqual(
                     coordinator._request_control_recovery.call_count,
-                    int(fault in ("missing", "http_lost", "transient")),
+                    int(fault in ("missing", "http_lost", "transient", "refused")),
                 )
                 coordinator._publish_action.assert_not_called()
                 refresh.assert_awaited_once()
