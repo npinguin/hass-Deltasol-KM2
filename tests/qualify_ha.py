@@ -922,7 +922,12 @@ class VBusHandler(socketserver.StreamRequestHandler):
                     Peer.hqm_power_lookups += 1
                 if value == 613666522:
                     Peer.events.append("missing")
-                if value == 463603356 and Peer.silence_relay_response:
+                if value == 463603356 and (
+                    Peer.silence_relay_response or resync_pending
+                ):
+                    # Silence every retransmission within this grant. Only
+                    # release and a fresh offer on the same connection end
+                    # the injected response fault.
                     Peer.silence_relay_response = False
                     resync_pending = True
                     continue
