@@ -399,9 +399,7 @@ class ResolOptionsFlow(OptionsFlow):
                 CONF_SCAN_INTERVAL,
                 default=options.get(
                     CONF_SCAN_INTERVAL,
-                    entry.data.get(
-                        CONF_SCAN_INTERVAL, DEFAULT_HTTP_MINIMUM_INTERVAL
-                    ),
+                    entry.data.get(CONF_SCAN_INTERVAL, DEFAULT_HTTP_MINIMUM_INTERVAL),
                 ),
             ): vol.All(vol.Coerce(int), vol.Range(min=0)),
             vol.Optional(
@@ -441,6 +439,4 @@ class ResolOptionsFlow(OptionsFlow):
                 title="", data=communication_options({**options, **changes})
             )
 
-        return self.async_show_form(
-            step_id="init", data_schema=vol.Schema(fields)
-        )
+        return self.async_show_form(step_id="init", data_schema=vol.Schema(fields))
