@@ -7948,11 +7948,16 @@ class ParameterTests(unittest.TestCase):
         connection = Mock()
         offer = transport.Datagram(0, 0x7112, 0x0500).encode()
         reply = transport.Datagram(0x20, 0x7112, 0x0100, 2019, 2).encode()
+        changeset = transport.Datagram(0x20, 0x7112, 0x0100, 0, 12345).encode()
         connection.recv.side_effect = [
             offer,
+            changeset,
+            TimeoutError(),
+            TimeoutError(),
             TimeoutError(),
             offer,
             offer,
+            changeset,
             reply,
             offer,
         ]
@@ -7967,13 +7972,16 @@ class ParameterTests(unittest.TestCase):
             transport.Datagram.decode(call.args[0]).command
             for call in connection.sendall.call_args_list
         ]
-        self.assertEqual(commands, [0x0300, 0x0600, 0x0300, 0x0600])
+        self.assertEqual(
+            commands,
+            [0x0300, 0x0300, 0x0300, 0x0300, 0x0600, 0x0300, 0x0300, 0x0600],
+        )
         health = self.api.transport_health()
         self.assertEqual(health["sessions"], 1)
         self.assertEqual(health["read_resync_attempts"], 1)
         self.assertEqual(health["read_resync_successes"], 1)
         self.assertEqual(health["release_attempts"], 2)
-        self.assertEqual(health["read_requests"], 2)
+        self.assertEqual(health["read_requests"], 6)
         self.assertEqual(health["lookup_requests"], 0)
         self.assertEqual(health["lookup_cache_hits"], 0)
 
@@ -7983,8 +7991,14 @@ class ParameterTests(unittest.TestCase):
         for confirmed in (False, True):
             with self.subTest(confirmed=confirmed):
                 connection = Mock()
+                changeset = transport.Datagram(
+                    0x20, 0x7112, 0x0100, 0, 12345
+                ).encode()
                 connection.recv.side_effect = [
                     offer,
+                    changeset,
+                    TimeoutError(),
+                    TimeoutError(),
                     TimeoutError(),
                     *(
                         [offer, TimeoutError()]
@@ -8005,7 +8019,9 @@ class ParameterTests(unittest.TestCase):
                 ]
                 self.assertEqual(
                     commands,
-                    [0x0300, 0x0600] if confirmed else [0x0300, 0x0600, 0x0600],
+                    [0x0300, 0x0300, 0x0300, 0x0300, 0x0600]
+                    if confirmed
+                    else [0x0300, 0x0300, 0x0300, 0x0300, 0x0600, 0x0600],
                 )
                 self.assertEqual(
                     api.transport_health()["read_resync_attempts"], int(confirmed)

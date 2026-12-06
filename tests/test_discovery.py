@@ -388,6 +388,86 @@ class HttpTimingTests(unittest.TestCase):
         self.assertEqual(timing.interval("gateway"), 6)
         return timing
 
+    def test_field_startup_delay_and_late_poll_do_not_inflate_automatic(self):
+        timing = self.timing
+        timing.periodic = False
+        timing.start("gateway", 2, self.now, duration=45.29)
+        self.assertEqual(timing.candidate, 5)
+        self.sample(timing, 104.537)
+        self.assertEqual(timing.candidate, 5)
+        self.assertFalse(timing.samples)
+        self.assertEqual(timing.discarded_windows, 1)
+        for spacing in (5, 5, 6, 6):
+            self.sample(timing, spacing)
+        self.assertEqual(timing.interval("gateway"), 6)
+        self.assertEqual(timing.status, "measured")
+
+    def test_upgrade_remeasures_legacy_inflated_profile_without_losing_evidence(self):
+        timing = self.measured()
+        legacy = timing.checkpoint()
+        legacy.pop("timing_policy")
+        legacy["latest"] = {
+            **legacy["latest"],
+            "interval_seconds": 132,
+            "samples": [
+                {
+                    "interval": 132,
+                    "spacing": 132,
+                    "duration": 0.3,
+                    "maximum_age": 5,
+                    "compared": 2,
+                    "renewed": 2,
+                    "passed": True,
+                }
+                for _ in range(2)
+            ],
+        }
+        auto = discovery.HttpTiming(minimum_interval=0, periodic=False)
+        auto.restore(legacy, "gateway")
+        self.assertEqual(auto.interval("gateway"), 132)
+        self.assertTrue(auto.requested)
+        auto.start("gateway", 2, self.now, duration=0.3, revalidate=False)
+        self.assertEqual(auto.candidate, 1)
+        self.assertEqual(auto.latest["interval_seconds"], 132)
+        for spacing in (1, 1, 2, 2):
+            self.sample(auto, spacing)
+        self.assertEqual(auto.interval("gateway"), 2)
+        self.assertEqual(auto.previous["interval_seconds"], 132)
+
+    def test_latency_widening_requires_repeated_slow_responses_and_can_recover(self):
+        timing = self.timing
+        timing.periodic = False
+        timing.start("gateway", 2, self.now, duration=4)
+        for index in range(2):
+            self.now += timedelta(seconds=12)
+            timing.observe(
+                "gateway",
+                2,
+                {"compared_packets": 2, "renewed_packets": 2},
+                12,
+                8,
+                1,
+                self.now,
+            )
+            self.assertEqual(timing.candidate, 5 if index == 0 else 10)
+        for spacing in (10, 10, 12, 12):
+            self.sample(timing, spacing)
+        self.assertEqual(timing.interval("gateway"), 12)
+        self.assertTrue(
+            timing.check_health(
+                "gateway",
+                2,
+                {"compared_packets": 2, "renewed_packets": 2},
+                12,
+                0.3,
+                1,
+                self.now,
+            )
+        )
+        self.assertTrue(timing.requested)
+        timing.start("gateway", 2, self.now, duration=0.3)
+        self.assertEqual(timing.candidate, 1)
+
     def test_commission_measures_and_confirms_margin(self):
         timing = self.measured()
         self.assertEqual(timing.status, "measured")
@@ -657,6 +737,7 @@ class HttpTimingTests(unittest.TestCase):
         self.assertIsNone(timing.latest)
         self.assertFalse(timing.due(self.now))
 
+        timing.minimum_interval = timing.search_limit
         timing.start("gateway", 2, self.now, duration=timing.search_limit)
         for _ in range(2):
             self.sample(timing, timing.search_limit)

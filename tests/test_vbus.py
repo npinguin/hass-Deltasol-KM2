@@ -389,9 +389,11 @@ class VBusTests(unittest.TestCase):
                 conn.recv.side_effect = [
                     response(0x0100, 0, changeset)
                     + b"".join(response(0x0100 | n, index, -1) for n in range(3)),
-                    response(0x1301, value=flags)
-                    if flags is not None
-                    else TimeoutError(),
+                    *(
+                        [response(0x1301, value=flags)]
+                        if flags is not None
+                        else [TimeoutError(), TimeoutError(), TimeoutError()]
+                    ),
                 ]
                 with self.assertRaises(vbus.VBusError) as raised:
                     vbus.VBusSession(conn).write_packed_verified(
@@ -408,7 +410,8 @@ class VBusTests(unittest.TestCase):
                 ]
                 self.assertEqual(
                     [p.command for p in sent],
-                    [0x0300, 0x0300, 0x0301, 0x0302, 0x1300],
+                    [0x0300, 0x0300, 0x0301, 0x0302]
+                    + [0x1300] * (3 if flags is None else 1),
                 )
 
     def test_bulk_packed_stale_or_noop_never_begins_transaction(self):
@@ -936,4 +939,4 @@ class ObservationTests(unittest.TestCase):
             raised.exception.evidence(),
             {"phase": "response", "command": "0x1100", "reference_index": 86},
         )
-        self.assertEqual(conn.sendall.call_count, 1)
+        self.assertEqual(conn.sendall.call_count, 3)

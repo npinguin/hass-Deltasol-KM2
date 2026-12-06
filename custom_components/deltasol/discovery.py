@@ -98,6 +98,8 @@ class HttpTiming:
     last_result: dict | None = None
     status: str = "not_started"
     degraded_windows: int = 0
+    slow_windows: int = 0
+    discarded_windows: int = 0
 
     @property
     def active(self):
@@ -180,7 +182,9 @@ class HttpTiming:
         initial = max(
             1,
             self.minimum_interval,
-            ceil(duration * 1.25) if duration is not None and isfinite(duration) else 1,
+            min(self.fallback_interval, ceil(duration * 1.25))
+            if duration is not None and isfinite(duration)
+            else 1,
         )
         pending = (
             self.last_result.get("candidate")
@@ -200,6 +204,7 @@ class HttpTiming:
             initial = max(initial, self.latest["interval_seconds"])
         self.base = self.candidate = min(initial, self.search_limit)
         self.consecutive = 0
+        self.slow_windows = self.discarded_windows = 0
         self.samples = []
         self.started = now
         self.status = "measuring"
@@ -213,7 +218,12 @@ class HttpTiming:
             "context": self.context,
             "candidate": self.candidate,
             "samples": list(self.samples),
+            "discarded_windows": self.discarded_windows,
         }
+        if reason == "probe_budget_exhausted" and self.discarded_windows:
+            # A disrupted trial is not evidence that the source is slow.
+            # Retry on the existing poller, even with periodic opt-out.
+            self.recovery_at = now + timedelta(minutes=5)
         self.candidate = None
         self.started = None
         self.status = reason
@@ -273,6 +283,21 @@ class HttpTiming:
             "compared": evidence["compared_packets"],
             "renewed": evidence["renewed_packets"],
         }
+        # A late scheduler wakeup or a single slow response cannot establish
+        # a minimum source renewal interval. Keep separate latency evidence.
+        if duration >= 0.8 * interval:
+            self.slow_windows += 1
+            if self.slow_windows < 2:
+                self.discarded_windows += 1
+                self.consecutive = 0
+                return
+            sample["reason"] = "sustained_response_latency"
+        else:
+            self.slow_windows = 0
+            if spacing > 1.5 * interval:
+                self.discarded_windows += 1
+                self.consecutive = 0
+                return
         passed = self.supported(sample, interval, count)
         sample["passed"] = passed
         self.samples.append(sample)
@@ -310,7 +335,7 @@ class HttpTiming:
             return
         self.base = self.candidate = next_interval
         self.confirming = False
-        self.consecutive = 0
+        self.consecutive = self.slow_windows = 0
 
     def check_health(self, context, count, evidence, spacing, duration, age, now):
         """Rollback after repeated comparable degraded windows, not one cached packet."""
@@ -356,6 +381,19 @@ class HttpTiming:
         }
         if self.supported(sample, interval, count):
             self.degraded_windows = 0
+            # A latency-driven widening is provisional when the source has
+            # recovered. Re-probe from the current response, not the old peak.
+            if (
+                interval > self.fallback_interval
+                and duration < 0.4 * interval
+                and any(
+                    s.get("reason") == "sustained_response_latency"
+                    and duration < 0.5 * s["duration"]
+                    for s in self.latest.get("samples", ())
+                )
+            ):
+                self.request()
+                return True
             if self.status == "context_changed":
                 self.status = "restored"
                 return True
@@ -407,6 +445,7 @@ class HttpTiming:
     def checkpoint(self):
         return {
             "minimum_interval": self.minimum_interval,
+            "timing_policy": 2,
             "latest": self.latest,
             "previous": self.previous,
             "last_result": self.last_result,
@@ -477,7 +516,7 @@ class HttpTiming:
                     if (
                         last_result["status"]
                         not in ("startup_budget_exhausted", "renewal_degraded")
-                        or same_preference
+                        or (same_preference and row.get("timing_policy") == 2)
                     ):
                         self.last_result = last_result
                         scheduled_from = datetime.fromisoformat(row["last_attempt"])
@@ -500,12 +539,14 @@ class HttpTiming:
                 "context": context,
             }
         if (
-            type(stored_minimum) is int
-            and not same_preference
-            and self.recovery_at is None
+            self.recovery_at is None
+            and (
+                (type(stored_minimum) is int and not same_preference)
+                or (self.latest and row.get("timing_policy") != 2)
+            )
         ):
             # Keep compatible verified evidence as fallback, but remeasure
-            # from the fastest safe candidate under the new preference.
+            # legacy timing policies or a changed preference from fresh data.
             self.request()
 
 
