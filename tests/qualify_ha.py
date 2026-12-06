@@ -10629,7 +10629,20 @@ async def native_priority_control_recovery(hass, entry, registry, uid):
                 revision = telemetry.http_revision
                 Peer.packet_timestamp = Peer.snapshot_timestamp + 1
                 Peer.snapshot_timestamp = Peer.packet_timestamp
+                # Preserve the stale-identity rejection above. Only after
+                # the explicitly renewed preflight and real write may the
+                # peer offer the separate post-release renewal.
+                Peer.post_write_renewal = {
+                    "mutations": mutations,
+                    "waiting": False,
+                    "cached": 0,
+                    "renewed": 0,
+                    "check_grants": True,
+                }
                 await set_mode(manual, "Auto")
+                assert relay.post_write_status["status"] == "renewed"
+                assert Peer.post_write_renewal["cached"] == 1
+                assert Peer.post_write_renewal["renewed"] == 1
                 assert telemetry.http_revision > revision
                 assert Peer.writes == mutations[0] + 1
                 assert not telemetry.stale_http_keys
@@ -10642,6 +10655,7 @@ async def native_priority_control_recovery(hass, entry, registry, uid):
                     flush=True,
                 )
         finally:
+            Peer.post_write_renewal = None
             Peer.drop_next_offer = False
             Peer.silent_offers = 0
             Peer.failed_release_sessions = 0
