@@ -9201,7 +9201,18 @@ async def start_held_capture(hass, entry, button, *, after_offset=0):
                 offered = await asyncio.wait_for(wait_for_offer(), timeout=10)
             except TimeoutError:
                 offered = False
-            assert offered and armed and Peer.owner.locked(), {
+            # The peer holds the offer before sending it. Its wire-grant
+            # lock is only acquired on the first subsequent request. Prove
+            # the exact capture has reached that boundary and owns the HA
+            # admission lock; the peer must not have granted the bus yet.
+            assert (
+                offered
+                and armed
+                and not Peer.hold_next_offer
+                and not Peer.offer_release.is_set()
+                and relay._lock.locked()
+                and not Peer.owner.locked()
+            ), {
                 "capture_batch_armed": armed,
                 "capture_status": getattr(runtime.capture, "status", None),
                 "capture_offset": getattr(runtime.capture, "offset", None),
