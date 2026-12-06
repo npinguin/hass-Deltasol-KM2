@@ -4763,6 +4763,13 @@ class RelayParameters:
                                 wanted,
                                 capability.changeset,
                             )
+                        elif self.fresh_grants:
+                            session.write_ack(
+                                profile.address,
+                                setting.index,
+                                wanted,
+                                save=setting.save,
+                            )
                         else:
                             session.write_verified(
                                 profile.address,
@@ -4852,10 +4859,30 @@ class RelayParameters:
         profile, controller = self._relay_target(telemetry, capability)
         if option not in capability.options:
             raise VBusError("Unsupported relay mode")
-        with self._session(profile.address, reuse=True, mutation=True) as session:
-            current = self._verified_relay(session, profile, controller, capability)
-            current = self._write_relay(session, profile, current, option)
-        return current
+        # The existing lock spans both grants; no background reader or other
+        # command may overtake the explicit readback.
+        with self._lock:
+            with self._session(
+                profile.address, reuse=True, mutation=True
+            ) as session:
+                current = self._verified_relay(
+                    session, profile, controller, capability
+                )
+                if not self.fresh_grants:
+                    return self._write_relay(session, profile, current, option)
+                wanted = MODE_VALUES[option]
+                if current.value == wanted:
+                    return current
+                session.write_ack(profile.address, current.index, wanted)
+            # On the KM2 fresh-grant path no GET follows SET on its socket.
+            # A failed ACK or RELEASE exits above; never replay the write.
+            with self._session(profile.address) as session:
+                verified = self._verified_relay(
+                    session, profile, controller, current
+                )
+                if verified.value != wanted:
+                    raise VBusError("VBus write readback differs")
+        return verified
 
     def raw_protocol_step(
         self, address, kind, commands, reuse, passive, stop, result, timeout
