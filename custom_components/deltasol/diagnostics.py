@@ -1134,6 +1134,7 @@ async def async_get_config_entry_diagnostics(hass, entry):
             else None,
         },
     }
+
     def project_cached_evidence():
         fields = telemetry_field_inventory(
             field_snapshot, discovery, capture_snapshot, catalogue_identity
