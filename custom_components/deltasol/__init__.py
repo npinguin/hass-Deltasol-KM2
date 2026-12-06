@@ -4386,6 +4386,13 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                         and not restoring_controls
                         and (
                             (active_scope and active_scope.routine)
+                            or (
+                                active_scope
+                                and active_scope.control_recovery
+                                and not active_scope.recovery_relays
+                                and not requested_names
+                                and not requested_owners
+                            )
                             or (not recovering_controls and not names and not owners)
                         )
                         else None

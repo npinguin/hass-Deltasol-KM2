@@ -9749,6 +9749,7 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                             read.call_args.kwargs["scope"].recovery_relays,
                             frozenset({"relay"}),
                         )
+                        self.assertIsNone(read.call_args.kwargs["background_gap"])
                         self.assertEqual(
                             owner._control_recovery, phase == "recovered_relay"
                         )
@@ -9756,6 +9757,10 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                             self.assertFalse(owner._pending_relay_recovery)
                     else:
                         self.assertTrue(read.call_args.kwargs["scope"].control_recovery)
+                        self.assertIs(
+                            read.call_args.kwargs["background_gap"],
+                            owner._background_read_gap,
+                        )
                         self.assertFalse(owner._control_recovery)
                     continue
                 if phase == "local_refusal":
