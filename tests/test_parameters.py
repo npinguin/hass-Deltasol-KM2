@@ -8699,6 +8699,9 @@ class ActionCompletionTests(unittest.IsolatedAsyncioTestCase):
                     with self.assertRaisesRegex(ValueError, str(error)):
                         await coordinator.async_set_configuration(uid, True)
                 run.assert_awaited_once()
+                coordinator.telemetry.async_action_telemetry.assert_awaited_once_with(
+                    capability
+                )
                 coordinator._async_save_change.assert_not_called()
                 if observed and current:
                     coordinator._publish_action.assert_called_once()
