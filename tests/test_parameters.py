@@ -10491,6 +10491,9 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
             "CONF_VBUS_PASSWORD": "vbus_password",
             "CONF_KEEP_CONNECTED": "keep_connected",
             "CONF_VBUS_MAX_LOAD": "vbus_maximum_load",
+            "CONF_VBUS_COMMAND_ONLY": importlib.import_module(
+                f"{PACKAGE}.const"
+            ).CONF_VBUS_COMMAND_ONLY,
             "CONF_SCAN_INTERVAL": "scan_interval",
             "DEFAULT_HTTP_MINIMUM_INTERVAL": 0,
             "communication_options": importlib.import_module(
@@ -10532,6 +10535,10 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
             data=base.data, options={**legacy, "vbus_maximum_load": 0}
         )
         self.assertEqual(reload_config(base), reload_config(automatic))
+        command_only_off = SimpleNamespace(
+            data=base.data, options={**legacy, "vbus_command_only_test": False}
+        )
+        self.assertEqual(reload_config(base), reload_config(command_only_off))
         reload_entry = AsyncMock()
         hass = SimpleNamespace(
             config_entries=SimpleNamespace(async_reload=reload_entry)
@@ -10603,6 +10610,7 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
             ("vbus_password", "changed"),
             ("keep_connected", False),
             ("vbus_maximum_load", 20),
+            ("vbus_command_only_test", True),
             ("scan_interval", 90),
             ("enable_dashboard", True),
             ("future_option", True),
