@@ -1913,7 +1913,7 @@ def stale_packet_keys(previous, current, received_at):
 
 def http_renewal_evidence(previous, current, packet_times, excluded):
     """Compare sampled packet timestamps, once per physical source route."""
-    advances = {}
+    observations = {}
     for key, endpoint in current.items():
         if key in excluded or key not in previous or key not in packet_times:
             continue
@@ -1929,22 +1929,45 @@ def http_renewal_evidence(previous, current, packet_times, excluded):
             or old_snapshot is None
             or snapshot <= old_snapshot
             or new < old
+            or old > old_snapshot
+            or new > snapshot
         ):
             continue
         route = identity[0], identity[1][:3]
-        advance = (new - old).total_seconds()
-        if route in advances and advances[route] != advance:
+        sample = (new - old).total_seconds(), (snapshot - new).total_seconds()
+        if route in observations and observations[route] != sample:
             # Conflicting field timestamps cannot establish packet renewal.
-            advances[route] = None
+            observations[route] = None
         else:
-            advances[route] = advance
-    observed = [value for value in advances.values() if value is not None]
+            observations[route] = sample
+    observed = [sample[0] for sample in observations.values() if sample is not None]
     renewed = [value for value in observed if value > 0]
     return {
         "compared_packets": len(observed),
         "renewed_packets": len(renewed),
         "minimum_advance_seconds": min(renewed, default=None),
         "maximum_advance_seconds": max(renewed, default=None),
+        # Age and renewal are independent evidence. Expose protocol routes
+        # only; never export the gateway serial or a private device label.
+        "routes": [
+            {
+                "channel": f"{device.channel:02X}",
+                "source_address": f"{device.address:04X}",
+                "destination": f"{destination:04X}",
+                "protocol": f"{protocol:02X}",
+                "command": f"{command:04X}",
+                "advance_seconds": sample[0] if sample is not None else None,
+                "packet_age_seconds": sample[1] if sample is not None else None,
+                "status": (
+                    "conflicting_timestamps"
+                    if sample is None
+                    else "renewed"
+                    if sample[0] > 0
+                    else "not_renewed"
+                ),
+            }
+            for (device, (destination, protocol, command)), sample in observations.items()
+        ],
     }
 
 
