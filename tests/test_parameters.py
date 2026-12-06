@@ -8651,6 +8651,62 @@ class ActionCompletionTests(unittest.IsolatedAsyncioTestCase):
                 else:
                     coordinator.async_update_listeners.assert_not_called()
 
+    async def test_auto_reset_completes_dependencies_before_returning(self):
+        path = (
+            Path(__file__).resolve().parents[1]
+            / "custom_components/deltasol/__init__.py"
+        )
+        method = next(
+            node
+            for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
+            if isinstance(node, ast.AsyncFunctionDef)
+            and node.name == "_async_set_mode"
+        )
+        identity = parameters.DeviceIdentity(0, 0x7112, "controller", "gateway")
+        prior = parameters.RelayCapability(
+            parameters.PROFILES[0].groups[0], 4, 2019, 123, identity, identity, False, 4
+        )
+        verified = replace(prior, value=2)
+        uid = prior.unique_id
+        owner = SimpleNamespace(
+            _lock=asyncio.Lock(),
+            closing=False,
+            last_update_success=True,
+            data=SimpleNamespace(
+                capabilities={uid: prior},
+                affected_configuration=Mock(return_value=({"dependent"}, set(), set())),
+            ),
+            runtime=SimpleNamespace(closing=False),
+            telemetry=SimpleNamespace(
+                last_update_success=True,
+                async_action_telemetry=AsyncMock(return_value=telemetry()),
+            ),
+            api=SimpleNamespace(set_relay_mode=Mock()),
+            hass=SimpleNamespace(async_create_task=Mock()),
+            _publish_verified_action=Mock(),
+            _async_confirm_action_dependencies=AsyncMock(),
+        )
+
+        async def confirm(names, owners):
+            self.assertTrue(owner._lock.locked())
+            self.assertEqual(names, {"dependent"})
+            self.assertEqual(owners, set())
+            owner._publish_verified_action.assert_called_once_with(
+                uid, verified, {"dependent"}, owners=set()
+            )
+
+        owner._async_confirm_action_dependencies.side_effect = confirm
+        job = AsyncMock(return_value=verified)
+        namespace = {"run_parameter_job": job}
+        exec(  # noqa: S102
+            compile(ast.Module(body=[method], type_ignores=[]), str(path), "exec"),
+            namespace,
+        )
+        await namespace["_async_set_mode"](owner, uid, "Auto")
+        owner._async_confirm_action_dependencies.assert_awaited_once()
+        job.assert_awaited_once()
+        owner.hass.async_create_task.assert_not_called()
+
     async def test_relay_readback_uses_same_current_owner_boundary(self):
         path = (
             Path(__file__).resolve().parents[1]
