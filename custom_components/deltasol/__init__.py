@@ -5486,7 +5486,16 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
         return False
 
     async def async_raw_protocol_test(
-        self, address, script, repeats, reuse, isolate_http, passive, confirmed, timeout, guard
+        self,
+        address,
+        script,
+        repeats,
+        reuse,
+        isolate_http,
+        passive,
+        confirmed,
+        timeout,
+        guard,
     ):
         """Run explicit raw commands independently of live HA parameter authority."""
         if (
@@ -5526,13 +5535,17 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                 try:
                     guard()
                     self._check_open()
-                    await run_parameter_job(self.hass, self.api.close_parameter_connection)
+                    await run_parameter_job(
+                        self.hass, self.api.close_parameter_connection
+                    )
                     for cycle in range(repeats):
                         for kind, commands in groups:
                             guard()
                             self._check_open()
                             if stop.is_set() or monotonic() - started >= 180:
-                                result["status"] = "stopped" if stop.is_set() else "time_limit"
+                                result["status"] = (
+                                    "stopped" if stop.is_set() else "time_limit"
+                                )
                                 return result
                             row = {"cycle": cycle + 1, "kind": kind, "steps": []}
                             result["steps"].append(row)
@@ -5543,10 +5556,21 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                             attempted_mutation |= kind == "grant" and any(
                                 raw_mutation(frame) for frame, _ in commands
                             )
-                            job = asyncio.create_task(run_parameter_job(
-                                self.hass, self.api.raw_protocol_step, address, kind,
-                                commands, reuse, isolate_http, passive, stop, row, timeout
-                            ))
+                            job = asyncio.create_task(
+                                run_parameter_job(
+                                    self.hass,
+                                    self.api.raw_protocol_step,
+                                    address,
+                                    kind,
+                                    commands,
+                                    reuse,
+                                    isolate_http,
+                                    passive,
+                                    stop,
+                                    row,
+                                    timeout,
+                                )
+                            )
                             try:
                                 await asyncio.shield(job)
                             except asyncio.CancelledError:
@@ -5563,14 +5587,17 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                                 return result
                     result["status"] = "stopped" if stop.is_set() else "complete"
                 finally:
-                    evidence = await run_parameter_job(self.hass, self.api.close_parameter_connection)
+                    evidence = await run_parameter_job(
+                        self.hass, self.api.close_parameter_connection
+                    )
                     if evidence is not None:
                         result["passive_final"] = evidence
                     if attempted_mutation and self.data is not None:
                         # Raw values are evidence, not native control authority.
                         self._pending_relay_recovery.update(self.data.known_relays)
                         names = {
-                            cap.setting.name for cap in self.data.known_settings.values()
+                            cap.setting.name
+                            for cap in self.data.known_settings.values()
                         }
                         self._pending_names.update(names)
                         snapshot = self.data.invalidate_configuration(names)
@@ -5578,7 +5605,9 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                             snapshot = snapshot.invalidate_relay(uid, set())
                         self.data = snapshot
                         self._command_only_bootstrapped = False
-                        self.async_set_update_error(VBusError("Raw mutation requires native recovery"))
+                        self.async_set_update_error(
+                            VBusError("Raw mutation requires native recovery")
+                        )
                         self._prioritize_control_recovery()
         except (VBusError, HomeAssistantError, ValueError, OSError) as error:
             result["status"] = "stopped" if stop.is_set() else "failed"

@@ -171,9 +171,7 @@ class QualificationFixtureTests(unittest.TestCase):
         handler = self.fixture["VBusHandler"]
         transport = importlib.import_module(f"{PACKAGE}.vbus")
         script = "ACQUIRE\nGET CHANGESET\nSET 2019 4\nGET 2019\nSET 2019 2\nGET 2019\nRELEASE"
-        ((kind, commands),) = parameters.parse_protocol_test(
-            script, raw_address=0x7112
-        )
+        ((kind, commands),) = parameters.parse_protocol_test(script, raw_address=0x7112)
         initial = (peer.mode, peer.keep_connected, peer.grants, peer.writes)
         try:
             peer.mode = 2
@@ -188,30 +186,53 @@ class QualificationFixtureTests(unittest.TestCase):
                             for cycle in range(2):
                                 row = {"steps": []}
                                 owner.raw_protocol_step(
-                                    0x7112, kind, commands, True, False, Event(), row, 1.5
+                                    0x7112,
+                                    kind,
+                                    commands,
+                                    True,
+                                    False,
+                                    Event(),
+                                    row,
+                                    1.5,
                                 )
                                 self.assertEqual(row["reused_tcp"], bool(cycle))
                                 self.assertEqual(row["mutation_requests"], 2)
-                                self.assertEqual(row["acquisition"]["confirmed_grants"], 1)
+                                self.assertEqual(
+                                    row["acquisition"]["confirmed_grants"], 1
+                                )
                                 tx = [
-                                    transport.Datagram.decode(bytes.fromhex(chunk["hex"]))
+                                    transport.Datagram.decode(
+                                        bytes.fromhex(chunk["hex"])
+                                    )
                                     for chunk in row["active"]["raw_chunks"]
                                     if chunk["direction"] == "tx"
                                 ]
                                 self.assertEqual(
                                     [(frame.command, frame.index) for frame in tx],
-                                    [(0x0300, 0), (0x0300, 0), (0x0200, 2019),
-                                     (0x0300, 2019), (0x0200, 2019), (0x0300, 2019),
-                                     (0x0600, 0)],
+                                    [
+                                        (0x0300, 0),
+                                        (0x0300, 0),
+                                        (0x0200, 2019),
+                                        (0x0300, 2019),
+                                        (0x0200, 2019),
+                                        (0x0300, 2019),
+                                        (0x0600, 0),
+                                    ],
                                 )
                                 self.assertEqual(
-                                    [row["steps"][n]["response"]["value"] for n in (2, 3, 4, 5)],
+                                    [
+                                        row["steps"][n]["response"]["value"]
+                                        for n in (2, 3, 4, 5)
+                                    ],
                                     [4, 4, 2, 2],
                                 )
                                 self.assertNotIn(
-                                    "raw_chunks", owner.transport_health()["last_wire_trace"]
+                                    "raw_chunks",
+                                    owner.transport_health()["last_wire_trace"],
                                 )
-                            self.assertEqual(owner.transport_health()["tcp_connections"], 1)
+                            self.assertEqual(
+                                owner.transport_health()["tcp_connections"], 1
+                            )
                         finally:
                             owner.close()
                 finally:

@@ -2846,6 +2846,7 @@ def raw_mutation(frame):
 
 def parse_raw_command(command, args, address):
     """Build exact datagrams from numeric input or validate supplied wire bytes."""
+
     def number(token):
         return int(token, 16) if token.lower().startswith("0x") else int(token)
 
@@ -3404,8 +3405,10 @@ class RelayParameters:
                     raise VBusError("Protocol test stopped")
                 if acquire:
                     grant = (
-                    session.bus(address, raw_test=True) if raw_test else session.bus(address)
-                )
+                        session.bus(address, raw_test=True)
+                        if raw_test
+                        else session.bus(address)
+                    )
                     with grant:
                         yield session
                 else:
@@ -3427,7 +3430,9 @@ class RelayParameters:
                     self._failure_streak = 0
             finally:
                 if test_trace is not None and session is not None:
-                    test_trace["active"] = session.end_test_trace(retain=retain and failure is None)
+                    test_trace["active"] = session.end_test_trace(
+                        retain=retain and failure is None
+                    )
                     test_trace["reused_tcp"] = reused
                     test_trace["acquisition"] = session.acquisition_stats
                     test_trace["release_confirmation"] = session.release_confirmation

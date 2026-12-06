@@ -693,10 +693,7 @@ class VBusSession:
         """Transmit one exact datagram, never retry or synthesize a readback."""
         packet = Datagram.decode(frame)
         command = packet.command
-        if (
-            packet.source != SELF_ADDRESS
-            or packet.destination != self._target_address
-        ):
+        if packet.source != SELF_ADDRESS or packet.destination != self._target_address:
             raise VBusError("Raw datagram must use the active grant target and client")
         if command in (0x0500, 0x0600):
             raise VBusError("Use ACQUIRE and RELEASE for bus ownership")
