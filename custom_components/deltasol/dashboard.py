@@ -54,7 +54,7 @@ from .sensor import (
     canonical_sensor_primary,
     registered_sensor_ids,
 )
-from .vbus import ERROR_CODES
+from .vbus import ERROR_CODES, VBusError
 
 _PANEL = "resol"
 _READY = "deltasol_dashboard_registered"
@@ -1066,6 +1066,74 @@ async def ws_backup(hass, connection, msg):
     connection.send_result(msg["id"], payload)
 
 
+@websocket_api.require_admin
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): "deltasol/dashboard/protocol_test",
+        vol.Required("entry_id"): str,
+        vol.Required("operation"): vol.In(("run", "stop")),
+        vol.Optional("entity_id"): str,
+        vol.Optional("script"): vol.All(str, vol.Length(max=4096)),
+        vol.Optional("repeats", default=1): vol.All(int, vol.Range(min=1, max=10)),
+        vol.Optional("reuse", default=True): bool,
+        vol.Optional("isolate_http", default=False): bool,
+        vol.Optional("passive", default=False): bool,
+        vol.Optional("confirmed", default=False): bool,
+    }
+)
+@websocket_api.async_response
+async def ws_protocol_test(hass, connection, msg):
+    """Actual diagnostic experiments; native permissions still apply."""
+    entry = hass.config_entries.async_get_entry(msg["entry_id"])
+    if not engineering_enabled(entry, connection.user):
+        connection.send_error(msg["id"], "not_allowed", "Engineering is not enabled")
+        return
+    runtime = entry.runtime_data
+    relay = runtime.vbus_coordinator
+    if relay is None:
+        connection.send_error(msg["id"], "not_available", "VBus is unavailable")
+        return
+    if msg["operation"] == "stop":
+        connection.send_result(msg["id"], {"stopping": relay.stop_protocol_test()})
+        return
+    registered = er.async_get(hass).async_get(msg.get("entity_id", ""))
+
+    def guard():
+        if (
+            not engineering_enabled(entry, connection.user)
+            or entry.runtime_data is not runtime
+            or registered is None
+            or registered.config_entry_id != entry.entry_id
+            or not connection.user.permissions.check_entity(
+                registered.entity_id, POLICY_CONTROL
+            )
+            or (current := er.async_get(hass).async_get(registered.entity_id)) is None
+            or current.unique_id != registered.unique_id
+            or current.config_entry_id != entry.entry_id
+        ):
+            raise HomeAssistantError("Control is unavailable or not permitted")
+
+    try:
+        guard()
+        row = scoped_control(hass, connection.user, entry.entry_id, registered.entity_id)
+        if row.get("role") != "relay_mode" or not msg.get("confirmed"):
+            raise HomeAssistantError("Select and confirm a safe native relay")
+        result = await relay.async_protocol_test(
+            registered.unique_id,
+            msg.get("script", ""),
+            msg["repeats"],
+            msg["reuse"],
+            msg["isolate_http"],
+            msg["passive"],
+            guard,
+        )
+        guard()
+    except (ValueError, VBusError, HomeAssistantError):
+        connection.send_error(msg["id"], "protocol_test_rejected", "Test rejected or unavailable; check sequence and relay")
+        return
+    connection.send_result(msg["id"], result)
+
+
 def pack_engineering_report(report, catalog=None, discovery=None):
     """Project static metadata, intern and compress the read-only report."""
     if catalog and discovery and discovery.profile:
@@ -1464,6 +1532,7 @@ async def async_setup_dashboard(hass, entry_id):
             websocket_api.async_register_command(hass, ws_dashboard_subscribe)
             websocket_api.async_register_command(hass, ws_engineering)
             websocket_api.async_register_command(hass, ws_backup)
+            websocket_api.async_register_command(hass, ws_protocol_test)
             websocket_api.async_register_command(hass, ws_action)
 
             async def reviewed_weekly_action(call):

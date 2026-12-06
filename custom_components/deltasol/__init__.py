@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from dataclasses import field as dataclass_field
 from datetime import UTC, datetime, timedelta
 from math import ceil, isfinite
+from threading import Event
 from time import monotonic
 
 import voluptuous as vol
@@ -109,6 +110,7 @@ from .parameters import (
     module_route_presence,
     module_temperature_groups,
     parameter_read_slot,
+    parse_protocol_test,
     reconcile_http_routes,
     refresh_relay_modes,
     run_parameter_job,
@@ -308,6 +310,7 @@ async def _async_setup_coordinator(hass, config_entry, coordinator):
         relay = runtime.vbus_coordinator
         if relay:
             relay.closing = True
+            relay.stop_protocol_test()
         if runtime.observation_task:
             await asyncio.gather(runtime.observation_task, return_exceptions=True)
         if relay:
@@ -505,6 +508,7 @@ async def async_unload_entry(
     if runtime.vbus_coordinator:
         # Close admission before draining any existing operation or task.
         runtime.vbus_coordinator.closing = True
+        runtime.vbus_coordinator.stop_protocol_test()
     # Signal discovery before waiting for startup/restore. A pending bus grant
     # may finish and commit, but unloading must not start another grant.
     if runtime.capture_task and not runtime.capture_task.done():
@@ -2900,6 +2904,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
         self.closing = False
         self.initial_refresh = True
         self._command_only_bootstrapped = False
+        self._protocol_test_stop = None
         self._observations_restored = False
         self._routine_priority = None
         self._capture_waiting = False
@@ -3553,6 +3558,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
 
     async def async_close(self):
         self.closing = True
+        self.stop_protocol_test()
         # Drain any already-running command; do not let a replacement owner
         # reconnect before the physical gateway cooldown has elapsed.
         async with self._lock:
@@ -5468,6 +5474,138 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             self.async_set_update_error(error)
             self.async_update_listeners()
             self._request_control_recovery()
+
+    def stop_protocol_test(self):
+        """Stop after the in-flight wire command and controlled release."""
+        if self._protocol_test_stop is not None:
+            self._protocol_test_stop.set()
+            return True
+        return False
+
+    async def async_protocol_test(
+        self, unique_id, script, repeats, reuse, isolate_http, passive, guard
+    ):
+        """Exclusive bounded diagnostics using native relay authority and publication."""
+        groups = parse_protocol_test(script)
+        if type(repeats) is not int or not 1 <= repeats <= 10:
+            raise ValueError("Repeat count must be between 1 and 10")
+        if self._protocol_test_stop is not None:
+            raise HomeAssistantError("Protocol test already running")
+        stop = Event()
+        self._protocol_test_stop = stop
+        result = {
+            "status": "running",
+            "started_at": datetime.now(UTC).isoformat(),
+            "reuse": reuse,
+            "isolate_http": isolate_http,
+            "passive": passive,
+            "steps": [],
+        }
+        started = monotonic()
+        try:
+            async with self._lock:
+                try:
+                    guard()
+                    self._check_open()
+                    if not self.last_update_success or not self.data:
+                        raise HomeAssistantError("Relay capability is unavailable")
+                    capability = self.data.capabilities.get(unique_id)
+                    if capability is None:
+                        raise HomeAssistantError("Relay capability is unavailable")
+                    if any(
+                        kind == "grant"
+                        and any(
+                            cmd in ("SET", "EXPECT") and value not in capability.options
+                            for cmd, value in commands
+                        )
+                        for kind, commands in groups
+                    ):
+                        raise ValueError("Mode is not supported by this relay")
+                    await self._async_post_write_recovery(new_request=True)
+                    await run_parameter_job(self.hass, self.api.close_parameter_connection)
+                    for cycle in range(repeats):
+                        for kind, commands in groups:
+                            guard()
+                            self._check_open()
+                            if stop.is_set() or monotonic() - started >= 180:
+                                result["status"] = "stopped" if stop.is_set() else "time_limit"
+                                return result
+                            row = {"cycle": cycle + 1, "kind": kind, "steps": []}
+                            result["steps"].append(row)
+                            if kind == "wait":
+                                await run_parameter_job(self.hass, stop.wait, commands)
+                                row["seconds"] = commands
+                                continue
+                            prior = capability
+                            live = await self.telemetry.async_action_telemetry(capability)
+                            guard()
+                            self._check_open()
+                            if stop.is_set():
+                                result["status"] = "stopped"
+                                return result
+                            mutation = kind == "grant" and any(
+                                cmd == "SET" for cmd, _ in commands
+                            )
+                            job = asyncio.create_task(
+                                self._async_mutation_job(
+                                    capability,
+                                    self.api.protocol_test_step,
+                                    live,
+                                    capability,
+                                    kind,
+                                    commands,
+                                    reuse,
+                                    isolate_http,
+                                    passive,
+                                    stop,
+                                    row,
+                                )
+                            )
+                            try:
+                                capability = await asyncio.shield(job)
+                            except asyncio.CancelledError:
+                                stop.set()
+                                await asyncio.gather(job, return_exceptions=True)
+                                if mutation and not self.closing and not self.runtime.closing:
+                                    self._invalidate_uncertain_control(
+                                        unique_id, prior, VBusError("Relay outcome uncertain")
+                                    )
+                                raise
+                            except (VBusError, HomeAssistantError):
+                                if kind == "grant" and not self.closing and not self.runtime.closing:
+                                    self._invalidate_uncertain_control(
+                                        unique_id, prior, VBusError("Protocol test failed")
+                                    )
+                                raise
+                            if kind == "grant" and row["steps"]:
+                                dependents, _, owners = (
+                                    self.data.affected_configuration(capability.name)
+                                    if mutation
+                                    else (set(), set(), set())
+                                )
+                                self._publish_verified_action(
+                                    unique_id, capability, dependents, owners=owners
+                                )
+                                self._pending_names.update(dependents)
+                                self._pending_weekly_owners.update(owners)
+                                await self._async_post_write_recovery()
+                            if row.get("expectation_failed"):
+                                result["status"] = "expectation_failed"
+                                return result
+                    result["status"] = "stopped" if stop.is_set() else "complete"
+                finally:
+                    # No test connection or paused admission survives any exit.
+                    await run_parameter_job(self.hass, self.api.close_parameter_connection)
+        except (VBusError, HomeAssistantError, ValueError) as error:
+            result["status"] = "failed"
+            result["error"] = ERROR_CODES.get(str(error), "protocol_test_failed")
+            result["phase"] = getattr(error, "phase", None)
+        finally:
+            self._protocol_test_stop = None
+            result["finished_at"] = datetime.now(UTC).isoformat()
+            if not self.closing and not self.runtime.closing:
+                self.hass.async_create_task(self.async_request_refresh())
+        return result
 
     async def _async_set_mode(self, unique_id, option, *, timing=None):
         if self.closing:
