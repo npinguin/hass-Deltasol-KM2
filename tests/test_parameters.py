@@ -8537,9 +8537,7 @@ class ParameterTests(unittest.TestCase):
                 self.assertEqual(self.ctx.__exit__.call_count, 3)
                 self.session.prepare_for_grant.assert_not_called()
                 first.__exit__.assert_not_called()
-                self.assertEqual(
-                    self.api.timing()["connection_retention"], "per_grant"
-                )
+                self.assertEqual(self.api.timing()["connection_retention"], "per_grant")
                 receive.return_value = None
                 self.assertIsNone(self.api.broadcast_snapshot())
                 self.api.refresh_passive_connection()
