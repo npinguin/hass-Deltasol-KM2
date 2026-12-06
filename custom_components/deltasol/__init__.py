@@ -198,6 +198,7 @@ class RuntimeData:
     auto_start_task: asyncio.Task | None = None
     discovery_retry_after: float | None = None
     parameter_start_task: asyncio.Task | None = None
+    passive_catalog_task: asyncio.Task | None = None
     closing: bool = False
     dashboard_registered: bool = False
     reload_config: tuple | None = dataclass_field(default=None, repr=False)
@@ -339,6 +340,11 @@ async def _async_setup_coordinator(hass, config_entry, coordinator):
         runtime.dashboard_registered = True
     if runtime.vbus_coordinator:
         runtime.checkpoint_error = "checkpoint_waiting_for_controller"
+        runtime.passive_catalog_task = config_entry.async_create_background_task(
+            hass,
+            coordinator.async_prepare_passive_observation(),
+            "deltasol_passive_catalog",
+        )
         runtime.parameter_start_task = config_entry.async_create_background_task(
             hass,
             _async_start_parameters(hass, config_entry, runtime),
@@ -493,6 +499,9 @@ async def async_unload_entry(
     # Unload platforms and return result
     runtime = config_entry.runtime_data
     runtime.closing = True
+    if runtime.passive_catalog_task and not runtime.passive_catalog_task.done():
+        runtime.passive_catalog_task.cancel()
+        await asyncio.gather(runtime.passive_catalog_task, return_exceptions=True)
     if runtime.vbus_coordinator:
         # Close admission before draining any existing operation or task.
         runtime.vbus_coordinator.closing = True
@@ -2026,6 +2035,8 @@ class DeltasolTelemetryCoordinator(DataUpdateCoordinator):
         self._history_groups = {}
         self.telemetry_observations = {}
         self.source_routes = {}
+        self._passive_catalog = None
+        self.passive_observation = {"status": "not_started"}
         # Live alternative-route authority is never restored from checkpoint.
         self.fallback_keys = set()
         self.stale_http_keys = set()
@@ -2358,7 +2369,79 @@ class DeltasolTelemetryCoordinator(DataUpdateCoordinator):
             lambda: load_packet_catalog(path, acquire=True)
         )
 
-    def passive_packet_candidates(self, catalog, packet, channel, gateway_serial):
+    async def async_prepare_passive_observation(self):
+        """Acquire the pinned metadata once, independently of parameter startup."""
+        self.passive_observation = {"status": "loading_catalog"}
+        try:
+            self._passive_catalog = await self.async_passive_catalog()
+        except CatalogError:
+            self.passive_observation = {"status": "catalog_unavailable"}
+        else:
+            self.passive_observation = {"status": "waiting_for_broadcast"}
+
+    def compare_passive_broadcasts(self, data):
+        """Compare real ingress against exact current HTTP routes without writes.
+
+        Receipt age is not measurement age; value equality alone is not proof
+        of synchronized samples. This records parity evidence, not authority.
+        """
+        if self._passive_catalog is None:
+            return
+        snapshot = self.api.passive_broadcast_snapshot()
+        serial = (self.api.product_details or {}).get("serial")
+        if snapshot is None or not serial:
+            self.passive_observation = {"status": "stream_unavailable"}
+            return
+        count, evictions, packets = snapshot
+        matched = set()
+        equal = set()
+        different = set()
+        ages = []
+        now = monotonic()
+        for packet, received_at, _sequence in packets:
+            if received_at is None:
+                continue
+            candidates = self.passive_packet_candidates(
+                self._passive_catalog, packet, 0, serial, data=data
+            )
+            if not candidates:
+                continue
+            ages.append(max(0, now - received_at))
+            for key, candidate in candidates.items():
+                matched.add(key)
+                current = measurement_value(data[key], candidate.unit)
+                if current is None:
+                    continue
+                if current == candidate.value:
+                    equal.add(key)
+                else:
+                    different.add(key)
+        relevant = {
+            key
+            for key, endpoint in data.items()
+            if key not in self.unobserved_module_keys
+            and http_field_identity(key, endpoint) is not None
+        }
+        self.passive_observation = {
+            "status": "observing" if packets else "waiting_for_broadcast",
+            "source": "shared_active_socket",
+            "channel": 0,
+            "packet_count": count,
+            "route_count": len(packets),
+            "route_evictions": evictions,
+            "matched_field_count": len(matched),
+            "relevant_http_field_count": len(relevant),
+            "equal_value_count": len(equal),
+            "different_value_count": len(different),
+            "oldest_matched_receipt_seconds": max(ages, default=None),
+            "newest_matched_receipt_seconds": min(ages, default=None),
+            "comparison": "not_time_synchronized",
+            "live_authority": False,
+        }
+
+    def passive_packet_candidates(
+        self, catalog, packet, channel, gateway_serial, *, data=None
+    ):
         """Bind decoded fields to existing exact routes for source parity.
 
         The caller supplies verified gateway/session identity and channel.
@@ -2366,7 +2449,7 @@ class DeltasolTelemetryCoordinator(DataUpdateCoordinator):
         invented and no existing sensor, history or action state is mutated.
         """
         if (
-            not self.last_update_success
+            (data is None and not self.last_update_success)
             or not self.api.product
             or gateway_serial != (self.api.product_details or {}).get("serial")
             or not gateway_serial
@@ -2379,7 +2462,7 @@ class DeltasolTelemetryCoordinator(DataUpdateCoordinator):
         if not fields:
             return {}
         matches = {}
-        for key, endpoint in (self.data or {}).items():
+        for key, endpoint in (self.data or {} if data is None else data).items():
             identity = http_field_identity(key, endpoint)
             if identity is None or key in self.unobserved_module_keys:
                 continue
@@ -2646,9 +2729,12 @@ class DeltasolTelemetryCoordinator(DataUpdateCoordinator):
             completed = True
             stats["successful_polls"] += 1
             stats["last_success_at"] = datetime.now(UTC).isoformat()
+            self.compare_passive_broadcasts(data or {})
             return data
         finally:
             if error is not None:
+                if self._passive_catalog is not None:
+                    self.passive_observation = {"status": "http_identity_unavailable"}
                 stats["failed_polls"] += 1
                 stats["last_error"] = error
                 stats["comparable_poll_windows"] = 0

@@ -288,6 +288,40 @@ class VBusTests(unittest.TestCase):
                 session.stop_reader()
             self.assertFalse(session._reader.is_alive())
 
+    def test_shared_reader_broadcast_snapshot_survives_active_consumption(self):
+        active, peer = socket.socketpair()
+        session = vbus.VBusSession(active)
+        with active, peer:
+            session.start_reader()
+            try:
+                first = vbus.Packet(0x10, ADDRESS, 0x100, b"\x01\x02\x03\x04")
+                second = vbus.Packet(0x10, ADDRESS, 0x100, b"\x05\x06\x07\x08")
+                peer.sendall(first.encode() + response(0x0500) + second.encode())
+                with session._reader_condition:
+                    self.assertTrue(
+                        session._reader_condition.wait_for(
+                            lambda: session._sequence == 3, timeout=2
+                        )
+                    )
+                self.assertEqual(
+                    session.receive_matching(lambda p: p.command == 0x0500, 1),
+                    vbus.Datagram(0x20, ADDRESS, 0x0500),
+                )
+                count, evictions, rows = session.broadcast_snapshot()
+                self.assertEqual((count, evictions), (2, 0))
+                self.assertEqual(len(rows), 1)
+                self.assertEqual(rows[0][0], second)
+                self.assertEqual(rows[0][2], 3)
+                session.reset_operation_metrics()
+                self.assertEqual(session.broadcast_snapshot()[2], rows)
+                self.assertEqual(session.mutation_requests, 0)
+                peer.settimeout(0.1)
+                with self.assertRaises(TimeoutError):
+                    peer.recv(1)
+            finally:
+                session.stop_reader()
+            self.assertIsNone(session.broadcast_snapshot())
+
     def test_real_socket_delayed_retry_cannot_complete_later_write(self):
         active, peer = socket.socketpair()
         session = vbus.VBusSession(active)

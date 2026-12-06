@@ -1100,6 +1100,9 @@ async def async_get_config_entry_diagnostics(hass, entry):
             "available": telemetry.last_update_success,
             "poll_interval_seconds": telemetry.update_interval.total_seconds(),
             "communication": http_communication_summary(telemetry),
+            "passive_observation": dict(
+                getattr(telemetry, "passive_observation", {})
+            ),
             "last_http_poll": telemetry.http_poll_evidence,
             "cached_sensor_count": len(telemetry.data or {}),
             "known_sensor_count": len(telemetry.telemetry_observations),

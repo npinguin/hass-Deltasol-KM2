@@ -294,6 +294,11 @@ class VBusSession:
         self._reader_stopping = False
         self._reader_error = None
         self._events = deque(maxlen=MAX_PENDING_FRAMES)
+        # Bounded wire observations, not a second semantic telemetry store.
+        # The active waiter never consumes these independent broadcast copies.
+        self._broadcast_packets = {}
+        self._broadcast_count = 0
+        self._broadcast_evictions = 0
         self._last_dropped_at = None
         self._sequence = 0
         self._reader_bytes = 0
@@ -375,6 +380,23 @@ class VBusSession:
                                 self._sequence,
                             )
                         )
+                        if isinstance(frame, Packet):
+                            route = (frame.destination, frame.source, frame.command)
+                            if (
+                                route not in self._broadcast_packets
+                                and len(self._broadcast_packets) == MAX_PENDING_FRAMES
+                            ):
+                                del self._broadcast_packets[
+                                    next(iter(self._broadcast_packets))
+                                ]
+                                self._broadcast_evictions += 1
+                            self._broadcast_packets.pop(route, None)
+                            self._broadcast_packets[route] = (
+                                frame,
+                                self._received_at,
+                                self._sequence,
+                            )
+                            self._broadcast_count += 1
                         frame = self._extract_live_frame()
                     condition.notify_all()
                 try:
@@ -394,6 +416,21 @@ class VBusSession:
             with condition:
                 self._reader_error = error
                 condition.notify_all()
+
+    def broadcast_snapshot(self):
+        """Read bounded live wire evidence without taking a grant or event."""
+        with self._reader_condition:
+            if (
+                self._reader is None
+                or self._reader_error is not None
+                or self._reader_stopping
+            ):
+                return None
+            return (
+                self._broadcast_count,
+                self._broadcast_evictions,
+                tuple(self._broadcast_packets.values()),
+            )
 
     def prepare_for_grant(self):
         """Check the retained socket; do not drain or reset its reader."""

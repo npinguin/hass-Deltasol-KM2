@@ -2892,6 +2892,14 @@ class RelayParameters:
         """Return an immutable snapshot without blocking the event loop."""
         return self._health
 
+    def broadcast_snapshot(self):
+        """Observe the current connection without waiting for the grant lock."""
+        session = self._connection_session
+        if session is None:
+            return None
+        snapshot = session.broadcast_snapshot()
+        return snapshot if session is self._connection_session else None
+
     def timing(self):
         """Effective timing, without acquiring a transport grant."""
         profile = self._timing_profile
