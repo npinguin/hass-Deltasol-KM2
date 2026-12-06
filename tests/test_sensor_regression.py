@@ -1087,6 +1087,71 @@ class TelemetryContinuityTests(unittest.TestCase):
         self.assertEqual(unchanged["compared_packets"], 1)
         self.assertEqual(unchanged["renewed_packets"], 0)
 
+    def test_post_write_renewal_requires_new_relevant_packets_after_release(self):
+        _, reconcile = load_sensor_properties()
+        namespace = reconcile.__globals__
+        tree = ast.parse(SENSOR_SOURCE.with_name("__init__.py").read_text())
+        methods = [
+            node
+            for node in ast.walk(tree)
+            if isinstance(node, ast.FunctionDef)
+            and node.name in ("post_write_packet_baseline", "post_write_renewed")
+        ]
+        namespace["datetime"] = datetime
+        exec(  # noqa: S102
+            compile(
+                ast.Module(body=methods, type_ignores=[]), str(SENSOR_SOURCE), "exec"
+            ),
+            namespace,
+        )
+        controller = "00_0010_7112_10_0100__000_2_0"
+        module = "00_0010_6651_10_0100__000_2_0"
+        outbound = "00_6651_7112_10_0200__000_1_0"
+        live = {
+            key: SimpleNamespace(
+                product_details={"serial": "gateway"},
+                bus_src=source,
+                packet_at=INITIAL_TIME,
+                snapshot_at=INITIAL_TIME,
+            )
+            for key, source in (
+                (controller, "Controller"),
+                (module, "EM1"),
+                (outbound, "Controller"),
+            )
+        }
+        identity = namespace["http_field_identity"]
+        capability = SimpleNamespace(
+            controller=identity(controller, live[controller])[0],
+            device=identity(module, live[module])[0],
+        )
+        released = INITIAL_TIME + timedelta(seconds=2)
+        owner = SimpleNamespace(
+            data=live,
+            action_telemetry=live,
+            http_packet_times=dict.fromkeys(live, (INITIAL_TIME, INITIAL_TIME)),
+            unobserved_module_keys=set(),
+            http_poll_evidence={"started_at": INITIAL_TIME.isoformat()},
+            has_action_identity=Mock(return_value=True),
+        )
+        baseline = namespace["post_write_packet_baseline"](owner, capability)
+        self.assertEqual(len(baseline), 2)
+        self.assertNotIn(outbound, baseline[capability.controller])
+        renewed = namespace["post_write_renewed"]
+        now = released + timedelta(seconds=3)
+        owner.http_packet_times = dict.fromkeys(live, (now, now))
+        self.assertFalse(renewed(owner, capability, baseline, released))
+        owner.http_poll_evidence = {"started_at": now.isoformat()}
+        owner.http_packet_times[module] = (INITIAL_TIME, now)
+        self.assertFalse(renewed(owner, capability, baseline, released))
+        owner.http_packet_times[module] = (now, now)
+        self.assertTrue(renewed(owner, capability, baseline, released))
+        owner.has_action_identity.return_value = False
+        self.assertFalse(renewed(owner, capability, baseline, released))
+        self.assertFalse(renewed(owner, capability, {}, released))
+        owner.has_action_identity.return_value = True
+        self.assertTrue(renewed(owner, capability, {}, released))
+
     def test_same_gateway_packet_does_not_renew_observation_or_accept_older(self):
         _, reconcile = load_sensor_properties()
         current = reconcile.__globals__["current_telemetry"]

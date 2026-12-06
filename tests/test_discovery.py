@@ -139,6 +139,7 @@ class HttpTimingTests(unittest.TestCase):
             namespace,
         )
         owner = SimpleNamespace(
+            _post_write=None,
             _control_recovery=False,
             _routine_priority=None,
             _pending_relay_recovery=set(),
@@ -148,6 +149,9 @@ class HttpTimingTests(unittest.TestCase):
         )
         priority = namespace["has_priority_control_work"]
         self.assertFalse(priority(owner))
+        owner._post_write = object()
+        self.assertTrue(priority(owner))
+        owner._post_write = None
         for demand in (
             owner._pending_relay_recovery,
             owner._pending_names,
@@ -956,6 +960,20 @@ class VBusPerformanceTests(unittest.TestCase):
         self.assertTrue(restored.report()["comparable"])
         self.assertEqual(restored.report()["comparison_status"], "comparable")
         self.assertEqual(len(report["workload_digest"]), 64)
+
+    def test_periodic_transient_stop_queues_only_one_eligible_retry(self):
+        for reason in ("release_unconfirmed", "transport_fault", "http_not_current"):
+            with self.subTest(reason=reason):
+                test = discovery.VBusPerformanceTest(periodic=True)
+                self.assertTrue(test.plan(self.snapshot, self.inventory, self.now))
+                test.finish(reason, self.now)
+                self.assertTrue(test.requested)
+                self.assertIsNone(test.next_due())
+                self.assertTrue(test.plan(self.snapshot, self.inventory, self.now))
+                self.assertTrue(test.commissioning_retry_used)
+                test.finish(reason, self.now)
+                self.assertFalse(test.requested)
+                self.assertEqual(test.next_due(), self.now + timedelta(days=7))
 
     def test_active_workload_survives_growth_beyond_batch_limit(self):
         test = discovery.VBusPerformanceTest(periodic=False)
@@ -2138,6 +2156,7 @@ class StartupCommissioningTests(unittest.IsolatedAsyncioTestCase):
                         ),
                     ),
                     _sync_transport_timing=MagicMock(),
+                    _post_write=None,
                     _control_recovery=False,
                     _observations_restored=True,
                     _routine_priority=None,

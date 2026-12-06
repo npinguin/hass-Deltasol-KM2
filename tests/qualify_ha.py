@@ -549,6 +549,7 @@ class Peer:
     packet_timestamp = None
     snapshot_timestamp = None
     all_packet_timestamps = False
+    post_write_renewal = None
     # Optional independent stress fixture; default peer behavior is unchanged.
     paced_wire = None
     paced_acquiring = threading.Event()
@@ -1563,6 +1564,28 @@ class HttpHandler(BaseHTTPRequestHandler):
                 else:
                     Peer.paced_http["cached"] += 1
                 Peer.paced_http["polls"] += 1
+            renewal = Peer.post_write_renewal
+            mutations = (Peer.writes, Peer.saves, Peer.bulk_saves)
+            if (
+                renewal is not None
+                and self.server.server_port == 18080
+                and not Peer.owner.locked()
+                and Peer.packet_timestamp is not None
+                and mutations != renewal["mutations"]
+            ):
+                if not renewal["waiting"]:
+                    renewal["waiting"] = True
+                    renewal["grants"] = Peer.grants
+                    renewal["cached"] += 1
+                    Peer.snapshot_timestamp += 1
+                else:
+                    if renewal["check_grants"]:
+                        assert Peer.grants == renewal["grants"]
+                    renewal["waiting"] = False
+                    renewal["mutations"] = mutations
+                    renewal["renewed"] += 1
+                    Peer.packet_timestamp = Peer.snapshot_timestamp + 1
+                    Peer.snapshot_timestamp = Peer.packet_timestamp
             result = {
                 "headers": [
                     {
@@ -2373,6 +2396,13 @@ async def qualify_native_browser(
                                 Peer.all_packet_timestamps = True
                                 Peer.packet_timestamp = int(time.time())
                                 Peer.snapshot_timestamp = Peer.packet_timestamp
+                                Peer.post_write_renewal = {
+                                    "mutations": mutations,
+                                    "waiting": False,
+                                    "cached": 0,
+                                    "renewed": 0,
+                                    "check_grants": True,
+                                }
                                 await telemetry.async_refresh()
                                 await ready(
                                     f"return !!p?.shadowRoot.querySelector({selector})"
@@ -2441,6 +2471,13 @@ async def qualify_native_browser(
                                     f"return !!p?.shadowRoot.querySelector({restore})"
                                     " && !p.pending;"
                                 )
+                                # The preceding write now waits for renewal.
+                                # Independently reproduce a later cached source
+                                # before testing the existing Auto preflight.
+                                assert relay.post_write_status["status"] == "renewed"
+                                Peer.snapshot_timestamp += 55
+                                await telemetry.async_refresh()
+                                assert telemetry.stale_http_keys
                                 revision = telemetry.http_revision
                                 assert await panel(
                                     f"p.shadowRoot.querySelector({restore}).click();"
@@ -2464,12 +2501,15 @@ async def qualify_native_browser(
                                     Peer.bulk_saves,
                                 ) == (mutations[0] + 2, mutations[1], mutations[2])
                                 assert getattr(Peer, sibling_attribute) == sibling_mode
+                                assert relay.post_write_status["status"] == "renewed"
+                                assert Peer.post_write_renewal["renewed"] == 2
                                 print(
                                     "NATIVE_CONTRACT browser stale-cache "
                                     f"On-to-Auto and concurrent Engineering PASS {relay_key}",
                                     flush=True,
                                 )
                             finally:
+                                Peer.post_write_renewal = None
                                 Peer.hold_next_offer = False
                                 Peer.offer_release.set()
                                 (
@@ -9684,7 +9724,17 @@ async def native_failed_action_recovery(
             await telemetry.async_refresh()
             await await_native_control_recovery(relay, cohort)
             before = (Peer.writes, Peer.saves, Peer.bulk_saves)
+            Peer.post_write_renewal = {
+                "mutations": before,
+                "waiting": False,
+                "cached": 0,
+                "renewed": 0,
+                "check_grants": True,
+            }
             await set_mode(entity_id, "On")
+            assert relay.post_write_status["status"] == "renewed"
+            assert Peer.post_write_renewal["cached"] == 1
+            assert Peer.post_write_renewal["renewed"] == 1
             assert peer_mode() == 4 and Peer.writes == before[0] + 1
             if feedback is not None:
                 await feedback("On")
@@ -9712,6 +9762,9 @@ async def native_failed_action_recovery(
                     action.cancel()
                     await asyncio.gather(action, return_exceptions=True)
             assert peer_mode() == 2
+            assert relay.post_write_status["status"] == "renewed"
+            assert Peer.post_write_renewal["cached"] == 2
+            assert Peer.post_write_renewal["renewed"] == 2
             assert (Peer.writes, Peer.saves, Peer.bulk_saves) == (
                 before[0] + 2,
                 before[1],
@@ -9736,6 +9789,7 @@ async def native_failed_action_recovery(
                 flush=True,
             )
         finally:
+            Peer.post_write_renewal = None
             (
                 Peer.packet_timestamp,
                 Peer.snapshot_timestamp,
@@ -9785,7 +9839,11 @@ async def native_failed_action_recovery(
             assert hass.states.get(sibling).state == "Auto"
             assert hass.states.get(display).state == unit_before
             assert (Peer.writes, Peer.saves, Peer.bulk_saves) == before
-            await set_mode(sibling, "On")
+            # The fixed-mode helper restores the original variable-speed
+            # EM contract. Exercise its valid Max mode, not fixed-mode On.
+            sibling_mode = "Max" if sibling == em else "On"
+            assert sibling_mode in hass.states.get(sibling).attributes["options"]
+            await set_mode(sibling, sibling_mode)
             await set_mode(sibling, "Auto")
             assert hass.states.get(target).state == "unavailable"
             assert hass.states.get(display).state == unit_before

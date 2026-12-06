@@ -2220,6 +2220,10 @@ class DeltasolHttpCoordinator(DataUpdateCoordinator):
         """Retune on existing HTTP polls; no additional periodic task."""
         if self._http_runtime is None:
             return
+        relay = self._http_runtime.vbus_coordinator
+        if relay is not None and relay._post_write is not None:
+            # Expedited post-write polls are not normal cadence samples.
+            return
         timing = self.http_timing
         now = datetime.now(UTC)
         context, count, age = self.http_timing_evidence(data or {})
@@ -2319,7 +2323,9 @@ class DeltasolHttpCoordinator(DataUpdateCoordinator):
         baseline = {}
         for key, endpoint in (self.data or {}).items():
             identity = http_field_identity(key, endpoint)
-            packet, snapshot = self.http_packet_times.get(key, (None, None))
+            packet, snapshot = self.http_packet_times.get(
+                key, (endpoint.packet_at, endpoint.snapshot_at)
+            )
             if (
                 identity is not None
                 and identity[0] in (capability.controller, capability.device)
@@ -3085,7 +3091,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
         }
         return True
 
-    async def _async_post_write_recovery(self):
+    async def _async_post_write_recovery(self, *, new_request=False):
         """Use the existing HTTP poller while the serialized VBus owner is idle."""
         if self._post_write_ready():
             return
@@ -3101,7 +3107,12 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
         self.update_interval = timedelta(seconds=MIN_SCAN_INTERVAL)
         if not self.runtime.closing:
             self.hass.async_create_task(self.async_request_refresh())
-        raise HomeAssistantError("Mutation verified; HTTP renewal pending")
+        message = (
+            "Previous mutation HTTP renewal pending; request not dispatched"
+            if new_request
+            else "Mutation verified; HTTP renewal pending"
+        )
+        raise HomeAssistantError(message)
 
     async def _async_confirm_action_dependencies(
         self, names, owners, *, mutation_verified=True
@@ -4269,8 +4280,10 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                 )
             if observed != identity:
                 raise VBusError("Controller identity changed during discovery")
-            if not self._post_write_ready() or self.data is not expected_snapshot or (
-                was_current and not self.last_update_success
+            if (
+                not self._post_write_ready()
+                or self.data is not expected_snapshot
+                or (was_current and not self.last_update_success)
             ):
                 raise RefreshSuperseded("Parameter refresh superseded by action")
 
@@ -4854,7 +4867,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                 or unique_id not in self.data.configuration
             ):
                 raise HomeAssistantError("Configuration capability is unavailable")
-            await self._async_post_write_recovery()
+            await self._async_post_write_recovery(new_request=True)
             capability = self.data.configuration[unique_id]
             if review is not None:
                 try:
@@ -5168,7 +5181,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                 raise HomeAssistantError("Relay capability is unavailable")
             if timing is not None:
                 timing["admitted"] = monotonic()
-            await self._async_post_write_recovery()
+            await self._async_post_write_recovery(new_request=True)
             prior = capability = self.data.capabilities[unique_id]
             # A verified readback can coexist with stale HTTP. Refresh the
             # required identity before a new command, never bypass it.

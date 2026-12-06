@@ -221,6 +221,7 @@ def vbus_communication_summary(runtime):
     )
     return {
         "status": status,
+        "post_write_recovery": getattr(relay, "post_write_status", None),
         **{
             name: health.get(name, 0)
             for name in (
