@@ -9732,6 +9732,55 @@ async def native_failed_action_recovery(
         exercise_browser=exercise_browser,
     )
 
+    # Exercise an exact correlated refusal on each relay family through the
+    # actual independent peer. A healthy sibling must still accept commands.
+    for target, sibling, index in (
+        (select, em, RELAY),
+        (em, select, EM_RELAY),
+    ):
+        await await_native_control_recovery(relay, expected)
+        assert hass.states.get(target).state == "Auto"
+        assert hass.states.get(sibling).state == "Auto"
+        unit_before = hass.states.get(display).state
+        before = (Peer.writes, Peer.saves, Peer.bulk_saves)
+
+        def refuse_target_read(*args, index=index, **kwargs):
+            Peer.refuse_after_save = (index, Peer.saves, 0)
+            return set_relay_mode(*args, **kwargs)
+
+        try:
+            with patch.object(api, "set_relay_mode", new=refuse_target_read):
+                try:
+                    await set_mode(target, "On")
+                except HomeAssistantError as error:
+                    assert "Relay parameter is no longer supported" in str(error)
+                else:
+                    raise AssertionError("Refused relay preflight reported success")
+            assert hass.states.get(target).state == "unavailable"
+            assert relay.last_update_success
+            assert hass.states.get(sibling).state == "Auto"
+            assert hass.states.get(display).state == unit_before
+            assert (Peer.writes, Peer.saves, Peer.bulk_saves) == before
+            await set_mode(sibling, "On")
+            await set_mode(sibling, "Auto")
+            assert hass.states.get(target).state == "unavailable"
+            assert hass.states.get(display).state == unit_before
+            assert (Peer.writes, Peer.saves, Peer.bulk_saves) == (
+                before[0] + 2,
+                before[1],
+                before[2],
+            )
+        finally:
+            Peer.refuse_after_save = None
+        await await_native_control_recovery(relay, expected)
+        assert hass.states.get(target).state == "Auto"
+        assert (Peer.writes, Peer.saves, Peer.bulk_saves) == (
+            before[0] + 2,
+            before[1],
+            before[2],
+        )
+        print(f"NATIVE_CONTRACT scoped relay refusal PASS {target}", flush=True)
+
     # Real cancellation after dispatch, before the held physical grant has
     # returned. The executor must drain and release, and recovery must read
     # the result rather than replay the interrupted command.
