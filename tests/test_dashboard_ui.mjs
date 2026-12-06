@@ -704,3 +704,34 @@ test("capture failure and retry progress are independent from live selector cove
   assert.ok(p.summary().includes(p.t("telemetry_ok")));
   assert.ok(!p.summary().includes("parameter_error"));
 });
+
+
+test("administrator configuration snapshot and native SET comparison use the read-only backup endpoint",async()=>{
+  const panel=model(true,true);
+  panel.tab="engineering";
+  panel.render=()=>{};
+  const calls=[],downloads=[],blobs=[];
+  const old={URL:scope.URL,document:scope.document,setTimeout:scope.setTimeout,btoa:scope.btoa};
+  scope.URL={createObjectURL:blob=>{blobs.push(blob);return "blob:test";},revokeObjectURL:()=>{}};
+  scope.document={createElement:()=>({click(){downloads.push(this.download);}})};
+  scope.setTimeout=callback=>callback();
+  scope.btoa=btoa;
+  panel._hass.callWS=async message=>{
+    calls.push(message);
+    return {format:"resol-configuration-backup-v1",observed_words:5,required_words:8214,comparison:{counts:{changed:1,not_observed:2}}};
+  };
+  try{
+    await panel.backup();
+    assert.equal(calls[0].type,"deltasol/dashboard/backup");
+    assert.equal(calls[0].entry_id,"one");
+    assert.equal(calls[0].native_set,undefined);
+    assert.equal(downloads[0],"resol-configuration-snapshot.json");
+    assert.equal(JSON.parse(await blobs[0].text()).required_words,8214);
+    await panel.backup(new Blob([Uint8Array.of(0,1,255)]));
+    assert.equal(calls[1].native_set,"AAH/");
+    assert.equal(downloads[1],"resol-set-comparison.json");
+    panel.installations[0].engineering=false;
+    await panel.backup();
+    assert.equal(calls.length,2);
+  }finally{Object.assign(scope,old);}
+});
