@@ -3232,6 +3232,55 @@ class ParameterTests(unittest.TestCase):
         )
         self.assertEqual({cap.setting.owner_relay for cap in observed.values()}, {1})
 
+    def test_fixed_relay_dependency_reads_settle_only_verified_inactive_controls(self):
+        self.session.read.return_value = 0x2734DABC
+        self.activate_modules()
+        settings = bx_plus.BX_PLUS_PUMP_SETTINGS[10:12]
+        role = settings[0].optional_role
+        self.values[role.name] = (role.index, 2)
+        for setting, value in zip(settings, (30, 80), strict=True):
+            self.values[setting.name] = (setting.index, value)
+        data = {**telemetry(), **module(1)}
+        hints = {role.name: parameters.ParameterObservation(role.index, 2, "read")}
+        initial = self.api.discover(data, hints)
+        names = {setting.name for setting in settings}
+        self.assertTrue(
+            names.issubset(cap.setting.name for cap in initial.configuration.values())
+        )
+        previous = initial.invalidate_configuration(names)
+        for speed, mode, inactive in (
+            (0, 2, True),
+            (0, 4, True),
+            (None, 2, False),
+            (1, 3, False),
+            (1, 2, False),
+        ):
+            with self.subTest(speed=speed, mode=mode):
+                self.values[M1_NAME] = (2173, mode)
+                if speed is None:
+                    self.values.pop(M1_SPEED, None)
+                else:
+                    self.values[M1_SPEED] = (2169, speed)
+                result = self.api.discover(
+                    data,
+                    hints,
+                    previous=previous,
+                    scope=parameters.RefreshScope(names=frozenset(names)),
+                ).reconcile(previous)
+                self.assertEqual(
+                    {
+                        name
+                        for name in names
+                        if result.property_reasons.get(name) == "inactive"
+                    },
+                    names if inactive else set(),
+                )
+                self.assertEqual(
+                    result.unresolved_control_reads(previous, names),
+                    set() if inactive or (speed == 1 and mode == 2) else names,
+                )
+        self.session.write_verified.assert_not_called()
+
     def test_pump_speed_requires_registered_speed_controlled_pump_and_pair(self):
         self.session.read.return_value = 0x2734DABC
         self.activate_modules()
@@ -6329,6 +6378,56 @@ class ParameterTests(unittest.TestCase):
             self.assertNotIn(setting.name, read_names)
             self.session.write_verified.assert_not_called()
 
+    def test_recovery_batch_bounds_auto_relays_and_keeps_manual_priority(self):
+        self.activate_modules()
+        data = {**telemetry(), **module(1), **module(2)}
+        self.values[NAME] = (2019, 2)
+        initial = self.api.discover(data)
+        requested = set(initial.capabilities)
+        self.assertEqual(requested, {UID, M1_UID, M2_UID})
+        inventory = parameters.device_inventory(data)
+        first = initial.recovery_relay_batch(requested, inventory)
+        self.assertEqual(first, {UID})
+        before = self.api.transport_health()["sessions"]
+        recovered = self.api.discover(
+            data,
+            previous=initial,
+            scope=parameters.RefreshScope(
+                recovery_relays=frozenset(first), control_recovery=True
+            ),
+        ).reconcile(initial)
+        self.assertEqual(self.api.transport_health()["sessions"], before + 1)
+        self.assertEqual(set(recovered.capabilities), first)
+        self.assertEqual(set(recovered.retained_relays), requested - first)
+        second = recovered.recovery_relay_batch(requested - first, inventory)
+        self.assertEqual(len(second), 1)
+        resumed = self.api.discover(
+            data,
+            previous=recovered,
+            scope=parameters.RefreshScope(recovery_relays=frozenset(second)),
+        ).reconcile(recovered)
+        self.assertEqual(set(resumed.capabilities), first | second)
+        self.assertEqual(resumed.last_observation(UID), recovered.last_observation(UID))
+        self.assertEqual(
+            resumed.recovery_relay_batch(requested - first - second, inventory),
+            requested - first - second,
+        )
+        manual = replace(
+            initial,
+            capabilities={
+                **initial.capabilities,
+                M1_UID: replace(initial.capabilities[M1_UID], value=1),
+            },
+        )
+        self.assertEqual(manual.recovery_relay_batch(requested, inventory), {M1_UID})
+        self.assertEqual(
+            manual.recovery_relay_batch(
+                requested, parameters.device_inventory(telemetry())
+            ),
+            {UID},
+        )
+        self.session.write_verified.assert_not_called()
+
     def test_local_relay_recovery_preserves_independent_observations(self):
         setting = parameters_configuration.Setting("Test_A", 100, "A", "switch", True)
         profile = replace(parameters.PROFILES[0], settings=(setting,))
@@ -8500,6 +8599,7 @@ class WeeklyReviewTests(unittest.IsolatedAsyncioTestCase):
             last_update_success=True,
             telemetry=SimpleNamespace(last_update_success=True),
             data=SimpleNamespace(configuration={"week": cap}),
+            _async_post_write_recovery=AsyncMock(),
         )
         review = parameters_configuration.WeeklyReview("week", "08:00-10:00", "owners")
         async with coordinator._lock:
@@ -8572,6 +8672,7 @@ class ActionCompletionTests(unittest.IsolatedAsyncioTestCase):
         names = {
             "async_set_configuration",
             "_async_set_configuration",
+            "_async_mutation_job",
             "_async_action_failed",
             "_publish_verified_action",
             "_invalidate_uncertain_control",
@@ -8664,6 +8765,7 @@ class ActionCompletionTests(unittest.IsolatedAsyncioTestCase):
                         observed_inventory={},
                         async_action_telemetry=AsyncMock(return_value=live),
                         has_action_identity=Mock(return_value=current),
+                        post_write_packet_baseline=Mock(return_value={}),
                     ),
                     api=SimpleNamespace(
                         set_configuration=Mock(),
@@ -8674,6 +8776,7 @@ class ActionCompletionTests(unittest.IsolatedAsyncioTestCase):
                     hass=object(),
                     _configuration_catalog=Mock(return_value=None),
                     _async_save_change=AsyncMock(),
+                    _async_post_write_recovery=AsyncMock(),
                     _publish_action=Mock(),
                     _async_confirm_action_dependencies=AsyncMock(),
                     _pending_names=set(),
@@ -8753,6 +8856,84 @@ class ActionCompletionTests(unittest.IsolatedAsyncioTestCase):
                 else:
                     coordinator.async_update_listeners.assert_not_called()
 
+    async def test_shared_mutation_gate_requires_actual_released_write(self):
+        path = (
+            Path(__file__).resolve().parents[1]
+            / "custom_components/deltasol/__init__.py"
+        )
+        method = next(
+            node
+            for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
+            if isinstance(node, ast.AsyncFunctionDef)
+            and node.name == "_async_mutation_job"
+        )
+        for requests, success, release in (
+            (1, True, "controller_offer"),
+            (1, True, "controller_live_packet"),
+            (0, True, "controller_offer"),
+            (1, False, "controller_offer"),
+            (1, True, None),
+        ):
+            with self.subTest(requests=requests, success=success, release=release):
+                capability = object()
+                result = object()
+                job = AsyncMock(return_value=result)
+                namespace = {"run_parameter_job": job, "datetime": datetime}
+                exec(  # noqa: S102
+                    compile(
+                        ast.Module(body=[method], type_ignores=[]), str(path), "exec"
+                    ),
+                    namespace,
+                )
+                stamp = datetime.now(UTC)
+                owner = SimpleNamespace(
+                    api=SimpleNamespace(
+                        parameter_transport_health=Mock(
+                            side_effect=[
+                                {"sessions": 1},
+                                {
+                                    "sessions": 2,
+                                    "recent_sessions": (
+                                        {
+                                            "mutation_requests": requests,
+                                            "success": success,
+                                            "release_confirmation": release,
+                                            "finished_at": stamp.isoformat(),
+                                        },
+                                    ),
+                                },
+                            ]
+                        )
+                    ),
+                    telemetry=SimpleNamespace(
+                        post_write_packet_baseline=Mock(
+                            side_effect=[
+                                {"source": {"packet": 1}},
+                                {"source": {"packet": 2}},
+                            ]
+                        )
+                    ),
+                    hass=object(),
+                    _post_write=None,
+                    post_write_status=None,
+                )
+                operation = Mock()
+                actual = await namespace["_async_mutation_job"](
+                    owner, capability, operation, "value"
+                )
+                self.assertIs(actual, result)
+                job.assert_awaited_once_with(owner.hass, operation, "value")
+                if requests and success and release:
+                    self.assertEqual(
+                        owner._post_write,
+                        (capability, {"source": {"packet": 2}}, stamp),
+                    )
+                    self.assertEqual(
+                        owner.post_write_status["status"], "waiting_for_renewal"
+                    )
+                else:
+                    self.assertIsNone(owner._post_write)
+
     async def test_auto_reset_completes_dependencies_before_returning(self):
         path = (
             Path(__file__).resolve().parents[1]
@@ -8815,6 +8996,8 @@ class ActionCompletionTests(unittest.IsolatedAsyncioTestCase):
 
         owner._async_confirm_action_dependencies.side_effect = confirm
         job = AsyncMock(side_effect=[prior, verified])
+        owner._async_mutation_job = job
+        owner._async_post_write_recovery = AsyncMock()
         namespace = {"run_parameter_job": job}
         exec(  # noqa: S102
             compile(ast.Module(body=[method], type_ignores=[]), str(path), "exec"),
@@ -8942,6 +9125,8 @@ class ActionCompletionTests(unittest.IsolatedAsyncioTestCase):
                     return verified
 
                 job = AsyncMock(side_effect=run)
+                owner._async_mutation_job = job
+                owner._async_post_write_recovery = AsyncMock()
                 namespace = {
                     "asyncio": asyncio,
                     "HomeAssistantError": ValueError,
@@ -9345,6 +9530,7 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
             "recovered_startup",
             "recovered_relay",
             "recovered_exact_relay",
+            "recovered_relay_batch",
             "local_refusal",
             "recovered_parameter_only",
             "recovered_changed_layout",
@@ -9365,6 +9551,7 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
             "timed_mixed_fallback_verified",
             "timed_missing_context",
             "capture_handoff",
+            "post_write_pending",
         ):
             with self.subTest(phase=phase):
                 owner = RelayOwner(
@@ -9396,6 +9583,8 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                     _observations_restored=True,
                     _routine_priority=None,
                     _capture_waiting=False,
+                    _post_write=None,
+                    _post_write_ready=Mock(return_value=True),
                     _capture_turn=asyncio.Event(),
                     _commissioning=False,
                     _inventory_revision=0,
@@ -9424,6 +9613,16 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                 health = owner.api.parameter_transport_health
                 health.return_value = {"consecutive_transport_failures": 1}
                 owner._async_refresh_missing_measurements = AsyncMock()
+                if phase == "post_write_pending":
+                    owner._post_write_ready.return_value = False
+                    owner.telemetry.async_request_refresh = AsyncMock()
+                    owner._pending_names.add("dependent")
+                    self.assertIs(await refresh(owner), snapshot)
+                    owner.telemetry.async_request_refresh.assert_awaited_once()
+                    self.assertEqual(owner._pending_names, {"dependent"})
+                    owner._async_restore_initial_observations.assert_not_awaited()
+                    owner._async_refresh_missing_measurements.assert_not_awaited()
+                    continue
                 if phase == "capture_handoff":
                     owner._capture_waiting = True
                     owner._capture_turn.set()
@@ -9574,9 +9773,12 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                         owner._last_full_attempt = None
                     if phase in ("recovered_relay", "recovered_exact_relay"):
                         owner._pending_relay_recovery.add("relay")
+                    if phase == "recovered_relay_batch":
+                        owner._pending_relay_recovery.update({"relay", "other"})
+                        snapshot.recovery_relay_batch = Mock(return_value={"relay"})
                     health.return_value = {"consecutive_transport_failures": 0}
                     result = snapshot
-                    if phase == "recovered_exact_relay":
+                    if phase in ("recovered_exact_relay", "recovered_relay_batch"):
                         relay = SimpleNamespace(current_option="On")
                         result = SimpleNamespace(
                             **{
@@ -9596,11 +9798,21 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                     # Broad restoration is P1, not a queued P0 command.
                     self.assertFalse(owner._pending_names)
                     snapshot.recovery_inventory_names.assert_not_called()
-                    if phase in ("recovered_relay", "recovered_exact_relay"):
+                    if phase == "recovered_relay_batch":
+                        snapshot.recovery_relay_batch.assert_called_once_with(
+                            {"relay", "other"}, owner.telemetry.observed_inventory
+                        )
+                        self.assertEqual(
+                            read.call_args.kwargs["scope"].recovery_relays, {"relay"}
+                        )
+                        self.assertEqual(owner._pending_relay_recovery, {"other"})
+                        self.assertTrue(owner._control_recovery)
+                    elif phase in ("recovered_relay", "recovered_exact_relay"):
                         self.assertEqual(
                             read.call_args.kwargs["scope"].recovery_relays,
                             frozenset({"relay"}),
                         )
+                        self.assertIsNone(read.call_args.kwargs["background_gap"])
                         self.assertEqual(
                             owner._control_recovery, phase == "recovered_relay"
                         )
@@ -9608,6 +9820,10 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                             self.assertFalse(owner._pending_relay_recovery)
                     else:
                         self.assertTrue(read.call_args.kwargs["scope"].control_recovery)
+                        self.assertIs(
+                            read.call_args.kwargs["background_gap"],
+                            owner._background_read_gap,
+                        )
                         self.assertFalse(owner._control_recovery)
                     continue
                 if phase == "local_refusal":

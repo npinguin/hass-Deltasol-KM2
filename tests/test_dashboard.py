@@ -221,6 +221,8 @@ class DashboardTests(unittest.TestCase):
         for error in (
             "Mutation verified; dependent reconciliation incomplete",
             "Mutation verified; dependent native entities not ready",
+            "Mutation verified; HTTP renewal pending",
+            "Mutation verified; target telemetry unavailable",
             "Readback confirmed; live identity no longer current",
             "Configuration readback confirmed; change record pending",
         ):
@@ -231,6 +233,7 @@ class DashboardTests(unittest.TestCase):
             "Relay parameter is no longer supported",
             "Relay options changed; rediscover first",
             "Request rejected; dependent reconciliation incomplete",
+            "Previous mutation HTTP renewal pending; request not dispatched",
         ):
             self.assertEqual(classify(ValueError(error), True), "action_rejected")
         for error in (

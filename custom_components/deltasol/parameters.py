@@ -866,6 +866,38 @@ class RelayDiscovery:
             **self.configuration,
         }
 
+    def recovery_relay_batch(self, requested, inventory):
+        """Keep exact manual priority; bound other recovery to one live device."""
+        known = self.known_relays
+        observed = {
+            uid: cap
+            for uid in requested
+            if (cap := known.get(uid)) is not None and cap.matches(inventory)
+        }
+        if not observed:
+            # Keep the existing missing-owner/registration recovery path.
+            return set(requested)
+        manual = {
+            uid
+            for uid, cap in observed.items()
+            if cap.current_option not in (None, "Auto")
+        }
+        if manual:
+            return manual
+        # Older unverified observations precede recently recovered siblings.
+        # Prefer the controller on a tie; never invent a numeric batch limit.
+        first = min(
+            observed,
+            key=lambda uid: (
+                self.last_observation(uid)[1] or datetime.min.replace(tzinfo=UTC),
+                observed[uid].device != self.controller,
+                uid,
+            ),
+        )
+        return {
+            uid for uid, cap in observed.items() if cap.group == observed[first].group
+        }
+
     def recovery_setting_names(self):
         """Revalidate operating controls and their known controller context."""
         settings = tuple(cap.setting for cap in self.known_settings.values())
@@ -2022,7 +2054,7 @@ def _read_actor_dependencies(
             values.pop(name, None)
 
 
-def inactive_contracts(settings, values):
+def inactive_contracts(settings, values, *, inactive_relays=()):
     """Only classify inactive when every variant has a disproved live contract."""
     variants = {}
     for setting in settings:
@@ -2030,7 +2062,10 @@ def inactive_contracts(settings, values):
     return {
         name
         for name, candidates in variants.items()
-        if all(setting.inactive(values) for setting in candidates)
+        if all(
+            setting in inactive_relays or setting.inactive(values)
+            for setting in candidates
+        )
     }
 
 
@@ -2051,6 +2086,7 @@ def _read_settings(
     # actions independently verify the relay and the exact EM exception.
     contracts = tuple(settings)
     eligible = []
+    inactive_relays = []
     relay_reads = {}
     # The existing grant already owns all these reads. Group multiple
     # physical outputs on the same module so its registration flags and
@@ -2086,14 +2122,25 @@ def _read_settings(
                     numbers,
                 )
             relays = relay_reads[key]
-            if not any(
-                cap.group == group
-                and cap.number == setting.owner_relay
-                and cap.device == device
-                and cap.speed_control
-                and cap.current_option == "Auto"
-                for cap in relays.values()
-            ):
+            relay = next(
+                (
+                    cap
+                    for cap in relays.values()
+                    if cap.group == group
+                    and cap.number == setting.owner_relay
+                    and cap.device == device
+                ),
+                None,
+            )
+            if relay is None:
+                continue
+            if not relay.speed_control:
+                # A positively verified fixed output has no pump-speed
+                # controls. Unlike a missing observation or manual override,
+                # this disproves the speed contract for this live layout.
+                inactive_relays.append(setting)
+                continue
+            if relay.current_option != "Auto":
                 continue
         eligible.append(setting)
     settings = eligible
@@ -2104,6 +2151,13 @@ def _read_settings(
                 raise VBusError("Conflicting configuration parameter layout")
             expected[name] = index
     if not expected:
+        if reasons is not None:
+            reasons.update(
+                dict.fromkeys(
+                    inactive_contracts(contracts, {}, inactive_relays=inactive_relays),
+                    "inactive",
+                )
+            )
         return {}
     # Only an explicitly verified anchor in this same read-only grant
     # may replace the duplicate Schema check. All hashes and values still
@@ -2251,7 +2305,9 @@ def _read_settings(
         variants = {}
         for setting in contracts:
             variants.setdefault(setting.name, []).append(setting)
-        inactive = inactive_contracts(contracts, values)
+        inactive = inactive_contracts(
+            contracts, values, inactive_relays=inactive_relays
+        )
         for name, candidates in variants.items():
             if name in inactive:
                 reasons[name] = "inactive"

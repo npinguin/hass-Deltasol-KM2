@@ -1415,6 +1415,23 @@ class VBusPerformanceTest:
         self.samples = []
         if reason and self.commissioning_status == "running":
             self.commissioning_status = "deferred"
+        if (
+            self.periodic
+            and reason
+            in (
+                "transport_fault",
+                "release_unconfirmed",
+                "resync_required",
+                "http_not_current",
+                "http_renewal_timeout",
+            )
+            and not self.commissioning_retry_used
+        ):
+            # One retry through ordinary eligibility and load admission.
+            # Do not postpone a transiently interrupted periodic attempt
+            # for a week, or loop indefinitely on an unhealthy controller.
+            self.commissioning_retry_used = True
+            self.request()
         self._prune_rejections()
 
     def checkpoint(self, serial):

@@ -658,6 +658,8 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
                 setting, state, confirmed=bool(cap and availability == "available")
             )
             role, priority = capability_role(setting, state, depth)
+            if row.unique_id == f"{entry.entry_id}_configuration_discovery":
+                role = "configuration_discovery"
             if routes and all(
                 "/command/" in capability_identities.get(key, "")
                 for key, _, _ in routes
@@ -1241,11 +1243,14 @@ def action_error_code(error, dispatched):
         "Relay options changed; rediscover first",
         "Request rejected; dependent reconciliation incomplete",
         "Request rejected; dependent native entities not ready",
+        "Previous mutation HTTP renewal pending; request not dispatched",
     ):
         return "action_rejected"
     if message in (
         "Mutation verified; dependent reconciliation incomplete",
         "Mutation verified; dependent native entities not ready",
+        "Mutation verified; HTTP renewal pending",
+        "Mutation verified; target telemetry unavailable",
         "Readback confirmed; live identity no longer current",
         "Configuration readback confirmed; change record pending",
     ):
