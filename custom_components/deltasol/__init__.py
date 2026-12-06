@@ -319,6 +319,7 @@ async def _async_setup_coordinator(hass, config_entry, coordinator):
                 await _async_save_observations(runtime)
         else:
             await _async_save_observations(runtime)
+        await run_parameter_job(hass, coordinator.api.close_passive_connection)
 
     config_entry.async_on_unload(
         hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STOP, save_on_stop)
@@ -2041,6 +2042,7 @@ class DeltasolTelemetryCoordinator(DataUpdateCoordinator):
         self.telemetry_observations = {}
         self.source_routes = {}
         self._passive_catalog = None
+        self._passive_connection_task = None
         self.passive_observation = {"status": "not_started"}
         # Live alternative-route authority is never restored from checkpoint.
         self.fallback_keys = set()
@@ -2374,8 +2376,22 @@ class DeltasolTelemetryCoordinator(DataUpdateCoordinator):
             lambda: load_packet_catalog(path, acquire=True)
         )
 
+    def schedule_passive_connection(self):
+        """Use existing telemetry demand, never delay HTTP or a parameter grant."""
+        task = self._passive_connection_task
+        if (
+            not self._http_timing_allowed()
+            or (task is not None and not task.done())
+            or (not self.api.dedicated_passive_stream and task is None)
+        ):
+            return
+        self._passive_connection_task = self.hass.async_create_task(
+            run_parameter_job(self.hass, self.api.refresh_passive_connection)
+        )
+
     async def async_prepare_passive_observation(self):
         """Acquire the pinned metadata once, independently of parameter startup."""
+        self.schedule_passive_connection()
         self.passive_observation = {"status": "loading_catalog"}
         try:
             self._passive_catalog = await self.async_passive_catalog()
@@ -2429,7 +2445,11 @@ class DeltasolTelemetryCoordinator(DataUpdateCoordinator):
         }
         self.passive_observation = {
             "status": "observing" if packets else "waiting_for_broadcast",
-            "source": "shared_active_socket",
+            "source": (
+                "dedicated_passive_socket"
+                if self.api.dedicated_passive_stream
+                else "shared_active_socket"
+            ),
             "channel": 0,
             "packet_count": count,
             "route_count": len(packets),
@@ -2744,6 +2764,7 @@ class DeltasolTelemetryCoordinator(DataUpdateCoordinator):
                 stats["last_error"] = error
                 stats["comparable_poll_windows"] = 0
             if error is not None or completed:
+                self.schedule_passive_connection()
                 duration = round(monotonic() - started, 3)
                 stats["last_duration_seconds"] = duration
                 stats["maximum_duration_seconds"] = max(
@@ -5536,7 +5557,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                     guard()
                     self._check_open()
                     await run_parameter_job(
-                        self.hass, self.api.close_parameter_connection
+                        self.hass, self.api.begin_protocol_test
                     )
                     for cycle in range(repeats):
                         for kind, commands in groups:
@@ -5588,7 +5609,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                     result["status"] = "stopped" if stop.is_set() else "complete"
                 finally:
                     evidence = await run_parameter_job(
-                        self.hass, self.api.close_parameter_connection
+                        self.hass, self.api.end_protocol_test
                     )
                     if evidence is not None:
                         result["passive_final"] = evidence
@@ -5619,6 +5640,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             self._protocol_test_stop = None
             result["finished_at"] = datetime.now(UTC).isoformat()
             if not self.closing and not self.runtime.closing:
+                self.telemetry.schedule_passive_connection()
                 self.hass.async_create_task(self.async_request_refresh())
         return result
 
@@ -5663,7 +5685,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                         raise ValueError("Mode is not supported by this relay")
                     await self._async_post_write_recovery(new_request=True)
                     await run_parameter_job(
-                        self.hass, self.api.close_parameter_connection
+                        self.hass, self.api.begin_protocol_test
                     )
                     for cycle in range(repeats):
                         for kind, commands in groups:
@@ -5759,7 +5781,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                 finally:
                     # No test connection or paused admission survives any exit.
                     evidence = await run_parameter_job(
-                        self.hass, self.api.close_parameter_connection
+                        self.hass, self.api.end_protocol_test
                     )
                     if evidence is not None:
                         result["passive_final"] = evidence
@@ -5773,6 +5795,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             self._protocol_test_stop = None
             result["finished_at"] = datetime.now(UTC).isoformat()
             if not self.closing and not self.runtime.closing:
+                self.telemetry.schedule_passive_connection()
                 self.hass.async_create_task(self.async_request_refresh())
         return result
 
