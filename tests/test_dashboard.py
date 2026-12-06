@@ -219,7 +219,23 @@ class DashboardTests(unittest.TestCase):
             "action_rejected",
         )
         for error in (
+            "Mutation verified; dependent reconciliation incomplete",
+            "Mutation verified; dependent native entities not ready",
+            "Readback confirmed; live identity no longer current",
+            "Configuration readback confirmed; change record pending",
+        ):
+            self.assertEqual(
+                classify(ValueError(error), True), "action_confirmed_incomplete"
+            )
+        for error in (
+            "Relay parameter is no longer supported",
+            "Relay options changed; rediscover first",
+            "Request rejected; dependent reconciliation incomplete",
+        ):
+            self.assertEqual(classify(ValueError(error), True), "action_rejected")
+        for error in (
             "VBus write outcome uncertain: requested",
+            "VBus write outcome uncertain: partial; Mutation verified; dependent reconciliation incomplete",
             "VBus write acknowledgement differs",
             "VBus release not confirmed",
             "unexpected service failure",
