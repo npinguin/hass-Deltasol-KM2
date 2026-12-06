@@ -811,7 +811,10 @@ class VBusTests(unittest.TestCase):
                     )
                     self.assertFalse(session.release_failed)
                 else:
-                    with self.assertRaises(vbus.VBusTransientError), session.bus(ADDRESS):
+                    with (
+                        self.assertRaises(vbus.VBusTransientError),
+                        session.bus(ADDRESS),
+                    ):
                         pass
                     self.assertIsNone(session.release_confirmation)
                     self.assertTrue(session.release_failed)
