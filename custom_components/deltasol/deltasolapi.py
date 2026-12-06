@@ -214,6 +214,7 @@ class DeltasolApi:
         with self._http_lock:
             self._http_closed = True
             self._reset_http_connection()
+        self.close_passive_connection()
 
     def detect_product(self):
         with self._http_lock:
@@ -263,9 +264,18 @@ class DeltasolApi:
                         self.product_details["serial"] != product_details["serial"]
                         or self.product_details.get("product") != product
                     ):
+                        if self._parameters:
+                            self._parameters.fresh_grants = False
                         raise IntegrationError("RESOL gateway identity changed")
                     self.product = product
                     self.product_details = {**product_details, "product": product}
+                    if self._parameters:
+                        # Only the firmware with positive dual-stream field
+                        # evidence gets the new topology. Legacy stays intact.
+                        self._parameters.fresh_grants = (
+                            product == "km2"
+                            and product_details["version"] == "2.0.8"
+                        )
                     _LOGGER.debug(f"Product Details: {product_details}")
                 else:
                     error = "Your device was reachable but we could not correctly detect it, please file an issue at: https://github.com/dm82m/hass-Deltasol-KM2/issues/new/choose"
@@ -322,10 +332,39 @@ class DeltasolApi:
         product = self.product or (self.product_details or {}).get("product")
         return self._parameters is not None and product in ("km2", "dl2plus")
 
+    @property
+    def dedicated_passive_stream(self):
+        """The verified gateway transport policy, not measurement authority."""
+        return self._parameters is not None and self._parameters.fresh_grants
+
+    def refresh_passive_connection(self):
+        if self._parameters:
+            self._parameters.refresh_passive_connection()
+
+    def close_passive_connection(self):
+        if self._parameters:
+            self._parameters.close_passive()
+
     def passive_broadcast_snapshot(self):
-        """Observe broadcasts on the existing authenticated parameter socket."""
+        """Observe the selected reader; never complete an active request."""
         if self.supports_parameter_access:
             return self._parameters.broadcast_snapshot()
+        return None
+
+    def begin_protocol_test(self):
+        """Reserve the existing two-socket diagnostic topology."""
+        if self._parameters:
+            self._parameters.suspend_passive()
+            return self._parameters.close()
+        return None
+
+    def end_protocol_test(self):
+        """Drain diagnostic sockets before restoring passive observation."""
+        if self._parameters:
+            try:
+                return self._parameters.close()
+            finally:
+                self._parameters.resume_passive()
         return None
 
     def parameter_transport_health(self):
