@@ -3076,12 +3076,26 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             )
             and (name in names or previous.property_reasons.get(name) != reason)
         }
-        if failed:
-            self._pending_names.update(names | failed)
+        # A known dependent with no new observation is not reconciled
+        # merely because the scoped grant returned without throwing.
+        failed.update(snapshot.unresolved_control_reads(previous, names))
+        unresolved_owners = {
+            owner
+            for owner in owners
+            if owner in snapshot.cached_selectors
+            or (
+                (row := snapshot.selector_hints.get(owner)) is not None
+                and row.status not in ("read", "layout_mismatch")
+            )
+        }
+        if failed or unresolved_owners:
+            self._pending_names.difference_update(names)
+            self._pending_names.update(failed)
             self._pending_weekly_owners.update(owners)
             health = self.api.parameter_transport_health() or {}
-            if health.get("consecutive_transport_failures", 0):
-                self._request_control_recovery()
+            self._request_control_recovery(
+                scoped=not health.get("consecutive_transport_failures", 0)
+            )
             raise HomeAssistantError(f"{outcome}; dependent reconciliation incomplete")
         try:
             await self._async_wait_action_entities(
