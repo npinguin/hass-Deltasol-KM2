@@ -71,17 +71,59 @@ class VBusTests(unittest.TestCase):
             b"+OK\r\n",
             b"+DATA\r\n" + live_packet(),
         ]
-        with patch.object(vbus.socket, "create_connection", return_value=conn) as connect:
-            with vbus.open_passive_vbus("test-gateway", "test") as receive:
-                packet, received_at = receive()
-                self.assertEqual(packet.source, ADDRESS)
-                self.assertIsInstance(received_at, float)
+        with (
+            patch.object(vbus.socket, "create_connection", return_value=conn) as connect,
+            vbus.open_passive_vbus("test-gateway", "test") as receive,
+        ):
+            packet, received_at = receive()
+            self.assertEqual(packet.source, ADDRESS)
+            self.assertIsInstance(received_at, float)
         connect.assert_called_once_with(("test-gateway", vbus.VBUS_PORT), timeout=5)
         self.assertEqual(
             [call.args[0] for call in conn.sendall.call_args_list],
             [b"PASS test\r\n", b"DATA\r\n"],
         )
         conn.__exit__.assert_called_once()
+
+    def test_independent_java_wire_vectors_at_every_split(self):
+        # Golden inputs from resol-vbus-java PacketTest/TelegramTest.
+        packet_wire = bytes.fromhex(
+            "aa362335331034430d2a0004080c00671014181c00272024282c0067"
+            "3034383c00274044484c00675054585c00276064686c00677074787c0027"
+            "0004080c0f581014181c0f182024282c0f583034383c0f184044484c0f58"
+        )
+        telegram_wire = bytes.fromhex("aa7177112030251160182b040000000454")
+        datagram_wire = bytes.fromhex("aa362335332034433353300332630851")
+        expected = (
+            vbus.Packet(0x2336, 0x3335, 0x4334, bytes(range(0, 208, 4))),
+            vbus.Telegram(0x7771, 0x2011, 0x25, bytes.fromhex("6018ab04000000")),
+            vbus.Datagram(0x2336, 0x3335, 0x4334, 0x5333, 0x63328330),
+        )
+        wire = packet_wire + telegram_wire + datagram_wire
+        for split in range(len(wire) + 1):
+            with self.subTest(split=split):
+                conn = Mock()
+                conn.recv.side_effect = [
+                    chunk for chunk in (wire[:split], wire[split:]) if chunk
+                ]
+                session = vbus.VBusSession(conn)
+                self.assertEqual(
+                    tuple(session._next_live_frame(float("inf")) for _ in expected),
+                    expected,
+                )
+                self.assertFalse(session.buffer)
+        self.assertEqual(expected[-1].encode(), datagram_wire)
+
+    def test_telegram_does_not_confirm_release_or_active_reply(self):
+        telegram = bytes.fromhex("aa7177112030251160182b040000000454")
+        conn = Mock()
+        conn.recv.side_effect = [telegram + response(0x0100, 10, 7)]
+        session = vbus.VBusSession(conn)
+        self.assertEqual(session.read(ADDRESS, 10), 7)
+        conn.recv.side_effect = [telegram, TimeoutError()]
+        with self.assertRaises(TimeoutError):
+            session._wait_for_master(0x2011, 1)
+        self.assertIsNone(session.release_confirmation)
 
     def test_read_only_mapping_reuse_does_not_cache_values_or_cross_grants(self):
         session = vbus.VBusSession(Mock())

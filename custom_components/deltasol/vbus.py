@@ -105,6 +105,27 @@ class ParameterObservation:
     packed_words: tuple[int | None, ...] = ()
 
 
+def _checked(body):
+    """Validate seven-bit bytes including the VBus checksum."""
+    return all(byte < 128 for byte in body) and (sum(body) & 127) == 127
+
+
+def _restore_septet(low, septet):
+    """Restore original payload bytes, independently of field semantics."""
+    return bytes(byte | (((septet >> i) & 1) << 7) for i, byte in enumerate(low))
+
+
+def _decode_payload(frame, header_size, data_size):
+    """Decode checked payload groups shared by packets and telegrams."""
+    payload = bytearray()
+    for start in range(header_size, len(frame), data_size + 2):
+        row = frame[start : start + data_size + 2]
+        if not _checked(row):
+            raise VBusError("Invalid VBus payload frame")
+        payload.extend(_restore_septet(row[:data_size], row[data_size]))
+    return bytes(payload)
+
+
 @dataclass(frozen=True)
 class Datagram:
     """VBus 2.0 parameter datagram."""
@@ -132,14 +153,11 @@ class Datagram:
             len(frame) != 16
             or frame[0] != 0xAA
             or frame[5] != 0x20
-            or any(byte > 127 for byte in frame[1:])
-            or (sum(frame[1:]) & 127) != 127
+            or not _checked(frame[1:])
         ):
             raise VBusError("Invalid VBus datagram")
         destination, source, _, command = struct.unpack("<HHBH", frame[1:8])
-        payload = bytes(
-            byte | (((frame[14] >> i) & 1) << 7) for i, byte in enumerate(frame[8:14])
-        )
+        payload = _restore_septet(frame[8:14], frame[14])
         index, value = struct.unpack("<Hi", payload)
         return cls(destination, source, command, index, value)
 
@@ -160,8 +178,7 @@ class Packet:
             len(header) != 10
             or header[0] != 0xAA
             or header[5] != 0x10
-            or any(byte > 127 for byte in header[1:])
-            or (sum(header[1:]) & 127) != 127
+            or not _checked(header[1:])
         ):
             raise VBusError("Invalid VBus packet header")
         return 10 + 6 * header[8]
@@ -171,17 +188,38 @@ class Packet:
         """Validate every frame before restoring its septet-encoded payload."""
         if len(frame) != cls.size(frame[:10]):
             raise VBusError("Invalid VBus packet length")
-        payload = bytearray()
-        for start in range(10, len(frame), 6):
-            row = frame[start : start + 6]
-            if any(byte > 127 for byte in row) or (sum(row) & 127) != 127:
-                raise VBusError("Invalid VBus packet frame")
-            payload.extend(
-                byte | (((row[4] >> index) & 1) << 7)
-                for index, byte in enumerate(row[:4])
-            )
         destination, source, _, command = struct.unpack("<HHBH", frame[1:8])
-        return cls(destination, source, command, bytes(payload))
+        return cls(destination, source, command, _decode_payload(frame, 10, 4))
+
+
+@dataclass(frozen=True)
+class Telegram:
+    """Validated VBus 3.0 telegram; no implied semantic mapping."""
+
+    destination: int
+    source: int
+    command: int
+    payload: bytes
+
+    @staticmethod
+    def size(header):
+        """Return frame size from a complete, validated eight-byte header."""
+        if (
+            len(header) != 8
+            or header[0] != 0xAA
+            or header[5] != 0x30
+            or not _checked(header[1:])
+        ):
+            raise VBusError("Invalid VBus telegram header")
+        return 8 + 9 * ((header[6] >> 5) & 3)
+
+    @classmethod
+    def decode(cls, frame):
+        """Decode every seven-byte payload group."""
+        if len(frame) != cls.size(frame[:8]):
+            raise VBusError("Invalid VBus telegram length")
+        destination, source, _, command = struct.unpack("<HHBB", frame[1:7])
+        return cls(destination, source, command, _decode_payload(frame, 8, 7))
 
 
 def parameter_hash(name):
@@ -279,45 +317,18 @@ class VBusSession:
         self._line(deadline)
 
     def _datagram(self, deadline):
+        """Use the shared decoder; only a datagram can satisfy an active wait."""
         while True:
-            if monotonic() >= deadline:
-                raise VBusTransientError("VBus response timed out", "receive")
-            start = self.buffer.find(b"\xaa")
-            if start == -1:
-                self.buffer.clear()
-            elif start:
-                del self.buffer[:start]
-            if len(self.buffer) >= 6 and self.buffer[5] != 0x20:
-                # During acquisition distinguish a silent TCP stream from
-                # live VBus traffic without a usable offer. Count validated
-                # headers only; no payloads or device addresses are exported.
-                if self._acquiring and self.buffer[5] == 0x10:
-                    if len(self.buffer) < 10:
-                        self.buffer.extend(self._receive(deadline))
-                        continue
-                    header = self.buffer[:10]
-                    if (
-                        all(byte < 128 for byte in header[1:])
-                        and (sum(header[1:]) & 127) == 127
-                    ):
-                        source = int.from_bytes(header[3:5], "little")
-                        key = (
-                            "controller_live_headers"
-                            if source == self._acquisition_address
-                            else "other_live_headers"
-                        )
-                        self.acquisition_stats[key] += 1
-                del self.buffer[0]
-                continue
-            if len(self.buffer) >= 16:
-                try:
-                    packet = Datagram.decode(self.buffer[:16])
-                except VBusError:
-                    del self.buffer[0]
-                    continue
-                del self.buffer[:16]
-                return packet
-            self.buffer.extend(self._receive(deadline))
+            frame = self._next_live_frame(deadline)
+            if isinstance(frame, Datagram):
+                return frame
+            if self._acquiring and isinstance(frame, Packet):
+                key = (
+                    "controller_live_headers"
+                    if frame.source == self._acquisition_address
+                    else "other_live_headers"
+                )
+                self.acquisition_stats[key] += 1
 
     def receive_matching(self, predicate, timeout):
         """Ignore unrelated and corrupt frames until the bounded deadline."""
@@ -465,7 +476,7 @@ class VBusSession:
         return reply.value
 
     def _next_live_frame(self, deadline):
-        """Read one validated broadcast or datagram; resync at the next sync."""
+        """Read one validated wire frame; resync at the next sync."""
         while True:
             if monotonic() >= deadline:
                 raise TimeoutError("VBus response timed out")
@@ -478,21 +489,21 @@ class VBusSession:
                 self.buffer.extend(self._receive(deadline))
                 continue
             version = self.buffer[5]
-            if version == 0x10:
-                if len(self.buffer) < 10:
+            if version in (0x10, 0x30):
+                kind, header_size = (Packet, 10) if version == 0x10 else (Telegram, 8)
+                if len(self.buffer) < header_size:
                     self.buffer.extend(self._receive(deadline))
                     continue
                 try:
-                    size = Packet.size(self.buffer[:10])
+                    size = kind.size(self.buffer[:header_size])
                 except VBusError:
                     del self.buffer[0]
                     continue
-                decode = Packet.decode
+                decode = kind.decode
             elif version == 0x20:
                 size = 16
                 decode = Datagram.decode
             else:
-                # Unknown versions cannot supply a VBus 1.0 observation.
                 del self.buffer[0]
                 continue
             next_sync = self.buffer.find(b"\xaa", 1, size)
@@ -520,7 +531,7 @@ class VBusSession:
         deadline = monotonic() + timeout
         while True:
             frame = self._next_live_frame(deadline)
-            if isinstance(frame, Packet):
+            if isinstance(frame, (Packet, Telegram)):
                 return frame, self._received_at
 
     def _wait_for_master(self, address, timeout):
@@ -538,10 +549,10 @@ class VBusSession:
                         self.release_confirmation = "controller_offer"
                         return
                     self.other_release_offers += 1
-            elif frame.source == address:
+            elif isinstance(frame, Packet) and frame.source == address:
                 self.release_confirmation = "controller_live_packet"
                 return
-            else:
+            elif isinstance(frame, Packet):
                 self.other_live_packets += 1
 
     @contextmanager
