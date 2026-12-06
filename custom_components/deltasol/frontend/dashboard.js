@@ -1355,7 +1355,7 @@ class ResolDashboard extends HTMLElement {
   }
   protocolState(){
     this.protocolTests??=new Map();
-    if(!this.protocolTests.has(this.context))this.protocolTests.set(this.context,{script:"ACQUIRE\nGET CHANGESET\nGET\nRELEASE\nWAIT 1\nACQUIRE\nGET\nRELEASE",entity:"",repeats:1,reuse:true,isolate:false,passive:false,confirmed:false,running:false,result:null});
+    if(!this.protocolTests.has(this.context))this.protocolTests.set(this.context,{script:"ACQUIRE\nGET CHANGESET\nGET\nRELEASE\nWAIT 1\nACQUIRE\nGET\nRELEASE",entity:"",repeats:1,reuse:true,isolate:false,passive:false,confirmed:false,running:false,result:null,clipboardNotice:""});
     return this.protocolTests.get(this.context);
   }
   protocolView(){
@@ -1364,8 +1364,68 @@ class ResolDashboard extends HTMLElement {
     const relays=this.rows().filter(row=>row.role==="relay_mode"&&row.control);
     const disabled=state.running?"disabled":"";
     const check=(id,label,checked)=>'<label><input id="'+id+'" type="checkbox" '+(checked?"checked":"")+' '+disabled+'> '+escape(label)+'</label>';
-    const output=state.result?JSON.stringify(state.result,null,2):"";
-    return '<section class="card"><h2>VBus Protocol Test</h2><p>Real controller commands. Select a safe, non-critical relay. Normal active grants wait during the test; RX continues. Never test a hot solid-fuel installation. Stop does not undo a completed write.</p><div class="toolbar"><label>Relay <select id="protocol-relay" '+disabled+'><option value="">Select relay</option>'+relays.map(row=>'<option value="'+escape(row.entity_id)+'" '+(state.entity===row.entity_id?"selected":"")+'>'+escape(this.capabilityLabel(row))+' — '+escape(row.entity_id)+'</option>').join("")+'</select></label><label>Repeat <input id="protocol-repeats" type="number" min="1" max="10" value="'+escape(state.repeats)+'" '+disabled+'></label></div><div class="toolbar">'+check("protocol-reuse","Reuse TCP connection",state.reuse)+check("protocol-isolate","Isolate HTTP during protocol step",state.isolate)+check("protocol-passive","Independent passive KM2 observer (experimental)",state.passive)+'</div><p>ACQUIRE waits for a fresh offer and confirms the grant. GET / GET CHANGESET / SET mode / READBACK / EXPECT mode / RELEASE. WAIT seconds or LISTEN seconds outside a grant. SET always verifies readback; use only modes supported by the selected relay.</p><label for="protocol-script">Command sequence</label><textarea id="protocol-script" rows="10" maxlength="4096" style="width:100%;font-family:monospace" '+disabled+'>'+escape(state.script)+'</textarea><div class="toolbar">'+check("protocol-confirm","I confirm this relay is safe to test",state.confirmed)+'<button data-protocol-run '+(state.running||!state.entity||!state.confirmed?"disabled":"")+'>Start Test</button><button data-protocol-stop '+(!state.running?"disabled":"")+'>Stop Test</button><button data-protocol-export '+(!state.result?"disabled":"")+'>Export result</button></div><p role="status">'+escape(state.running?"Running — normal operation resumes automatically":state.result?.status||"Ready")+'</p><label for="protocol-output">RX / TX response trace</label><textarea id="protocol-output" rows="18" readonly style="width:100%;font-family:monospace">'+escape(output)+'</textarea></section>';
+    const output=this.protocolTrace(state.result);
+    return '<section class="card"><h2>VBus Protocol Test</h2><p>Real controller commands. Select a safe, non-critical relay. Normal active grants wait during the test; RX continues. Never test a hot solid-fuel installation. Stop does not undo a completed write.</p><div class="toolbar"><label>Relay <select id="protocol-relay" '+disabled+'><option value="">Select relay</option>'+relays.map(row=>'<option value="'+escape(row.entity_id)+'" '+(state.entity===row.entity_id?"selected":"")+'>'+escape(this.capabilityLabel(row))+' — '+escape(row.entity_id)+'</option>').join("")+'</select></label><label>Repeat <input id="protocol-repeats" type="number" min="1" max="10" value="'+escape(state.repeats)+'" '+disabled+'></label></div><div class="toolbar">'+check("protocol-reuse","Reuse TCP connection",state.reuse)+check("protocol-isolate","Isolate HTTP during protocol step",state.isolate)+check("protocol-passive","Independent passive KM2 observer (experimental)",state.passive)+'</div><p>ACQUIRE waits for a fresh offer and confirms the grant. GET / GET CHANGESET / SET mode / READBACK / EXPECT mode / RELEASE. WAIT seconds or LISTEN seconds outside a grant. SET always verifies readback; use only modes supported by the selected relay.</p><div class="toolbar"><label for="protocol-script">Command sequence</label><button data-protocol-clipboard="copy-script">Copy</button><button data-protocol-clipboard="paste" '+disabled+'>Paste</button><button data-protocol-clipboard="clear" '+disabled+'>Clear</button></div><textarea id="protocol-script" rows="10" maxlength="4096" style="width:100%;font-family:monospace" '+disabled+'>'+escape(state.script)+'</textarea><div class="toolbar">'+check("protocol-confirm","I confirm this relay is safe to test",state.confirmed)+'<button data-protocol-run '+(state.running||!state.entity||!state.confirmed?"disabled":"")+'>Start Test</button><button data-protocol-stop '+(!state.running?"disabled":"")+'>Stop Test</button><button data-protocol-export '+(!state.result?"disabled":"")+'>Export result</button></div><p role="status">'+escape(state.running?"Running — normal operation resumes automatically":state.result?.status||"Ready")+'</p><div class="toolbar"><label for="protocol-output">RX / TX response trace</label><button data-protocol-clipboard="copy-output" '+(!state.result?"disabled":"")+'>Copy</button><button data-protocol-clipboard="copy-json" '+(!state.result?"disabled":"")+'>Copy JSON</button></div><p role="status">'+escape(state.clipboardNotice||"")+'</p><textarea id="protocol-output" rows="18" readonly style="width:100%;font-family:monospace">'+escape(output)+'</textarea></section>';
+  }
+  protocolTrace(result){
+    if(!result)return "";
+    const lines=[String(result.status||"unknown").toUpperCase()];
+    const seen=new Set(), sent=new Map();
+    const hex=(value,width=4)=>value==null?"-":"0x"+Number(value).toString(16).toUpperCase().padStart(width,"0");
+    let epoch=0, baseline=null;
+    for(const step of result.steps||[]){
+      if(step.active&&!step.reused_tcp)epoch++;
+      lines.push("", "Cycle "+step.cycle+" — "+step.kind+(step.active?" — TCP "+(step.reused_tcp?"reused":"new"):""));
+      if(step.seconds!=null)lines.push("WAIT "+step.seconds+" s");
+      for(const row of step.steps||[])lines.push(row.command+(row.requested!=null?" "+row.requested:"")+(row.value!=null?" → "+row.value:""));
+      for(const frame of step.active?.frames||[]){
+        const key=JSON.stringify([epoch,frame.direction,frame.sequence,frame.monotonic]);
+        if(seen.has(key))continue;
+        seen.add(key);
+        baseline??=frame.monotonic;
+        const wire=frame.hex;
+        let disposition=frame.disposition;
+        if(wire&&frame.direction==="tx")sent.set(epoch+":"+wire,frame.monotonic);
+        else if(wire&&sent.has(epoch+":"+wire)&&frame.monotonic>=sent.get(epoch+":"+wire)&&frame.monotonic-sent.get(epoch+":"+wire)<=1)disposition="TX_ECHO";
+        lines.push("+"+(frame.monotonic-baseline).toFixed(3)+"s "+String(frame.direction).toUpperCase()+" "+hex(frame.source)+" → "+hex(frame.destination)+" v"+hex(frame.protocol,2)+" "+hex(frame.command)+(frame.index!=null?" idx="+frame.index:"")+(frame.value!=null?" value="+frame.value:"")+" "+disposition+(wire?" "+wire:""));
+      }
+      if(step.release_confirmation)lines.push("Release: "+step.release_confirmation);
+      if(step.acquisition)lines.push("Offers: "+step.acquisition.accepted_offers+" accepted / "+step.acquisition.stale_offers+" stale; grants: "+step.acquisition.confirmed_grants);
+    }
+    if(result.error)lines.push("Error: "+result.error);
+    if(result.phase)lines.push("Phase: "+result.phase);
+    return lines.join("\n");
+  }
+  async protocolClipboard(action,clipboard=globalThis.navigator?.clipboard){
+    const state=this.protocolState(),entry=this.context;
+    if(!this.current()?.engineering)return;
+    const input=()=>this.shadowRoot?.querySelector("#protocol-script");
+    const output=()=>this.shadowRoot?.querySelector("#protocol-output");
+    if((action==="paste"||action==="clear")&&state.running)return;
+    if(action==="clear"){
+      state.script="";state.confirmed=false;state.clipboardNotice="Commands cleared.";this.render();input()?.focus();return;
+    }
+    try{
+      if(action==="paste"){
+        if(!clipboard?.readText)throw new Error("Clipboard unavailable");
+        const value=await clipboard.readText();
+        if(this.context!==entry||state.running)return;
+        if(value.length>4096){state.clipboardNotice="Clipboard exceeds 4096 characters.";this.render();return;}
+        state.script=value;state.confirmed=false;state.clipboardNotice="Commands pasted.";this.render();input()?.focus();
+      }else{
+        const value=action==="copy-script"?state.script:action==="copy-json"?JSON.stringify(state.result,null,2):this.protocolTrace(state.result);
+        if(!clipboard?.writeText)throw new Error("Clipboard unavailable");
+        await clipboard.writeText(value);
+        state.clipboardNotice="Copied.";
+        if(this.context===entry)this.render();
+      }
+    }catch{
+      if(this.context!==entry)return;
+      state.clipboardNotice=action==="paste"?"Use the browser Paste command in the selected input.":action==="copy-json"?"Clipboard unavailable. Use Export result for full JSON.":"Text selected. Use the browser Copy command.";
+      this.render();
+      const field=action==="paste"||action==="copy-script"?input():output();
+      field?.focus();field?.select();
+    }
   }
   async protocolAction(stop=false){
     const state=this.protocolState(),entry=this.context;
@@ -1737,6 +1797,7 @@ class ResolDashboard extends HTMLElement {
     else if(d.preview!==undefined&&this.editor){this.action(this.row(this.editor.id),this.editor.windows.map(pair=>pair.join("-")).join(", "),true);}
     else if(d.save!==undefined&&this.editor?.review){this.action(this.row(this.editor.id),this.editor.review.value);}
     else if(d.reportRefresh!==undefined){this.engineering();}
+    else if(d.protocolClipboard!==undefined){this.protocolClipboard(d.protocolClipboard);}
     else if(d.protocolRun!==undefined){this.protocolAction();}
     else if(d.protocolStop!==undefined){this.protocolAction(true);}
     else if(d.protocolExport!==undefined){const result=this.protocolState().result;if(result){const url=URL.createObjectURL(new Blob([JSON.stringify(result,null,2)],{type:"application/json"}));const a=document.createElement("a");a.href=url;a.download="resol-protocol-test.json";a.click();setTimeout(()=>URL.revokeObjectURL(url),0);}}

@@ -765,3 +765,36 @@ test("protocol console requires Engineering and sends the selected bounded seque
   await p.protocolAction();
   assert.equal(calls.length,2);
 });
+
+
+test("protocol clipboard copies and pastes exact text without starting wire operations",async()=>{
+  const p=model(true,true);p.render=()=>{};
+  const s=p.protocolState(),calls=[];
+  p._hass.callWS=async()=>{throw new Error("unexpected wire action");};
+  const cb={writeText:async value=>calls.push(value),readText:async()=>"ACQUIRE\nGET CHANGESET\nRELEASE"};
+  await p.protocolClipboard("copy-script",cb);
+  assert.equal(calls[0],s.script);
+  s.confirmed=true;
+  await p.protocolClipboard("paste",cb);
+  assert.equal(s.script,"ACQUIRE\nGET CHANGESET\nRELEASE");
+  assert.equal(s.confirmed,false);
+  s.result={status:"complete",steps:[{cycle:1,kind:"grant",steps:[{command:"GET",value:"Auto"}]}]};
+  await p.protocolClipboard("copy-output",cb);
+  assert.ok(calls[1].includes("GET → Auto"));
+  await p.protocolClipboard("copy-json",cb);
+  assert.deepEqual(JSON.parse(calls[2]),s.result);
+  s.running=true;await p.protocolClipboard("clear",cb);assert.ok(s.script);
+  s.running=false;await p.protocolClipboard("clear",cb);assert.equal(s.script,"");
+  assert.ok(p.protocolView().includes('data-protocol-clipboard="paste"'));
+});
+test("compact trace distinguishes echo and does not repeat retained connection evidence",()=>{
+  const p=model(true,true);
+  const tx={direction:"tx",sequence:1,monotonic:10,source:32,destination:28946,protocol:32,command:1536,hex:"aa12",disposition:"send_attempt"};
+  const rx={...tx,direction:"rx",sequence:2,monotonic:10.018,disposition:"unmatched"};
+  const r={status:"complete",steps:[{cycle:1,kind:"grant",active:{frames:[tx,rx]}},{cycle:1,kind:"grant",reused_tcp:true,active:{frames:[tx,rx]}}]};
+  const trace=p.protocolTrace(r);
+  assert.equal(trace.split("TX_ECHO").length-1,1);
+  assert.equal(trace.split("send_attempt").length-1,1);
+  assert.ok(trace.includes("0x0600"));
+  assert.equal(r.steps[0].active.frames[1].disposition,"unmatched");
+});
