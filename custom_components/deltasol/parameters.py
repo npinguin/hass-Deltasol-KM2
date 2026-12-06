@@ -2461,15 +2461,18 @@ async def parameter_read_slot(
             if wakeup is not None and wakeup.is_set():
                 yield False
                 return
+            gap = minimum_gap() if callable(minimum_gap) else minimum_gap
             if probe_gap is not None:
                 delay = api.parameter_cooldown_remaining(probe_gap=probe_gap)
-            elif minimum_gap is None:
+            elif gap is None:
                 # A prioritized read still waits for the transport's base
                 # cooldown/backoff, without the optional background gap.
                 delay = api.parameter_cooldown_remaining()
             else:
                 delay = (
-                    api.parameter_cooldown_remaining(minimum_gap) if minimum_gap else 0
+                    api.parameter_cooldown_remaining(gap)
+                    if gap or callable(minimum_gap)
+                    else 0
                 )
             if budgeted:
                 budget_delay = api.parameter_load_wait()
@@ -2508,6 +2511,14 @@ async def refresh_relay_modes(
     owner = lock if lock is not None else nullcontext()
 
     async def read(operation):
+        spacing = 0
+
+        def current_gap():
+            nonlocal spacing
+            gap = background_gap() if callable(background_gap) else background_gap
+            spacing = gap or 0
+            return gap
+
         for delay in (
             (None,) if initial or interrupt_on_failure else (*RELAY_RETRY_DELAYS, None)
         ):
@@ -2515,7 +2526,7 @@ async def refresh_relay_modes(
                 async with parameter_read_slot(
                     owner,
                     telemetry.api,
-                    background_gap,
+                    current_gap if callable(background_gap) else background_gap,
                     budgeted=background_gap is not None,
                     defer_budget=bool(scope and scope.routine and progress),
                 ) as admitted:
@@ -2542,6 +2553,11 @@ async def refresh_relay_modes(
                             )
                             if sessions > 0:
                                 grant_metrics["sessions"] += sessions
+                                if callable(background_gap):
+                                    grant_metrics["spacing_seconds"] = (
+                                        grant_metrics.get("spacing_seconds", 0)
+                                        + sessions * spacing
+                                    )
                                 grant_metrics["elapsed_seconds"] += (
                                     monotonic() - started
                                 )

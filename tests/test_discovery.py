@@ -1661,7 +1661,10 @@ class StartupCommissioningTests(unittest.IsolatedAsyncioTestCase):
         )
         owner = SimpleNamespace(
             _operating_timing_cycles=[],
-            api=SimpleNamespace(parameter_timing=timing),
+            api=SimpleNamespace(
+                parameter_timing=timing,
+                parameter_transport_health=MagicMock(return_value={}),
+            ),
         )
         interval = namespace["_operational_refresh_interval"]
         lead = namespace["_operational_refresh_lead"]
@@ -1672,6 +1675,16 @@ class StartupCommissioningTests(unittest.IsolatedAsyncioTestCase):
         timing.return_value["cooldown_seconds"] = 10
         self.assertEqual(gap(owner), 10)
         timing.return_value["background_gap_seconds"] = 0
+        self.assertEqual(gap(owner), 0)
+        owner.api.parameter_transport_health.return_value = {
+            "phase_timings": {"session": {"last_seconds": 9}},
+            "last_release_confirmation": "controller_live_packet",
+            "consecutive_transport_failures": 0,
+        }
+        self.assertEqual(gap(owner), 5)
+        owner.api.parameter_transport_health.return_value[
+            "consecutive_transport_failures"
+        ] = 1
         self.assertEqual(gap(owner), 0)
         owner._operational_refresh_interval = types.MethodType(interval, owner)
         owner._operating_timing_cycles = [(8, 2), (12, 3)]

@@ -8913,6 +8913,7 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
             "timed_mixed_fallback",
             "timed_mixed_fallback_verified",
             "timed_missing_context",
+            "capture_handoff",
         ):
             with self.subTest(phase=phase):
                 owner = RelayOwner(
@@ -8943,6 +8944,8 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                     initial_refresh=False,
                     _observations_restored=True,
                     _routine_priority=None,
+                    _capture_waiting=False,
+                    _capture_turn=asyncio.Event(),
                     _commissioning=False,
                     _inventory_revision=0,
                     _last_full_attempt=99,
@@ -8970,6 +8973,12 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                 health = owner.api.parameter_transport_health
                 health.return_value = {"consecutive_transport_failures": 1}
                 owner._async_refresh_missing_measurements = AsyncMock()
+                if phase == "capture_handoff":
+                    owner._capture_waiting = True
+                    owner._capture_turn.set()
+                    self.assertIs(await refresh(owner), snapshot)
+                    owner._async_refresh_missing_measurements.assert_not_awaited()
+                    continue
                 if phase.startswith("http_outage"):
                     owner.telemetry.last_update_success = False
                     owner.telemetry.async_refresh = AsyncMock()
@@ -9774,7 +9783,7 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
             node
             for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
             if isinstance(node, ast.AsyncFunctionDef)
-            and node.name == "async_read_configuration_batch"
+            and node.name == "_async_capture_grant"
         )
         read = AsyncMock()
         namespace = {
@@ -9804,6 +9813,7 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
             telemetry=telemetry,
             _control_recovery=True,
             _pending_relay_recovery={"manual"},
+            _capture_turn=SimpleNamespace(wait=wait, clear=Mock()),
             has_priority_control_work=Mock(return_value=True),
             async_refresh=AsyncMock(),
         )
@@ -9811,12 +9821,52 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
             parameters.VBusTransientError, "Controller telemetry is unavailable"
         ):
             await asyncio.wait_for(
-                namespace["async_read_configuration_batch"](coordinator, None, ()),
+                namespace["_async_capture_grant"](coordinator, None, ()),
                 timeout=2,
             )
         self.assertEqual(checks, 2)
         read.assert_not_awaited()
         coordinator.async_refresh.assert_not_awaited()
+
+        # A completed ordinary turn wakes the exact waiting grant immediately,
+        # without waiting for the old periodic priority recheck.
+        namespace["parameter_read_slot"] = parameters.parameter_read_slot
+        coordinator._capture_turn = asyncio.Event()
+        coordinator.runtime.capture_wakeup = asyncio.Event()
+        coordinator.telemetry.last_update_success = True
+        coordinator.telemetry.data = {}
+        coordinator.last_update_success = True
+        coordinator._lock = asyncio.Lock()
+        coordinator._check_open = Mock()
+        coordinator._background_read_gap = Mock(return_value=0)
+        coordinator.api = SimpleNamespace(
+            parameter_cooldown_remaining=Mock(return_value=0),
+            parameter_load_wait=Mock(return_value=0),
+            read_configuration_batch=Mock(),
+        )
+        capture = SimpleNamespace(controller="owner", changeset=1, packed_days={})
+        read.return_value = {"value": 1}
+        task = asyncio.create_task(
+            namespace["_async_capture_grant"](coordinator, capture, {"value": 1})
+        )
+        await asyncio.sleep(0)
+        read.assert_not_awaited()
+        coordinator.has_priority_control_work.return_value = False
+        coordinator._capture_turn.set()
+        self.assertEqual(await asyncio.wait_for(task, timeout=1), {"value": 1})
+        read.assert_awaited_once()
+
+        # Stop remains distinct from granting permission to do a read.
+        read.reset_mock()
+        coordinator.has_priority_control_work.return_value = True
+        task = asyncio.create_task(
+            namespace["_async_capture_grant"](coordinator, capture, {"value": 1})
+        )
+        await asyncio.sleep(0)
+        coordinator.runtime.stop_capture = True
+        coordinator._capture_turn.set()
+        self.assertIsNone(await asyncio.wait_for(task, timeout=1))
+        read.assert_not_awaited()
 
     async def test_cancelled_executor_drains_before_releasing_ownership(self):
         started = asyncio.Event()

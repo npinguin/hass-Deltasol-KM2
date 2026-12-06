@@ -492,6 +492,7 @@ async def async_unload_entry(
         runtime.resume_on_load = not runtime.stop_capture
         runtime.stop_capture = True
         runtime.capture_wakeup.set()
+        runtime.vbus_coordinator._capture_turn.set()
     if runtime.parameter_start_task and not runtime.parameter_start_task.done():
         await runtime.parameter_start_task
     async with runtime.capture_lock:
@@ -1285,6 +1286,7 @@ async def _async_toggle_capture_locked(hass, entry, runtime):
     if runtime.capture_task and not runtime.capture_task.done():
         runtime.stop_capture = True
         runtime.capture_wakeup.set()
+        runtime.vbus_coordinator._capture_turn.set()
         runtime.notify_capture()
         return
     if (
@@ -2582,6 +2584,8 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
         self.initial_refresh = True
         self._observations_restored = False
         self._routine_priority = None
+        self._capture_waiting = False
+        self._capture_turn = asyncio.Event()
         self._pending_names = set()
         self._pending_relay_recovery = set()
         self._control_recovery = False
@@ -2675,11 +2679,23 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
     def _background_read_gap(self):
         timing = self.api.parameter_timing()
         gap = timing.get("background_gap_seconds")
-        return (
-            timing.get("cooldown_seconds", DISCOVERY_BATCH_GAP_SECONDS)
-            if gap is None
-            else gap
+        if gap is None:
+            gap = timing.get("cooldown_seconds", DISCOVERY_BATCH_GAP_SECONDS)
+        health = self.api.parameter_transport_health() or {}
+        service = (
+            health.get("phase_timings", {}).get("session", {}).get("last_seconds", 0)
         )
+        if (
+            service >= MIN_SCAN_INTERVAL
+            and health.get("last_release_confirmation")
+            and not health.get("consecutive_transport_failures", 0)
+        ):
+            # A long successful grant has consumed a full nominal polling
+            # period. Leave one bounded passive interval before more routine
+            # traffic. This is VBus service-based, not an HTTP deadline or
+            # an alteration of the verified minimum transport gap.
+            gap = max(gap, MIN_SCAN_INTERVAL)
+        return gap
 
     def _reset_operating_timing(self):
         self._operating_timing_context = None
@@ -2750,7 +2766,9 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
         if occupied <= 0 or elapsed <= 0:
             return
         self._operating_timing_pending.difference_update(renewed)
-        self._operating_timing_elapsed += elapsed + metrics["sessions"] * gap
+        self._operating_timing_elapsed += elapsed + metrics.get(
+            "spacing_seconds", metrics["sessions"] * gap
+        )
         self._operating_timing_occupied += occupied
         if self._operating_timing_pending:
             return
@@ -3278,7 +3296,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             async with parameter_read_slot(
                 self._lock,
                 self.api,
-                0 if http_failed else self._background_read_gap(),
+                0 if http_failed else self._background_read_gap,
                 budgeted=not http_failed,
                 defer_budget=not http_failed,
             ) as admitted:
@@ -3711,6 +3729,19 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             if not self.telemetry.last_update_success:
                 raise UpdateFailed("Controller telemetry is unavailable")
             if (
+                self._capture_waiting
+                and self._capture_turn.is_set()
+                and self.last_update_success
+                and self.data
+                and self.data.controller
+                == find_profile(self.telemetry.observed_inventory)[1]
+                and not self.has_priority_control_work()
+            ):
+                # A completed higher-priority turn handed one legal grant to
+                # the waiting capture. Do not start another ordinary turn
+                # ahead of it. New required recovery still takes precedence.
+                return self.data
+            if (
                 self._commissioning
                 and self.last_update_success
                 and self.data
@@ -3885,6 +3916,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                     self._last_full_attempt is not None
                     or previous.failed_objects
                     or timed
+                    or self._capture_waiting
                 ):
                     # Keep due control work and bounded inventory rotation on
                     # the same owner. Reserve only the optional rotation while
@@ -3917,7 +3949,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                                 http_failed=False,
                             )[1]
                         )
-                    rotate = full_due and not reserve
+                    rotate = full_due and not reserve and not self._capture_waiting
                     disabled = disabled_static_setting_names(
                         previous,
                         er.async_entries_for_config_entry(
@@ -3950,6 +3982,9 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                     # Keep previously verified failed controls in P1, ahead
                     # of optional failed discovery, with one bounded object turn.
                     objects, retry_names = previous.failed_recovery_scope(disabled)
+                    if self._capture_waiting and not retry_names:
+                        # Capture already owns optional inventory demand.
+                        objects = frozenset()
                     scope = RefreshScope(
                         objects=objects,
                         names=due.names | frozenset(resumed) | retry_names,
@@ -4051,6 +4086,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                 "sessions": 0,
                 "elapsed_seconds": 0.0,
                 "occupied_seconds": 0.0,
+                "spacing_seconds": 0.0,
                 "faulted": False,
                 "deferred": False,
             }
@@ -4069,7 +4105,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                     previous=baseline,
                     scope=active_scope,
                     background_gap=(
-                        self._background_read_gap()
+                        self._background_read_gap
                         if was_current
                         and not self.initial_refresh
                         and not recovering_controls
@@ -4116,7 +4152,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                                 "Controller parameter access is unavailable",
                                 "availability",
                             )
-                        if self.has_priority_control_work():
+                        if self.has_priority_control_work() or self._capture_waiting:
                             optional_scope = None
                     if optional_scope:
                         scope = optional_scope
@@ -4353,9 +4389,21 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
         finally:
             self._routine_priority = None
             self.initial_refresh = False
+            if self._capture_waiting:
+                # Notify and reserve one turn, instead of letting the next
+                # scheduled control poll overtake the waiting capture again.
+                self._capture_turn.set()
 
     async def async_read_configuration_batch(self, capture, names):
-        """Pause optional capture at grant boundaries during control recovery."""
+        """Admit one bounded capture grant through the same owner."""
+        self._capture_waiting = True
+        try:
+            return await self._async_capture_grant(capture, names)
+        finally:
+            self._capture_waiting = False
+            self._capture_turn.clear()
+
+    async def _async_capture_grant(self, capture, names):
         while not self.runtime.stop_capture:
             if not self.telemetry.last_update_success:
                 # An actual HTTP outage is not merely waiting for a grant.
@@ -4364,11 +4412,12 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                     "Controller telemetry is unavailable", "telemetry"
                 )
             if self.has_priority_control_work():
-                # Wait only for control work, not again before every healthy
-                # grant. The existing read slot already enforces the gap.
+                # A control turn wakes the waiting capture at its boundary.
+                # The bounded recheck also covers recovery without a turn.
+                self._capture_turn.clear()
                 try:
                     await asyncio.wait_for(
-                        self.runtime.capture_wakeup.wait(),
+                        self._capture_turn.wait(),
                         timeout=DISCOVERY_BATCH_GAP_SECONDS,
                     )
                 except TimeoutError:
@@ -4388,7 +4437,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             async with parameter_read_slot(
                 self._lock,
                 self.api,
-                self._background_read_gap(),
+                self._background_read_gap,
                 wakeup=self.runtime.capture_wakeup,
                 budgeted=True,
             ) as admitted:

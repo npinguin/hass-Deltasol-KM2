@@ -5003,23 +5003,27 @@ async def qualify(directory, phase):
 
         # Stop the actual HA process with an incomplete active capture. The
         # following restart phase must restore the same committed checkpoint.
-        with (
-            patch("custom_components.deltasol.discovery.BATCH_SIZE", 1),
-            patch("custom_components.deltasol.DISCOVERY_BATCH_GAP_SECONDS", 3),
-        ):
-            await hass.services.async_call(
-                "button", "press", {"entity_id": button}, blocking=True
-            )
-            capture = entry.runtime_data.capture
-            async with asyncio.timeout(20):
-                while capture.offset < 1:
-                    await asyncio.sleep(0.05)
+        with patch("custom_components.deltasol.discovery.BATCH_SIZE", 1):
+            runtime = entry.runtime_data
+            capture = await start_held_capture(hass, entry, button, after_offset=1)
             assert capture.status == "running" and capture.offset == 1
             marker = {"started_at": capture.started_at, "offset": capture.offset}
             (directory / "qualification-active.json").write_text(
                 json.dumps(marker), encoding="utf-8"
             )
-            await hass.async_stop(force=True)
+            stop_task = asyncio.create_task(hass.async_stop(force=True))
+            try:
+                async with asyncio.timeout(5):
+                    while not (
+                        runtime.closing
+                        or runtime.stop_capture
+                        or runtime.capture_task.cancelling()
+                    ):
+                        await asyncio.sleep(0.01)
+                assert not stop_task.done()
+            finally:
+                Peer.offer_release.set()
+                await stop_task
             stopped = True
         checkpoint = json.loads(
             (directory / ".storage" / f"deltasol.{entry.entry_id}.discovery").read_text(
@@ -9160,7 +9164,7 @@ async def await_native_control_recovery(relay, expected=(), *, timeout=90):
         ) from error
 
 
-async def start_held_capture(hass, entry, button):
+async def start_held_capture(hass, entry, button, *, after_offset=0):
     """Hold only the actual Discovery grant, never a background poll."""
     runtime = entry.runtime_data
     relay = vbus_owner(runtime)
@@ -9170,7 +9174,7 @@ async def start_held_capture(hass, entry, button):
 
     def hold_batch(*args, **kwargs):
         nonlocal armed
-        if not armed:
+        if not armed and runtime.capture.offset >= after_offset:
             armed = True
             Peer.offer_waiting.clear()
             Peer.offer_release.clear()
@@ -9184,7 +9188,19 @@ async def start_held_capture(hass, entry, button):
             await hass.services.async_call(
                 "button", "press", {"entity_id": button}, blocking=True
             )
-            assert await hass.async_add_executor_job(Peer.offer_waiting.wait, 10), {
+            async def wait_for_offer():
+                while not Peer.offer_waiting.is_set():
+                    if runtime.capture_task.done():
+                        runtime.capture_task.result()
+                        return False
+                    await asyncio.sleep(0.01)
+                return True
+
+            try:
+                offered = await asyncio.wait_for(wait_for_offer(), timeout=10)
+            except TimeoutError:
+                offered = False
+            assert offered and armed and Peer.owner.locked(), {
                 "capture_batch_armed": armed,
                 "capture_status": getattr(runtime.capture, "status", None),
                 "capture_offset": getattr(runtime.capture, "offset", None),
@@ -9196,6 +9212,19 @@ async def start_held_capture(hass, entry, button):
                 "pending_properties": len(relay._pending_names),
                 "pending_weekly_owners": len(relay._pending_weekly_owners),
                 "owner_locked": relay._lock.locked(),
+                "routine_priority": relay._routine_priority,
+                "capture_waiting": relay._capture_waiting,
+                "capture_turn": relay._capture_turn.is_set(),
+                "observations_restored": relay._observations_restored,
+                "restoration_names": sorted(
+                    relay.data.restoration_read_names(
+                        first_attempt=True,
+                        inventory=relay.telemetry.observed_inventory,
+                        catalog=relay._configuration_catalog(),
+                    )
+                ),
+                "load_wait": api.parameter_load_wait(),
+                "cooldown": api.parameter_cooldown_remaining(),
                 "transport": api.parameter_transport_health(),
             }
         assert entry.runtime_data is runtime
@@ -11069,7 +11098,6 @@ async def developer_smoke(directory, phase):
         Peer.events.clear()
         Peer.offer_waiting.clear()
         Peer.offer_release.clear()
-        Peer.hold_next_offer = True
         sessions_before = Peer.sessions
 
         async def select_option(entity_id, option):
@@ -11086,11 +11114,7 @@ async def developer_smoke(directory, phase):
         ):
             async with asyncio.timeout(45):
                 try:
-                    await hass.services.async_call(
-                        "button", "press", {"entity_id": button}, blocking=True
-                    )
-                    assert await asyncio.to_thread(Peer.offer_waiting.wait, 10)
-                    capture = runtime.capture
+                    capture = await start_held_capture(hass, entry, button)
                     assert capture.status == "running"
                     assert SELECT_UID in relay.data.capabilities, sorted(
                         relay.data.capabilities
