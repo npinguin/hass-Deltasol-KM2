@@ -500,8 +500,7 @@ class HttpTimingTests(unittest.TestCase):
                     self.assertEqual(timing.interval("gateway"), 6)
                     self.assertTrue(
                         all(
-                            sample["passed"]
-                            for sample in timing.latest["samples"][-2:]
+                            sample["passed"] for sample in timing.latest["samples"][-2:]
                         )
                     )
 
