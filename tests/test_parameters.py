@@ -9452,6 +9452,7 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
         )
         names = {
             "_async_update_data",
+            "withdraw_parameter_fallbacks",
             "_parameter_grant_failed",
             "has_priority_control_work",
             "_calibration_block_reason",
@@ -9515,6 +9516,9 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
             has_priority_control_work = namespace["has_priority_control_work"]
             _calibration_block_reason = namespace["_calibration_block_reason"]
 
+        class TelemetryOwner(SimpleNamespace):
+            withdraw_parameter_fallbacks = namespace["withdraw_parameter_fallbacks"]
+
         for phase in (
             "planning",
             "after_fallback",
@@ -9564,11 +9568,12 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                             active=False, live_timing_context=None
                         ),
                     ),
-                    telemetry=SimpleNamespace(
+                    telemetry=TelemetryOwner(
                         last_update_success=True,
                         observed_inventory=(),
                         entry_id="test",
                         fallback_keys=set(),
+                        async_update_listeners=Mock(),
                         data={},
                     ),
                     api=SimpleNamespace(
