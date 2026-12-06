@@ -5489,9 +5489,14 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
         self, address, script, repeats, reuse, isolate_http, passive, confirmed, timeout, guard
     ):
         """Run explicit raw commands independently of live HA parameter authority."""
-        groups = parse_protocol_test(script, raw_address=address)
-        if not 0 < address <= 0x7F7F or not 1 <= repeats <= 10 or not 0.1 <= timeout <= 5:
+        if (
+            not 0 < address <= 0x7F7F
+            or address & 0x8080
+            or not 1 <= repeats <= 10
+            or not 0.1 <= timeout <= 5
+        ):
             raise ValueError("Invalid controller address, repeat count or timeout")
+        groups = parse_protocol_test(script, raw_address=address)
         mutation = any(
             kind == "grant" and any(raw_mutation(frame) for frame, _ in commands)
             for kind, commands in groups
@@ -5564,9 +5569,14 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                     if attempted_mutation and self.data is not None:
                         # Raw values are evidence, not native control authority.
                         self._pending_relay_recovery.update(self.data.known_relays)
-                        self._pending_names.update(
+                        names = {
                             cap.setting.name for cap in self.data.known_settings.values()
-                        )
+                        }
+                        self._pending_names.update(names)
+                        snapshot = self.data.invalidate_configuration(names)
+                        for uid in tuple(snapshot.capabilities):
+                            snapshot = snapshot.invalidate_relay(uid, set())
+                        self.data = snapshot
                         self._command_only_bootstrapped = False
                         self.async_set_update_error(VBusError("Raw mutation requires native recovery"))
                         self._prioritize_control_recovery()

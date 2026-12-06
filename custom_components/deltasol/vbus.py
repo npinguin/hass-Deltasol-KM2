@@ -1099,13 +1099,13 @@ class VBusSession:
         except BaseException as error:
             self.phase_seconds["operation"] = monotonic() - started
             try:
-                self._release(master, single=True) if raw_test else self._release(master)
+                self._release(master, **({"single": True} if raw_test else {}))
             except (OSError, VBusError):
                 error.add_note("VBus bus release also failed")
             raise
         else:
             self.phase_seconds["operation"] = monotonic() - started
-            self._release(master, single=True) if raw_test else self._release(master)
+            self._release(master, **({"single": True} if raw_test else {}))
         finally:
             self._initial_changeset = None
             self._master_address = None
