@@ -1150,8 +1150,7 @@ class ResolDashboard extends HTMLElement {
     }
     return "";
   }
-  entityLink(row,body=""){
-    const label=this.capabilityLabel(row);
+  entityLink(row,body="",label=this.capabilityLabel(row)){
     return '<button class="inspect" title="'+escape(this.t("inspect")+": "+row.entity_id)+'" aria-label="'+escape(this.t("inspect")+": "+label)+'" data-inspect="'+escape(row.entity_id)+'">'+escape(label)+body+'</button>';
   }
   detail(row,control){
@@ -1497,9 +1496,9 @@ class ResolDashboard extends HTMLElement {
     const metric=(attrs,label,key,unit="")=>line(label,attrs[key],unit);
     const timestamp=raw=>raw?new Date(raw).toLocaleString(this.language()):null;
     const dateLine=(label,raw)=>line(label,timestamp(raw));
-    const details=(row,body)=>'<details data-disclosure="'+escape(JSON.stringify(["diagnostics",row.entity_id]))+'"><summary>'+escape(this.t("details"))+'</summary>'+body+'</details>';
-    const rates=a=>metric(a,"Error rate","error_rate_percent"," %")+metric(a,"Recent error rate","recent_error_rate_percent"," %")+metric(a,"Recent attempts","recent_error_rate_attempts");
-    const rateDetails=a=>metric(a,"Completed attempts","error_rate_attempts")+metric(a,"Recent failures","recent_error_rate_failures")+dateLine("Recent window start",a.recent_error_rate_from)+dateLine("Recent window end",a.recent_error_rate_to);
+    const details=(row,body,label="details")=>'<details data-disclosure="'+escape(JSON.stringify(["diagnostics",row.entity_id,label]))+'"><summary>'+escape(this.t(label))+'</summary>'+body+'</details>';
+    const rates=a=>metric(a,"Recent error rate","recent_error_rate_percent"," %")+metric(a,"Recent attempts","recent_error_rate_attempts");
+    const rateDetails=a=>metric(a,"Error rate","error_rate_percent"," %")+metric(a,"Completed attempts","error_rate_attempts")+metric(a,"Recent failures","recent_error_rate_failures")+dateLine("Recent window start",a.recent_error_rate_from)+dateLine("Recent window end",a.recent_error_rate_to);
     const stageTable=report=>{
       if(!report)return '<p class="muted">'+escape(this.t("not_confirmed"))+'</p>';
       return line("Release",report.release_version)+line("Finished",report.finished_at)+line("Result",report.status)+line("Stop reason",report.reason)+line("Maximum verified batch",report.maximum_verified_batch)+'<table><thead><tr><th>'+escape(this.t("Batch"))+'</th><th>'+escape(this.t("Passed / samples"))+'</th><th>'+escape(this.t("Mean (s)"))+'</th><th>'+escape(this.t("Failed sessions"))+'</th><th>'+escape(this.t("Release failures"))+'</th></tr></thead><tbody>'+Object.entries(report.stages||{}).map(([size,s])=>'<tr><td>'+escape(size)+'</td><td>'+escape(s.passed+" / "+s.samples)+'</td><td>'+escape(value(s.mean_seconds))+'</td><td>'+escape(s.failed_sessions)+'</td><td>'+escape(s.release_failures)+'</td></tr>').join("")+'</tbody></table>';
@@ -1508,30 +1507,37 @@ class ResolDashboard extends HTMLElement {
       const state=this.state(row),a=state?.attributes||{};
       let body=line(this.t("status"),state?.state);
       if(row.role==="http_communication"){
-        body+=rates(a)+metric(a,"Effective polling","effective_poll_interval_seconds"," s")+metric(a,"Average response","average_duration_seconds"," s")+metric(a,"Calibration","timing_status")+dateLine("Last recalibration",a.last_recalibration_at)+metric(a,"Calibration result","last_recalibration_result")+dateLine("Last verified profile",a.last_verified_at)+dateLine("Next recalibration",a.next_recalibration_at);
+        body+=rates(a)+metric(a,"Effective polling","effective_poll_interval_seconds"," s")+metric(a,"Average response","average_duration_seconds"," s");
+        const calibration=metric(a,"Calibration","timing_status")+metric(a,"Calibration result","last_recalibration_result")+dateLine("Last recalibration",a.last_recalibration_at)+dateLine("Last verified profile",a.last_verified_at)+dateLine("Next recalibration",a.next_recalibration_at);
         let technical=metric(a,"Previous verified polling","previous_verified_interval_seconds"," s")+[["Minimum polling (0 = automatic)","desired_poll_interval_seconds"," s"],["Actual request spacing","last_spacing_seconds"," s"],["Last response","last_duration_seconds"," s"],["Maximum response","maximum_duration_seconds"," s"],["Successful polls","successful_polls"],["Failed polls","failed_polls"],["Last successful poll","last_success_at"],["Last error","last_error"],["Recovery reason","recovery_reason"],["Reported fields","reported_field_count"],["Relevant fields","relevant_field_count"],["Unobserved module fields","unobserved_module_field_count"],["Cached relevant fields","cached_relevant_field_count"],["Maximum reported packet age","maximum_reported_packet_age_seconds"," s"],["Recommended polling","recommended_poll_interval_seconds"," s"],["Recommendation evidence","recommendation_status"],["Comparable normal polling windows","comparable_poll_windows"]].map(([label,key,unit])=>metric(a,label,key,unit)).join("");
         if(a.renewal_evidence)technical+=line("Sampled packets",a.renewal_evidence.compared_packets)+line("Renewed packets",a.renewal_evidence.renewed_packets)+line("Minimum sampled timestamp advance",a.renewal_evidence.minimum_advance_seconds," s")+line("Maximum sampled timestamp advance",a.renewal_evidence.maximum_advance_seconds," s");
         if(Object.keys(a.module_presence||{}).length)technical+='<h3>'+escape(this.t("Module presence"))+'</h3>'+Object.entries(a.module_presence).map(([address,status])=>line(address,status)).join("");
-        body+=details(row,rateDetails(a)+technical);
-        const button=rows.find(item=>item.role==="vbus_performance_test"&&item.kind==="button");
-        if(button)body+=this.detail(button,true);
+        body+=details(row,calibration,"Calibration")+details(row,rateDetails(a)+technical);
       }else if(row.role==="vbus_communication"){
-        body+=rates(a)+metric(a,"Connection reuse","connection_reuse_percent"," %");
-        if(a.post_write_recovery)body+=line("Post-write recovery",a.post_write_recovery.status)+dateLine("Last write release",a.post_write_recovery.released_at)+dateLine("Renewal completed",a.post_write_recovery.finished_at);
+        body+=rates(a);
+        if(a.post_write_recovery)body+=line("Post-write recovery",a.post_write_recovery.status);
         let technical=[["Successful sessions","successful_sessions"],["Failed sessions","failed_sessions"],["TCP connections","tcp_connections"],["Reused connections","reused_connections"],["Reads","read_requests"],["Lookups","lookup_requests"],["Release failures","release_failures"],["Resync attempts","read_resync_attempts"],["Last session","last_session_finished_at"]].map(([label,key,unit])=>metric(a,label,key,unit)).join("");
         if(a.last_failure)technical+=line("Last error",a.last_failure.error)+line("Failure phase",a.last_failure.phase)+line("Failure observed",a.last_failure.observed_at);
         technical+='<h3>'+escape(this.t("Session timings"))+'</h3>'+Object.entries(a.phase_timings||{}).map(([phase,t])=>line(phase,t.average_seconds," s")+ '<small>'+escape(this.t("Maximum"))+': '+escape(value(t.maximum_seconds," s"))+' · '+escape(this.t("Last"))+': '+escape(value(t.last_seconds," s"))+'</small>').join("");
         const timing=a.effective_timing||{},load=timing.communication_load||{};
-        body+=metric(load,"Communication load","observed_percent"," %")+metric(load,"Effective communication load","target_percent"," %");
+        body+=metric(load,"Communication load","observed_percent"," %");
+        if(timing.connection_retention)body+=metric(timing,"Active TCP","connection_retention");
+        else body+=metric(a,"Connection reuse","connection_reuse_percent"," %");
+        technical+=metric(load,"Effective communication load","target_percent"," %")+metric(a,"Connection reuse","connection_reuse_percent"," %");
+        if(a.post_write_recovery)technical+=dateLine("Last write release",a.post_write_recovery.released_at)+dateLine("Renewal completed",a.post_write_recovery.finished_at);
         technical+=metric(load,"Maximum communication load","maximum_percent"," %")+metric(load,"Benchmark communication load","benchmark_percent"," %")+metric(load,"Load observation window","window_seconds"," s")+metric(load,"Own grant time","occupied_seconds"," s")+metric(timing,"Operating refresh target","operational_target_seconds"," s")+metric(timing,"Coordinator refresh interval","coordinator_refresh_seconds"," s");
-        body+=metric(timing,"Effective cooldown","cooldown_seconds"," s")+metric(timing,"Effective background gap","effective_background_gap_seconds"," s")+metric(timing,"TCP idle timeout","idle_seconds"," s")+metric(a,"Effective batch limit","capture_batch_limit")+details(row,rateDetails(a)+metric(a,"Batch limit source","capture_batch_source")+technical);
+        technical+=metric(timing,"Effective cooldown","cooldown_seconds"," s")+metric(timing,"Effective background gap","effective_background_gap_seconds"," s")+(timing.connection_retention==="per_grant"?"":metric(timing,"TCP idle timeout","idle_seconds"," s"))+metric(a,"Effective batch limit","capture_batch_limit");
+        body+=details(row,rateDetails(a)+metric(a,"Batch limit source","capture_batch_source")+technical);
       }else if(row.role==="vbus_performance"){
-        body+=metric(a,"Calibration","commissioning_status")+dateLine("Last recalibration",a.last_recalibration_at)+metric(a,"Calibration result","last_recalibration_result")+dateLine("Last verified profile",a.last_verified_at)+dateLine("Next recalibration",a.next_due);
-        const technical=metric(a,"Latest attempt applied","last_recalibration_applied")+dateLine("Rejected profile",a.rejected_timing_at)+[["Periodic","periodic"],["Wait reason","wait_reason"],["Active samples","active_sample_count"],["Comparable context","comparable"],["Comparison evidence","comparison_status"]].map(([label,key])=>metric(a,label,key)).join("");
-        body+=details(row,technical+'<h3>'+escape(this.t("Latest benchmark"))+'</h3>'+stageTable(a.latest)+'<h3>'+escape(this.t("Previous benchmark"))+'</h3>'+stageTable(a.previous));
+        body+=metric(a,"Calibration result","last_recalibration_result")+dateLine("Last verified profile",a.last_verified_at);
+        const technical=metric(a,"Calibration","commissioning_status")+dateLine("Last recalibration",a.last_recalibration_at)+dateLine("Next recalibration",a.next_due)+metric(a,"Latest attempt applied","last_recalibration_applied")+dateLine("Rejected profile",a.rejected_timing_at)+[["Periodic","periodic"],["Wait reason","wait_reason"],["Active samples","active_sample_count"],["Comparable context","comparable"],["Comparison evidence","comparison_status"]].map(([label,key])=>metric(a,label,key)).join("");
+        body+=details(row,technical+'<h3>'+escape(this.t("Latest benchmark"))+'</h3>'+stageTable(a.latest)+'<h3>'+escape(this.t("Previous benchmark"))+'</h3>'+stageTable(a.previous),"Calibration");
+        const button=rows.find(item=>item.role==="vbus_performance_test"&&item.kind==="button");
+        if(button)body+=this.detail(button,true);
       }
-      return '<section class="card"><h2>'+this.entityLink(row)+'</h2>'+body+'</section>';
-    }).join("")+'</div>'+this.protocolView();
+      const label={http_communication:"HTTP Communication",vbus_communication:"VBus Communication",vbus_performance:"Communication calibration"}[row.role];
+      return '<section class="card"><h2>'+this.entityLink(row,"",label?this.t(label):this.capabilityLabel(row))+'</h2>'+body+'</section>';
+    }).join("")+'</div>'+(!rows.some(row=>row.role==="vbus_performance"&&row.kind!=="button")?rows.filter(row=>row.kind==="button"&&row.role==="vbus_performance_test").map(row=>'<section class="card">'+this.detail(row,true)+'</section>').join(""):"")+this.protocolView();
   }
   technicalDetails(rows,asset){
     const deferred=row=>row.role==="module_command"||row.availability==="module_not_observed"||row.availability==="input_unconfirmed"&&!row.renamed;
