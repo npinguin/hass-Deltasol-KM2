@@ -28,6 +28,7 @@ from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
 
 from . import measurement_value, reserved_temperature
+from .backup import MAX_SET_SIZE, BackupError, backup_report
 from .catalog import CatalogError, configuration_evidence, is_sensitive
 from .configuration import (
     ActorReferences,
@@ -44,8 +45,9 @@ from .diagnostics import (
     async_get_config_entry_diagnostics,
     menu_parameter_reason,
     selector_wait_reason,
+    snapshot_capture,
 )
-from .parameters import find_profile, http_field_identity
+from .parameters import device_inventory, find_profile, http_field_identity
 from .sensor import (
     canonical_sensor_groups,
     canonical_sensor_primary,
@@ -1016,6 +1018,63 @@ async def ws_engineering(hass, connection, msg):
     connection.send_result(msg["id"], payload)
 
 
+@websocket_api.require_admin
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): "deltasol/dashboard/backup",
+        vol.Required("entry_id"): str,
+        vol.Optional("native_set"): vol.All(str, vol.Length(max=MAX_SET_SIZE)),
+    }
+)
+@websocket_api.async_response
+async def ws_backup(hass, connection, msg):
+    """Export observed configuration or compare an uploaded native SET read-only."""
+    entry = hass.config_entries.async_get_entry(msg["entry_id"])
+    if not engineering_enabled(entry, connection.user):
+        connection.send_error(msg["id"], "not_allowed", "Engineering is not enabled")
+        return
+    runtime = entry.runtime_data
+    capture = snapshot_capture(runtime.capture)
+    relay = runtime.vbus_coordinator
+    telemetry = runtime.coordinator
+    discovery = relay.data if relay else None
+    controller = find_profile(device_inventory(telemetry.data))[1]
+    current = bool(
+        telemetry.last_update_success
+        and capture
+        and not runtime.capture_needs_confirmation
+        and capture.controller == controller
+        and relay
+        and relay.last_update_success
+        and discovery
+        and discovery.controller == controller
+        and discovery.changeset == capture.changeset
+    )
+    try:
+        # Capture the immutable observations before leaving the HA thread.
+        def build():
+            native = (
+                base64.b64decode(msg["native_set"], validate=True)
+                if "native_set" in msg
+                else None
+            )
+            return pack_engineering_report(backup_report(capture, current, native))
+
+        payload = await hass.async_add_executor_job(build)
+    except (BackupError, CatalogError, ValueError, HomeAssistantError):
+        connection.send_error(
+            msg["id"], "backup_unavailable", "Invalid SET or unavailable capture"
+        )
+        return
+    if (
+        not engineering_enabled(entry, connection.user)
+        or entry.runtime_data is not runtime
+    ):
+        connection.send_error(msg["id"], "not_allowed", "Engineering is not enabled")
+        return
+    connection.send_result(msg["id"], payload)
+
+
 def pack_engineering_report(report, catalog=None, discovery=None):
     """Project static metadata, intern and compress the read-only report."""
     if catalog and discovery and discovery.profile:
@@ -1413,6 +1472,7 @@ async def async_setup_dashboard(hass, entry_id):
             websocket_api.async_register_command(hass, ws_dashboard_list)
             websocket_api.async_register_command(hass, ws_dashboard_subscribe)
             websocket_api.async_register_command(hass, ws_engineering)
+            websocket_api.async_register_command(hass, ws_backup)
             websocket_api.async_register_command(hass, ws_action)
 
             async def reviewed_weekly_action(call):
