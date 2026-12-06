@@ -986,6 +986,8 @@ class VBusTests(unittest.TestCase):
                     session.acquisition_stats,
                     {
                         "received_bytes": len(traffic) if chunks else 0,
+                        "master_address": ADDRESS,
+                        "target_address": ADDRESS,
                         "controller_live_headers": int(bool(chunks)),
                         "other_live_headers": 0,
                         "non_offer_datagrams": int(bool(chunks)),
