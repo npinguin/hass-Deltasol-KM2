@@ -1442,15 +1442,21 @@ def open_vbus(host, password, *, continuous=True, test_route=None):
 
 
 @contextmanager
-def open_passive_vbus(host, password, *, trace=False, test_route=None):
-    """Own a dedicated authenticated socket and expose only broadcast receive.
+def open_passive_vbus(
+    host, password, *, trace=False, test_route=None, broadcast=False
+):
+    """Expose receive-only access to the existing decoder, never a VBus writer.
 
-    The caller continuously consumes the socket; no background reader or
-    response waiter competes for its bytes. The existing active parameter
-    session retains exclusive grant and transaction ownership.
+    A continuous production reader exposes the existing bounded route snapshot.
+    Explicit engineering traces retain raw evidence; the legacy synchronous
+    packet consumer remains available. Each socket has exactly one reader.
     """
-    with open_vbus(host, password, continuous=trace, test_route=test_route) as session:
+    with open_vbus(
+        host, password, continuous=trace or broadcast, test_route=test_route
+    ) as session:
         if trace:
             yield lambda: session.wire_diagnostics(include_test=True)
+        elif broadcast:
+            yield session.broadcast_snapshot
         else:
             yield session.receive_packet
