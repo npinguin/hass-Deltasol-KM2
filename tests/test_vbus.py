@@ -6,6 +6,7 @@ import sys
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from time import monotonic
 from unittest.mock import MagicMock, Mock, patch
 
 SOURCE = Path(__file__).resolve().parents[1] / "custom_components/deltasol/vbus.py"
@@ -210,6 +211,55 @@ class VBusTests(unittest.TestCase):
                 # Consume the final copied reply and subsequent broadcast.
                 self.assertEqual(receive()[0].source, ADDRESS)
             result.result(timeout=5)
+
+    def test_active_reader_preserves_fresh_idle_offer_and_rejects_old_reply(self):
+        active, peer = socket.socketpair()
+        session = vbus.VBusSession(active)
+        with active, peer:
+            session.start_reader()
+            try:
+                # The old response and first half of a second response are
+                # already in ingress before the request boundary.
+                reply = response(0x0100, 10, 7)
+                peer.sendall(reply + reply[:8])
+                deadline = monotonic() + 2
+                with session._reader_condition:
+                    self.assertTrue(
+                        session._reader_condition.wait_for(
+                            lambda: session._sequence == 1, timeout=2
+                        )
+                    )
+                self.assertLess(monotonic(), deadline)
+
+                def respond():
+                    peer.settimeout(2)
+                    self.assertEqual(
+                        vbus.Datagram.decode(peer.recv(16)),
+                        vbus.Datagram(ADDRESS, 0x20, 0x0300, 10),
+                    )
+                    peer.sendall(reply[8:] + response(0x0100, 10, 42))
+
+                with ThreadPoolExecutor(max_workers=1) as executor:
+                    future = executor.submit(respond)
+                    self.assertEqual(session.read(ADDRESS, 10), 42)
+                    future.result(timeout=3)
+                # Idle offers remain observable; checking the socket does not
+                # consume or relabel them.
+                peer.sendall(response(0x0500))
+                with session._reader_condition:
+                    self.assertTrue(
+                        session._reader_condition.wait_for(
+                            lambda: session._sequence == 4, timeout=2
+                        )
+                    )
+                session.prepare_for_grant()
+                self.assertEqual(
+                    session.receive_matching(lambda p: p.command == 0x0500, 1),
+                    vbus.Datagram(0x20, ADDRESS, 0x0500),
+                )
+            finally:
+                session.stop_reader()
+            self.assertFalse(session._reader.is_alive())
 
     def test_read_only_mapping_reuse_does_not_cache_values_or_cross_grants(self):
         session = vbus.VBusSession(Mock())

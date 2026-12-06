@@ -8249,7 +8249,7 @@ class ParameterTests(unittest.TestCase):
             for _ in range(3):
                 self.api._read_only_session(0x7112, lambda session: 42)
             self.connect.assert_called_once()
-            self.assertEqual(self.session.discard_idle_data.call_count, 2)
+            self.assertEqual(self.session.prepare_for_grant.call_count, 2)
             health = self.api.transport_health()
             self.assertEqual(health["sessions"], 3)
             self.assertEqual(health["tcp_connections"], 1)
@@ -8317,7 +8317,7 @@ class ParameterTests(unittest.TestCase):
                 self.api._read_only_session(0x7112, lambda session: 42)
             self.connect.assert_called_once()
             self.ctx.__exit__.assert_not_called()
-            self.session.discard_idle_data.side_effect = parameters.VBusTransientError(
+            self.session.prepare_for_grant.side_effect = parameters.VBusTransientError(
                 "VBus connection closed", "receive"
             )
             self.api._read_only_session(0x7112, lambda session: 42)
