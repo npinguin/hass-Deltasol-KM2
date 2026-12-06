@@ -389,9 +389,11 @@ class VBusTests(unittest.TestCase):
                 conn.recv.side_effect = [
                     response(0x0100, 0, changeset)
                     + b"".join(response(0x0100 | n, index, -1) for n in range(3)),
-                    response(0x1301, value=flags)
-                    if flags is not None
-                    else TimeoutError(),
+                    *(
+                        [response(0x1301, value=flags)]
+                        if flags is not None
+                        else [TimeoutError(), TimeoutError(), TimeoutError()]
+                    ),
                 ]
                 with self.assertRaises(vbus.VBusError) as raised:
                     vbus.VBusSession(conn).write_packed_verified(
@@ -408,7 +410,8 @@ class VBusTests(unittest.TestCase):
                 ]
                 self.assertEqual(
                     [p.command for p in sent],
-                    [0x0300, 0x0300, 0x0301, 0x0302, 0x1300],
+                    [0x0300, 0x0300, 0x0301, 0x0302]
+                    + [0x1300] * (3 if flags is None else 1),
                 )
 
     def test_bulk_packed_stale_or_noop_never_begins_transaction(self):
@@ -482,21 +485,31 @@ class VBusTests(unittest.TestCase):
 
     def test_discovery_releases_bus_on_failure(self):
         conn = Mock()
-        conn.recv.side_effect = [response(0x0500), b"", live_packet()]
+        conn.recv.side_effect = [
+            response(0x0500),
+            response(0x0100, 0, 12345),
+            b"",
+            live_packet(),
+        ]
         session = vbus.VBusSession(conn)
         with self.assertRaises(vbus.VBusError), session.bus(ADDRESS):
-            session.read(ADDRESS, 0)
+            session.read(ADDRESS, 1)
         packet = vbus.Datagram.decode(conn.sendall.call_args.args[0])
         self.assertEqual(packet.command, 0x0600)
 
     def test_release_retries_only_release_on_silence(self):
         conn = Mock()
-        conn.recv.side_effect = [response(0x0500), TimeoutError(), live_packet()]
+        conn.recv.side_effect = [
+            response(0x0500),
+            response(0x0100, 0, 12345),
+            TimeoutError(),
+            live_packet(),
+        ]
         session = vbus.VBusSession(conn)
         with session.bus(ADDRESS):
             pass
         sent = [vbus.Datagram.decode(c.args[0]) for c in conn.sendall.call_args_list]
-        self.assertEqual([p.command for p in sent], [0x0600, 0x0600])
+        self.assertEqual([p.command for p in sent], [0x0300, 0x0600, 0x0600])
         self.assertEqual(session.release_attempts, 2)
         self.assertFalse(session.release_failed)
 
@@ -506,6 +519,7 @@ class VBusTests(unittest.TestCase):
         other = b"\xaa" + header + bytes([127 - (sum(header) & 127)])
         conn.recv.side_effect = [
             response(0x0500),
+            response(0x0100, 0, 12345),
             other,
             TimeoutError(),
             live_packet(),
@@ -521,7 +535,12 @@ class VBusTests(unittest.TestCase):
             with self.subTest(destination=destination):
                 conn = Mock()
                 offer = vbus.Datagram(destination, ADDRESS, 0x0500).encode()
-                conn.recv.side_effect = [response(0x0500), offer[:9], offer[9:]]
+                conn.recv.side_effect = [
+                    response(0x0500),
+                    response(0x0100, 0, 12345),
+                    offer[:9],
+                    offer[9:],
+                ]
                 session = vbus.VBusSession(conn)
                 with session.bus(ADDRESS):
                     pass
@@ -538,6 +557,7 @@ class VBusTests(unittest.TestCase):
                 conn = Mock()
                 conn.recv.side_effect = [
                     response(0x0500),
+                    response(0x0100, 0, 12345),
                     offer,
                     TimeoutError(),
                     TimeoutError(),
@@ -555,6 +575,7 @@ class VBusTests(unittest.TestCase):
             conn = Mock()
             conn.recv.side_effect = [
                 response(0x0500),
+                response(0x0100, 0, 12345),
                 response(0x0100, 1321, wanted),
                 response(0x0100, 0, 12345),
                 response(0x0100, 1321, wanted),
@@ -569,15 +590,16 @@ class VBusTests(unittest.TestCase):
                 vbus.Datagram.decode(c.args[0]) for c in conn.sendall.call_args_list
             ]
             self.assertEqual(
-                [p.command for p in sent], [0x0200, 0x0300, 0x0300, 0x0600]
+                [p.command for p in sent], [0x0300, 0x0200, 0x0300, 0x0300, 0x0600]
             )
-            self.assertEqual(sent[0].value, wanted)
+            self.assertEqual(sent[1].value, wanted)
             self.assertEqual(session.release_confirmation, "controller_offer")
 
     def test_release_retry_does_not_repeat_verified_write(self):
         conn = Mock()
         conn.recv.side_effect = [
             response(0x0500),
+            response(0x0100, 0, 12345),
             response(0x0100, 1321, 2),
             response(0x0100, 0, 12345),
             response(0x0100, 1321, 2),
@@ -589,7 +611,7 @@ class VBusTests(unittest.TestCase):
             session.write_verified(ADDRESS, 1321, 2, 12345)
         sent = [vbus.Datagram.decode(c.args[0]) for c in conn.sendall.call_args_list]
         self.assertEqual(
-            [p.command for p in sent], [0x0200, 0x0300, 0x0300, 0x0600, 0x0600]
+            [p.command for p in sent], [0x0300, 0x0200, 0x0300, 0x0300, 0x0600, 0x0600]
         )
 
     def test_release_resyncs_after_truncated_frame(self):
@@ -598,6 +620,7 @@ class VBusTests(unittest.TestCase):
         truncated = b"\xaa" + header + bytes([127 - (sum(header) & 127)])
         conn.recv.side_effect = [
             response(0x0500),
+            response(0x0100, 0, 12345),
             truncated + live_packet()[:6],
             live_packet()[6:],
         ]
@@ -635,9 +658,52 @@ class VBusTests(unittest.TestCase):
                 )
                 conn.sendall.assert_not_called()
 
+    def test_offer_without_changeset_response_never_releases_or_writes(self):
+        conn = Mock()
+        conn.recv.side_effect = [response(0x0500), TimeoutError(), live_packet()]
+        session = vbus.VBusSession(conn)
+        with (
+            self.assertRaisesRegex(vbus.VBusTransientError, "acquisition"),
+            session.bus(ADDRESS),
+        ):
+            self.fail("Offer alone cannot authorize an operation")
+        sent = [
+            vbus.Datagram.decode(call.args[0]) for call in conn.sendall.call_args_list
+        ]
+        self.assertEqual([(p.command, p.index) for p in sent], [(0x0300, 0)])
+        self.assertEqual(session.release_attempts, 0)
+        self.assertEqual(session.grant_intervals, [])
+
+    def test_read_retry_follows_reference_and_resynchronizes(self):
+        conn = Mock()
+        conn.recv.side_effect = [
+            TimeoutError(),
+            TimeoutError(),
+            response(0x0100, 1321, vbus.parameter_hash(NAME)),
+            response(0x0100, 1321, vbus.parameter_hash(NAME)),
+            response(0x0100, 0, 12345),
+            response(0x0100, 1321, 2),
+        ]
+        session = vbus.VBusSession(conn)
+        self.assertEqual(session.resolve(ADDRESS, NAME), 1321)
+        self.assertEqual(session.read(ADDRESS, 0), 12345)
+        self.assertEqual(session.read(ADDRESS, 1321), 2)
+        sent = [
+            vbus.Datagram.decode(call.args[0]) for call in conn.sendall.call_args_list
+        ]
+        self.assertEqual(
+            [p.command for p in sent], [0x1100, 0x1100, 0x1100, 0x0300, 0x0300]
+        )
+        self.assertEqual(session.lookup_requests, 3)
+
     def test_release_unconfirmed_preserves_failure(self):
         conn = Mock()
-        conn.recv.side_effect = [response(0x0500), TimeoutError(), TimeoutError()]
+        conn.recv.side_effect = [
+            response(0x0500),
+            response(0x0100, 0, 12345),
+            TimeoutError(),
+            TimeoutError(),
+        ]
         session = vbus.VBusSession(conn)
         with self.assertRaises(vbus.VBusTransientError), session.bus(ADDRESS):
             pass
@@ -650,6 +716,7 @@ class VBusTests(unittest.TestCase):
             b"+HELLO\r\n",
             b"+OK\r\n",
             b"+DATA\r\n" + response(0x0500),
+            response(0x0100, 0, 12345),
             live_packet(),
         ]
         session = vbus.VBusSession(conn)
@@ -872,4 +939,4 @@ class ObservationTests(unittest.TestCase):
             raised.exception.evidence(),
             {"phase": "response", "command": "0x1100", "reference_index": 86},
         )
-        self.assertEqual(conn.sendall.call_count, 1)
+        self.assertEqual(conn.sendall.call_count, 3)
