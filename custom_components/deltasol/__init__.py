@@ -2908,7 +2908,6 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             or not self.telemetry.has_action_identity(verified, self.telemetry.data)
         ):
             error = uncertain or VBusError("Readback confirmed")
-            self.async_set_update_error(error)
             if (
                 not self.closing
                 and not self.runtime.closing
@@ -2917,18 +2916,15 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                 and verified.controller == self.data.controller
                 and verified.changeset == self.data.changeset
             ):
-                # Preserve confirmed evidence for the same existing property.
-                # The failed coordinator still grants no live authority.
-                if unique_id in self.data.configuration:
-                    self._pending_names.add(verified.setting.name)
-                    self._pending_weekly_owners.update(verified.owners)
-                else:
-                    self._pending_relay_recovery.add(unique_id)
+                # Keep the actual readback as historical evidence if its
+                # owner is no longer live. A missing module is not a failure
+                # of the other positively identified controls.
                 self.data = self.data.after_action(verified, dependents)
                 self._pending_names.update(dependents)
                 self._pending_weekly_owners.update(owners)
-                self._request_control_recovery()
-                self.async_update_listeners()
+                self._invalidate_uncertain_control(unique_id, verified, error)
+            else:
+                self.async_set_update_error(error)
             raise HomeAssistantError(
                 f"{error}; live identity no longer current"
             ) from error
@@ -3038,7 +3034,10 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                 # owner. Withdraw live authority, retaining only read demand.
                 self.async_set_update_error(error)
                 self._request_control_recovery()
-            elif isinstance(error, VBusTransientError) and observed == identity:
+            elif observed == identity and (
+                isinstance(error, VBusTransientError)
+                or ERROR_CODES.get(str(error)) in ("unsupported_parameter", "read_refused")
+            ):
                 self._request_control_recovery()
             else:
                 self.async_set_update_error(error)
@@ -4733,12 +4732,9 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                 # A non-relay mutation can also have completed after its
                 # caller was cancelled. Recover read-only, never replay.
                 if not self.closing and not self.runtime.closing:
-                    self._pending_names.add(capability.setting.name)
-                    self._pending_weekly_owners.update(capability.owners)
-                    self.async_set_update_error(
-                        VBusError("Configuration outcome uncertain")
+                    self._invalidate_uncertain_control(
+                        unique_id, capability, VBusError("Configuration outcome uncertain")
                     )
-                    self._request_control_recovery()
                 raise
             except ConfigurationConstraintRejected:
                 # No command was sent and the bus was released. Revalidate
@@ -4760,6 +4756,23 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                     else None
                 )
                 if verified is None or verified.value is None:
+                    code = ERROR_CODES.get(str(error))
+                    cause_code = ERROR_CODES.get(str(error.__cause__))
+                    if cause_code not in (
+                        "authentication", "invalid_credentials", "changeset_changed",
+                        "unsupported_layout", "unknown_changeset",
+                    ) and (
+                        isinstance(error, (ConfigurationWriteUncertain, VBusTransientError))
+                        or code in (
+                            "unsupported_parameter", "read_refused", "identity_changed",
+                            "readback_mismatch", "acknowledgement_mismatch",
+                            "write_outcome_uncertain",
+                        )
+                    ):
+                        self._invalidate_uncertain_control(unique_id, capability, error)
+                        # Recovery was queued for the exact affected scope.
+                        # Do not synchronously start a second broad refresh.
+                        raise HomeAssistantError(str(error)) from error
                     health = self.api.parameter_transport_health() or {}
                     if (
                         isinstance(error, ConfigurationWriteUncertain)
@@ -4867,28 +4880,44 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                 self.last_relay_action,
             )
 
-    def _invalidate_uncertain_relay(self, unique_id, capability, error):
-        """Preserve unrelated live observations for an exact same-owner fault."""
+    def _invalidate_uncertain_control(self, unique_id, capability, error):
+        """Withdraw only the affected control while the shared owner is live."""
         if (
-            self.data
-            and self.last_update_success
-            and self.telemetry.last_update_success
-            and self.data.controller == capability.controller
-            and find_profile(self.telemetry.observed_inventory)[1]
-            == capability.controller
-            and find_device(
-                self.telemetry.observed_inventory, capability.device.address
-            )
-            == capability.device
+            self.data is None
+            or self.data.controller != capability.controller
+            or self.data.changeset != capability.changeset
         ):
+            self.async_set_update_error(error)
+            return
+        if unique_id in self.data.known_settings:
+            setting = capability.setting
+            timer = setting.timer_reference
+            names, _, owners = self.data.affected_configuration(
+                setting.name, timer_owner=timer.name if timer else None
+            )
+            names.add(setting.name)
+            owners.update(capability.owners)
+            snapshot = self.data.invalidate_configuration(names)
+        else:
             names, _, owners = self.data.affected_configuration(capability.name)
             self._pending_relay_recovery.add(unique_id)
-            self._pending_names.update(names)
-            self._pending_weekly_owners.update(owners)
-            self._publish_action(self.data.invalidate_relay(unique_id, names))
+            snapshot = self.data.invalidate_relay(unique_id, names)
+        self._pending_names.update(names)
+        self._pending_weekly_owners.update(owners)
+        if (
+            self.last_update_success
+            and self.telemetry.last_update_success
+            and find_profile(self.telemetry.observed_inventory)[1]
+            == capability.controller
+        ):
+            # Module loss or a refused property does not invalidate another
+            # device's independently verified observations. The command path
+            # still verifies its own exact identity, layout and bus release.
+            self._publish_action(snapshot)
         else:
+            self.data = snapshot
             self.async_set_update_error(error)
-            self._pending_relay_recovery.add(unique_id)
+            self.async_update_listeners()
         self._request_control_recovery()
 
     async def _async_set_mode(self, unique_id, option, *, timing=None):
@@ -4931,7 +4960,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                 # The worker drains before releasing ownership. Its mutation
                 # may have completed even though the caller lost the result.
                 if not self.closing and not self.runtime.closing:
-                    self._invalidate_uncertain_relay(
+                    self._invalidate_uncertain_control(
                         unique_id, prior, VBusError("Relay outcome uncertain")
                     )
                 raise
@@ -4941,8 +4970,13 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                     "write_outcome_uncertain",
                     "acknowledgement_mismatch",
                     "readback_mismatch",
+                    "unsupported_parameter",
+                    "options_changed",
+                    "read_refused",
+                    "unsupported_mode",
+                    "identity_changed",
                 ):
-                    self._invalidate_uncertain_relay(unique_id, prior, error)
+                    self._invalidate_uncertain_control(unique_id, prior, error)
                 else:
                     self.async_set_update_error(error)
                     if code == "authentication":
