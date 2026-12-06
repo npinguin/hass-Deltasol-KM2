@@ -9823,10 +9823,12 @@ async def native_failed_action_recovery(
             Peer.refuse_after_save = (index, Peer.saves, 0)
             return set_relay_mode(*args, **kwargs)
 
+        target_mode = "Max" if target == em else "On"
+        assert target_mode in hass.states.get(target).attributes["options"]
         try:
             with patch.object(api, "set_relay_mode", new=refuse_target_read):
                 try:
-                    await set_mode(target, "On")
+                    await set_mode(target, target_mode)
                 except HomeAssistantError as error:
                     # This peer injects a correlated negative read response.
                     # Strict capability reads preserve that precise refusal,

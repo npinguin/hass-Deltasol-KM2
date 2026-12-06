@@ -1144,6 +1144,9 @@ class TelemetryContinuityTests(unittest.TestCase):
         owner.http_poll_evidence = {"started_at": now.isoformat()}
         owner.http_packet_times[module] = (INITIAL_TIME, now)
         self.assertFalse(renewed(owner, capability, baseline, released))
+        self.assertTrue(
+            renewed(owner, capability, baseline, released, controller_only=True)
+        )
         owner.http_packet_times[module] = (now, now)
         self.assertTrue(renewed(owner, capability, baseline, released))
         owner.has_action_identity.return_value = False
