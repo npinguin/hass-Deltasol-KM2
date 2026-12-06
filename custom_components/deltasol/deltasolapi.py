@@ -504,9 +504,8 @@ class DeltasolApi:
                 raise IntegrationError("RESOL HTTP response invalid")
             row = rows[0]
             # Older KM2 firmware may omit optional envelope fields.
-            if (
-                ("id" in row and str(row["id"]) != "1")
-                or ("jsonrpc" in row and row["jsonrpc"] != "2.0")
+            if ("id" in row and str(row["id"]) != "1") or (
+                "jsonrpc" in row and row["jsonrpc"] != "2.0"
             ):
                 raise IntegrationError("RESOL HTTP response invalid")
             if row.get("error") is not None:

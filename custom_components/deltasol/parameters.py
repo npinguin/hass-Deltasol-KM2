@@ -2921,7 +2921,9 @@ class RelayParameters:
                     "acquisition": acquisition,
                     "read_requests": session.read_requests if real_session else 0,
                     "lookup_requests": session.lookup_requests if real_session else 0,
-                    "mutation_requests": session.mutation_requests if real_session else 0,
+                    "mutation_requests": session.mutation_requests
+                    if real_session
+                    else 0,
                     "release_attempts": session.release_attempts if real_session else 0,
                     "release_confirmation": (
                         session.release_confirmation if real_session else None

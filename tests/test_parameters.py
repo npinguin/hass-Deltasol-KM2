@@ -8091,8 +8091,8 @@ class ParameterTests(unittest.TestCase):
                 self.api._read_only_session(0x7112, lambda session: 42)
             self.connect.assert_called_once()
             self.ctx.__exit__.assert_not_called()
-            self.session.discard_idle_data.side_effect = (
-                parameters.VBusTransientError("VBus connection closed", "receive")
+            self.session.discard_idle_data.side_effect = parameters.VBusTransientError(
+                "VBus connection closed", "receive"
             )
             self.api._read_only_session(0x7112, lambda session: 42)
             self.assertEqual(self.connect.call_count, 2)
@@ -8109,9 +8109,7 @@ class ParameterTests(unittest.TestCase):
         try:
             self.api._read_only_session(0x7112, lambda session: 42)
             self.session.bus.return_value.__exit__.side_effect = (
-                parameters.VBusTransientError(
-                    "VBus release not confirmed", "release"
-                )
+                parameters.VBusTransientError("VBus release not confirmed", "release")
             )
             with self.assertRaises(parameters.VBusTransientError):
                 self.api._read_only_session(0x7112, lambda session: 43)
@@ -9998,7 +9996,9 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
             owner._next_session = 110
             self.assertEqual(owner.cooldown_remaining(5), 10)
 
-    async def test_command_preflight_renews_within_inactivity_cycle_not_wrong_identity(self):
+    async def test_command_preflight_renews_within_inactivity_cycle_not_wrong_identity(
+        self,
+    ):
         path = (
             Path(__file__).resolve().parents[1]
             / "custom_components/deltasol/__init__.py"

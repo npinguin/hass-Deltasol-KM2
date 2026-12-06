@@ -2295,9 +2295,9 @@ class DeltasolHttpCoordinator(DataUpdateCoordinator):
                 break
             observed = find_profile(self.observed_inventory)[1]
             device = find_device(self.observed_inventory, capability.device.address)
-            if (
-                observed not in (None, capability.controller)
-                or device not in (None, capability.device)
+            if observed not in (None, capability.controller) or device not in (
+                None,
+                capability.device,
             ):
                 break
             if window == windows:
@@ -4794,7 +4794,8 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                 "completed_at": datetime.now(UTC).isoformat(),
             }
             self.recent_relay_actions = (
-                *self.recent_relay_actions[-15:], self.last_relay_action
+                *self.recent_relay_actions[-15:],
+                self.last_relay_action,
             )
 
     def _invalidate_uncertain_relay(self, unique_id, capability, error):
@@ -4806,7 +4807,9 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             and self.data.controller == capability.controller
             and find_profile(self.telemetry.observed_inventory)[1]
             == capability.controller
-            and find_device(self.telemetry.observed_inventory, capability.device.address)
+            and find_device(
+                self.telemetry.observed_inventory, capability.device.address
+            )
             == capability.device
         ):
             names, _, owners = self.data.affected_configuration(capability.name)

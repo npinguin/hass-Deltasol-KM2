@@ -153,16 +153,20 @@ class HttpTiming:
 
     def due(self, now):
         deadline = self.next_due()
-        return not self.active and not self.pending_context_windows and (
-            self.requested
-            or self.status == "deferred"
-            or (
-                (
-                    self.periodic
-                    or self.continuation_pending
-                    or self.recovery_at is not None
+        return (
+            not self.active
+            and not self.pending_context_windows
+            and (
+                self.requested
+                or self.status == "deferred"
+                or (
+                    (
+                        self.periodic
+                        or self.continuation_pending
+                        or self.recovery_at is not None
+                    )
+                    and (deadline is None or now >= deadline)
                 )
-                and (deadline is None or now >= deadline)
             )
         )
 
@@ -439,7 +443,8 @@ class HttpTiming:
             # recovered. Re-probe from the current response, not the old peak.
             if (
                 interval > self.fallback_interval
-                and self.status not in ("lower_trial_rejected", "lower_trial_no_improvement")
+                and self.status
+                not in ("lower_trial_rejected", "lower_trial_no_improvement")
                 and duration < 0.4 * interval
                 and any(
                     s.get("reason") == "sustained_response_latency"
