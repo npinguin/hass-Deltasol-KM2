@@ -542,6 +542,7 @@ class Peer:
     secondary_timed = False
     generic_filtered_reads: ClassVar[Counter] = Counter()
     temperature_missing = False
+    controller_packet_missing = False
     temperature_refused = False
     refuse_after_save = None
     refused_dependency_reads = 0
@@ -1690,6 +1691,23 @@ class HttpHandler(BaseHTTPRequestHandler):
                             ],
                         }
                     )
+            if Peer.controller_packet_missing and self.server.server_port == 18080:
+                # The gateway still answers successfully with independent
+                # sources. Remove every BX Plus controller source packet,
+                # preserving exact header/packet alignment.
+                remaining = [
+                    (header, packet)
+                    for header, packet in zip(
+                        result["headers"],
+                        result["headersets"][0]["packets"],
+                        strict=True,
+                    )
+                    if header["id"].split("_")[2] != "7112"
+                ]
+                result["headers"] = [header for header, _ in remaining]
+                result["headersets"][0]["packets"] = [
+                    packet for _, packet in remaining
+                ]
             if self.server.server_port in GENERIC_GATEWAYS or (
                 Peer.secondary_unknown and self.server.server_port == 18081
             ):
@@ -9780,6 +9798,47 @@ async def native_failed_action_recovery(
             before[2],
         )
         print(f"NATIVE_CONTRACT scoped relay refusal PASS {target}", flush=True)
+
+    # Successful HTTP transport is not proof of a complete source snapshot.
+    # A missing commissioned BX Plus source must not erase the independent
+    # HQM/EM observations or manufacture command authority.
+    telemetry = relay.telemetry
+    hqm = registry.async_get_entity_id(
+        "sensor", "deltasol", f"isolated-gateway_{HQM_SENSOR_UID}"
+    )
+    module_sensor = registry.async_get_entity_id(
+        "sensor", "deltasol", f"isolated-gateway_{EM_SENSOR_UID}"
+    )
+    assert hqm and module_sensor
+    independent = {
+        entity: hass.states.get(entity).state for entity in (hqm, module_sensor)
+    }
+    assert all(
+        value not in ("unknown", "unavailable") for value in independent.values()
+    )
+    before = (Peer.writes, Peer.saves, Peer.bulk_saves)
+    Peer.controller_packet_missing = True
+    try:
+        await telemetry.async_refresh()
+        assert telemetry.last_update_success
+        assert telemetry.http_recovery_reason == "controller_identity_unconfirmed"
+        assert telemetry.update_interval.total_seconds() == 5
+        assert hass.states.get(select).state == "unavailable"
+        assert hass.states.get(em).state == "unavailable"
+        assert all(
+            hass.states.get(entity).state == value
+            for entity, value in independent.items()
+        )
+        assert (Peer.writes, Peer.saves, Peer.bulk_saves) == before
+    finally:
+        Peer.controller_packet_missing = False
+        await telemetry.async_refresh()
+    assert telemetry.http_recovery_reason is None
+    await await_native_control_recovery(relay, expected)
+    assert hass.states.get(select).state == "Auto"
+    assert hass.states.get(em).state == "Auto"
+    assert (Peer.writes, Peer.saves, Peer.bulk_saves) == before
+    print("NATIVE_CONTRACT partial HTTP controller-source recovery PASS", flush=True)
 
     # Real cancellation after dispatch, before the held physical grant has
     # returned. The executor must drain and release, and recovery must read
