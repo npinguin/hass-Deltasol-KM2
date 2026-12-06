@@ -60,28 +60,36 @@ The optional dashboard and diagnostics consume those same observations and nativ
 entities; neither starts its own polling or owns writes.
 
 **Streaming-first target (owner direction, 6 December 2026; #10 / #19).**
-Extend this existing multi-source model with passive raw VBus packet streaming
-over the local gateway connection. The preferred candidate is one continuous
-reader on the existing authenticated TCP transport, dispatching passive packets
-and correlated active datagrams, while HTTP remains an independent, supported
-source (including installations without VBus credentials). Active reads, writes
-and any positively verified optional JobParam work share the existing exclusive
-parameter-access owner. Passive observation requires no active bus request; it
-cannot guarantee uninterrupted broadcasts during a grant. Select sources per
-canonical property, not per device or global operating mode. Suppress only reads
-whose exact equivalent passive evidence is sufficiently current, valid and
-complete; preserve required live write preconditions, readback, settings reads
-and fallback. Preserve device/entity IDs, Recorder history, user settings,
-permissions, automations and original HTTP compatibility. Gateway administration
-has separate gateway semantics; offline SET data is not live observation.
+Extend the existing canonical model with passive raw VBus packet streaming.
+For verified multi-client gateways (KM2 first), prefer two dedicated authenticated
+TCP 7053 connections: a receive-only passive telemetry owner and the existing
+exclusive active parameter owner (Discovery, Read, Write, Save, readback and
+confirmed release). No connection pool, duplicate semantic mapping, observation
+store, scheduler or writer. Share protocol decoding and canonical property/source
+reconciliation; keep the existing P0–P3 admission and transaction lock for the
+entire active grant. A passive session sends only the gateway authentication and
+data-mode handshake, never a VBus command. The physical bus remains shared;
+broadcasts can pause during active grants. Gateway-specific support must be
+verified, not inferred from a client-count limit.
 
-This is the target architecture, **not an implemented capability of 1.3.8**.
-Before selecting a runtime implementation, compare the pinned native
-`resol-vbus-java` 0.10.0/openHAB and current reference alternatives, verify
-packet/field parity and gateway stream behavior, and measure cross-workload
-impact against the exact predecessor. Prefer selective reuse of proven
-licence-compatible primitives in the existing Python transport; no mandatory
-Java service, duplicate reader, scheduler, registry, writer or state store.
+**Target: zero routine HTTP polling on a positively qualified streaming-capable
+installation.** HTTP remains available for initial gateway/catalogue discovery,
+properties or identity evidence not equivalently available from the stream,
+explicit gateway administration, independent fallback and legacy/HTTP-only
+installations. Stop routine HTTP only when all required live telemetry, native
+entity/identity bindings, active action preconditions, post-mutation renewal,
+startup and recovery work without it. Use one canonical source-selection rule
+per property; only suppress proven redundant traffic. If evidence becomes
+insufficient, restore the existing HTTP path automatically and preserve actual
+availability, never invent freshness or relax command authority. No forced HTTP
+retirement, speculative capability or mandatory second connection on a
+single-client gateway; retain original supported paths.
+
+This is the approved direction, **not an implemented capability of 1.3.8**.
+Compare the pinned native `resol-vbus-java` 0.10.0/openHAB and current reference
+alternatives, verify exact KM2 2.0.8 simultaneous data-mode behavior, packet/field
+parity and cross-workload impact. Reuse the current Python VBus transport and
+existing native coordinators; no new runtime dependency or framework.
 See the [communication and connection analysis](docs/RESOL_BX_PLUS_RESEARCH.md#55-streaming-first-multistream-target-and-connection-contract).
 
 
