@@ -70,8 +70,10 @@ def parse_set(data):
                 value = -1 - value
             records[key] = value
             count += 1
-        if not count or offset == PAGE_SIZE or any(
-            byte != 0xFF for byte in page[offset:]
+        if (
+            not count
+            or offset == PAGE_SIZE
+            or any(byte != 0xFF for byte in page[offset:])
         ):
             raise BackupError("Invalid SET page padding")
     return records
@@ -133,9 +135,7 @@ def storage_schema(catalog):
     if not catalog.matches(0x7112, BX_PLUS_CHANGESET):
         raise BackupError("Unsupported backup catalogue")
     rows = [StorageRecord("Language", 54, None)]
-    protected_indices = {
-        row.index for row in catalog.definitions if is_sensitive(row)
-    }
+    protected_indices = {row.index for row in catalog.definitions if is_sensitive(row)}
     for row in catalog.definitions:
         if row.metadata.get("rpt_storage") != "preferences":
             continue
