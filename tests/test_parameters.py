@@ -6407,9 +6407,7 @@ class ParameterTests(unittest.TestCase):
             scope=parameters.RefreshScope(recovery_relays=frozenset(second)),
         ).reconcile(recovered)
         self.assertEqual(set(resumed.capabilities), first | second)
-        self.assertEqual(
-            resumed.last_observation(UID), recovered.last_observation(UID)
-        )
+        self.assertEqual(resumed.last_observation(UID), recovered.last_observation(UID))
         self.assertEqual(
             resumed.recovery_relay_batch(requested - first - second, inventory),
             requested - first - second,
