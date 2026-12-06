@@ -63,6 +63,7 @@
           "enable_dashboard": "Enable RESOL dashboard",
           "show_engineering": "Show Engineering tab",
           "keep_connected": "Keep VBus connection open",
+          "vbus_command_only_test": "Active VBus command-only test",
           "periodic_vbus_performance_test": "Periodic communication recalibration",
           "scan_interval": "Minimum HTTP polling interval (seconds)",
           "vbus_maximum_load": "Maximum VBus communication load (%)"
@@ -72,6 +73,7 @@
           "enable_dashboard": "One optional sidebar application for all enabled RESOL installations.",
           "show_engineering": "Administrator-only engineering tools in the same dashboard.",
           "keep_connected": "Reuse the TCP connection for reads; the bus is released after each grant. Idle timeout is determined by commissioning.",
+          "vbus_command_only_test": "After bootstrap, pause automatic VBus reads, Discovery and calibration. Commands still verify identity, readback and release. Disable to resume normal recovery.",
           "periodic_vbus_performance_test": "Run bounded read-only communication measurements every seven days, after normal control and telemetry work.",
           "scan_interval": "0 = Automatic. Set a higher interval only to limit ordinary HTTP polling.",
           "vbus_maximum_load": "0 = Automatic. Set a target of 10, 20, 30 or 50% for ordinary/background work. Necessary control and recovery retain priority; individual grants may exceed the target."

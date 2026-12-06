@@ -6,14 +6,18 @@ datagram.js and examples/customizer2/src/utils.js. See VBUS-LICENSE.txt.
 
 import socket
 import struct
+from collections import deque
 from contextlib import contextmanager
 from dataclasses import dataclass
+from threading import Condition, Thread
 from time import monotonic
 
 SELF_ADDRESS = 0x0020
 VBUS_PORT = 7053
 CONTROLLER_INACTIVITY_SECONDS = 10
 OFFER_WINDOW_SECONDS = 0.4
+READER_SOCKET_TIMEOUT = 0.5
+MAX_PENDING_FRAMES = 256
 
 
 # Only fixed, integration-defined messages can leave the integration. Never
@@ -105,6 +109,53 @@ class ParameterObservation:
     packed_words: tuple[int | None, ...] = ()
 
 
+def _checked(body):
+    """Validate seven-bit bytes including the VBus checksum."""
+    return all(byte < 128 for byte in body) and (sum(body) & 127) == 127
+
+
+def _with_checksum(body):
+    """Append the VBus V0 checksum, excluding the sync byte."""
+    return body + bytes([127 - (sum(body) & 127)])
+
+
+def _wire_header(header):
+    """Reject unrepresentable wire address or command bytes."""
+    if any(byte > 127 for byte in header):
+        raise VBusError("Invalid VBus header")
+    return header
+
+
+def _extract_septet(payload):
+    """Pack up to seven full-width payload bytes into wire bytes and septet."""
+    septet = sum((byte >> 7) << i for i, byte in enumerate(payload))
+    return bytes(byte & 127 for byte in payload) + bytes([septet])
+
+
+def _encode_payload(payload, data_size):
+    """Encode complete payload groups with their own checksums."""
+    return b"".join(
+        _with_checksum(_extract_septet(payload[start : start + data_size]))
+        for start in range(0, len(payload), data_size)
+    )
+
+
+def _restore_septet(low, septet):
+    """Restore original payload bytes, independently of field semantics."""
+    return bytes(byte | (((septet >> i) & 1) << 7) for i, byte in enumerate(low))
+
+
+def _decode_payload(frame, header_size, data_size):
+    """Decode checked payload groups shared by packets and telegrams."""
+    payload = bytearray()
+    for start in range(header_size, len(frame), data_size + 2):
+        row = frame[start : start + data_size + 2]
+        if not _checked(row):
+            raise VBusError("Invalid VBus payload frame")
+        payload.extend(_restore_septet(row[:data_size], row[data_size]))
+    return bytes(payload)
+
+
 @dataclass(frozen=True)
 class Datagram:
     """VBus 2.0 parameter datagram."""
@@ -117,13 +168,11 @@ class Datagram:
 
     def encode(self):
         """Encode with septet and checksum."""
-        header = struct.pack("<HHBH", self.destination, self.source, 0x20, self.command)
-        if any(byte > 127 for byte in header):
-            raise VBusError("Invalid VBus header")
+        header = _wire_header(
+            struct.pack("<HHBH", self.destination, self.source, 0x20, self.command)
+        )
         payload = struct.pack("<Hi", self.index, self.value)
-        septet = sum((byte >> 7) << i for i, byte in enumerate(payload))
-        body = header + bytes(byte & 127 for byte in payload) + bytes([septet])
-        return b"\xaa" + body + bytes([127 - (sum(body) & 127)])
+        return b"\xaa" + _with_checksum(header + _extract_septet(payload))
 
     @classmethod
     def decode(cls, frame):
@@ -132,16 +181,94 @@ class Datagram:
             len(frame) != 16
             or frame[0] != 0xAA
             or frame[5] != 0x20
-            or any(byte > 127 for byte in frame[1:])
-            or (sum(frame[1:]) & 127) != 127
+            or not _checked(frame[1:])
         ):
             raise VBusError("Invalid VBus datagram")
         destination, source, _, command = struct.unpack("<HHBH", frame[1:8])
-        payload = bytes(
-            byte | (((frame[14] >> i) & 1) << 7) for i, byte in enumerate(frame[8:14])
-        )
+        payload = _restore_septet(frame[8:14], frame[14])
         index, value = struct.unpack("<Hi", payload)
         return cls(destination, source, command, index, value)
+
+
+@dataclass(frozen=True)
+class Packet:
+    """Validated VBus 1.0 broadcast, with restored eight-bit payload bytes."""
+
+    destination: int
+    source: int
+    command: int
+    payload: bytes
+
+    def encode(self):
+        """Serialize a packet for offline codec parity; no bus access."""
+        count, remainder = divmod(len(self.payload), 4)
+        if remainder or count > 127:
+            raise VBusError("Invalid VBus packet payload length")
+        header = _wire_header(
+            struct.pack(
+                "<HHBHB", self.destination, self.source, 0x10, self.command, count
+            )
+        )
+        return b"\xaa" + _with_checksum(header) + _encode_payload(self.payload, 4)
+
+    @staticmethod
+    def size(header):
+        """Return frame size from a complete, validated ten-byte header."""
+        if (
+            len(header) != 10
+            or header[0] != 0xAA
+            or header[5] != 0x10
+            or not _checked(header[1:])
+        ):
+            raise VBusError("Invalid VBus packet header")
+        return 10 + 6 * header[8]
+
+    @classmethod
+    def decode(cls, frame):
+        """Validate every frame before restoring its septet-encoded payload."""
+        if len(frame) != cls.size(frame[:10]):
+            raise VBusError("Invalid VBus packet length")
+        destination, source, _, command = struct.unpack("<HHBH", frame[1:8])
+        return cls(destination, source, command, _decode_payload(frame, 10, 4))
+
+
+@dataclass(frozen=True)
+class Telegram:
+    """Validated VBus 3.0 telegram; no implied semantic mapping."""
+
+    destination: int
+    source: int
+    command: int
+    payload: bytes
+
+    def encode(self):
+        """Serialize a telegram for offline codec parity; no bus access."""
+        if len(self.payload) != 7 * ((self.command >> 5) & 3):
+            raise VBusError("Invalid VBus telegram payload length")
+        header = _wire_header(
+            struct.pack("<HHBB", self.destination, self.source, 0x30, self.command)
+        )
+        return b"\xaa" + _with_checksum(header) + _encode_payload(self.payload, 7)
+
+    @staticmethod
+    def size(header):
+        """Return frame size from a complete, validated eight-byte header."""
+        if (
+            len(header) != 8
+            or header[0] != 0xAA
+            or header[5] != 0x30
+            or not _checked(header[1:])
+        ):
+            raise VBusError("Invalid VBus telegram header")
+        return 8 + 9 * ((header[6] >> 5) & 3)
+
+    @classmethod
+    def decode(cls, frame):
+        """Decode every seven-byte payload group."""
+        if len(frame) != cls.size(frame[:8]):
+            raise VBusError("Invalid VBus telegram length")
+        destination, source, _, command = struct.unpack("<HHBB", frame[1:7])
+        return cls(destination, source, command, _decode_payload(frame, 8, 7))
 
 
 def parameter_hash(name):
@@ -158,6 +285,20 @@ class VBusSession:
     def __init__(self, connection):
         self.connection = connection
         self.buffer = bytearray()
+        self._received_at = None
+        self._frame_started_at = None
+        self._origins = []
+        self._reader = None
+        self._reader_condition = Condition()
+        self._reader_stopping = False
+        self._reader_error = None
+        self._events = deque(maxlen=MAX_PENDING_FRAMES)
+        self._last_dropped_at = None
+        self._sequence = 0
+        self._reader_bytes = 0
+        self._not_before = None
+        self._last_frame_started_at = None
+        self._last_frame_received_at = None
         self._read_lookup_cache = None
         self._initial_changeset = None
         self._offer_received = None
@@ -183,24 +324,119 @@ class VBusSession:
         self.acquisition_stats = None
         self._acquiring = False
 
-    def discard_idle_data(self):
-        """Discard queued passive traffic before waiting for a fresh offer."""
-        self.buffer.clear()
+    def start_reader(self):
+        """Start the sole socket reader after the buffered gateway handshake."""
+        if self._reader is not None:
+            raise RuntimeError("VBus reader already started")
+        self.connection.settimeout(READER_SOCKET_TIMEOUT)
+        self._origins = [self._received_at] * len(self.buffer)
+        self._reader = Thread(target=self._read_forever, name="resol-vbus-reader")
+        self._reader.start()
+
+    def stop_reader(self):
+        """Cancel the reader and wait for it before closing this socket."""
+        if self._reader is None:
+            return
+        with self._reader_condition:
+            self._reader_stopping = True
+            self._reader_condition.notify_all()
         try:
-            self.connection.setblocking(False)
-            for _ in range(64):
+            self.connection.shutdown(socket.SHUT_RD)
+        except OSError:
+            pass
+        self._reader.join()
+
+    def _read_forever(self):
+        """Decode ingress independently of the active transaction thread."""
+        condition = self._reader_condition
+        try:
+            while True:
+                with condition:
+                    if self._reader_stopping:
+                        return
+                    frame = self._extract_live_frame()
+                    while frame is not None:
+                        self._sequence += 1
+                        if len(self._events) == MAX_PENDING_FRAMES:
+                            self._last_dropped_at = self._events[0][2]
+                        self._events.append(
+                            (
+                                frame,
+                                self._frame_started_at,
+                                self._received_at,
+                                self._sequence,
+                            )
+                        )
+                        frame = self._extract_live_frame()
+                    condition.notify_all()
                 try:
                     data = self.connection.recv(4096)
-                except BlockingIOError:
-                    return
+                except TimeoutError:
+                    # An idle bus is not a broken socket.
+                    continue
+                received_at = monotonic()
                 if not data:
-                    break
-        except OSError as error:
-            raise VBusTransientError("VBus connection closed", "receive") from error
-        finally:
-            self.connection.settimeout(2)
-        # An EOF or unbounded backlog is not usable acquisition evidence.
-        raise VBusTransientError("VBus connection closed", "receive")
+                    raise VBusTransientError("VBus connection closed", "receive")
+                with condition:
+                    self._received_at = received_at
+                    self._reader_bytes += len(data)
+                    self.buffer.extend(data)
+                    self._origins.extend([received_at] * len(data))
+        except (OSError, VBusError) as error:
+            with condition:
+                self._reader_error = error
+                condition.notify_all()
+
+    def prepare_for_grant(self):
+        """Check the retained socket; do not drain or reset its reader."""
+        with self._reader_condition:
+            if self._reader_error is not None or self._reader_stopping:
+                raise VBusTransientError("VBus connection closed", "receive")
+            self._not_before = None
+
+    def _send_frame(self, frame, timeout):
+        """Fence prior ingress before sending; never change a live reader timeout."""
+        if self._reader is None:
+            self.connection.settimeout(timeout)
+        else:
+            with self._reader_condition:
+                if self._reader_error is not None or self._reader_stopping:
+                    raise VBusTransientError("VBus connection closed", "receive")
+                self._not_before = monotonic()
+        self.connection.sendall(frame)
+
+    def _read_frame(self, deadline):
+        """Take the next event from this socket, or decode a synchronous fixture."""
+        if self._reader is None:
+            frame = self._next_live_frame(deadline)
+            self._last_frame_started_at = self._frame_started_at
+            self._last_frame_received_at = self._received_at
+            return frame
+        with self._reader_condition:
+            while True:
+                remaining = deadline - monotonic()
+                if remaining <= 0:
+                    raise TimeoutError("VBus response timed out")
+                if (
+                    self._not_before is not None
+                    and self._last_dropped_at is not None
+                    and self._last_dropped_at >= self._not_before
+                ):
+                    raise VBusTransientError("VBus connection closed", "receive")
+                if self._events:
+                    frame, started_at, received_at, _ = self._events.popleft()
+                    if self._not_before is not None and (
+                        started_at is None or started_at < self._not_before
+                    ):
+                        continue
+                    self._last_frame_started_at = started_at
+                    self._last_frame_received_at = received_at
+                    return frame
+                if self._reader_error is not None or self._reader_stopping:
+                    raise VBusTransientError(
+                        "VBus connection closed", "receive"
+                    ) from self._reader_error
+                self._reader_condition.wait(remaining)
 
     def _receive(self, deadline):
         remaining = deadline - monotonic()
@@ -210,6 +446,7 @@ class VBusSession:
         data = self.connection.recv(4096)
         if not data:
             raise VBusTransientError("VBus connection closed", "receive")
+        self._received_at = monotonic()
         if self._acquiring:
             self.acquisition_stats["received_bytes"] += len(data)
         return data
@@ -237,45 +474,18 @@ class VBusSession:
         self._line(deadline)
 
     def _datagram(self, deadline):
+        """Use the shared decoder; only a datagram can satisfy an active wait."""
         while True:
-            if monotonic() >= deadline:
-                raise VBusTransientError("VBus response timed out", "receive")
-            start = self.buffer.find(b"\xaa")
-            if start == -1:
-                self.buffer.clear()
-            elif start:
-                del self.buffer[:start]
-            if len(self.buffer) >= 6 and self.buffer[5] != 0x20:
-                # During acquisition distinguish a silent TCP stream from
-                # live VBus traffic without a usable offer. Count validated
-                # headers only; no payloads or device addresses are exported.
-                if self._acquiring and self.buffer[5] == 0x10:
-                    if len(self.buffer) < 10:
-                        self.buffer.extend(self._receive(deadline))
-                        continue
-                    header = self.buffer[:10]
-                    if (
-                        all(byte < 128 for byte in header[1:])
-                        and (sum(header[1:]) & 127) == 127
-                    ):
-                        source = int.from_bytes(header[3:5], "little")
-                        key = (
-                            "controller_live_headers"
-                            if source == self._acquisition_address
-                            else "other_live_headers"
-                        )
-                        self.acquisition_stats[key] += 1
-                del self.buffer[0]
-                continue
-            if len(self.buffer) >= 16:
-                try:
-                    packet = Datagram.decode(self.buffer[:16])
-                except VBusError:
-                    del self.buffer[0]
-                    continue
-                del self.buffer[:16]
-                return packet
-            self.buffer.extend(self._receive(deadline))
+            frame = self._read_frame(deadline)
+            if isinstance(frame, Datagram):
+                return frame
+            if self._acquiring and isinstance(frame, Packet):
+                key = (
+                    "controller_live_headers"
+                    if frame.source == self._acquisition_address
+                    else "other_live_headers"
+                )
+                self.acquisition_stats[key] += 1
 
     def receive_matching(self, predicate, timeout):
         """Ignore unrelated and corrupt frames until the bounded deadline."""
@@ -332,10 +542,9 @@ class VBusSession:
                     raise VBusTransientError("VBus bus acquisition failed", "acquire")
             if mutating:
                 self.mutation_requests += 1
-            self.connection.settimeout(timeout)
             try:
-                self.connection.sendall(frame)
-            except OSError as error:
+                self._send_frame(frame, timeout)
+            except (OSError, VBusError) as error:
                 if mutating:
                     raise VBusError("VBus write outcome uncertain") from error
                 raise VBusTransientError(
@@ -422,69 +631,99 @@ class VBusSession:
             raise VBusReadRefused("Controller refused parameter read")
         return reply.value
 
+    def _drop_prefix(self, count):
+        del self.buffer[:count]
+        if self._origins:
+            del self._origins[:count]
+
+    def _extract_live_frame(self):
+        """Extract a complete frame without reading; retain incomplete suffix."""
+        while True:
+            start = self.buffer.find(b"\xaa")
+            if start == -1:
+                self._drop_prefix(len(self.buffer))
+            elif start:
+                self._drop_prefix(start)
+            if len(self.buffer) < 6:
+                return None
+            version = self.buffer[5]
+            if version in (0x10, 0x30):
+                kind, header_size = (Packet, 10) if version == 0x10 else (Telegram, 8)
+                if len(self.buffer) < header_size:
+                    return None
+                try:
+                    size = kind.size(self.buffer[:header_size])
+                except VBusError:
+                    self._drop_prefix(1)
+                    continue
+                decode = kind.decode
+            elif version == 0x20:
+                size = 16
+                decode = Datagram.decode
+            else:
+                self._drop_prefix(1)
+                continue
+            next_sync = self.buffer.find(b"\xaa", 1, size)
+            if next_sync != -1:
+                self._drop_prefix(next_sync)
+                continue
+            if len(self.buffer) < size:
+                return None
+            try:
+                frame = decode(self.buffer[:size])
+            except VBusError:
+                self._drop_prefix(1)
+                continue
+            self._frame_started_at = (
+                self._origins[0] if self._origins else self._received_at
+            )
+            self._drop_prefix(size)
+            return frame
+
+    def _next_live_frame(self, deadline):
+        """Synchronous decoder path for passive receive and protocol tests."""
+        while monotonic() < deadline:
+            frame = self._extract_live_frame()
+            if frame is not None:
+                return frame
+            self.buffer.extend(self._receive(deadline))
+        raise TimeoutError("VBus response timed out")
+
+    def receive_packet(self, timeout=5):
+        """Receive a broadcast only, with local monotonic receipt evidence.
+
+        This does not transmit on the bus. A copied active reply never becomes
+        a broadcast or authorizes a transaction on another connection.
+        Receipt time is not a controller measurement timestamp.
+        """
+        deadline = monotonic() + timeout
+        while True:
+            frame = self._read_frame(deadline)
+            if isinstance(frame, (Packet, Telegram)):
+                return frame, self._last_frame_received_at
+
     def _wait_for_master(self, address, timeout):
         """Observe the expected master return via live data or a fresh offer."""
         deadline = monotonic() + timeout
         while True:
-            if monotonic() >= deadline:
-                raise TimeoutError("VBus release not confirmed")
-            start = self.buffer.find(b"\xaa")
-            if start == -1:
-                self.buffer.clear()
-            elif start:
-                del self.buffer[:start]
-            if len(self.buffer) >= 6 and self.buffer[5] == 0x20:
-                if len(self.buffer) < 16:
-                    self.buffer.extend(self._receive(deadline))
-                    continue
-                try:
-                    packet = Datagram.decode(self.buffer[:16])
-                except VBusError:
-                    del self.buffer[0]
-                    continue
-                del self.buffer[:16]
-                # A new bus offer is also positive evidence that the master
-                # has resumed scheduling. RPT resynchronizes on 0x0500.
-                # Never consume another master's offer as our own authority.
-                if packet.command == 0x0500:
-                    if packet.source == address and packet.destination in (
+            frame = self._read_frame(deadline)
+            if isinstance(frame, Datagram):
+                # A new offer is evidence of resumed scheduling, not our grant.
+                if frame.command == 0x0500:
+                    if frame.source == address and frame.destination in (
                         0,
                         SELF_ADDRESS,
                     ):
                         self.release_confirmation = "controller_offer"
                         return
                     self.other_release_offers += 1
-                continue
-            if len(self.buffer) >= 10:
-                header = self.buffer[:10]
-                if (
-                    header[5] == 0x10
-                    and all(byte < 128 for byte in header[1:])
-                    and (sum(header[1:]) & 127) == 127
-                ):
-                    size = 10 + 6 * header[8]
-                    next_sync = self.buffer.find(b"\xaa", 1, size)
-                    if next_sync != -1:
-                        del self.buffer[:next_sync]
-                        continue
-                    if len(self.buffer) < size:
-                        self.buffer.extend(self._receive(deadline))
-                        continue
-                    frame = self.buffer[:size]
-                    del self.buffer[:size]
-                    if all(
-                        all(byte < 128 for byte in frame[i : i + 6])
-                        and (sum(frame[i : i + 6]) & 127) == 127
-                        for i in range(10, size, 6)
-                    ):
-                        if int.from_bytes(header[3:5], "little") == address:
-                            self.release_confirmation = "controller_live_packet"
-                            return
-                        self.other_live_packets += 1
-                else:
-                    del self.buffer[0]
-                continue
-            self.buffer.extend(self._receive(deadline))
+            elif isinstance(frame, Packet) and frame.source == address:
+                self.release_confirmation = "controller_live_packet"
+                return
+            elif isinstance(frame, (Packet, Telegram)):
+                # Any validated broadcast means the stream is not silent.
+                # A telegram is never proof of the expected master's return.
+                self.other_live_packets += 1
 
     @contextmanager
     def bus(self, address):
@@ -492,8 +731,10 @@ class VBusSession:
         self._initial_changeset = None
         started = monotonic()
         self._acquisition_address = address
+        self.prepare_for_grant()
+        received_before = self._reader_bytes
         self.acquisition_stats = {
-            "received_bytes": len(self.buffer),
+            "received_bytes": len(self.buffer) if self._reader is None else 0,
             "controller_live_headers": 0,
             "other_live_headers": 0,
             "non_offer_datagrams": 0,
@@ -512,8 +753,15 @@ class VBusSession:
             elif packet.destination not in (0, SELF_ADDRESS):
                 key = "other_destination_offers"
             else:
+                observed = (
+                    self._last_frame_started_at
+                    if self._reader is not None
+                    else monotonic()
+                )
+                if observed is None or monotonic() - observed > OFFER_WINDOW_SECONDS:
+                    return False
                 self.acquisition_stats["accepted_offers"] += 1
-                self._offer_received = monotonic()
+                self._offer_received = observed
                 return True
             self.acquisition_stats[key] += 1
             return False
@@ -527,6 +775,10 @@ class VBusSession:
             ) from error
         finally:
             self._acquiring = False
+            if self._reader is not None:
+                self.acquisition_stats["received_bytes"] = (
+                    self._reader_bytes - received_before
+                )
             self.phase_seconds["acquire"] = monotonic() - started
         started = monotonic()
         try:
@@ -586,9 +838,8 @@ class VBusSession:
                 if attempt == 0 or not (
                     self.other_live_packets or self.other_release_offers
                 ):
-                    self.connection.settimeout(2)
-                    self.connection.sendall(
-                        Datagram(address, SELF_ADDRESS, 0x0600).encode()
+                    self._send_frame(
+                        Datagram(address, SELF_ADDRESS, 0x0600).encode(), 2
                     )
                     self.release_attempts += 1
                     last_send = monotonic()
@@ -871,7 +1122,7 @@ class VBusSession:
 
 
 @contextmanager
-def open_vbus(host, password):
+def open_vbus(host, password, *, continuous=True):
     """Open a fresh, local VBus session independent of HTTP sensor polling."""
     try:
         connection = socket.create_connection((host, VBUS_PORT), timeout=5)
@@ -885,4 +1136,20 @@ def open_vbus(host, password):
             raise VBusTransientError(
                 "VBus gateway handshake failed", "handshake"
             ) from error
-        yield session
+        if continuous:
+            session.start_reader()
+        try:
+            yield session
+        finally:
+            session.stop_reader()
+
+
+@contextmanager
+def open_passive_vbus(host, password):
+    """Own a dedicated authenticated socket and expose only broadcast receive.
+
+    Connection lifetime and reconnect policy belong to the caller. The existing
+    active parameter session retains exclusive grant and transaction ownership.
+    """
+    with open_vbus(host, password) as session:
+        yield session.receive_packet

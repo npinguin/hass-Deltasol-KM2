@@ -63,6 +63,7 @@
           "enable_dashboard": "RESOL-dashboard inschakelen",
           "show_engineering": "Engineering-tabblad tonen",
           "keep_connected": "VBus-verbinding openhouden",
+          "vbus_command_only_test": "Active VBus: alleen commands (test)",
           "periodic_vbus_performance_test": "Periodieke communicatieherkalibratie",
           "scan_interval": "Minimaal HTTP-pollinginterval (seconden)",
           "vbus_maximum_load": "Maximale VBus-communicatiebelasting (%)"
@@ -72,6 +73,7 @@
           "enable_dashboard": "Eén optionele zijbalkapplicatie voor alle ingeschakelde RESOL-installaties.",
           "show_engineering": "Engineering voor beheerders binnen hetzelfde dashboard.",
           "keep_connected": "Hergebruik de TCP-verbinding voor reads. De bus wordt na iedere grant vrijgegeven. De idle timeout wordt automatisch bepaald.",
+          "vbus_command_only_test": "Pauzeer na bootstrap automatische VBus-reads, Discovery en kalibratie. Commands behouden identiteitscontrole, readback en release. Schakel uit om normaal herstel te hervatten.",
           "periodic_vbus_performance_test": "Voer elke zeven dagen begrensde alleen-lezen communicatiemetingen uit, na de normale bediening en metingen.",
           "scan_interval": "0 = Automatisch. Stel alleen een hoger interval in om normale HTTP-polling te beperken.",
           "vbus_maximum_load": "0 = Automatisch. Kies 10, 20, 30 of 50% als streefgrens voor achtergrondverkeer. Noodzakelijke bediening en herstel houden voorrang; een enkele grant kan de grens overschrijden."

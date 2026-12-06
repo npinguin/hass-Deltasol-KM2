@@ -3171,7 +3171,7 @@ class RelayParameters:
                     self._close_connection()
                 if self._connection_session is not None:
                     try:
-                        self._connection_session.discard_idle_data()
+                        self._connection_session.prepare_for_grant()
                     except VBusTransientError:
                         # No grant or command has started; open a fresh socket.
                         self._close_connection()

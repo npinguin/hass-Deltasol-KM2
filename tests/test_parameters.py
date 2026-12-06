@@ -8249,7 +8249,7 @@ class ParameterTests(unittest.TestCase):
             for _ in range(3):
                 self.api._read_only_session(0x7112, lambda session: 42)
             self.connect.assert_called_once()
-            self.assertEqual(self.session.discard_idle_data.call_count, 2)
+            self.assertEqual(self.session.prepare_for_grant.call_count, 2)
             health = self.api.transport_health()
             self.assertEqual(health["sessions"], 3)
             self.assertEqual(health["tcp_connections"], 1)
@@ -8317,7 +8317,7 @@ class ParameterTests(unittest.TestCase):
                 self.api._read_only_session(0x7112, lambda session: 42)
             self.connect.assert_called_once()
             self.ctx.__exit__.assert_not_called()
-            self.session.discard_idle_data.side_effect = parameters.VBusTransientError(
+            self.session.prepare_for_grant.side_effect = parameters.VBusTransientError(
                 "VBus connection closed", "receive"
             )
             self.api._read_only_session(0x7112, lambda session: 42)
@@ -9445,6 +9445,78 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
             ),
         )
 
+    async def test_command_only_after_bootstrap_never_opens_background_grant(self):
+        path = (
+            Path(__file__).resolve().parents[1]
+            / "custom_components/deltasol/__init__.py"
+        )
+        names = {
+            "_async_update_data",
+            "_async_confirm_action_dependencies",
+            "_async_refresh_missing_measurements",
+            "async_commission",
+            "_async_performance_step",
+            "async_read_configuration_batch",
+        }
+        methods = [
+            node
+            for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
+            if isinstance(node, ast.AsyncFunctionDef) and node.name in names
+        ]
+        identity = parameters.DeviceIdentity(0, 0x7112, "controller", "gateway")
+        namespace = {
+            "UpdateFailed": RuntimeError,
+            "VBusError": parameters.VBusError,
+            "find_profile": Mock(return_value=(None, identity)),
+        }
+        exec(  # noqa: S102
+            compile(ast.Module(body=methods, type_ignores=[]), str(path), "exec"),
+            namespace,
+        )
+        snapshot = SimpleNamespace(controller=identity)
+        owner = SimpleNamespace(
+            runtime=SimpleNamespace(closing=False, command_only=True),
+            closing=False,
+            _command_only_bootstrapped=True,
+            _lock=asyncio.Lock(),
+            last_update_success=True,
+            telemetry=SimpleNamespace(last_update_success=True, observed_inventory=()),
+            data=snapshot,
+            _pending_names={"existing"},
+            _pending_weekly_owners=set(),
+            _pending_relay_recovery={"uncertain"},
+            api=Mock(),
+        )
+        # No discovery, recovery, timing, fallback or API calls after bootstrap,
+        # even with pending control debt. Do not clear the retained debt.
+        for _ in range(3):
+            self.assertIs(await namespace["_async_update_data"](owner), snapshot)
+        await namespace["_async_refresh_missing_measurements"](owner, identity)
+        await namespace["async_commission"](owner)
+        await namespace["_async_performance_step"](owner, snapshot, snapshot)
+        await namespace["_async_confirm_action_dependencies"](
+            owner, {"dependent"}, {"weekly"}
+        )
+        with self.assertRaises(parameters.VBusError):
+            await namespace["async_read_configuration_batch"](owner, None, ())
+        self.assertEqual(owner._pending_names, {"existing", "dependent"})
+        self.assertEqual(owner._pending_weekly_owners, {"weekly"})
+        self.assertEqual(owner._pending_relay_recovery, {"uncertain"})
+        owner.api.assert_not_called()
+        self.assertEqual(owner.api.mock_calls, [])
+        owner.last_update_success = False
+        with self.assertRaises(RuntimeError):
+            await namespace["_async_update_data"](owner)
+        owner.last_update_success = True
+        owner.telemetry.last_update_success = False
+        with self.assertRaises(RuntimeError):
+            await namespace["_async_update_data"](owner)
+        owner.telemetry.last_update_success = True
+        namespace["find_profile"].return_value = (None, None)
+        with self.assertRaises(RuntimeError):
+            await namespace["_async_update_data"](owner)
+        self.assertEqual(owner.api.mock_calls, [])
+
     async def test_refresh_uses_completed_action_health(self):
         path = (
             Path(__file__).resolve().parents[1]
@@ -9452,6 +9524,7 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
         )
         names = {
             "_async_update_data",
+            "withdraw_parameter_fallbacks",
             "_parameter_grant_failed",
             "has_priority_control_work",
             "_calibration_block_reason",
@@ -9515,6 +9588,9 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
             has_priority_control_work = namespace["has_priority_control_work"]
             _calibration_block_reason = namespace["_calibration_block_reason"]
 
+        class TelemetryOwner(SimpleNamespace):
+            withdraw_parameter_fallbacks = namespace["withdraw_parameter_fallbacks"]
+
         for phase in (
             "planning",
             "after_fallback",
@@ -9564,11 +9640,12 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                             active=False, live_timing_context=None
                         ),
                     ),
-                    telemetry=SimpleNamespace(
+                    telemetry=TelemetryOwner(
                         last_update_success=True,
                         observed_inventory=(),
                         entry_id="test",
                         fallback_keys=set(),
+                        async_update_listeners=Mock(),
                         data={},
                     ),
                     api=SimpleNamespace(
@@ -10414,6 +10491,9 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
             "CONF_VBUS_PASSWORD": "vbus_password",
             "CONF_KEEP_CONNECTED": "keep_connected",
             "CONF_VBUS_MAX_LOAD": "vbus_maximum_load",
+            "CONF_VBUS_COMMAND_ONLY": importlib.import_module(
+                f"{PACKAGE}.const"
+            ).CONF_VBUS_COMMAND_ONLY,
             "CONF_SCAN_INTERVAL": "scan_interval",
             "DEFAULT_HTTP_MINIMUM_INTERVAL": 0,
             "communication_options": importlib.import_module(
@@ -10455,6 +10535,10 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
             data=base.data, options={**legacy, "vbus_maximum_load": 0}
         )
         self.assertEqual(reload_config(base), reload_config(automatic))
+        command_only_off = SimpleNamespace(
+            data=base.data, options={**legacy, "vbus_command_only_test": False}
+        )
+        self.assertEqual(reload_config(base), reload_config(command_only_off))
         reload_entry = AsyncMock()
         hass = SimpleNamespace(
             config_entries=SimpleNamespace(async_reload=reload_entry)
@@ -10526,6 +10610,7 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
             ("vbus_password", "changed"),
             ("keep_connected", False),
             ("vbus_maximum_load", 20),
+            ("vbus_command_only_test", True),
             ("scan_interval", 90),
             ("enable_dashboard", True),
             ("future_option", True),

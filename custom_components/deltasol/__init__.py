@@ -59,6 +59,7 @@ from .catalog import (
     CatalogUnavailable,
     download_catalog,
     load_catalog,
+    load_packet_catalog,
     source_for,
 )
 from .configuration import (
@@ -71,6 +72,7 @@ from .const import (
     CONF_DASHBOARD,
     CONF_ENGINEERING,
     CONF_KEEP_CONNECTED,
+    CONF_VBUS_COMMAND_ONLY,
     CONF_VBUS_MAX_LOAD,
     CONF_VBUS_PASSWORD,
     CONF_VBUS_PERFORMANCE,
@@ -169,6 +171,7 @@ class RuntimeData:
 
     coordinator: DataUpdateCoordinator
     vbus_coordinator: "DeltasolVBusCoordinator | None" = None
+    command_only: bool = False
     performance_test: VBusPerformanceTest = dataclass_field(
         default_factory=VBusPerformanceTest
     )
@@ -221,7 +224,7 @@ async def async_setup_entry(
     options = communication_options(config_entry.options)
     if options != config_entry.options:
         hass.config_entries.async_update_entry(config_entry, options=options)
-    coordinator = DeltasolHttpCoordinator(hass, config_entry)
+    coordinator = DeltasolTelemetryCoordinator(hass, config_entry)
     try:
         return await _async_setup_coordinator(hass, config_entry, coordinator)
     except BaseException:
@@ -276,6 +279,7 @@ async def _async_setup_coordinator(hass, config_entry, coordinator):
         coordinator,
         capture_store=store,
         reload_config=_reload_config(config_entry),
+        command_only=config_entry.options.get(CONF_VBUS_COMMAND_ONLY) is True,
         performance_test=VBusPerformanceTest(
             periodic=config_entry.options.get(CONF_VBUS_PERFORMANCE, True),
             keep_connected=config_entry.options.get(CONF_KEEP_CONNECTED, True),
@@ -456,6 +460,7 @@ def _reload_config(entry):
     }
     options = communication_options(options)
     options.setdefault(CONF_VBUS_MAX_LOAD, 0)
+    options.setdefault(CONF_VBUS_COMMAND_ONLY, False)
     options.setdefault(
         CONF_SCAN_INTERVAL,
         entry.data.get(CONF_SCAN_INTERVAL, DEFAULT_HTTP_MINIMUM_INTERVAL),
@@ -784,45 +789,7 @@ async def _async_restore_observations(hass, runtime, *, telemetry_only=False):
             historical = restore_telemetry(
                 stored.get("telemetry_observations"), telemetry.api.product_details
             )
-            # The initial live fetch must not replace a compatible saved unit
-            # or the last valid observation with an empty/incompatible field.
-            current = telemetry.telemetry_observations
-            if current:
-                stamp = next(iter(current.values()))[1]
-                # The first HTTP fetch precedes loading the checkpoint. Bind
-                # exact spelling aliases to saved keys before HA registers entities.
-                live, routes = reconcile_http_routes(
-                    {key: endpoint for key, (endpoint, _) in historical.items()},
-                    telemetry.data or {},
-                )
-                rebased = set()
-                live = current_telemetry(
-                    historical,
-                    live,
-                    clock_candidates=telemetry.packet_clock_candidates,
-                    rebased=rebased,
-                )
-                telemetry.stale_http_keys = stale_packet_keys(historical, live, stamp)
-                telemetry.unobserved_module_keys = unobserved_module_routes(live)
-                telemetry._update_http_cadence(http_recovery_reason(live))
-                telemetry.data = live
-                telemetry.source_routes = {
-                    key: telemetry.source_routes.get(route, route)
-                    for key, route in routes.items()
-                }
-                historical = reconcile_telemetry(
-                    historical,
-                    {
-                        key: endpoint
-                        for key, endpoint in live.items()
-                        if key not in telemetry.unobserved_module_keys
-                    },
-                    telemetry.api.product_details["serial"],
-                    stamp,
-                    rebased=rebased,
-                    stale=telemetry.stale_http_keys,
-                )
-            telemetry.telemetry_observations = historical
+            telemetry.restore_observations(historical)
             context, _, _ = telemetry.http_timing_evidence(telemetry.data or {})
             if telemetry.last_update_success and context:
                 telemetry.http_timing.restore(stored.get("http_timing"), context)
@@ -1154,6 +1121,13 @@ async def _async_restore_and_resume(hass, entry, runtime):
     async with runtime.capture_lock:
         if runtime.closing:
             return
+        if getattr(runtime, "command_only", False):
+            # Keep the existing capture and resume intention without acquiring
+            # another parameter grant in the isolation experiment.
+            if runtime.capture is None or runtime.capture_needs_confirmation:
+                await _async_restore_capture(hass, runtime)
+            runtime.notify_capture()
+            return
         # The verified native bootstrap already established live identity and
         # scalar seed controls. Prefer real commissioning before optional
         # catalogue acquisition/resume, including first recovery from offline.
@@ -1215,7 +1189,11 @@ async def _async_restore_and_resume(hass, entry, runtime):
 async def _async_start_initial_capture(hass, entry, runtime):
     """Acquire the pinned catalogue outside setup; never replace a checkpoint."""
     async with runtime.capture_lock:
-        if runtime.closing or runtime.capture is not None:
+        if (
+            runtime.closing
+            or runtime.capture is not None
+            or getattr(runtime, "command_only", False)
+        ):
             return
         restore_required = runtime.checkpoint_error == "checkpoint_catalogue_missing"
         incompatible = runtime.checkpoint_error == "checkpoint_incompatible"
@@ -1305,6 +1283,8 @@ async def _async_toggle_capture_locked(hass, entry, runtime):
         await _async_save_capture(runtime)
         runtime.notify_capture()
         return
+    if getattr(runtime, "command_only", False):
+        raise HomeAssistantError("Discovery paused in Active VBus command-only test")
     telemetry = runtime.coordinator
     if not telemetry.last_update_success or not telemetry.api.supports_parameter_access:
         raise HomeAssistantError("Controller parameter access is unavailable")
@@ -1350,6 +1330,8 @@ async def _async_toggle_capture_locked(hass, entry, runtime):
 
 
 async def _start_capture(hass, entry, runtime):
+    if getattr(runtime, "command_only", False):
+        return
     capture = runtime.capture
     runtime.discovery_retry_after = None
     capture.status = "running"
@@ -1422,25 +1404,7 @@ def reconcile_registered_routes(hass, entry_id, coordinator):
         coordinator.data or {},
         coordinator.historical_data,
     )
-    for key, alternate in aliases.items():
-        # A usable observation is required to anchor subsequent route refresh.
-        if key not in coordinator.telemetry_observations:
-            continue
-        coordinator.data[alternate] = coordinator.data.pop(key)
-        coordinator.telemetry_observations[alternate] = (
-            coordinator.telemetry_observations.pop(key)
-        )
-        coordinator.source_routes[alternate] = coordinator.source_routes.pop(key, key)
-        if key in coordinator.stale_http_keys:
-            coordinator.stale_http_keys.remove(key)
-            coordinator.stale_http_keys.add(alternate)
-        if key in coordinator.packet_clock_candidates:
-            coordinator.packet_clock_candidates[alternate] = (
-                coordinator.packet_clock_candidates.pop(key)
-            )
-    if aliases:
-        coordinator._inventory_source = None
-        coordinator._module_groups_data = None
+    coordinator.rebind_registered_routes(aliases)
 
 
 def physical_identifier(hass, device, platform=None, unique_id=None):
@@ -2035,8 +1999,8 @@ def reconcile_telemetry(
     return observations
 
 
-class DeltasolHttpCoordinator(DataUpdateCoordinator):
-    """Coordinator class."""
+class DeltasolTelemetryCoordinator(DataUpdateCoordinator):
+    """Own canonical telemetry, source reconciliation and publication."""
 
     data: dict[str, DeltasolEndpoint]
 
@@ -2207,7 +2171,7 @@ class DeltasolHttpCoordinator(DataUpdateCoordinator):
         if runtime is None or runtime.closing:
             raise HomeAssistantError("Communication owner is unavailable")
         self.http_timing.request()
-        if runtime.vbus_coordinator:
+        if runtime.vbus_coordinator and not getattr(runtime, "command_only", False):
             runtime.performance_test.request_recalibration()
             await asyncio.gather(
                 self.async_request_refresh(),
@@ -2387,19 +2351,193 @@ class DeltasolHttpCoordinator(DataUpdateCoordinator):
             await self.async_refresh()
         raise HomeAssistantError("Controller telemetry is unavailable")
 
+    async def async_passive_catalog(self):
+        """Acquire the pinned packet specification off the HA event loop."""
+        path = self.hass.config.path("deltasol", "vbus_specification.vsf")
+        return await self.hass.async_add_executor_job(
+            lambda: load_packet_catalog(path, acquire=True)
+        )
+
+    def passive_packet_candidates(self, catalog, packet, channel, gateway_serial):
+        """Bind decoded fields to existing exact routes for source parity.
+
+        The caller supplies verified gateway/session identity and channel.
+        These candidates are not live authority; no HTTP packet timestamp is
+        invented and no existing sensor, history or action state is mutated.
+        """
+        if (
+            not self.last_update_success
+            or not self.api.product
+            or gateway_serial != (self.api.product_details or {}).get("serial")
+            or not gateway_serial
+        ):
+            return {}
+        fields = {
+            field.field_id: (field, value)
+            for field, value in catalog.decode_fields(packet)
+        }
+        if not fields:
+            return {}
+        matches = {}
+        for key, endpoint in (self.data or {}).items():
+            identity = http_field_identity(key, endpoint)
+            if identity is None or key in self.unobserved_module_keys:
+                continue
+            device, (destination, protocol, command, field_id) = identity
+            if (
+                device.serial == gateway_serial
+                and device.channel == channel
+                and device.address == packet.source
+                and (destination, protocol, command)
+                == (packet.destination, 0x10, packet.command)
+                and field_id in fields
+            ):
+                matches.setdefault(field_id, []).append((key, endpoint))
+
+        candidates = {}
+        for field_id, routes in matches.items():
+            if len(routes) != 1:
+                continue
+            key, endpoint = routes[0]
+            field, value = fields[field_id]
+            if field.unit_code is None or field.unit_text is None:
+                continue
+            if field.type_id == 5:
+                # The native specification uses seconds since 2001-01-01.
+                if not isinstance(endpoint.value, datetime):
+                    continue
+                try:
+                    value = datetime(2001, 1, 1, tzinfo=UTC) + timedelta(seconds=value)
+                except (OverflowError, ValueError):
+                    continue
+            elif field.type_id not in (1, 3, 4) or type(endpoint.value) not in (
+                int,
+                float,
+            ):
+                continue
+            candidate = endpoint._replace(
+                value=value,
+                unit=field.unit_text.strip(),
+                packet_at=None,
+                snapshot_at=None,
+                parameter_mapping=None,
+                http_packet_at=endpoint.packet_at or endpoint.http_packet_at,
+            )
+            value = measurement_value(candidate, endpoint.unit)
+            if value is not None:
+                candidates[key] = candidate._replace(value=value, unit=endpoint.unit)
+        return candidates
+
+    def restore_observations(self, historical):
+        """Restore retained evidence without creating a second live source."""
+        # The initial live fetch must not replace a compatible saved unit
+        # or the last valid observation with an empty/incompatible field.
+        current = self.telemetry_observations
+        if current:
+            stamp = next(iter(current.values()))[1]
+            # The first HTTP fetch precedes loading the checkpoint. Bind
+            # exact spelling aliases to saved keys before HA registers entities.
+            live, routes = reconcile_http_routes(
+                {key: endpoint for key, (endpoint, _) in historical.items()},
+                self.data or {},
+            )
+            rebased = set()
+            live = current_telemetry(
+                historical,
+                live,
+                clock_candidates=self.packet_clock_candidates,
+                rebased=rebased,
+            )
+            self.stale_http_keys = stale_packet_keys(historical, live, stamp)
+            self.unobserved_module_keys = unobserved_module_routes(live)
+            self._update_http_cadence(http_recovery_reason(live))
+            self.data = live
+            self.source_routes = {
+                key: self.source_routes.get(route, route)
+                for key, route in routes.items()
+            }
+            historical = reconcile_telemetry(
+                historical,
+                {
+                    key: endpoint
+                    for key, endpoint in live.items()
+                    if key not in self.unobserved_module_keys
+                },
+                self.api.product_details["serial"],
+                stamp,
+                rebased=rebased,
+                stale=self.stale_http_keys,
+            )
+        self.telemetry_observations = historical
+
+    def rebind_registered_routes(self, aliases):
+        """Retain the existing entity identity and invalidate its projections."""
+        for key, alternate in aliases.items():
+            # A usable observation is required to anchor subsequent route refresh.
+            if key not in self.telemetry_observations:
+                continue
+            self.data[alternate] = self.data.pop(key)
+            self.telemetry_observations[alternate] = self.telemetry_observations.pop(
+                key
+            )
+            self.source_routes[alternate] = self.source_routes.pop(key, key)
+            if key in self.stale_http_keys:
+                self.stale_http_keys.remove(key)
+                self.stale_http_keys.add(alternate)
+            if key in self.packet_clock_candidates:
+                self.packet_clock_candidates[alternate] = (
+                    self.packet_clock_candidates.pop(key)
+                )
+        if aliases:
+            self._inventory_source = None
+            self._module_groups_data = None
+
+    def withdraw_parameter_fallbacks(self, keys=None):
+        """Withdraw live active-read authority without erasing history."""
+        obsolete = self.fallback_keys if keys is None else self.fallback_keys & keys
+        if obsolete:
+            self.fallback_keys.difference_update(obsolete)
+            self.async_update_listeners()
+
+    def publish_parameter_fallbacks(self, requested, decoded, identity, changeset):
+        """Reconcile verified active-read results in the canonical observation owner."""
+        self.fallback_keys.difference_update(requested)
+        stamp = datetime.now(UTC)
+        observations = dict(self.telemetry_observations)
+        for key, (name, index, value, unit) in decoded.items():
+            prior = observations[key][0]
+            value = measurement_value(
+                prior._replace(value=value, unit=unit), prior.unit
+            )
+            if value is None:
+                continue
+            endpoint = prior._replace(
+                value=value,
+                packet_at=None,
+                snapshot_at=None,
+                parameter_mapping=(
+                    f"{identity.address:04X}/{changeset & 0xFFFFFFFF:08X}/{name}/{index}"
+                ),
+                http_packet_at=prior.packet_at or prior.http_packet_at,
+            )
+            observations[key] = (endpoint, stamp)
+            self.fallback_keys.add(key)
+        self.telemetry_observations = observations
+        self.async_update_listeners()
+
     @property
     def historical_data(self):
-        """Project retained endpoints, never the live HTTP map."""
+        """Project retained evidence, never present it as a live observation."""
         return {
             key: endpoint for key, (endpoint, _) in self.telemetry_observations.items()
         }
 
     @property
     def observed_inventory(self):
-        """Derive identity once per published HTTP telemetry snapshot.
+        """Derive identity once per published telemetry snapshot.
 
-        The API constructs a new endpoint mapping on each successful fetch.
-        Entity projections reuse that mapping; parameter commands still perform
+        Entity projections reuse the current canonical endpoint mapping;
+        parameter commands still perform
         their independent live identity and contract checks.
         """
         if self._inventory_source is not self.data:
@@ -2675,6 +2813,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
         self._lock = asyncio.Lock()
         self.closing = False
         self.initial_refresh = True
+        self._command_only_bootstrapped = False
         self._observations_restored = False
         self._routine_priority = None
         self._capture_waiting = False
@@ -3163,6 +3302,12 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
         """Reconcile the exact affected observations, without another mutation."""
         if not names and not owners:
             return
+        if getattr(self.runtime, "command_only", False):
+            # Keep affected controls invalidated and their exact read debt.
+            # A confirmed write is not evidence that dependent values changed.
+            self._pending_names.update(names)
+            self._pending_weekly_owners.update(owners)
+            return
         outcome = "Mutation verified" if mutation_verified else "Request rejected"
         # The caller already owns the same coordinator lock as polling and
         # discovery. Do not send a debounced refresh request and return before
@@ -3472,6 +3617,8 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
 
     async def _async_refresh_missing_measurements(self, identity, *, http_failed=False):
         """Use one read-only grant for missing or invalid mapped HTTP fields."""
+        if getattr(self.runtime, "command_only", False):
+            return
         telemetry = self.telemetry
         if (
             identity is None
@@ -3500,10 +3647,9 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
         plans, missing, context = self._due_measurement_plans(
             identity, live, catalog, http_failed=http_failed
         )
-        obsolete = telemetry.fallback_keys.difference(plans)
-        if obsolete:
-            telemetry.fallback_keys.difference_update(obsolete)
-            telemetry.async_update_listeners()
+        telemetry.withdraw_parameter_fallbacks(
+            telemetry.fallback_keys.difference(plans)
+        )
         if not missing:
             return
         changeset = self.data.changeset
@@ -3605,40 +3751,21 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             missing = still_missing(missing, telemetry.data or {})
         if not missing:
             return
-        telemetry.fallback_keys.difference_update(missing)
-        stamp = datetime.now(UTC)
-        observations = dict(telemetry.telemetry_observations)
+        results = {}
         for key, plan in missing.items():
-            prior = telemetry.telemetry_observations[key][0]
+            prior, stamp = telemetry.telemetry_observations[key]
             decoded = telemetry_read_observation(plan, observed, prior.unit, catalog)
             if decoded is None:
                 if measurement_lookup_unresolved(plan, observed):
                     self._measurement_retries[key] = (
                         context,
                         plan,
-                        observations[key][1],
+                        stamp,
                         monotonic() + UNRESOLVED_MEASUREMENT_RETRY_SECONDS,
                     )
                 continue
-            name, index, value, unit = decoded
-            value = measurement_value(
-                prior._replace(value=value, unit=unit), prior.unit
-            )
-            if value is None:
-                continue
-            endpoint = prior._replace(
-                value=value,
-                packet_at=None,
-                snapshot_at=None,
-                parameter_mapping=(
-                    f"{identity.address:04X}/{changeset & 0xFFFFFFFF:08X}/{name}/{index}"
-                ),
-                http_packet_at=prior.packet_at or prior.http_packet_at,
-            )
-            observations[key] = (endpoint, stamp)
-            telemetry.fallback_keys.add(key)
-        telemetry.telemetry_observations = observations
-        telemetry.async_update_listeners()
+            results[key] = decoded
+        telemetry.publish_parameter_fallbacks(missing, results, identity, changeset)
 
     def _calibration_block_reason(self, snapshot):
         """One eligibility policy for commissioning, reservation and execution."""
@@ -3669,6 +3796,8 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
 
     async def async_commission(self):
         """Prioritize the existing bounded read-only benchmark before capture."""
+        if getattr(self.runtime, "command_only", False):
+            return
         test = self.runtime.performance_test
         async with self._lock:
             if test.commissioning_status != "not_started":
@@ -3777,6 +3906,8 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
         self, snapshot, expected_snapshot, *, commissioning=False
     ):
         """One bounded benchmark grant through the existing parameter owner."""
+        if getattr(self.runtime, "command_only", False):
+            return
         test = self.runtime.performance_test
         now = datetime.now(UTC)
         if not test.due(now):
@@ -3931,6 +4062,26 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             self._observations_restored = True
 
     async def _async_update_data(self):
+        # The explicitly enabled isolation test admits bootstrap once, then
+        # only foreground commands. A failed or invalidated state is never
+        # promoted to live authority simply by returning retained data.
+        if getattr(self.runtime, "command_only", False) and (
+            self._command_only_bootstrapped
+        ):
+            async with self._lock:
+                if (
+                    self.closing
+                    or self.runtime.closing
+                    or not self.last_update_success
+                    or not self.telemetry.last_update_success
+                    or self.data is None
+                    or self.data.controller
+                    != find_profile(self.telemetry.observed_inventory)[1]
+                ):
+                    raise UpdateFailed(
+                        "Command-only test requires current bootstrap identity"
+                    )
+                return self.data
         # Planning and fault decisions use the completed action, not the
         # health of an intermediate transport session.
         if self.runtime.closing:
@@ -4516,7 +4667,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                     and not grant_metrics["deferred"]
                     and not health.get("consecutive_transport_failures", 0)
                 )
-            if optional:
+            if optional and not getattr(self.runtime, "command_only", False):
                 if scope and scope.routine:
                     if not fallback_first:
                         self._routine_priority = "measurement"
@@ -4654,6 +4805,10 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                         if self.has_priority_control_work()
                         else self._next_refresh_interval(result)
                     )
+                if getattr(self.runtime, "command_only", False) and not (
+                    self.api.parameter_transport_health() or {}
+                ).get("consecutive_transport_failures", 0):
+                    self._command_only_bootstrapped = True
                 return result
         except asyncio.CancelledError:
             async with self._lock:
@@ -4716,9 +4871,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                         # Never replace its actual transport error with the
                         # internal supersession marker from an older read plan.
                         error = self.last_exception
-                if self.telemetry.fallback_keys:
-                    self.telemetry.fallback_keys.clear()
-                    self.telemetry.async_update_listeners()
+                self.telemetry.withdraw_parameter_fallbacks()
                 if (
                     previous
                     and identity
@@ -4779,6 +4932,8 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
 
     async def async_read_configuration_batch(self, capture, names):
         """Admit one bounded capture grant through the same owner."""
+        if getattr(self.runtime, "command_only", False):
+            raise VBusError("Discovery paused in Active VBus command-only test")
         self._capture_waiting = True
         try:
             return await self._async_capture_grant(capture, names)

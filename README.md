@@ -59,6 +59,40 @@ The existing Home Assistant coordinators own live and retained observations.
 The optional dashboard and diagnostics consume those same observations and native
 entities; neither starts its own polling or owns writes.
 
+**Streaming-first target (owner direction, 6 December 2026; #10 / #19).**
+Extend the existing canonical model with passive raw VBus packet streaming.
+For verified multi-client gateways (KM2 first), prefer two dedicated authenticated
+TCP 7053 connections: a receive-only passive telemetry owner and the existing
+exclusive active parameter owner (Discovery, Read, Write, Save, readback and
+confirmed release). No connection pool, duplicate semantic mapping, observation
+store, scheduler or writer. Share protocol decoding and canonical property/source
+reconciliation; keep the existing P0–P3 admission and transaction lock for the
+entire active grant. A passive session sends only the gateway authentication and
+data-mode handshake, never a VBus command. The physical bus remains shared;
+broadcasts can pause during active grants. Gateway-specific support must be
+verified, not inferred from a client-count limit.
+
+**Target: zero routine HTTP polling on a positively qualified streaming-capable
+installation.** HTTP remains available for initial gateway/catalogue discovery,
+properties or identity evidence not equivalently available from the stream,
+explicit gateway administration, independent fallback and legacy/HTTP-only
+installations. Stop routine HTTP only when all required live telemetry, native
+entity/identity bindings, active action preconditions, post-mutation renewal,
+startup and recovery work without it. Use one canonical source-selection rule
+per property; only suppress proven redundant traffic. If evidence becomes
+insufficient, restore the existing HTTP path automatically and preserve actual
+availability, never invent freshness or relax command authority. No forced HTTP
+retirement, speculative capability or mandatory second connection on a
+single-client gateway; retain original supported paths.
+
+This is the approved direction, **not an implemented capability of 1.3.8**.
+Compare the pinned native `resol-vbus-java` 0.10.0/openHAB and current reference
+alternatives, verify exact KM2 2.0.8 simultaneous data-mode behavior, packet/field
+parity and cross-workload impact. Reuse the current Python VBus transport and
+existing native coordinators; no new runtime dependency or framework.
+See the [communication and connection analysis](docs/RESOL_BX_PLUS_RESEARCH.md#55-streaming-first-multistream-target-and-connection-contract).
+
+
 The [maintenance guide](docs/RESOL_BX_PLUS_RESEARCH.md#531-maintenance-guide)
 identifies the existing source files, refresh and action flow, controller profile
 extension point, proof requirements and release boundaries. The detailed
@@ -66,6 +100,8 @@ acceptance contracts below remain applicable. Prefer small corrections to this
 model over additional abstractions, schedulers or state stores. The maintenance
 guide's communication rule ownership and admission/progress contract are normative:
 one rule, one owner; policy is shared, execution revalidates; diagnostics observes.
+
+**Backup & Compare (DS-PAR-01/02/05; owner-approved parallel work in #34).** Reuse the current ConfigurationCapture, verified catalogue and Engineering permissions. Export an explicit configuration-only JSON snapshot with per-record and packed-word coverage, capture interval, stale/partial status and no sensitive values. Accept a locally supplied BX Plus native SET file for read-only integrity/schema validation and compare its observed values with the current capture using exact native hash/index/encoding bindings; report changed, equal, incomplete and unavailable separately. Never upload vendor binaries, retain uploaded SET contents in HA storage, expose operator codes, or perform a mutation. Native recovery SET generation requires every required record and word including separately authorized protected values; no default/zero fill, historical substitution or claim of atomic capture. A diagnostic capture, syntactically valid SET and JobParam completion alone do not prove a complete live recovery backup. JobParam remains an optional later transport under the same active owner, pending capability and release proof. Preserve existing discovery, diagnostics and all controls. The isolated codec and comparison work do not establish full live backup or restore acceptance.
 
 ## Features
 
@@ -102,6 +138,8 @@ Retain every qualified 1.3.3 feature. Physical diagnostics 21–23 show an Auto�
 - **Proof:** reproduce temporary identity loss and failed acquisition/release followed by successful transport, same-controller recovery vs replacement, actual native and browser Auto→On→Auto with cached HTTP during grants, cancellation/no replay, configuration parity, restart/upgrade/rollback. Existing developer and exact packaged qualification gates; physical acceptance separate. No new scheduler, writer, store or workflow. Full batch is not complete until all these cases work.
 
 ### Protocol commissioning and bounded qualification — 1.3.4 (issue #19)
+
+**Temporary owner-approved command-only TEST isolation (6 December):** Enable `vbus_command_only_test` in the existing integration options (default off). After a successful native bootstrap, no autonomous Active VBus grants for polling, inventory, Discovery, performance measurements, missing telemetry or recovery. Keep exact pending read scope and historical evidence, without claiming freshness. Foreground mutations still require current identity, protocol acquisition, necessary reads, acknowledgement, independent readback and release; persistent Save verification is unchanged. Dependent properties remain invalidated until reconciled. Existing HTTP telemetry/renewal remains until passive equivalence is proven. Disable the option and reload to resume normal reads and recovery. No new writer, scheduler or store; this is a reversible diagnostic experiment, not final streaming cutover or release qualification.
 
 **Communication policy closure (6 December):** Keep passive HTTP observations, exact demand and the existing four VBus priorities. A routine turn with admitted P1 properties and due optional inventory first completes and publishes the bounded P1 scope, then performs any still-needed P2 fallback, then one bounded P3 rotation; do not make a due control wait for optional selector acquisition. Pack verified reads within each grant and preserve the existing cursor and budget deferral. Measure normal operating cohort costs only from its own completed grants, independently of scalar calibration availability. The measured cohort must remain bound to the exact controller/layout, effective transport gap, load preference and live member identities. Schedule before the observation deadline using measured service cost and the existing scheduling margin, not another full sleep after the target. Optional work does not erase or inflate completed control timing evidence. A valid alternative measurement is not a transport failure; real pending measurement demand has priority, not the mere existence of a fallback observation. No new owner, scheduler, queue, preference, store, physical command or acceptance exception. Recheck the same native and comparative acceptance journeys against 1.3.3, including P1 freshness, acquisition costs, background progress, explicit load and HTTP renewal.
 

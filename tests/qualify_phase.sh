@@ -14,6 +14,10 @@ if [[ "$phase" == regression ]]; then
   esac
   export RPT_ARCHIVE="${RPT_ARCHIVE:-${RUNNER_TEMP:?runner temp required}/BXPLUS_2.08.zip}"
   test -f "$RPT_ARCHIVE"
+  if [[ "$group" == discovery ]]; then
+    export VBUS_SPECIFICATION="${VBUS_SPECIFICATION:-${RUNNER_TEMP:?runner temp required}/vbus_specification.vsf}"
+    test -f "$VBUS_SPECIFICATION"
+  fi
   status=0
   selected=0
   for path in tests/test_*.py; do

@@ -63,6 +63,7 @@
           "enable_dashboard": "Attiva il dashboard RESOL",
           "show_engineering": "Mostra la scheda Engineering",
           "keep_connected": "Mantieni aperta la connessione VBus",
+          "vbus_command_only_test": "VBus attivo: solo comandi (test)",
           "periodic_vbus_performance_test": "Ricalibrazione periodica della comunicazione",
           "scan_interval": "Intervallo HTTP minimo (secondi)",
           "vbus_maximum_load": "Carico massimo di comunicazione VBus (%)"
@@ -72,6 +73,7 @@
           "enable_dashboard": "Una sola applicazione laterale per tutti gli impianti RESOL attivi.",
           "show_engineering": "Strumenti tecnici riservati agli amministratori nello stesso dashboard.",
           "keep_connected": "Riutilizza la connessione TCP per le letture. Il bus viene rilasciato dopo ogni accesso. Il timeout di inattività è determinato automaticamente.",
+          "vbus_command_only_test": "Dopo l’avvio iniziale, sospende letture automatiche VBus, rilevamento e calibrazione. I comandi mantengono verifica dell’identità, rilettura e rilascio. Disattivare per riprendere il ripristino normale.",
           "periodic_vbus_performance_test": "Eseguire ogni sette giorni misurazioni di comunicazione limitate in sola lettura, dopo i normali controlli e misurazioni.",
           "scan_interval": "0 = Automatico. Impostare un intervallo maggiore solo per limitare le normali richieste HTTP.",
           "vbus_maximum_load": "0 = Automatico. Obiettivo del 10, 20, 30 o 50% per il traffico ordinario. I comandi necessari e il ripristino mantengono la priorità; un singolo accesso può superare l’obiettivo."
