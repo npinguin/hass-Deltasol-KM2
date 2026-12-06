@@ -401,6 +401,7 @@ class TelemetryContinuityTests(unittest.TestCase):
             _passive_catalog=object(),
             api=SimpleNamespace(
                 product_details={"serial": "gateway"},
+                dedicated_passive_stream=True,
                 passive_broadcast_snapshot=Mock(
                     return_value=(2, 0, (("packet", 95.0, 2),))
                 ),
@@ -417,6 +418,7 @@ class TelemetryContinuityTests(unittest.TestCase):
         compare = namespace["compare_passive_broadcasts"]
         compare(owner, data)
         result = owner.passive_observation
+        self.assertEqual(result["source"], "dedicated_passive_socket")
         self.assertEqual(result["matched_field_count"], 2)
         self.assertEqual(result["equal_value_count"], 1)
         self.assertEqual(result["different_value_count"], 1)
@@ -425,6 +427,10 @@ class TelemetryContinuityTests(unittest.TestCase):
         self.assertEqual(data["b"].value, 30)
         self.assertEqual(owner.telemetry_observations, {"old": "retained"})
         self.assertEqual(owner.fallback_keys, {"old"})
+        owner.api.dedicated_passive_stream = False
+        compare(owner, data)
+        self.assertEqual(owner.passive_observation["source"], "shared_active_socket")
+        self.assertFalse(owner.passive_observation["live_authority"])
         owner.api.passive_broadcast_snapshot.return_value = None
         compare(owner, data)
         self.assertEqual(owner.passive_observation, {"status": "stream_unavailable"})
@@ -994,6 +1000,7 @@ class TelemetryContinuityTests(unittest.TestCase):
             "detect_product",
             "fetch_data",
             "supports_parameter_access",
+            "dedicated_passive_stream",
         }
         api_class.body = [
             node
@@ -1020,7 +1027,7 @@ class TelemetryContinuityTests(unittest.TestCase):
             ns,
         )
         api = ns["DeltasolApi"]("gateway", 80)
-        api._parameters = object()
+        api._parameters = SimpleNamespace(fresh_grants=False)
         details = {
             "vendor": "RESOL",
             "serial": "known",
@@ -1043,6 +1050,7 @@ class TelemetryContinuityTests(unittest.TestCase):
         self.assertIsNone(api.product)
         self.assertIsNone(api.gateway_checkpoint())
         self.assertTrue(api.supports_parameter_access)
+        self.assertFalse(api.dedicated_passive_stream)
 
         def response(serial):
             return SimpleNamespace(
@@ -1061,6 +1069,7 @@ class TelemetryContinuityTests(unittest.TestCase):
         self.assertEqual(api.product_details["serial"], "known")
         request.return_value = response("known")
         self.assertEqual(api.detect_product(), "km2")
+        self.assertFalse(api.dedicated_passive_stream)
         self.assertEqual(api.gateway_checkpoint(), stored)
         self.assertEqual(request.call_count, 2)
         api.fetch_data_km2 = Mock(side_effect=[42, 43, OSError("offline"), 44])
@@ -1081,6 +1090,22 @@ class TelemetryContinuityTests(unittest.TestCase):
         self.assertEqual(api.fetch_data(), ("known", 44))
         self.assertEqual(request.call_count, 4)
         self.assertEqual(api.gateway_checkpoint(), stored)
+
+        # A live detection of the field-observed firmware enables the new policy.
+        api.product = None
+        details["version"] = "2.0.8"
+        request.return_value = response("known")
+        self.assertEqual(api.detect_product(), "km2")
+        self.assertTrue(api.dedicated_passive_stream)
+        api.product = None
+        request.return_value = response("replacement")
+        with self.assertRaisesRegex(ValueError, "identity changed"):
+            api.detect_product()
+        self.assertFalse(api.dedicated_passive_stream)
+        self.assertIsNone(api.product)
+        request.return_value = response("known")
+        self.assertEqual(api.detect_product(), "km2")
+        self.assertTrue(api.dedicated_passive_stream)
 
     def test_checkpoint_roundtrip_preserves_identity_and_timestamp(self):
         path = SENSOR_SOURCE.with_name("__init__.py")
