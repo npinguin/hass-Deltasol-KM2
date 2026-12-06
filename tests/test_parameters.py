@@ -9231,6 +9231,7 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
             "recovered_startup",
             "recovered_relay",
             "recovered_exact_relay",
+            "local_refusal",
             "recovered_parameter_only",
             "recovered_changed_layout",
             "priority_partial",
@@ -9494,6 +9495,50 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                     else:
                         self.assertTrue(read.call_args.kwargs["scope"].control_recovery)
                         self.assertFalse(owner._control_recovery)
+                    continue
+                if phase == "local_refusal":
+                    health.return_value = {"consecutive_transport_failures": 0}
+                    owner._pending_relay_recovery.add("refused")
+                    owner._recovery_interval = Mock(return_value=timedelta(seconds=1))
+                    owner._configuration_hints = Mock(return_value={})
+                    target = SimpleNamespace(group=SimpleNamespace(key="group"))
+                    sibling = SimpleNamespace(group=SimpleNamespace(key="group"))
+                    initial = SimpleNamespace(
+                        **{
+                            **vars(snapshot),
+                            "capabilities": {"sibling": sibling},
+                            "known_relays": {"refused": target, "sibling": sibling},
+                        }
+                    )
+                    owner.data = initial
+                    result = SimpleNamespace(
+                        **{
+                            **vars(initial),
+                            "group_status": {"group": "supported"},
+                            "due_scope": Mock(
+                                return_value=parameters.RefreshScope(
+                                    names=frozenset({"operating"}), relays=True
+                                )
+                            ),
+                        }
+                    )
+                    result.reconcile = Mock(return_value=result)
+                    read = AsyncMock(side_effect=[result, result])
+                    namespace["refresh_relay_modes"] = read
+                    self.assertIs(await refresh(owner), result)
+                    first, second = read.await_args_list
+                    self.assertEqual(first.kwargs["scope"].recovery_relays, {"refused"})
+                    self.assertIsNone(first.kwargs["background_gap"])
+                    self.assertEqual(second.kwargs["scope"].names, {"operating"})
+                    self.assertTrue(second.kwargs["scope"].relays)
+                    self.assertTrue(second.kwargs["scope"].routine)
+                    self.assertFalse(second.kwargs["scope"].rotate_inventory)
+                    self.assertIs(
+                        second.kwargs["background_gap"], owner._background_read_gap
+                    )
+                    self.assertEqual(owner._pending_relay_recovery, {"refused"})
+                    self.assertTrue(owner.last_update_success)
+                    owner._async_performance_cycle.assert_not_awaited()
                     continue
                 if phase in ("priority_partial", "priority_confirmed"):
                     health.return_value = {"consecutive_transport_failures": 0}
