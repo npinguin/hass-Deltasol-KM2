@@ -3080,6 +3080,10 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             raise HomeAssistantError(
                 f"{outcome}; dependent native entities not ready"
             ) from error
+        # The exact read has completed under the same owner. Do not repeat
+        # dependency demand left by a preceding manual relay action.
+        self._pending_names.difference_update(names)
+        self._pending_weekly_owners.difference_update(owners)
 
     async def _async_wait_action_entities(self, snapshot, uids):
         """Wait for native platform registration, not a second refresh or write."""
