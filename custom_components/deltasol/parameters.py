@@ -3096,8 +3096,10 @@ class RelayParameters:
             if real_session and isinstance(session.acquisition_stats, dict)
             else None
         )
+        wire = session.wire_diagnostics() if real_session else None
         self._health = {
             **previous,
+            "last_wire_trace": wire if isinstance(wire, dict) else None,
             "active_session_started_at": None,
             "last_session_started_at": previous["active_session_started_at"],
             "last_session_finished_at": finished_at,

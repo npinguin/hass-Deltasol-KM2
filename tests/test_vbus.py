@@ -289,6 +289,90 @@ class VBusTests(unittest.TestCase):
                 session.stop_reader()
             self.assertFalse(session._reader.is_alive())
 
+    def test_armed_response_survives_unrelated_frame_flood(self):
+        active, peer = socket.socketpair()
+        session = vbus.VBusSession(active)
+        with active, peer:
+            session.start_reader()
+            try:
+
+                def respond():
+                    peer.settimeout(2)
+                    self.assertEqual(
+                        vbus.Datagram.decode(peer.recv(16)),
+                        vbus.Datagram(ADDRESS, 0x20, 0x0300, 10),
+                    )
+                    peer.sendall(response(0x0100, 10, 42) + live_packet() * 600)
+
+                with ThreadPoolExecutor(max_workers=1) as executor:
+                    future = executor.submit(respond)
+                    self.assertEqual(session.read(ADDRESS, 10), 42)
+                    future.result(timeout=3)
+                with session._reader_condition:
+                    self.assertTrue(
+                        session._reader_condition.wait_for(
+                            lambda: session._sequence == 601, timeout=2
+                        )
+                    )
+                self.assertEqual(session.broadcast_snapshot()[0], 600)
+                trace = session.wire_diagnostics()
+                self.assertEqual(trace["rx_sequence"], 601)
+                self.assertLessEqual(len(trace["frames"]), vbus.MAX_WIRE_TRACE)
+                self.assertTrue(all("value" not in row for row in trace["frames"]))
+                self.assertIsNone(session._wait_filter)
+            finally:
+                session.stop_reader()
+
+    def test_stale_idle_offer_is_counted_before_fresh_grant(self):
+        active, peer = socket.socketpair()
+        session = vbus.VBusSession(active)
+        with active, peer:
+            session.start_reader()
+            try:
+                peer.sendall(response(0x0500))
+                with session._reader_condition:
+                    self.assertTrue(
+                        session._reader_condition.wait_for(
+                            lambda: session._sequence == 1, timeout=2
+                        )
+                    )
+                    frame, _, received = session._pending_offer
+                    session._pending_offer = (
+                        frame,
+                        monotonic() - vbus.OFFER_WINDOW_SECONDS - 1,
+                        received,
+                    )
+
+                def respond():
+                    peer.settimeout(2)
+                    with session._reader_condition:
+                        self.assertTrue(
+                            session._reader_condition.wait_for(
+                                lambda: session._wait_filter is not None, timeout=2
+                            )
+                        )
+                    peer.sendall(response(0x0500))
+                    self.assertEqual(
+                        vbus.Datagram.decode(peer.recv(16)),
+                        vbus.Datagram(ADDRESS, 0x20, 0x0300),
+                    )
+                    peer.sendall(response(0x0100, 0, 123))
+                    self.assertEqual(
+                        vbus.Datagram.decode(peer.recv(16)),
+                        vbus.Datagram(ADDRESS, 0x20, 0x0600),
+                    )
+                    peer.sendall(live_packet())
+
+                with ThreadPoolExecutor(max_workers=1) as executor:
+                    future = executor.submit(respond)
+                    with session.bus(ADDRESS):
+                        self.assertEqual(session.read(ADDRESS, 0), 123)
+                    future.result(timeout=3)
+                self.assertEqual(session.acquisition_stats["stale_offers"], 1)
+                self.assertEqual(session.acquisition_stats["accepted_offers"], 1)
+            finally:
+                session.stop_reader()
+
     def test_shared_reader_broadcast_snapshot_survives_active_consumption(self):
         active, peer = socket.socketpair()
         session = vbus.VBusSession(active)
@@ -1028,6 +1112,7 @@ class VBusTests(unittest.TestCase):
                         "non_offer_datagrams": int(bool(chunks)),
                         "other_source_offers": int(bool(chunks)),
                         "other_destination_offers": int(bool(chunks)),
+                        "stale_offers": 0,
                         "accepted_offers": 0,
                         "confirmed_grants": 0,
                         "recovery_confirmation": None,
