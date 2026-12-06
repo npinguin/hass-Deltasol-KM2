@@ -7991,9 +7991,7 @@ class ParameterTests(unittest.TestCase):
         for confirmed in (False, True):
             with self.subTest(confirmed=confirmed):
                 connection = Mock()
-                changeset = transport.Datagram(
-                    0x20, 0x7112, 0x0100, 0, 12345
-                ).encode()
+                changeset = transport.Datagram(0x20, 0x7112, 0x0100, 0, 12345).encode()
                 connection.recv.side_effect = [
                     offer,
                     changeset,

@@ -513,11 +513,10 @@ class HttpTiming:
                 ):
                     # An unfinished trial is policy-specific, not a measured profile.
                     # Legacy checkpoints lack the minimum that produced the candidate.
-                    if (
-                        last_result["status"]
-                        not in ("startup_budget_exhausted", "renewal_degraded")
-                        or (same_preference and row.get("timing_policy") == 2)
-                    ):
+                    if last_result["status"] not in (
+                        "startup_budget_exhausted",
+                        "renewal_degraded",
+                    ) or (same_preference and row.get("timing_policy") == 2):
                         self.last_result = last_result
                         scheduled_from = datetime.fromisoformat(row["last_attempt"])
                         if (
@@ -538,12 +537,9 @@ class HttpTiming:
                 "status": "measured",
                 "context": context,
             }
-        if (
-            self.recovery_at is None
-            and (
-                (type(stored_minimum) is int and not same_preference)
-                or (self.latest and row.get("timing_policy") != 2)
-            )
+        if self.recovery_at is None and (
+            (type(stored_minimum) is int and not same_preference)
+            or (self.latest and row.get("timing_policy") != 2)
         ):
             # Keep compatible verified evidence as fallback, but remeasure
             # legacy timing policies or a changed preference from fresh data.
