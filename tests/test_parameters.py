@@ -8781,7 +8781,7 @@ class ActionCompletionTests(unittest.IsolatedAsyncioTestCase):
             closing=False,
             last_update_success=True,
             data=SimpleNamespace(
-                capabilities={uid: prior},
+                capabilities={uid: verified},
                 affected_configuration=Mock(return_value=({"dependent"}, set(), set())),
             ),
             runtime=SimpleNamespace(closing=False),
@@ -8791,29 +8791,42 @@ class ActionCompletionTests(unittest.IsolatedAsyncioTestCase):
             ),
             api=SimpleNamespace(set_relay_mode=Mock()),
             hass=SimpleNamespace(async_create_task=Mock()),
+            _pending_names=set(),
+            _pending_weekly_owners=set(),
             _publish_verified_action=Mock(),
             _async_confirm_action_dependencies=AsyncMock(),
         )
+
+        def publish(uid, capability, *_args, **_kwargs):
+            owner.data.capabilities[uid] = capability
+
+        owner._publish_verified_action.side_effect = publish
 
         async def confirm(names, owners):
             self.assertTrue(owner._lock.locked())
             self.assertEqual(names, {"dependent"})
             self.assertEqual(owners, set())
-            owner._publish_verified_action.assert_called_once_with(
+            owner._publish_verified_action.assert_called_with(
                 uid, verified, {"dependent"}, owners=set()
             )
 
         owner._async_confirm_action_dependencies.side_effect = confirm
-        job = AsyncMock(return_value=verified)
+        job = AsyncMock(side_effect=[prior, verified])
         namespace = {"run_parameter_job": job}
         exec(  # noqa: S102
             compile(ast.Module(body=[method], type_ignores=[]), str(path), "exec"),
             namespace,
         )
+        await namespace["_async_set_mode"](owner, uid, "On")
+        self.assertEqual(owner._pending_names, {"dependent"})
+        owner._async_confirm_action_dependencies.assert_not_awaited()
+        owner.hass.async_create_task.assert_not_called()
+
         await namespace["_async_set_mode"](owner, uid, "Auto")
-        owner.telemetry.async_action_telemetry.assert_awaited_once_with(prior)
+        self.assertEqual(owner.telemetry.async_action_telemetry.await_count, 2)
+        owner.telemetry.async_action_telemetry.assert_awaited_with(prior)
         owner._async_confirm_action_dependencies.assert_awaited_once()
-        job.assert_awaited_once()
+        self.assertEqual(job.await_count, 2)
         owner.hass.async_create_task.assert_not_called()
 
     async def test_relay_readback_uses_same_current_owner_boundary(self):
