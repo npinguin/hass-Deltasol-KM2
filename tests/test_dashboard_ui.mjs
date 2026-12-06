@@ -238,6 +238,10 @@ test("native translations and safe action outcomes reuse existing presentation",
   await p.action(row,"Day");
   assert.equal(p.notice,p.t("action_uncertain"));
   assert.notEqual(p.t("action_rejected"),p.t("action_uncertain"));
+  p._hass.callWS=async()=>{throw {code:"action_confirmed_incomplete"};};
+  await p.action(row,"Day");
+  assert.equal(p.notice,p.t("action_confirmed_incomplete"));
+  assert.notEqual(p.t("action_confirmed_incomplete"),p.t("action_uncertain"));
 });
 
 test("delayed actions preserve native values and independent installation navigation",async()=>{
