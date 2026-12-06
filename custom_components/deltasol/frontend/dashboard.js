@@ -1413,7 +1413,7 @@ class ResolDashboard extends HTMLElement {
     if(!this.current()?.engineering||state.checking)return;
     const request={type:"deltasol/dashboard/protocol_test",entry_id:entry};
     const render=()=>{if(this.context===entry)this.render();};
-    state.checking=true;render();
+    state.checking=true;state.checked=true;render();
     try{
       while(true){
         const status=await this._hass.callWS({...request,operation:"status"});
@@ -1438,7 +1438,7 @@ class ResolDashboard extends HTMLElement {
       }
     }catch(error){
       // A transport failure says nothing about the retained backend outcome.
-      state.checked=false;
+      state.running=true;
       state.statusText="Result not retrieved — reconnect and retrieve status. Do not repeat an uncertain command.";
       if(!state.result)state.result=this.protocolError(error,"result_unavailable");
     }finally{state.checking=false;render();}
