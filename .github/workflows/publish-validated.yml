@@ -24,6 +24,9 @@ concurrency:
 
 jobs:
   reuse:
+    # Explicit Basic TEST never enters the full native qualification lane.
+    if: >-
+      ${{ !(github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'work' && github.event.pull_request.base.ref == 'dev' && startsWith(github.event.pull_request.title, 'release: DeltaSol ') && endsWith(github.event.pull_request.title, ' BASIC TEST')) }}
     name: Verify exact qualified PR artifact
     runs-on: ubuntu-latest
     outputs:
@@ -631,7 +634,7 @@ jobs:
     name: Seal complete exact-artifact qualification
     needs: [reuse, qualify-package, test-and-lint, qualify-lifecycle, qualify-predecessor-performance, qualify-performance]
     if: >-
-      !cancelled() && needs.reuse.outputs.verified != 'true' &&
+      !cancelled() && needs.reuse.result == 'success' && needs.reuse.outputs.verified != 'true' &&
       ((github.event_name == 'pull_request' && !github.event.pull_request.draft) ||
       (github.event_name == 'push' && github.ref == 'refs/heads/dev' &&
       startsWith(github.event.head_commit.message, 'release:')))
@@ -699,10 +702,87 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  basic-validation:
+    name: Basic source regression and exact TEST package
+    if: >-
+      github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'work' && github.event.pull_request.base.ref == 'dev' && startsWith(github.event.pull_request.title, 'release: DeltaSol ') && endsWith(github.event.pull_request.title, ' BASIC TEST') &&
+      github.event.action != 'converted_to_draft'
+    runs-on: ubuntu-latest
+    # Bound Basic validation to two minutes; timeout is not a PASS.
+    timeout-minutes: 2
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.14"
+      - name: Verify exact Basic authorization and fetch regression input
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          set -euo pipefail
+          VERSION="$(python -c 'import json; print(json.load(open("custom_components/deltasol/manifest.json"))["version"])')"
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          test "$PR_TITLE" = "release: DeltaSol $VERSION BASIC TEST"
+          RPT="$RUNNER_TEMP/BXPLUS_2.08.zip"
+          curl --fail --location --retry 1 --connect-timeout 10 --max-time 30 https://www.mastersolar.rs/wp-content/uploads/2021/02/BXPLUS_2.08.zip -o "$RPT"
+          echo "1bcc59cac3d4176c68de255fced3b95840bada06db33b0bdae0cddb007a9f079  $RPT" | sha256sum -c -
+      - uses: astral-sh/ruff-action@v4.1.0
+        with:
+          version: "0.17.6"
+          args: check
+      - name: Run existing source regressions in parallel, fail closed
+        run: |
+          set -uo pipefail
+          ruff format --check --diff || exit 1
+          bash -n tests/qualify_phase.sh || exit 1
+          node --check custom_components/deltasol/frontend/dashboard.js || exit 1
+          pids=()
+          groups=(discovery parameters contracts frontend)
+          for group in discovery parameters contracts; do
+            bash tests/qualify_phase.sh regression "$group" > "$RUNNER_TEMP/basic-$group.log" 2>&1 &
+            pids+=("$!")
+          done
+          (node --test tests/test_dashboard_ui.mjs &&
+            node --test tests/test_dashboard_browser.mjs) > "$RUNNER_TEMP/basic-frontend.log" 2>&1 &
+          pids+=("$!")
+          status=0
+          for i in "${!pids[@]}"; do
+            wait "${pids[$i]}" || status=1
+            cat "$RUNNER_TEMP/basic-${groups[$i]}.log" || status=1
+          done
+          exit "$status"
+      - name: Seal exact source-tested ZIP, not full qualification
+        env:
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          git fetch --no-tags origin "$PR_BASE" "$PR_HEAD"
+          test "$(git rev-parse HEAD^{tree})" = "$(git merge-tree --write-tree "$PR_BASE" "$PR_HEAD")"
+          Q="$RUNNER_TEMP/basic-tested-deltasol"
+          mkdir -p "$Q"
+          PACKAGE="$Q/deltasol.zip"
+          (cd custom_components/deltasol && zip -qr "$PACKAGE" . -x '*__pycache__*' '*.pyc')
+          zip -j "$PACKAGE" LICENSE
+          unzip -t "$PACKAGE"
+          python tests/verify_qualified_package.py "$PACKAGE"
+          (cd "$Q" && sha256sum deltasol.zip > deltasol.zip.sha256)
+          jq -n --arg repository "$GITHUB_REPOSITORY" --arg head "$PR_HEAD" --arg base "$PR_BASE" --arg tree "$(git rev-parse HEAD^{tree})" --arg sha256 "$(sha256sum "$PACKAGE" | cut -d' ' -f1)" --argjson pr "$PR_NUMBER" --argjson run_id "$GITHUB_RUN_ID" --argjson attempt "$GITHUB_RUN_ATTEMPT" '{qualification:"basic_source_regression",repository:$repository,head:$head,base:$base,tree:$tree,pr:$pr,run_id:$run_id,attempt:$attempt,sha256:$sha256}' > "$Q/proof.json"
+          echo "Basic source regression PASS; actual HA lifecycle, full comparative performance and field acceptance NOT RUN." >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: basic-tested-deltasol-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/basic-tested-deltasol/
+          if-no-files-found: error
+          retention-days: 7
+
   publish:
     name: Publish version and HACS artifact
     if: >-
-      !cancelled() && needs.reuse.result == 'success' &&
+      !cancelled() &&
+      ((needs.basic-validation.result == 'success' && !github.event.pull_request.draft) ||
+      (needs.reuse.result == 'success' &&
       ((github.event_name == 'push' && github.ref == 'refs/heads/dev' &&
       startsWith(github.event.head_commit.message, 'release:') &&
       (needs.reuse.outputs.verified == 'true' || needs.qualify-ha.result == 'success')) ||
@@ -711,8 +791,8 @@ jobs:
       github.event.pull_request.head.ref == 'work' &&
       github.event.pull_request.base.ref == 'dev' &&
       startsWith(github.event.pull_request.title, 'release:') &&
-      needs.qualify-ha.result == 'success'))
-    needs: [reuse, qualify-ha]
+      needs.qualify-ha.result == 'success'))))
+    needs: [reuse, qualify-ha, basic-validation]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -724,14 +804,15 @@ jobs:
       - uses: actions/checkout@v7.0.1
       - uses: actions/download-artifact@v4
         with:
-          name: qualified-deltasol-${{ github.run_attempt }}
+          name: ${{ needs.basic-validation.result == 'success' && 'basic-tested-deltasol' || 'qualified-deltasol' }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/qualified-deltasol
-      - name: Promote exact qualified source and package
+      - name: Promote exact validated source and package
         env:
           GH_TOKEN: ${{ github.token }}
           PR_HEAD: ${{ github.event.pull_request.head.sha }}
           PR_BASE: ${{ github.event.pull_request.base.sha }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
+          BASIC: ${{ needs.basic-validation.result == 'success' }}
         shell: bash
         run: |
           set -euo pipefail
@@ -758,6 +839,11 @@ jobs:
             # A ready transition alone is not release authorization. Recheck
             # the explicit exact-version title and current same-repo PR.
             TITLE="release: DeltaSol $VERSION TEST"
+            QUALIFICATION=full_packaged_lifecycle
+            if [[ "$BASIC" == true ]]; then
+              TITLE="release: DeltaSol $VERSION BASIC TEST"
+              QUALIFICATION=basic_source_regression
+            fi
             PR="$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER")"
             jq -e --arg repo "$GITHUB_REPOSITORY" --arg head "$PR_HEAD" --arg base "$PR_BASE" --arg title "$TITLE" '
               .state == "open" and .draft == false and .title == $title and
@@ -765,8 +851,8 @@ jobs:
               .head.sha == $head and .base.ref == "dev" and .base.sha == $base
             ' <<<"$PR" >/dev/null
             test "$DEV_SHA" = "$PR_BASE"
-            jq -e --arg repo "$GITHUB_REPOSITORY" --arg head "$PR_HEAD" --arg base "$PR_BASE" --arg tree "$TREE" --argjson pr "$PR_NUMBER" --argjson id "$GITHUB_RUN_ID" --argjson attempt "$GITHUB_RUN_ATTEMPT" '
-              .qualification == "full_packaged_lifecycle" and .repository == $repo and
+            jq -e --arg qualification "$QUALIFICATION" --arg repo "$GITHUB_REPOSITORY" --arg head "$PR_HEAD" --arg base "$PR_BASE" --arg tree "$TREE" --argjson pr "$PR_NUMBER" --argjson id "$GITHUB_RUN_ID" --argjson attempt "$GITHUB_RUN_ATTEMPT" '
+              .qualification == $qualification and .repository == $repo and
               .head == $head and .base == $base and .tree == $tree and
               .pr == $pr and .run_id == $id and .attempt == $attempt
             ' "$Q/proof.json" >/dev/null
@@ -777,7 +863,7 @@ jobs:
             fi
             MERGE="$(gh api --method PUT "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER/merge" \
               -f sha="$PR_HEAD" -f merge_method=squash -f commit_title="$TITLE" \
-              -f commit_message="Exact qualified PR #$PR_NUMBER; run $GITHUB_RUN_ID attempt $GITHUB_RUN_ATTEMPT. Physical acceptance separate.")"
+              -f commit_message="Exact validated PR #$PR_NUMBER; $QUALIFICATION; run $GITHUB_RUN_ID attempt $GITHUB_RUN_ATTEMPT. Physical acceptance separate.")"
             RELEASE_SHA="$(jq -er 'select(.merged == true) | .sha' <<<"$MERGE")"
             git fetch --no-tags origin dev
             test "$(git rev-parse FETCH_HEAD)" = "$RELEASE_SHA"
@@ -812,7 +898,9 @@ jobs:
           fi
 
           RELEASE_NOTES="$(git show -s --format=%b "$RELEASE_SHA")"
-          if [[ -z "$RELEASE_NOTES" ]]; then
+          if [[ "$BASIC" == true ]]; then
+            RELEASE_NOTES="$(printf '%s\n\n%s' 'Basic Validation TEST: source regressions and exact package integrity passed. Full native Home Assistant lifecycle, comparative performance, upgrade/rollback execution and physical acceptance NOT RUN for this version. Install only for owner-authorized field testing; retain the preceding release for rollback.' "$RELEASE_NOTES")"
+          elif [[ -z "$RELEASE_NOTES" ]]; then
             RELEASE_NOTES="Qualified DeltaSol $VERSION TEST. Isolated Home Assistant install, upgrade, restart and rollback passed; physical installation acceptance is separate."
           fi
 
