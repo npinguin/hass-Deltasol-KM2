@@ -4795,9 +4795,7 @@ class RelayParameters:
                                 current = replace(current, value=raw)
                                 observed = current.current_option
                                 if observed is None:
-                                    raise VBusError(
-                                        "Unsupported current relay mode"
-                                    )
+                                    raise VBusError("Unsupported current relay mode")
                             result["steps"].append(
                                 {
                                     "command": command,

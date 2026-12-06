@@ -1387,9 +1387,7 @@ def open_passive_vbus(host, password, *, trace=False, test_route=None):
     response waiter competes for its bytes. The existing active parameter
     session retains exclusive grant and transaction ownership.
     """
-    with open_vbus(
-        host, password, continuous=trace, test_route=test_route
-    ) as session:
+    with open_vbus(host, password, continuous=trace, test_route=test_route) as session:
         if trace:
             yield lambda: session.wire_diagnostics(include_test=True)
         else:
