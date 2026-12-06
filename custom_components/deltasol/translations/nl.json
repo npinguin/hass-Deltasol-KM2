@@ -62,8 +62,8 @@
           "vbus_password": "VBus-wachtwoord voor toegang op afstand",
           "enable_dashboard": "RESOL-dashboard inschakelen",
           "show_engineering": "Engineering-tabblad tonen",
-          "keep_connected": "VBus-verbinding openhouden",
-          "vbus_command_only_test": "Active VBus: alleen commands (test)",
+          "keep_connected": "Legacy TCP-verbindingshergebruik",
+          "vbus_command_only_test": "Engineering: alleen opdrachten",
           "periodic_vbus_performance_test": "Periodieke communicatieherkalibratie",
           "scan_interval": "Minimaal HTTP-pollinginterval (seconden)",
           "vbus_maximum_load": "Maximale VBus-communicatiebelasting (%)"
@@ -78,6 +78,17 @@
           "scan_interval": "0 = Automatisch. Stel alleen een hoger interval in om normale HTTP-polling te beperken.",
           "vbus_maximum_load": "0 = Automatisch. Kies 10, 20, 30 of 50% als streefgrens voor achtergrondverkeer. Noodzakelijke bediening en herstel houden voorrang; een enkele grant kan de grens overschrijden."
         }
+      }
+    }
+  },
+  "selector": {
+    "vbus_maximum_load": {
+      "options": {
+        "0": "Automatisch",
+        "10": "10 %",
+        "20": "20 %",
+        "30": "30 %",
+        "50": "50 %"
       }
     }
   },
