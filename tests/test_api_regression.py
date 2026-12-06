@@ -237,6 +237,73 @@ class HttpConnectionReuseTests(unittest.TestCase):
         self.assertEqual(session_factory.call_count, 2)
 
 
+class HttpRpcTests(unittest.TestCase):
+    def client(self):
+        tree = ast.parse(API_SOURCE.read_text(encoding="utf-8"))
+        api = next(
+            node
+            for node in tree.body
+            if isinstance(node, ast.ClassDef) and node.name == "DeltasolApi"
+        )
+        api.body = [
+            node
+            for node in api.body
+            if isinstance(node, ast.FunctionDef) and node.name == "fetch_data_km2"
+        ]
+        namespace = {
+            "IntegrationError": RuntimeError,
+            "RequestException": OSError,
+            "HTTP_TIMEOUT": (5, 15),
+        }
+        exec(  # noqa: S102
+            compile(ast.Module(body=[api], type_ignores=[]), str(API_SOURCE), "exec"),
+            namespace,
+        )
+        client = namespace["DeltasolApi"]()
+        client.host, client.port = "gateway", 80
+        client.username, client.password = "user", "quote'\"\\secret"
+        client._http_request = Mock()
+        return client
+
+    def test_rpc_preserves_credentials_and_auth_id_in_json(self):
+        client = self.client()
+        login = Mock(status_code=200)
+        login.json.return_value = [{"result": {"authId": "token"}}]
+        data = Mock(status_code=200)
+        data.json.return_value = [{"result": {"headers": [], "headersets": []}}]
+        client._http_request.side_effect = [login, data]
+        self.assertEqual(client.fetch_data_km2(), {"headers": [], "headersets": []})
+        first, second = client._http_request.call_args_list
+        self.assertEqual(first.kwargs["json"][0]["params"]["password"], client.password)
+        self.assertEqual(second.kwargs["json"][0]["params"], {"authId": "token"})
+        self.assertEqual(first.kwargs["json"][0]["method"], "login")
+        self.assertEqual(second.kwargs["json"][0]["method"], "dataGetCurrentData")
+
+    def test_http_and_rpc_errors_are_not_reported_as_success(self):
+        for status, rows, message in (
+            (403, [], "authentication failed"),
+            (200, [{"error": {"message": "secret"}}], "authentication failed"),
+            (200, [{"id": "wrong", "result": {"authId": "token"}}], "response invalid"),
+            (200, [{"result": {}}], "authentication failed"),
+        ):
+            with self.subTest(status=status, rows=rows):
+                client = self.client()
+                response = Mock(status_code=status)
+                response.json.return_value = rows
+                client._http_request.return_value = response
+                with self.assertRaisesRegex(RuntimeError, message):
+                    client.fetch_data_km2()
+                client._http_request.assert_called_once()
+        client = self.client()
+        login = Mock(status_code=200)
+        login.json.return_value = [{"result": {"authId": "token"}}]
+        rejected = Mock(status_code=200)
+        rejected.json.return_value = [{"error": {"message": "private data"}}]
+        client._http_request.side_effect = [login, rejected]
+        with self.assertRaisesRegex(RuntimeError, "RPC request rejected"):
+            client.fetch_data_km2()
+
+
 class SensorIdentityTests(unittest.TestCase):
     def test_existing_identity_and_new_gateway_are_separate(self):
         path = API_SOURCE.with_name("sensor.py")

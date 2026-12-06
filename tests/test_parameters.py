@@ -6002,6 +6002,23 @@ class ParameterTests(unittest.TestCase):
                     explicit.last_observation(by_name[sibling.name]),
                     initial.last_observation(by_name[sibling.name]),
                 )
+                # An unrelated failed Discovery object must not add another
+                # grant before the same two verified property reads.
+                unrelated = ("function", "unresolved_optional")
+                incomplete = replace(
+                    initial, incomplete=True, failed_objects=(unrelated,)
+                )
+                grants.reset_mock()
+                session.read.reset_mock()
+                session.resolve.reset_mock()
+                recovered = self.api.discover(
+                    telemetry(), previous=incomplete, scope=scope
+                ).reconcile(incomplete)
+                self.assertEqual(grants.call_count, 2)
+                self.assertEqual(session.read.call_args_list, expected_reads)
+                self.assertEqual(session.resolve.call_args_list, expected_lookups)
+                self.assertEqual(recovered.configuration, current.configuration)
+                self.assertEqual(recovered.failed_objects, (unrelated,))
                 # An explicit demand with no property grant still verifies
                 # layout once, without observing or renewing another property.
                 grants.reset_mock()
@@ -6295,6 +6312,16 @@ class ParameterTests(unittest.TestCase):
             )
             self.assertIn(sibling, recovered.capabilities)
             self.assertIn(setting_uid, recovered.configuration)
+            uncertain = recovered.invalidate_relay(UID, set())
+            self.assertNotIn(UID, uncertain.capabilities)
+            self.assertIn(sibling, uncertain.capabilities)
+            self.assertIn(setting_uid, uncertain.configuration)
+            self.assertEqual(
+                uncertain.last_observation(sibling), recovered.last_observation(sibling)
+            )
+            self.assertEqual(
+                uncertain.last_observation(UID), recovered.last_observation(UID)
+            )
             read_names = {
                 name
                 for call in self.session.read_parameter_observations.call_args_list
@@ -8001,7 +8028,7 @@ class ParameterTests(unittest.TestCase):
                     *(
                         [offer, TimeoutError()]
                         if confirmed
-                        else [TimeoutError(), TimeoutError()]
+                        else [TimeoutError(), TimeoutError(), TimeoutError()]
                     ),
                 ]
                 session = transport.VBusSession(connection)
@@ -8030,90 +8057,107 @@ class ParameterTests(unittest.TestCase):
         self.api.keep_connected = True
         self.session.release_failed = False
         self.session.release_confirmation = "controller_live_packet"
-        with patch.object(parameters, "Timer") as timer:
-            try:
-                for _ in range(3):
-                    self.api._read_only_session(0x7112, lambda session: 42)
-                self.connect.assert_called_once()
-                self.assertEqual(self.session.discard_idle_data.call_count, 2)
-                self.assertEqual(timer.call_count, 1)
-                health = self.api.transport_health()
-                self.assertEqual(health["sessions"], 3)
-                self.assertEqual(health["tcp_connections"], 1)
-                self.assertEqual(health["reused_connections"], 2)
-                with self.api._session(0x7112, reuse=True, mutation=True):
-                    pass
-                self.connect.assert_called_once()
-                self.assertFalse(self.api._last_read_released)
-                with self.api._session(0x7112):
-                    pass
-                self.assertEqual(self.connect.call_count, 2)
-                self.assertEqual(self.ctx.__exit__.call_count, 2)
-            finally:
-                self.api.close()
+        try:
+            for _ in range(3):
+                self.api._read_only_session(0x7112, lambda session: 42)
+            self.connect.assert_called_once()
+            self.assertEqual(self.session.discard_idle_data.call_count, 2)
+            health = self.api.transport_health()
+            self.assertEqual(health["sessions"], 3)
+            self.assertEqual(health["tcp_connections"], 1)
+            self.assertEqual(health["reused_connections"], 2)
+            with self.api._session(0x7112, reuse=True, mutation=True):
+                pass
+            self.connect.assert_called_once()
+            self.assertFalse(self.api._last_read_released)
+            # Persistent save verification deliberately opens a fresh socket.
+            with self.api._session(0x7112):
+                pass
+            self.assertEqual(self.connect.call_count, 2)
+            self.assertEqual(self.ctx.__exit__.call_count, 2)
+        finally:
+            self.api.close()
 
     def test_keep_connected_repeated_relay_set_and_auto(self):
         self.api.keep_connected = True
         self.session.release_failed = False
         self.session.release_confirmation = "controller_live_packet"
-        with patch.object(parameters, "Timer"):
-            try:
-                cap = self.discover()[UID]
-                for _ in range(10):
-                    self.session.write_verified.return_value = 4
-                    cap = self.api.set_mode(telemetry(), cap, "On")
-                    self.assertEqual(cap.current_option, "On")
-                    self.values[NAME] = (2019, 4)
-                    self.session.write_verified.return_value = 2
-                    cap = self.api.set_mode(telemetry(), cap, "Auto")
-                    self.assertEqual(cap.current_option, "Auto")
-                    self.values[NAME] = (2019, 2)
-                self.connect.assert_called_once()
-                self.assertEqual(self.session.write_verified.call_count, 20)
-            finally:
-                self.api.close()
+        try:
+            cap = self.discover()[UID]
+            for _ in range(10):
+                self.session.write_verified.return_value = 4
+                cap = self.api.set_mode(telemetry(), cap, "On")
+                self.assertEqual(cap.current_option, "On")
+                self.values[NAME] = (2019, 4)
+                self.session.write_verified.return_value = 2
+                cap = self.api.set_mode(telemetry(), cap, "Auto")
+                self.assertEqual(cap.current_option, "Auto")
+                self.values[NAME] = (2019, 2)
+            self.connect.assert_called_once()
+            self.assertEqual(self.session.write_verified.call_count, 20)
+        finally:
+            self.api.close()
 
-    def test_keep_connected_idle_expiry_and_stale_socket(self):
+    def test_em1_immediate_on_auto_reuses_confirmed_grants(self):
         self.api.keep_connected = True
         self.session.release_failed = False
         self.session.release_confirmation = "controller_live_packet"
-        with patch.object(parameters, "Timer"):
-            try:
+        self.activate_modules()
+        self.values[M1_SPEED] = (2169, 0)
+        data = {**telemetry(), **module(1)}
+        try:
+            cap = self.discover(data)[M1_UID]
+            self.assertEqual(cap.options, ("Auto", "Off", "On"))
+            for _ in range(10):
+                for option, value in (("On", 4), ("Auto", 2), ("Off", 0), ("Auto", 2)):
+                    self.session.write_verified.return_value = value
+                    cap = self.api.set_mode(data, cap, option)
+                    self.values[M1_NAME] = (2173, value)
+                    self.assertEqual(cap.current_option, option)
+            self.connect.assert_called_once()
+            self.assertEqual(self.session.write_verified.call_count, 40)
+        finally:
+            self.api.close()
+
+    def test_keep_connected_retains_healthy_idle_socket_and_recovers_stale_socket(self):
+        self.api.keep_connected = True
+        self.session.release_failed = False
+        self.session.release_confirmation = "controller_live_packet"
+        try:
+            self.api._read_only_session(0x7112, lambda session: 42)
+            with patch.object(parameters, "monotonic", return_value=111.0):
                 self.api._read_only_session(0x7112, lambda session: 42)
-                self.session.discard_idle_data.side_effect = (
-                    parameters.VBusTransientError("VBus connection closed", "receive")
-                )
-                self.api._read_only_session(0x7112, lambda session: 42)
-                self.assertEqual(self.connect.call_count, 2)
-                self.assertEqual(self.ctx.__exit__.call_count, 1)
-                with patch.object(parameters, "monotonic", return_value=111.0):
-                    self.api._expire_connection(self.ctx)
-                self.assertEqual(self.ctx.__exit__.call_count, 2)
-                self.assertIsNone(self.api._connection_session)
-            finally:
-                self.api.close()
+            self.connect.assert_called_once()
+            self.ctx.__exit__.assert_not_called()
+            self.session.discard_idle_data.side_effect = parameters.VBusTransientError(
+                "VBus connection closed", "receive"
+            )
+            self.api._read_only_session(0x7112, lambda session: 42)
+            self.assertEqual(self.connect.call_count, 2)
+            self.ctx.__exit__.assert_called_once()
+        finally:
+            self.api.close()
+        self.assertEqual(self.ctx.__exit__.call_count, 2)
+        self.assertIsNone(self.api._connection_session)
 
     def test_keep_connected_closes_on_unconfirmed_release(self):
         self.api.keep_connected = True
         self.session.release_failed = False
         self.session.release_confirmation = "controller_live_packet"
-        with patch.object(parameters, "Timer"):
-            try:
-                self.api._read_only_session(0x7112, lambda session: 42)
-                self.session.bus.return_value.__exit__.side_effect = (
-                    parameters.VBusTransientError(
-                        "VBus release not confirmed", "release"
-                    )
-                )
-                with self.assertRaises(parameters.VBusTransientError):
-                    self.api._read_only_session(0x7112, lambda session: 43)
-                self.assertIsNone(self.api._connection_session)
-                self.ctx.__exit__.assert_called_once()
-                self.session.bus.return_value.__exit__.side_effect = None
-                self.api._read_only_session(0x7112, lambda session: 44)
-                self.assertEqual(self.connect.call_count, 2)
-            finally:
-                self.api.close()
+        try:
+            self.api._read_only_session(0x7112, lambda session: 42)
+            self.session.bus.return_value.__exit__.side_effect = (
+                parameters.VBusTransientError("VBus release not confirmed", "release")
+            )
+            with self.assertRaises(parameters.VBusTransientError):
+                self.api._read_only_session(0x7112, lambda session: 43)
+            self.assertIsNone(self.api._connection_session)
+            self.ctx.__exit__.assert_called_once()
+            self.session.bus.return_value.__exit__.side_effect = None
+            self.api._read_only_session(0x7112, lambda session: 44)
+            self.assertEqual(self.connect.call_count, 2)
+        finally:
+            self.api.close()
 
     def test_session_gap_applies_to_reads_and_writes(self):
         cap = self.discover()[UID]
@@ -8182,7 +8226,9 @@ class ParameterTests(unittest.TestCase):
         timing = owner.timing()
         self.assertEqual(timing["cooldown_seconds"], 0)
         self.assertEqual(timing["background_gap_seconds"], 0)
-        self.assertEqual(timing["idle_seconds"], 2)
+        self.assertIsNone(timing["idle_seconds"])
+        self.assertEqual(timing["verified_reuse_window_seconds"], 2)
+        self.assertEqual(timing["connection_retention"], "until_fault_or_unload")
         self.assertEqual(timing["communication_load"]["target_percent"], 50)
         self.assertEqual(timing["communication_load"]["benchmark_percent"], 80)
         owner._failure_streak = 3
@@ -8192,7 +8238,7 @@ class ParameterTests(unittest.TestCase):
         self.assertEqual(owner.timing()["communication_load"]["target_percent"], 50)
         owner._failure_streak = 0
         self.assertEqual(owner.timing()["cooldown_seconds"], 1.5)
-        self.assertEqual(owner.timing()["idle_seconds"], 10)
+        self.assertIsNone(owner.timing()["idle_seconds"])
 
     def test_scalar_occupancy_does_not_limit_larger_automatic_grants(self):
         profile = {"report": "verified", "gap": 0, "idle": 2, "load_fraction": 0.0226}
@@ -8605,12 +8651,71 @@ class ActionCompletionTests(unittest.IsolatedAsyncioTestCase):
                 else:
                     coordinator.async_update_listeners.assert_not_called()
 
+    async def test_auto_reset_completes_dependencies_before_returning(self):
+        path = (
+            Path(__file__).resolve().parents[1]
+            / "custom_components/deltasol/__init__.py"
+        )
+        method = next(
+            node
+            for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
+            if isinstance(node, ast.AsyncFunctionDef) and node.name == "_async_set_mode"
+        )
+        identity = parameters.DeviceIdentity(0, 0x7112, "controller", "gateway")
+        prior = parameters.RelayCapability(
+            parameters.PROFILES[0].groups[0], 4, 2019, 123, identity, identity, False, 4
+        )
+        verified = replace(prior, value=2)
+        uid = prior.unique_id
+        owner = SimpleNamespace(
+            _lock=asyncio.Lock(),
+            closing=False,
+            last_update_success=True,
+            data=SimpleNamespace(
+                capabilities={uid: prior},
+                affected_configuration=Mock(return_value=({"dependent"}, set(), set())),
+            ),
+            runtime=SimpleNamespace(closing=False),
+            telemetry=SimpleNamespace(
+                last_update_success=True,
+                async_action_telemetry=AsyncMock(return_value=telemetry()),
+            ),
+            api=SimpleNamespace(set_relay_mode=Mock()),
+            hass=SimpleNamespace(async_create_task=Mock()),
+            _publish_verified_action=Mock(),
+            _async_confirm_action_dependencies=AsyncMock(),
+        )
+
+        async def confirm(names, owners):
+            self.assertTrue(owner._lock.locked())
+            self.assertEqual(names, {"dependent"})
+            self.assertEqual(owners, set())
+            owner._publish_verified_action.assert_called_once_with(
+                uid, verified, {"dependent"}, owners=set()
+            )
+
+        owner._async_confirm_action_dependencies.side_effect = confirm
+        job = AsyncMock(return_value=verified)
+        namespace = {"run_parameter_job": job}
+        exec(  # noqa: S102
+            compile(ast.Module(body=[method], type_ignores=[]), str(path), "exec"),
+            namespace,
+        )
+        await namespace["_async_set_mode"](owner, uid, "Auto")
+        owner._async_confirm_action_dependencies.assert_awaited_once()
+        job.assert_awaited_once()
+        owner.hass.async_create_task.assert_not_called()
+
     async def test_relay_readback_uses_same_current_owner_boundary(self):
         path = (
             Path(__file__).resolve().parents[1]
             / "custom_components/deltasol/__init__.py"
         )
-        names = {"_async_set_mode", "_publish_verified_action"}
+        names = {
+            "_async_set_mode",
+            "_publish_verified_action",
+            "_invalidate_uncertain_relay",
+        }
         methods = [
             node
             for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
@@ -8634,6 +8739,7 @@ class ActionCompletionTests(unittest.IsolatedAsyncioTestCase):
             "telemetry",
             "preflight",
             "cancel",
+            "transport",
         ):
             with self.subTest(fault=fault):
                 live = telemetry()
@@ -8646,6 +8752,7 @@ class ActionCompletionTests(unittest.IsolatedAsyncioTestCase):
                     telemetry=SimpleNamespace(
                         last_update_success=True,
                         data=live,
+                        observed_inventory={},
                         async_action_telemetry=AsyncMock(return_value=live),
                         has_action_identity=Mock(return_value=True),
                     ),
@@ -8675,6 +8782,10 @@ class ActionCompletionTests(unittest.IsolatedAsyncioTestCase):
                         owner.telemetry.last_update_success = False
                     elif fault == "cancel":
                         raise asyncio.CancelledError
+                    elif fault == "transport":
+                        raise parameters.VBusTransientError(
+                            "VBus release not confirmed", "release"
+                        )
                     return verified
 
                 job = AsyncMock(side_effect=run)
@@ -8682,6 +8793,10 @@ class ActionCompletionTests(unittest.IsolatedAsyncioTestCase):
                     "asyncio": asyncio,
                     "HomeAssistantError": ValueError,
                     "VBusError": parameters.VBusError,
+                    "VBusTransientError": parameters.VBusTransientError,
+                    "ERROR_CODES": parameters.ERROR_CODES,
+                    "find_profile": Mock(return_value=(None, identity)),
+                    "find_device": Mock(return_value=identity),
                     "run_parameter_job": job,
                 }
                 exec(  # noqa: S102
@@ -8707,11 +8822,19 @@ class ActionCompletionTests(unittest.IsolatedAsyncioTestCase):
                     owner._request_control_recovery.assert_called_once()
                     job.assert_not_awaited()
                     continue
-                elif fault == "cancel":
-                    with self.assertRaises(asyncio.CancelledError):
+                elif fault in ("cancel", "transport"):
+                    expected = (
+                        asyncio.CancelledError
+                        if fault == "cancel"
+                        else parameters.VBusTransientError
+                    )
+                    with self.assertRaises(expected):
                         await owner._async_set_mode(uid, "On")
-                    owner._publish_action.assert_not_called()
-                    owner.async_set_update_error.assert_called_once()
+                    owner._publish_action.assert_called_once()
+                    published = owner._publish_action.call_args.args[0]
+                    self.assertNotIn(uid, published.capabilities)
+                    self.assertEqual(published.last_observation(uid)[0], capability)
+                    owner.async_set_update_error.assert_not_called()
                     self.assertEqual(owner._pending_relay_recovery, {uid})
                     owner._request_control_recovery.assert_called_once()
                 else:
@@ -8935,6 +9058,7 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
             "recovered_inventory",
             "recovered_startup",
             "recovered_relay",
+            "recovered_exact_relay",
             "recovered_parameter_only",
             "recovered_changed_layout",
             "priority_partial",
@@ -9160,12 +9284,23 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                     snapshot.recovery_inventory_names = Mock(return_value={"missing"})
                     if phase == "recovered_startup":
                         owner._last_full_attempt = None
-                    if phase == "recovered_relay":
+                    if phase in ("recovered_relay", "recovered_exact_relay"):
                         owner._pending_relay_recovery.add("relay")
                     health.return_value = {"consecutive_transport_failures": 0}
-                    read = AsyncMock(return_value=snapshot)
+                    result = snapshot
+                    if phase == "recovered_exact_relay":
+                        relay = SimpleNamespace(current_option="On")
+                        result = SimpleNamespace(
+                            **{
+                                **vars(snapshot),
+                                "capabilities": {"relay": relay},
+                                "known_relays": {"relay": relay},
+                            }
+                        )
+                        result.reconcile = Mock(return_value=result)
+                    read = AsyncMock(return_value=result)
                     namespace["refresh_relay_modes"] = read
-                    self.assertIs(await refresh(owner), snapshot)
+                    self.assertIs(await refresh(owner), result)
                     self.assertEqual(
                         owner._last_full_attempt,
                         None if phase == "recovered_startup" else 99,
@@ -9173,12 +9308,16 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                     # Broad restoration is P1, not a queued P0 command.
                     self.assertFalse(owner._pending_names)
                     snapshot.recovery_inventory_names.assert_not_called()
-                    if phase == "recovered_relay":
+                    if phase in ("recovered_relay", "recovered_exact_relay"):
                         self.assertEqual(
                             read.call_args.kwargs["scope"].recovery_relays,
                             frozenset({"relay"}),
                         )
-                        self.assertTrue(owner._control_recovery)
+                        self.assertEqual(
+                            owner._control_recovery, phase == "recovered_relay"
+                        )
+                        if phase == "recovered_exact_relay":
+                            self.assertFalse(owner._pending_relay_recovery)
                     else:
                         self.assertTrue(read.call_args.kwargs["scope"].control_recovery)
                         self.assertFalse(owner._control_recovery)
@@ -9988,7 +10127,9 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
             owner._next_session = 110
             self.assertEqual(owner.cooldown_remaining(5), 10)
 
-    async def test_command_preflight_allows_one_renewal_not_wrong_identity(self):
+    async def test_command_preflight_renews_within_inactivity_cycle_not_wrong_identity(
+        self,
+    ):
         path = (
             Path(__file__).resolve().parents[1]
             / "custom_components/deltasol/__init__.py"
@@ -10001,13 +10142,16 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
         )
         identity = object()
         fresh = object()
-        capability = SimpleNamespace(controller=identity)
+        device = SimpleNamespace(address=0x6651)
+        capability = SimpleNamespace(controller=identity, device=device)
         observed = Mock(return_value=(None, identity))
         namespace = {
             "asyncio": asyncio,
             "MIN_SCAN_INTERVAL": 5,
+            "CONTROLLER_INACTIVITY_SECONDS": 10,
             "HomeAssistantError": ValueError,
             "find_profile": observed,
+            "find_device": Mock(return_value=device),
         }
         exec(  # noqa: S102
             compile(ast.Module(body=[method], type_ignores=[]), str(path), "exec"),
@@ -10026,7 +10170,7 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
 
                 async def refresh(owner=owner, refreshes=refreshes):
                     refreshes.append(True)
-                    if len(refreshes) == 2:
+                    if len(refreshes) == 3:
                         owner.action_telemetry = fresh
 
                 owner.async_refresh = AsyncMock(side_effect=refresh)
@@ -10041,8 +10185,8 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                             owner, capability
                         )
                         self.assertIs(result, fresh)
-                        wait.assert_awaited_once_with(5)
-                        self.assertEqual(owner.async_refresh.await_count, 2)
+                        self.assertEqual(wait.await_count, 2)
+                        self.assertEqual(owner.async_refresh.await_count, 3)
 
     async def test_foreground_action_runs_between_discovery_grants(self):
         lock = asyncio.Lock()
@@ -10292,7 +10436,7 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
         )
         operation = Mock(side_effect=[failure, failure, "verified"])
         source = self.coordinator(operation)
-        with patch.object(parameters, "RELAY_RETRY_DELAYS", (0, 0)):
+        with patch.object(parameters, "RELAY_READ_ATTEMPTS", 3):
             result = await parameters.refresh_relay_modes(source)
         self.assertEqual(result, "verified")
         self.assertEqual(operation.call_count, 3)
@@ -10303,7 +10447,7 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
         )
         operation = Mock(side_effect=failure)
         with (
-            patch.object(parameters, "RELAY_RETRY_DELAYS", (0, 0)),
+            patch.object(parameters, "RELAY_READ_ATTEMPTS", 3),
             self.assertRaises(parameters.VBusTransientError),
         ):
             await parameters.refresh_relay_modes(self.coordinator(operation))

@@ -473,47 +473,59 @@ class DeltasolApi:
         return self._parameters.set_mode(telemetry, capability, option)
 
     def fetch_data_km2(self):
-        _LOGGER.debug("Retrieving data from km2")
-
-        response = {}
-
+        """Use the existing KM2 batch RPC endpoints and per-poll login."""
         url = f"http://{self.host}:{self.port}/cgi-bin/resol-webservice"
-        _LOGGER.debug(f"KM2 requesting sensor data url {url}")
 
-        try:
-            if not self.username or not self.password:
-                raise KeyError()
+        def rpc(method, params):
+            payload = [
+                {"id": "1", "jsonrpc": "2.0", "method": method, "params": params}
+            ]
+            try:
+                response = self._http_request(
+                    "POST", url, json=payload, timeout=HTTP_TIMEOUT
+                )
+            except RequestException:
+                raise IntegrationError("RESOL HTTP request failed") from None
+            if response.status_code in (401, 403):
+                raise IntegrationError("RESOL HTTP authentication failed")
+            try:
+                response.raise_for_status()
+            except RequestException:
+                raise IntegrationError("RESOL HTTP request failed") from None
+            try:
+                rows = response.json()
+            except ValueError:
+                raise IntegrationError("RESOL HTTP response invalid") from None
+            if (
+                not isinstance(rows, list)
+                or len(rows) != 1
+                or not isinstance(rows[0], dict)
+            ):
+                raise IntegrationError("RESOL HTTP response invalid")
+            row = rows[0]
+            # Older KM2 firmware may omit optional envelope fields.
+            if ("id" in row and str(row["id"]) != "1") or (
+                "jsonrpc" in row and row["jsonrpc"] != "2.0"
+            ):
+                raise IntegrationError("RESOL HTTP response invalid")
+            if row.get("error") is not None:
+                raise IntegrationError(
+                    "RESOL HTTP authentication failed"
+                    if method == "login"
+                    else "RESOL HTTP RPC request rejected"
+                )
+            if not isinstance(row.get("result"), dict):
+                raise IntegrationError("RESOL HTTP response invalid")
+            return row["result"]
 
-            headers = {"Content-Type": "application/json"}
-
-            payload = (
-                "[{'id': '1','jsonrpc': '2.0','method': 'login','params': {'username': '"
-                + self.username
-                + "','password': '"
-                + self.password
-                + "'}}]"
-            )
-            response = self._http_request(
-                "POST", url, headers=headers, data=payload, timeout=HTTP_TIMEOUT
-            ).json()
-            authId = response[0]["result"]["authId"]
-
-            payload = (
-                "[{'id': '1','jsonrpc': '2.0','method': 'dataGetCurrentData','params': {'authId': '"
-                + authId
-                + "'}}]"
-            )
-            response = self._http_request(
-                "POST", url, headers=headers, data=payload, timeout=HTTP_TIMEOUT
-            ).json()
-            response = response[0]["result"]
-
-        except KeyError:
-            error = "Please re-check your username and password in your configuration!"
-            _LOGGER.error(error)
-            raise IntegrationError(error)
-
-        return response
+        if not self.username or not self.password:
+            raise IntegrationError("RESOL HTTP authentication failed")
+        auth_id = rpc(
+            "login", {"username": self.username, "password": self.password}
+        ).get("authId")
+        if not isinstance(auth_id, str) or not auth_id:
+            raise IntegrationError("RESOL HTTP authentication failed")
+        return rpc("dataGetCurrentData", {"authId": auth_id})
 
     def fetch_data_dlx(self):
         _LOGGER.debug("Retrieving data from dlx")

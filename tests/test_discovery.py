@@ -468,6 +468,73 @@ class HttpTimingTests(unittest.TestCase):
         timing.start("gateway", 2, self.now, duration=0.3)
         self.assertEqual(timing.candidate, 1)
 
+    def test_renewal_only_widening_can_reprobe_lower_and_restore_on_failure(self):
+        timing = self.timing
+        timing.periodic = False
+        timing.start("gateway", 2, self.now, duration=4)
+        self.sample(timing, 5, renewed=0)
+        self.sample(timing, 10, renewed=0)
+        for spacing in (20, 20, 23, 23):
+            self.sample(timing, spacing)
+        self.assertEqual(timing.interval("gateway"), 23)
+        self.now += timedelta(minutes=5)
+        for _ in range(2):
+            self.now += timedelta(seconds=23)
+            timing.check_health(
+                "gateway",
+                2,
+                {"compared_packets": 2, "renewed_packets": 2},
+                23,
+                0.2,
+                1,
+                self.now,
+            )
+        self.assertTrue(timing.requested)
+        timing.start("gateway", 2, self.now, duration=0.2)
+        self.assertEqual(timing.candidate, 12)
+        self.sample(timing, 12, renewed=1)
+        self.assertEqual(timing.status, "lower_trial_rejected")
+        self.assertEqual(timing.interval("gateway"), 23)
+        self.assertFalse(timing.due(self.now))
+        self.now += timedelta(minutes=5)
+        for _ in range(2):
+            self.now += timedelta(seconds=23)
+            timing.check_health(
+                "gateway",
+                2,
+                {"compared_packets": 2, "renewed_packets": 2},
+                23,
+                0.2,
+                1,
+                self.now,
+            )
+        timing.start("gateway", 2, self.now, duration=0.2)
+        for spacing in (12, 12, 14, 14):
+            self.sample(timing, spacing)
+        self.assertEqual(timing.interval("gateway"), 14)
+        self.assertEqual(timing.previous["interval_seconds"], 23)
+
+    def test_transient_route_loss_does_not_replace_verified_profile(self):
+        timing = self.measured()
+        original = timing.latest
+        self.assertTrue(
+            timing.check_health("missing-route", 1, None, None, None, None, self.now)
+        )
+        self.assertIs(timing.latest, original)
+        self.assertFalse(timing.due(self.now))
+        self.assertEqual(timing.interval("missing-route"), 5)
+        timing.check_health(
+            "gateway",
+            2,
+            {"compared_packets": 2, "renewed_packets": 2},
+            6,
+            0.1,
+            0.5,
+            self.now,
+        )
+        self.assertIs(timing.latest, original)
+        self.assertEqual(timing.interval("gateway"), 6)
+
     def test_commission_measures_and_confirms_margin(self):
         timing = self.measured()
         self.assertEqual(timing.status, "measured")
@@ -567,6 +634,9 @@ class HttpTimingTests(unittest.TestCase):
         self.sample(timing, 1)
         self.assertEqual(timing.samples, [])
         self.sample(timing, 5, context="changed")
+        self.assertTrue(timing.active)
+        self.assertEqual(timing.samples, [])
+        self.sample(timing, 5, context="changed")
         self.assertFalse(timing.active)
         self.assertEqual(timing.last_result["status"], "context_changed")
         self.assertTrue(timing.requested)
@@ -595,6 +665,11 @@ class HttpTimingTests(unittest.TestCase):
         self.assertTrue(timing.check_health(None, 0, None, None, None, None, self.now))
         self.assertIsNotNone(timing.latest)
         self.assertFalse(timing.requested)
+        self.assertTrue(
+            timing.check_health("replacement", 2, None, None, None, None, self.now)
+        )
+        self.assertIsNotNone(timing.latest)
+        self.assertFalse(timing.due(self.now))
         self.assertTrue(
             timing.check_health("replacement", 2, None, None, None, None, self.now)
         )
@@ -1374,6 +1449,43 @@ class VBusPerformanceTests(unittest.TestCase):
         namespace["find_profile"].return_value = (None, snapshot.controller)
         owner.telemetry.fallback_keys.add("verified_alternative")
         self.assertIsNone(owner._calibration_block_reason(snapshot))
+        # Optional failed selectors must not indefinitely defer a read-only
+        # benchmark once the installed control cohort has recovered.
+        optional = parameters.RelayDiscovery(
+            profile=None,
+            capabilities={},
+            group_status={},
+            controller=snapshot.controller,
+            changeset=snapshot.changeset,
+            incomplete=True,
+            failed_objects=(("optional", 1),),
+        )
+        self.assertIsNone(owner._calibration_block_reason(optional))
+        self.assertEqual(
+            owner._calibration_block_reason(replace(optional, failed_objects=())),
+            "unresolved_controls",
+        )
+        missing_control = SimpleNamespace(setting=SimpleNamespace(name="known"))
+        self.assertEqual(
+            owner._calibration_block_reason(
+                replace(
+                    optional,
+                    retained_settings={"known": (missing_control, self.now)},
+                )
+            ),
+            "unresolved_controls",
+        )
+        self.assertEqual(
+            owner._calibration_block_reason(
+                replace(
+                    optional,
+                    retained_relays={
+                        "relay": (SimpleNamespace(current_option="Auto"), self.now)
+                    },
+                )
+            ),
+            "unresolved_controls",
+        )
         owner.telemetry.last_update_success = False
         self.assertEqual(owner._calibration_block_reason(snapshot), "http_not_current")
         owner.telemetry.last_update_success = True
@@ -2025,6 +2137,92 @@ class StartupCommissioningTests(unittest.IsolatedAsyncioTestCase):
 
 
 class DiscoveryTests(unittest.TestCase):
+    def test_http_route_renewal_is_distinct_from_packet_age(self):
+        path = (
+            Path(__file__).resolve().parents[1]
+            / "custom_components/deltasol/__init__.py"
+        )
+        method = next(
+            node
+            for node in ast.parse(path.read_text(encoding="utf-8")).body
+            if isinstance(node, ast.FunctionDef)
+            and node.name == "http_renewal_evidence"
+        )
+        namespace = {"http_field_identity": diagnostics.http_field_identity}
+        exec(  # noqa: S102
+            compile(ast.Module(body=[method], type_ignores=[]), str(path), "exec"),
+            namespace,
+        )
+        keys = (
+            "00_0010_7112_0100__000_2_0",
+            "00_0010_7112_0100__002_2_0",
+            "00_0010_7E61_0100__000_2_0",
+            "00_0010_7131_0100__000_4_0",
+            "00_0010_7131_0100__004_4_0",
+        )
+        endpoint = SimpleNamespace(
+            product_details={"serial": "private-serial"}, bus_src="private-name"
+        )
+        start = datetime.now(UTC)
+        previous = dict.fromkeys(keys, (start, start + timedelta(seconds=2)))
+        snapshot = start + timedelta(seconds=24)
+        current = dict.fromkeys(keys, endpoint)
+        times = {
+            key: (start + timedelta(seconds=advance), snapshot)
+            for key, advance in zip(keys, (12, 12, 0, 20, 21), strict=True)
+        }
+        evidence = namespace["http_renewal_evidence"](previous, current, times, set())
+        self.assertEqual(evidence["compared_packets"], 2)
+        self.assertEqual(evidence["renewed_packets"], 1)
+        routes = {route["source_address"]: route for route in evidence["routes"]}
+        self.assertEqual(routes["7112"]["advance_seconds"], 12)
+        self.assertEqual(routes["7112"]["packet_age_seconds"], 12)
+        self.assertEqual(routes["7112"]["status"], "renewed")
+        self.assertEqual(routes["7E61"]["status"], "not_renewed")
+        self.assertEqual(routes["7131"]["status"], "conflicting_timestamps")
+        self.assertNotIn("private-", json.dumps(evidence))
+
+    def test_selector_wait_reason_uses_actual_pending_work(self):
+        relay = SimpleNamespace(
+            data=SimpleNamespace(selector_coverage={"pending": 153}),
+            last_update_success=True,
+            has_priority_control_work=MagicMock(return_value=False),
+            _capture_waiting=False,
+            _commissioning=False,
+        )
+        api = SimpleNamespace(
+            parameter_transport_health=MagicMock(return_value={}),
+            parameter_load_wait=MagicMock(return_value=0),
+        )
+        runtime = SimpleNamespace(
+            vbus_coordinator=relay,
+            coordinator=SimpleNamespace(last_update_success=True, api=api),
+            performance_test=SimpleNamespace(active=False),
+        )
+        reason = diagnostics.selector_wait_reason
+        self.assertIsNone(reason(runtime))
+        runtime.coordinator.last_update_success = False
+        self.assertEqual(reason(runtime), "telemetry_unavailable")
+        runtime.coordinator.last_update_success = True
+        api.parameter_transport_health.return_value = {
+            "consecutive_transport_failures": 1
+        }
+        self.assertEqual(reason(runtime), "parameter_unavailable")
+        api.parameter_transport_health.return_value = {}
+        relay.has_priority_control_work.return_value = True
+        self.assertEqual(reason(runtime), "selectors_wait_controls")
+        relay.has_priority_control_work.return_value = False
+        relay._capture_waiting = True
+        self.assertEqual(reason(runtime), "selectors_wait_capture")
+        relay._capture_waiting = False
+        runtime.performance_test.active = True
+        self.assertEqual(reason(runtime), "selectors_wait_calibration")
+        runtime.performance_test.active = False
+        api.parameter_load_wait.return_value = 10
+        self.assertEqual(reason(runtime), "selectors_wait_budget")
+        relay.data.selector_coverage["pending"] = 0
+        self.assertIsNone(reason(runtime))
+
     def test_telemetry_inventory_retains_routes_without_private_labels(self):
         diagnostics = importlib.import_module(f"{PACKAGE}.diagnostics")
         key = "00_0010_7112_0100__000_2_0"
@@ -2048,7 +2246,17 @@ class DiscoveryTests(unittest.TestCase):
             http_packet_times={key: (stamp, stamp)},
             equivalent_sensor_routes={},
         )
-        fields = diagnostics.telemetry_field_inventory(telemetry, None, None, None)
+        snapshot = diagnostics.snapshot_telemetry(telemetry)
+        fields = diagnostics.telemetry_field_inventory(snapshot, None, None, None)
+        # Later coordinator updates cannot alter the exported field evidence.
+        telemetry.data.clear()
+        telemetry.telemetry_observations.clear()
+        telemetry.stale_http_keys.add(key)
+        telemetry.http_packet_times.clear()
+        self.assertEqual(
+            diagnostics.telemetry_field_inventory(snapshot, None, None, None),
+            fields,
+        )
         self.assertEqual(len(fields), 2)
         self.assertEqual(fields[0]["quality"], "http_present")
         self.assertEqual(fields[1]["quality"], "historical")

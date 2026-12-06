@@ -561,6 +561,7 @@ class VBusTests(unittest.TestCase):
                     offer,
                     TimeoutError(),
                     TimeoutError(),
+                    TimeoutError(),
                 ]
                 session = vbus.VBusSession(conn)
                 with self.assertRaises(vbus.VBusTransientError), session.bus(ADDRESS):
@@ -654,6 +655,8 @@ class VBusTests(unittest.TestCase):
                         "other_source_offers": int(bool(chunks)),
                         "other_destination_offers": int(bool(chunks)),
                         "accepted_offers": 0,
+                        "confirmed_grants": 0,
+                        "recovery_confirmation": None,
                     },
                 )
                 conn.sendall.assert_not_called()
@@ -672,6 +675,11 @@ class VBusTests(unittest.TestCase):
         ]
         self.assertEqual([(p.command, p.index) for p in sent], [(0x0300, 0)])
         self.assertEqual(session.release_attempts, 0)
+        self.assertEqual(session.acquisition_stats["confirmed_grants"], 0)
+        self.assertEqual(
+            session.acquisition_stats["recovery_confirmation"],
+            "controller_live_packet",
+        )
         self.assertEqual(session.grant_intervals, [])
 
     def test_read_retry_follows_reference_and_resynchronizes(self):
@@ -696,11 +704,33 @@ class VBusTests(unittest.TestCase):
         )
         self.assertEqual(session.lookup_requests, 3)
 
+    def test_release_inactivity_recovery_never_transmits_a_third_release(self):
+        conn = Mock()
+        conn.recv.side_effect = [
+            response(0x0500),
+            response(0x0100, 0, 12345),
+            TimeoutError(),
+            TimeoutError(),
+            live_packet(),
+        ]
+        session = vbus.VBusSession(conn)
+        with session.bus(ADDRESS):
+            pass
+        sent = [
+            vbus.Datagram.decode(call.args[0]) for call in conn.sendall.call_args_list
+        ]
+        self.assertEqual([p.command for p in sent], [0x0300, 0x0600, 0x0600])
+        self.assertEqual(session.release_deadline_misses, 1)
+        self.assertEqual(session.release_recoveries, 1)
+        self.assertFalse(session.release_failed)
+        self.assertEqual(session.release_confirmation, "controller_live_packet")
+
     def test_release_unconfirmed_preserves_failure(self):
         conn = Mock()
         conn.recv.side_effect = [
             response(0x0500),
             response(0x0100, 0, 12345),
+            TimeoutError(),
             TimeoutError(),
             TimeoutError(),
         ]

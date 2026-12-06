@@ -40,7 +40,11 @@ from .configuration import (
 )
 from .configuration_entity import configuration_name
 from .const import CONF_DASHBOARD, CONF_ENGINEERING, DOMAIN
-from .diagnostics import async_get_config_entry_diagnostics, menu_parameter_reason
+from .diagnostics import (
+    async_get_config_entry_diagnostics,
+    menu_parameter_reason,
+    selector_wait_reason,
+)
 from .parameters import find_profile, http_field_identity
 from .sensor import (
     canonical_sensor_groups,
@@ -852,6 +856,11 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
                         ),
                         "selector_coverage": (
                             snapshot.selector_coverage if snapshot else {}
+                        ),
+                        "selector_wait_reason": (
+                            selector_wait_reason(entry.runtime_data)
+                            if engineering
+                            else None
                         ),
                         "refresh_incomplete": bool(snapshot and snapshot.incomplete),
                         "refresh_failed": bool(snapshot and snapshot.failed_objects),

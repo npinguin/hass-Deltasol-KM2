@@ -100,6 +100,11 @@ class HttpTiming:
     degraded_windows: int = 0
     slow_windows: int = 0
     discarded_windows: int = 0
+    next_lower_candidate: int | None = None
+    lower_trial: bool = False
+    healthy_windows: int = 0
+    pending_context: str | None = None
+    pending_context_windows: int = 0
 
     @property
     def active(self):
@@ -148,16 +153,20 @@ class HttpTiming:
 
     def due(self, now):
         deadline = self.next_due()
-        return not self.active and (
-            self.requested
-            or self.status == "deferred"
-            or (
-                (
-                    self.periodic
-                    or self.continuation_pending
-                    or self.recovery_at is not None
+        return (
+            not self.active
+            and not self.pending_context_windows
+            and (
+                self.requested
+                or self.status == "deferred"
+                or (
+                    (
+                        self.periodic
+                        or self.continuation_pending
+                        or self.recovery_at is not None
+                    )
+                    and (deadline is None or now >= deadline)
                 )
-                and (deadline is None or now >= deadline)
             )
         )
 
@@ -202,8 +211,22 @@ class HttpTiming:
             initial = max(initial, pending)
         elif self.confirming:
             initial = max(initial, self.latest["interval_seconds"])
+        lower = self.next_lower_candidate
+        self.next_lower_candidate = None
+        self.lower_trial = bool(
+            lower is not None
+            and self.latest
+            and self.latest["context"] == context
+            and lower < self.latest["interval_seconds"]
+        )
+        if self.lower_trial:
+            initial = max(self.minimum_interval, lower)
+            self.confirming = False
         self.base = self.candidate = min(initial, self.search_limit)
         self.consecutive = 0
+        self.healthy_windows = 0
+        self.pending_context = None
+        self.pending_context_windows = 0
         self.slow_windows = self.discarded_windows = 0
         self.samples = []
         self.started = now
@@ -228,6 +251,8 @@ class HttpTiming:
         self.started = None
         self.status = reason
         self.consecutive = 0
+        self.lower_trial = False
+        self.healthy_windows = 0
 
     def budget_available(self, now, *, include_next=False, startup=False):
         if not self.active or self.started is None:
@@ -251,18 +276,32 @@ class HttpTiming:
             and 0 <= sample["maximum_age"] <= interval
         )
 
+    def _context_confirmed(self, context):
+        """A transient missing route is not a new measured source cohort."""
+        if context == self.pending_context:
+            self.pending_context_windows += 1
+        else:
+            self.pending_context = context
+            self.pending_context_windows = 1
+        return self.pending_context_windows >= 2
+
     def observe(self, context, count, evidence, spacing, duration, age, now):
         """Use completed real poll windows; early foreground reads are not samples."""
         if not self.active:
             return
-        if context != self.context or count != self.route_count:
-            self.finish(now, "context_changed")
-            if context is not None:
-                self.request()
-            return
         if not self.budget_available(now):
             self.finish(now, "probe_budget_exhausted")
             return
+        if context != self.context or count != self.route_count:
+            self.discarded_windows += 1
+            self.consecutive = self.slow_windows = 0
+            if self._context_confirmed(context):
+                self.finish(now, "context_changed")
+                if context is not None:
+                    self.request()
+            return
+        self.pending_context = None
+        self.pending_context_windows = 0
         interval = self.candidate
         if spacing is not None and spacing < 0.8 * interval:
             return
@@ -306,6 +345,13 @@ class HttpTiming:
             if self.consecutive < 2:
                 return
             margin = min(self.search_limit, ceil(self.base * 1.15))
+            if (
+                self.lower_trial
+                and self.latest
+                and margin >= self.latest["interval_seconds"]
+            ):
+                self.finish(now, "lower_trial_no_improvement")
+                return
             if not self.confirming and margin > interval:
                 self.candidate = margin
                 self.confirming = True
@@ -329,6 +375,11 @@ class HttpTiming:
             return
         # A non-renewed window is not a transport fault. Increase spacing
         # within the independent probe budget, never below the user's minimum.
+        if self.lower_trial:
+            # Keep the already verified working profile, not a speculative
+            # doubled interval. A later healthy window can try again.
+            self.finish(now, "lower_trial_rejected")
+            return
         next_interval = min(self.search_limit, interval * 2)
         if next_interval <= interval:
             self.finish(now, "no_supported_interval")
@@ -346,12 +397,19 @@ class HttpTiming:
         # merely suspends the effective profile; it does not erase evidence.
         previous_context = self.latest["context"] if self.latest else self.context
         if context is not None and context != previous_context:
+            self.healthy_windows = 0
+            if previous_context is not None and not self._context_confirmed(context):
+                return True
+            self.pending_context = None
+            self.pending_context_windows = 0
             self.latest = self.previous = None
             self.last_attempt = self.recovery_at = None
             self.degraded_windows = 0
             self.context = context
             self.request()
             return True
+        self.pending_context = None
+        self.pending_context_windows = 0
         if context is not None and self.status == "insufficient_timestamp_evidence":
             # A matching historical profile is retained, but a newly
             # timed source can now complete the previously impossible trial.
@@ -385,6 +443,8 @@ class HttpTiming:
             # recovered. Re-probe from the current response, not the old peak.
             if (
                 interval > self.fallback_interval
+                and self.status
+                not in ("lower_trial_rejected", "lower_trial_no_improvement")
                 and duration < 0.4 * interval
                 and any(
                     s.get("reason") == "sustained_response_latency"
@@ -392,17 +452,36 @@ class HttpTiming:
                     for s in self.latest.get("samples", ())
                 )
             ):
+                self.next_lower_candidate = max(
+                    1, self.minimum_interval, ceil(duration * 1.25)
+                )
                 self.request()
                 return True
             if self.status == "context_changed":
                 self.status = "restored"
                 return True
+            self.healthy_windows += 1
+            lower = max(1, self.minimum_interval, ceil(interval / 2))
+            if (
+                self.healthy_windows >= 2
+                and lower < interval
+                and ceil(lower * 1.15) < interval
+                and duration < 0.8 * lower
+                and age <= lower
+                and self.last_attempt is not None
+                and now >= self.last_attempt + timedelta(minutes=5)
+            ):
+                self.next_lower_candidate = lower
+                self.request()
+                return True
             return False
+        self.healthy_windows = 0
         return self._degraded(context, now, sample=sample)
 
     def observe_failure(self, now):
         """Keep isolated request failures distinct from sustained degradation."""
         stopped = self.active
+        self.healthy_windows = 0
         if stopped:
             self.finish(now, "http_failure")
         # A failed request does not prove a specific cadence caused it.
