@@ -3426,16 +3426,15 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             or not self.telemetry.last_update_success
         ):
             return "http_not_current"
-        if snapshot.incomplete or snapshot.failed_objects:
-            # Optional unresolved inventory is not a failed live control.
-            # Known missing controls and an unscoped incomplete refresh still
-            # block calibration; do not make a new scan the prerequisite.
-            if (
-                not snapshot.failed_objects
-                or snapshot.restoration_read_names()
-                or snapshot.known_relays.keys() - snapshot.capabilities.keys()
-            ):
-                return "unresolved_controls"
+        # Optional unresolved inventory is not a failed live control.
+        # Known missing controls and an unscoped incomplete refresh still
+        # block calibration; do not make a new scan the prerequisite.
+        if (snapshot.incomplete or snapshot.failed_objects) and (
+            not snapshot.failed_objects
+            or snapshot.restoration_read_names()
+            or snapshot.known_relays.keys() - snapshot.capabilities.keys()
+        ):
+            return "unresolved_controls"
         if self.runtime.capture_task and not self.runtime.capture_task.done():
             return "capture_active"
         if any(cap.current_option != "Auto" for cap in snapshot.known_relays.values()):
