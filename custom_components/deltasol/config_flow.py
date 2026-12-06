@@ -373,87 +373,74 @@ class InvalidAuth(HomeAssistantError):
 
 
 class ResolOptionsFlow(OptionsFlow):
-    """Optional, separate local VBus credentials; existing reads are unchanged."""
+    """Expose operational preferences, not the verified transport policy."""
 
     async def async_step_init(self, user_input=None):
-        errors = {}
-        options = communication_options(self.config_entry.options)
-        if user_input is not None:
-            return self.async_create_entry(
-                title="",
-                data={
-                    **options,
-                    CONF_VBUS_MAX_LOAD: user_input.get(
-                        CONF_VBUS_MAX_LOAD, options.get(CONF_VBUS_MAX_LOAD, 0)
-                    ),
-                    CONF_SCAN_INTERVAL: user_input.get(
-                        CONF_SCAN_INTERVAL,
-                        self.config_entry.options.get(
-                            CONF_SCAN_INTERVAL,
-                            self.config_entry.data.get(
-                                CONF_SCAN_INTERVAL, DEFAULT_HTTP_MINIMUM_INTERVAL
-                            ),
-                        ),
-                    ),
-                    CONF_VBUS_PASSWORD: user_input.get(CONF_VBUS_PASSWORD, ""),
-                    CONF_KEEP_CONNECTED: user_input.get(
-                        CONF_KEEP_CONNECTED,
-                        self.config_entry.options.get(CONF_KEEP_CONNECTED, True),
-                    ),
-                    CONF_VBUS_COMMAND_ONLY: user_input.get(
-                        CONF_VBUS_COMMAND_ONLY,
-                        options.get(CONF_VBUS_COMMAND_ONLY, False),
-                    ),
-                    CONF_DASHBOARD: user_input.get(CONF_DASHBOARD, False),
-                    CONF_ENGINEERING: user_input.get(CONF_ENGINEERING, False),
-                    **(
-                        {CONF_VBUS_PERFORMANCE: user_input[CONF_VBUS_PERFORMANCE]}
-                        if CONF_VBUS_PERFORMANCE in user_input
-                        else {}
-                    ),
-                },
-            )
-        schema = vol.Schema(
-            {
-                vol.Optional(
-                    CONF_VBUS_PASSWORD,
-                    default=self.config_entry.options.get(CONF_VBUS_PASSWORD, ""),
-                ): selector.TextSelector(
-                    selector.TextSelectorConfig(type=selector.TextSelectorType.PASSWORD)
-                ),
-                vol.Optional(
-                    CONF_KEEP_CONNECTED,
-                    default=self.config_entry.options.get(CONF_KEEP_CONNECTED, True),
-                ): bool,
-                vol.Optional(
-                    CONF_DASHBOARD,
-                    default=self.config_entry.options.get(CONF_DASHBOARD, False),
-                ): bool,
-                vol.Optional(
-                    CONF_ENGINEERING,
-                    default=self.config_entry.options.get(CONF_ENGINEERING, False),
-                ): bool,
-                vol.Optional(
-                    CONF_VBUS_COMMAND_ONLY,
-                    default=options.get(CONF_VBUS_COMMAND_ONLY, False),
-                ): bool,
-                vol.Optional(
-                    CONF_VBUS_PERFORMANCE,
-                    default=self.config_entry.options.get(CONF_VBUS_PERFORMANCE, True),
-                ): bool,
-                vol.Optional(
+        entry = self.config_entry
+        options = communication_options(entry.options)
+        runtime = getattr(entry, "runtime_data", None)
+        api = runtime.coordinator.api if runtime else None
+        dedicated = bool(api and api.dedicated_passive_stream)
+        engineering = options.get(CONF_ENGINEERING, False)
+        command_only = options.get(CONF_VBUS_COMMAND_ONLY, False)
+
+        fields = {
+            vol.Optional(
+                CONF_VBUS_PASSWORD,
+                default=options.get(CONF_VBUS_PASSWORD, ""),
+            ): selector.TextSelector(
+                selector.TextSelectorConfig(type=selector.TextSelectorType.PASSWORD)
+            ),
+            vol.Optional(
+                CONF_DASHBOARD, default=options.get(CONF_DASHBOARD, False)
+            ): bool,
+            vol.Optional(CONF_ENGINEERING, default=engineering): bool,
+            vol.Optional(
+                CONF_SCAN_INTERVAL,
+                default=options.get(
                     CONF_SCAN_INTERVAL,
-                    default=self.config_entry.options.get(
-                        CONF_SCAN_INTERVAL,
-                        self.config_entry.data.get(
-                            CONF_SCAN_INTERVAL, DEFAULT_HTTP_MINIMUM_INTERVAL
-                        ),
+                    entry.data.get(
+                        CONF_SCAN_INTERVAL, DEFAULT_HTTP_MINIMUM_INTERVAL
                     ),
-                ): vol.All(vol.Coerce(int), vol.Range(min=0)),
+                ),
+            ): vol.All(vol.Coerce(int), vol.Range(min=0)),
+            vol.Optional(
+                CONF_VBUS_MAX_LOAD,
+                default=str(options.get(CONF_VBUS_MAX_LOAD, 0)),
+            ): selector.SelectSelector(
+                selector.SelectSelectorConfig(
+                    options=[str(limit) for limit in VBUS_LOAD_LIMITS],
+                    mode=selector.SelectSelectorMode.DROPDOWN,
+                    translation_key="vbus_maximum_load",
+                )
+            ),
+            vol.Optional(
+                CONF_VBUS_PERFORMANCE,
+                default=options.get(CONF_VBUS_PERFORMANCE, True),
+            ): bool,
+        }
+        if not dedicated:
+            fields[
                 vol.Optional(
-                    CONF_VBUS_MAX_LOAD,
-                    default=options.get(CONF_VBUS_MAX_LOAD, 0),
-                ): vol.All(vol.Coerce(int), vol.In(VBUS_LOAD_LIMITS)),
+                    CONF_KEEP_CONNECTED, default=options.get(CONF_KEEP_CONNECTED, True)
+                )
+            ] = bool
+        if engineering or command_only:
+            fields[vol.Optional(CONF_VBUS_COMMAND_ONLY, default=command_only)] = bool
+
+        if user_input is not None:
+            # Preserve hidden and omitted values, including the legacy TCP
+            # preference if the detected firmware owns connection lifetime.
+            visible = {field.schema for field in fields}
+            changes = {
+                key: value for key, value in user_input.items() if key in visible
             }
+            if CONF_VBUS_MAX_LOAD in changes:
+                changes[CONF_VBUS_MAX_LOAD] = int(changes[CONF_VBUS_MAX_LOAD])
+            return self.async_create_entry(
+                title="", data=communication_options({**options, **changes})
+            )
+
+        return self.async_show_form(
+            step_id="init", data_schema=vol.Schema(fields)
         )
-        return self.async_show_form(step_id="init", data_schema=schema, errors=errors)
