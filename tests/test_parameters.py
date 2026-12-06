@@ -9003,6 +9003,7 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
             "recovered_inventory",
             "recovered_startup",
             "recovered_relay",
+            "recovered_exact_relay",
             "recovered_parameter_only",
             "recovered_changed_layout",
             "priority_partial",
@@ -9228,12 +9229,23 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                     snapshot.recovery_inventory_names = Mock(return_value={"missing"})
                     if phase == "recovered_startup":
                         owner._last_full_attempt = None
-                    if phase == "recovered_relay":
+                    if phase in ("recovered_relay", "recovered_exact_relay"):
                         owner._pending_relay_recovery.add("relay")
                     health.return_value = {"consecutive_transport_failures": 0}
-                    read = AsyncMock(return_value=snapshot)
+                    result = snapshot
+                    if phase == "recovered_exact_relay":
+                        relay = SimpleNamespace(current_option="On")
+                        result = SimpleNamespace(
+                            **{
+                                **vars(snapshot),
+                                "capabilities": {"relay": relay},
+                                "known_relays": {"relay": relay},
+                            }
+                        )
+                        result.reconcile = Mock(return_value=result)
+                    read = AsyncMock(return_value=result)
                     namespace["refresh_relay_modes"] = read
-                    self.assertIs(await refresh(owner), snapshot)
+                    self.assertIs(await refresh(owner), result)
                     self.assertEqual(
                         owner._last_full_attempt,
                         None if phase == "recovered_startup" else 99,
@@ -9241,12 +9253,16 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                     # Broad restoration is P1, not a queued P0 command.
                     self.assertFalse(owner._pending_names)
                     snapshot.recovery_inventory_names.assert_not_called()
-                    if phase == "recovered_relay":
+                    if phase in ("recovered_relay", "recovered_exact_relay"):
                         self.assertEqual(
                             read.call_args.kwargs["scope"].recovery_relays,
                             frozenset({"relay"}),
                         )
-                        self.assertTrue(owner._control_recovery)
+                        self.assertEqual(
+                            owner._control_recovery, phase == "recovered_relay"
+                        )
+                        if phase == "recovered_exact_relay":
+                            self.assertFalse(owner._pending_relay_recovery)
                     else:
                         self.assertTrue(read.call_args.kwargs["scope"].control_recovery)
                         self.assertFalse(owner._control_recovery)
