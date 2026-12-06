@@ -1705,9 +1705,7 @@ class HttpHandler(BaseHTTPRequestHandler):
                     if header["id"].split("_")[2] != "7112"
                 ]
                 result["headers"] = [header for header, _ in remaining]
-                result["headersets"][0]["packets"] = [
-                    packet for _, packet in remaining
-                ]
+                result["headersets"][0]["packets"] = [packet for _, packet in remaining]
             if self.server.server_port in GENERIC_GATEWAYS or (
                 Peer.secondary_unknown and self.server.server_port == 18081
             ):

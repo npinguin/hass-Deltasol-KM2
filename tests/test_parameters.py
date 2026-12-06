@@ -9127,7 +9127,6 @@ class ActionCompletionTests(unittest.IsolatedAsyncioTestCase):
                 coordinator._publish_action.assert_not_called()
                 refresh.assert_awaited_once()
 
-
     async def test_auto_dependency_reconciliation_requires_fresh_readback(self):
         path = (
             Path(__file__).resolve().parents[1]
@@ -9146,9 +9145,7 @@ class ActionCompletionTests(unittest.IsolatedAsyncioTestCase):
         target = parameters_configuration.ConfigurationCapability(
             setting, identity, identity, 123, 0
         )
-        sibling = replace(
-            target, setting=replace(setting, name="Sibling", index=101)
-        )
+        sibling = replace(target, setting=replace(setting, name="Sibling", index=101))
         uid = target.unique_id
         stamp = datetime.now(UTC) - timedelta(seconds=1)
         initial = parameters.RelayDiscovery(
