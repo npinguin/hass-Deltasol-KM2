@@ -5,6 +5,7 @@ from collections import Counter
 from copy import copy
 from hashlib import sha256
 from math import isfinite
+from types import SimpleNamespace
 
 from .configuration import capability_device_key
 from .const import CONF_VBUS_PASSWORD, DOMAIN
@@ -375,6 +376,24 @@ def candidate_read_evidence(candidates, capture):
             }
         )
     return result
+
+
+def snapshot_telemetry(telemetry):
+    """Copy cached field evidence on HA's thread; never pass the owner to a worker."""
+    return SimpleNamespace(
+        data=dict(telemetry.data or {}),
+        last_update_success=telemetry.last_update_success,
+        telemetry_observations=dict(telemetry.telemetry_observations),
+        fallback_keys=frozenset(telemetry.fallback_keys),
+        stale_http_keys=frozenset(telemetry.stale_http_keys),
+        http_packet_times=dict(telemetry.http_packet_times),
+        equivalent_sensor_routes=dict(telemetry.equivalent_sensor_routes),
+        source_routes=dict(getattr(telemetry, "source_routes", {})),
+        module_route_presence=dict(getattr(telemetry, "module_route_presence", {})),
+        unobserved_module_keys=frozenset(
+            getattr(telemetry, "unobserved_module_keys", ())
+        ),
+    )
 
 
 def telemetry_field_inventory(telemetry, discovery, capture, catalogue_identity):
@@ -1028,9 +1047,8 @@ async def async_get_config_entry_diagnostics(hass, entry):
                     active_references=list(capability.active_owners) if valid else [],
                     reference_coverage="known_live_links_full_check_on_edit",
                 )
-    telemetry_fields = telemetry_field_inventory(
-        telemetry, discovery, capture, runtime.catalogue_identity
-    )
+    field_snapshot = snapshot_telemetry(telemetry)
+    catalogue_identity = runtime.catalogue_identity
     report = {
         "configuration_controls": settings,
         "gateway": {
@@ -1064,10 +1082,6 @@ async def async_get_config_entry_diagnostics(hass, entry):
             if telemetry.last_update_success
             else len(telemetry.telemetry_observations),
             "last_error": None if telemetry.last_update_success else "telemetry_error",
-            "fields": telemetry_fields,
-            "reconciliation_counts": dict(
-                Counter(row["reconciliation_status"] for row in telemetry_fields)
-            ),
             "registered_fields": telemetry_registry_inventory(
                 telemetry,
                 er.async_entries_for_config_entry(er.async_get(hass), entry.entry_id),
@@ -1120,15 +1134,27 @@ async def async_get_config_entry_diagnostics(hass, entry):
             else None,
         },
     }
-    report["configuration_discovery"] = await hass.async_add_executor_job(
-        configuration_report,
-        capture_snapshot,
-        previous_snapshot,
-        capture_current,
-        checkpoint_error,
-        checkpoint_rejection_reason,
-        profile,
-        settings,
-        relays,
+    def project_cached_evidence():
+        fields = telemetry_field_inventory(
+            field_snapshot, discovery, capture_snapshot, catalogue_identity
+        )
+        return fields, configuration_report(
+            capture_snapshot,
+            previous_snapshot,
+            capture_current,
+            checkpoint_error,
+            checkpoint_rejection_reason,
+            profile,
+            settings,
+            relays,
+        )
+
+    # Keep both catalogue-heavy projections off the event loop, including
+    # when the parameter channel is recovering. No grant or HA access here.
+    fields, configuration = await hass.async_add_executor_job(project_cached_evidence)
+    report["telemetry"]["fields"] = fields
+    report["telemetry"]["reconciliation_counts"] = dict(
+        Counter(row["reconciliation_status"] for row in fields)
     )
+    report["configuration_discovery"] = configuration
     return report
