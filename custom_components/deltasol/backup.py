@@ -200,30 +200,33 @@ def complete_set(records, schema):
 def _capture_record(capture, row):
     observed = capture.results.get(row.name)
     if observed is None:
-        return "not_scanned", None, 0
+        return "not_scanned", None, ()
     if observed.status != "read" or observed.index != row.index:
         return (
             observed.status if observed.status != "read" else "layout_mismatch",
             None,
-            0,
+            (),
         )
     if (
         type(observed.value) is not int
         or not -(1 << 31) <= observed.value <= 0xFFFFFFFF
     ):
-        return "invalid", None, 0
+        return "invalid", None, ()
     if row.size is None:
-        return "read", observed.value, 1
+        return "read", observed.value, (observed.value,)
     words = observed.packed_words or (observed.value,)
     if len(words) > row.size // 4 or words[0] != observed.value:
-        return "invalid", None, 0
-    valid = sum(
-        type(word) is int and -(1 << 31) <= word <= 0xFFFFFFFF for word in words
+        return "invalid", None, ()
+    words = tuple(
+        word
+        if type(word) is int and -(1 << 31) <= word <= 0xFFFFFFFF
+        else None
+        for word in words
     )
-    if valid != row.size // 4:
-        return "incomplete_blob", None, valid
+    if len(words) != row.size // 4 or None in words:
+        return "incomplete_blob", None, words
     value = b"".join((word & 0xFFFFFFFF).to_bytes(4, "little") for word in words)
-    return "read", value, valid
+    return "read", value, words
 
 
 def backup_report(capture, current, native_data=None):
@@ -253,17 +256,25 @@ def backup_report(capture, current, native_data=None):
             counts["protected"] = counts.get("protected", 0) + 1
             continue
         status, value, words = _capture_record(capture, row)
-        observed_words += words
+        word_count = sum(word is not None for word in words)
+        observed_words += word_count
         counts[status] = counts.get(status, 0) + 1
-        item = {"index": row.index, "status": status, "observed_words": words}
+        item = {"index": row.index, "status": status, "observed_words": word_count}
         if value is not None:
             item["raw_value"] = value.hex() if isinstance(value, bytes) else value
         if row.size:
             item["size_bytes"] = row.size
+            item["raw_words"] = list(words)
         if imported is not None:
             before = imported[key]
             if status != "read":
                 result = "not_observed"
+            elif (
+                row.size is None
+                and before != value
+                and (before & 0xFFFFFFFF) == (value & 0xFFFFFFFF)
+            ):
+                result = "representation_unverified"
             else:
                 result = "equal" if before == value else "changed"
             comparison_counts[result] = comparison_counts.get(result, 0) + 1
@@ -296,6 +307,7 @@ def backup_report(capture, current, native_data=None):
             {
                 "status": "schema_validated",
                 "reference_records": len(imported),
+                "reference_controller_identity": "not_encoded",
                 "counts": comparison_counts,
             }
             if imported is not None
