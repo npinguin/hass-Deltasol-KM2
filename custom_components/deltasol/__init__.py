@@ -118,7 +118,12 @@ from .parameters import (
     telemetry_structure_signature,
     unobserved_module_routes,
 )
-from .vbus import ERROR_CODES, VBusError, VBusTransientError
+from .vbus import (
+    CONTROLLER_INACTIVITY_SECONDS,
+    ERROR_CODES,
+    VBusError,
+    VBusTransientError,
+)
 
 _LOGGER = logging.getLogger(__name__)
 DISCOVERY_BATCH_GAP_SECONDS = MIN_SCAN_INTERVAL
@@ -2274,28 +2279,31 @@ class DeltasolHttpCoordinator(DataUpdateCoordinator):
         )
 
     async def async_action_telemetry(self, capability, *, refresh=False):
-        """Check the existing exact owner, refreshing identity when necessary."""
+        """Renew exact HTTP identity while the existing VBus owner is idle."""
         live = self.action_telemetry
-        if refresh or not self.has_action_identity(capability, live):
-            await self.async_refresh()
+        if not refresh and self.has_action_identity(capability, live):
+            return live
+        await self.async_refresh()
+        # One protocol inactivity cycle, not an arbitrary additional write
+        # retry. Holding the VBus owner permits normal master broadcasts.
+        for _ in range(CONTROLLER_INACTIVITY_SECONDS // MIN_SCAN_INTERVAL + 1):
             live = self.action_telemetry
+            if self.has_action_identity(capability, live):
+                return live
+            if not self.last_update_success:
+                break
+            observed = find_profile(self.observed_inventory)[1]
+            device = find_device(self.observed_inventory, capability.device.address)
             if (
-                not self.has_action_identity(capability, live)
-                and self.last_update_success
-                and find_profile(self.observed_inventory)[1]
-                in (None, capability.controller)
+                observed not in (None, capability.controller)
+                or device not in (None, capability.device)
             ):
-                # A freshly completed VBus grant can leave the gateway cache
-                # stale. The caller owns the grant lock, so give ordinary
-                # controller traffic one bounded opportunity to renew.
-                await asyncio.sleep(MIN_SCAN_INTERVAL)
-                live = self.action_telemetry
-                if not self.has_action_identity(capability, live):
-                    await self.async_refresh()
-                    live = self.action_telemetry
-        if not self.has_action_identity(capability, live):
-            raise HomeAssistantError("Controller telemetry is unavailable")
-        return live
+                break
+            if _ == CONTROLLER_INACTIVITY_SECONDS // MIN_SCAN_INTERVAL:
+                break
+            await asyncio.sleep(MIN_SCAN_INTERVAL)
+            await self.async_refresh()
+        raise HomeAssistantError("Controller telemetry is unavailable")
 
     @property
     def historical_data(self):
@@ -2600,6 +2608,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
         self._operating_timing_cycles = []
         self._commissioning = False
         self.last_relay_action = None
+        self.recent_relay_actions = ()
         super().__init__(
             hass,
             _LOGGER,
@@ -4384,6 +4393,30 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                     if self._control_recovery
                     else timedelta(seconds=30)
                 )
+                # A failed exact relay recovery must not invalidate unrelated
+                # verified observations when the same owner is still current.
+                if (
+                    was_current
+                    and same_identity
+                    and not identity_missing
+                    and self.last_update_success
+                    and self.data is expected_snapshot
+                    and scope
+                    and scope.recovery_relays
+                    and isinstance(error, VBusTransientError)
+                    and error.phase != "telemetry"
+                ):
+                    snapshot = self.data
+                    for uid in scope.recovery_relays:
+                        cap = snapshot.known_relays.get(uid)
+                        if cap is not None:
+                            affected, _, linked = snapshot.affected_configuration(
+                                cap.name
+                            )
+                            self._pending_names.update(affected)
+                            self._pending_weekly_owners.update(linked)
+                            snapshot = snapshot.invalidate_relay(uid, affected)
+                    return snapshot
                 # Retry read-only recovery, never replay the command.
                 raise UpdateFailed(str(error)) from error
         finally:
@@ -4759,6 +4792,31 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                 },
                 "completed_at": datetime.now(UTC).isoformat(),
             }
+            self.recent_relay_actions = (
+                *self.recent_relay_actions[-15:], self.last_relay_action
+            )
+
+    def _invalidate_uncertain_relay(self, unique_id, capability, error):
+        """Preserve unrelated live observations for an exact same-owner fault."""
+        if (
+            self.data
+            and self.last_update_success
+            and self.telemetry.last_update_success
+            and self.data.controller == capability.controller
+            and find_profile(self.telemetry.observed_inventory)[1]
+            == capability.controller
+            and find_device(self.telemetry.observed_inventory, capability.device.address)
+            == capability.device
+        ):
+            names, _, owners = self.data.affected_configuration(capability.name)
+            self._pending_relay_recovery.add(unique_id)
+            self._pending_names.update(names)
+            self._pending_weekly_owners.update(owners)
+            self._publish_action(self.data.invalidate_relay(unique_id, names))
+        else:
+            self.async_set_update_error(error)
+            self._pending_relay_recovery.add(unique_id)
+        self._request_control_recovery()
 
     async def _async_set_mode(self, unique_id, option, *, timing=None):
         if self.closing:
@@ -4804,18 +4862,25 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                 # The worker drains before releasing ownership. Its mutation
                 # may have completed even though the caller lost the result.
                 if not self.closing and not self.runtime.closing:
-                    self.async_set_update_error(VBusError("Relay outcome uncertain"))
-                    self._pending_relay_recovery.add(unique_id)
-                    self._request_control_recovery()
+                    self._invalidate_uncertain_relay(
+                        unique_id, prior, VBusError("Relay outcome uncertain")
+                    )
                 raise
             except VBusError as error:
-                self.async_set_update_error(error)
-                if ERROR_CODES.get(str(error)) == "authentication":
-                    # Authentication failure belongs to the whole channel.
-                    self.invalidate_inventory_refresh()
+                code = ERROR_CODES.get(str(error))
+                if isinstance(error, VBusTransientError) or code in (
+                    "write_outcome_uncertain",
+                    "acknowledgement_mismatch",
+                    "readback_mismatch",
+                ):
+                    self._invalidate_uncertain_relay(unique_id, prior, error)
                 else:
-                    self._pending_relay_recovery.add(unique_id)
-                    self._request_control_recovery()
+                    self.async_set_update_error(error)
+                    if code == "authentication":
+                        self.invalidate_inventory_refresh()
+                    else:
+                        self._pending_relay_recovery.add(unique_id)
+                        self._request_control_recovery()
                 raise
             if timing is not None:
                 timing["readback"] = monotonic()

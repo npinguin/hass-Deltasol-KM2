@@ -15,7 +15,7 @@ from contextlib import asynccontextmanager, contextmanager, nullcontext
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from functools import cached_property, partial
-from threading import RLock, Timer
+from threading import RLock
 from time import monotonic, sleep
 
 from .bx_plus import (
@@ -55,7 +55,7 @@ from .vbus import (
 SESSION_GAP_SECONDS = 1.5
 SESSION_IDLE_SECONDS = 10
 LOAD_WINDOW_SECONDS = 60
-RELAY_RETRY_DELAYS = (2, 5)
+RELAY_READ_ATTEMPTS = 3
 SESSION_FAILURE_GAPS = (2, 5, 10, 20, 30)
 NO_REFRESH_LEAD = timedelta(0)
 PROPERTY_RETRY_LIMIT = 3
@@ -1237,6 +1237,16 @@ class RelayDiscovery:
                 for uid, cap in self.configuration.items()
                 if cap.setting.name not in names
             },
+        ).reconcile(self)
+
+    def invalidate_relay(self, unique_id, dependents):
+        """Withdraw only the uncertain relay and its dependent settings."""
+        return replace(
+            self.invalidate_configuration(dependents),
+            capabilities={
+                uid: cap for uid, cap in self.capabilities.items() if uid != unique_id
+            },
+            incomplete=True,
         ).reconcile(self)
 
     def after_action(self, capability, dependents):
@@ -2519,9 +2529,8 @@ async def refresh_relay_modes(
             spacing = gap or 0
             return gap
 
-        for delay in (
-            (None,) if initial or interrupt_on_failure else (*RELAY_RETRY_DELAYS, None)
-        ):
+        attempts = 1 if initial or interrupt_on_failure else RELAY_READ_ATTEMPTS
+        for attempt in range(attempts):
             try:
                 async with parameter_read_slot(
                     owner,
@@ -2575,11 +2584,13 @@ async def refresh_relay_modes(
                                 )
                             )
             except VBusTransientError:
-                if delay is None:
+                if attempt + 1 == attempts:
                     raise
                 if guard is not None:
                     guard()
-                await asyncio.sleep(delay)
+                # The transport owner already owns failure backoff. Yield
+                # to foreground work, then re-enter normal grant admission.
+                await asyncio.sleep(0)
 
     arguments = (telemetry.data, configuration_hints, catalog, previous)
     if scope is not None:
@@ -2642,8 +2653,6 @@ class RelayParameters:
         self._lock = RLock()
         self._connection_context = None
         self._connection_session = None
-        self._idle_deadline = 0.0
-        self._idle_timer = None
         self._next_session = 0.0
         self._last_session_end = None
         self._last_read_released = False
@@ -2668,6 +2677,8 @@ class RelayParameters:
             "failed_sessions": 0,
             "release_attempts": 0,
             "release_failures": 0,
+            "release_recoveries": 0,
+            "recent_sessions": (),
             "occupied_grant_seconds": 0.0,
             "read_resync_attempts": 0,
             "read_resync_successes": 0,
@@ -2697,7 +2708,11 @@ class RelayParameters:
             "default_idle_seconds": SESSION_IDLE_SECONDS,
             "cooldown_seconds": self._cooldown(),
             "background_gap_seconds": profile["gap"] if profile else None,
-            "idle_seconds": self._idle_seconds(),
+            "idle_seconds": None if self.keep_connected else 0,
+            "verified_reuse_window_seconds": profile["idle"] if profile else None,
+            "connection_retention": (
+                "until_fault_or_unload" if self.keep_connected else "per_grant"
+            ),
             "report": profile["report"] if profile else None,
             "rejected_report": self._rejected_timing,
         }
@@ -2711,12 +2726,6 @@ class RelayParameters:
         ):
             profile = None
         self._timing_profile = dict(profile) if profile else None
-
-    def _idle_seconds(self):
-        profile = self._timing_profile
-        return (
-            profile["idle"] if profile and self.keep_connected else SESSION_IDLE_SECONDS
-        )
 
     @staticmethod
     def _occupied_seconds(intervals, now):
@@ -2817,9 +2826,6 @@ class RelayParameters:
 
     def _close_connection(self):
         """Close only under the existing owner lock."""
-        if self._idle_timer is not None:
-            self._idle_timer.cancel()
-            self._idle_timer = None
         context = self._connection_context
         self._connection_context = None
         self._connection_session = None
@@ -2831,30 +2837,16 @@ class RelayParameters:
         with self._lock:
             self._close_connection()
 
-    def _expire_connection(self, context):
-        with self._lock:
-            if self._connection_context is not context:
-                return
-            self._idle_timer = None
-            remaining = self._idle_deadline - monotonic()
-            if remaining <= 0:
-                self._close_connection()
-            else:
-                self._schedule_idle_close(context, remaining)
-
-    def _schedule_idle_close(self, context, delay):
-        self._idle_timer = Timer(delay, self._expire_connection, args=(context,))
-        self._idle_timer.daemon = True
-        self._idle_timer.start()
-
-    def _retain_connection(self):
-        idle = self._idle_seconds()
-        self._idle_deadline = monotonic() + idle
-        if self._idle_timer is None:
-            self._schedule_idle_close(self._connection_context, idle)
-
     def _record_session(
-        self, session, error, elapsed, connect_seconds, cooldown_wait, *, reused=False
+        self,
+        session,
+        error,
+        elapsed,
+        connect_seconds,
+        cooldown_wait,
+        *,
+        reused=False,
+        mutation=False,
     ):
         previous = self._health
         phases = {
@@ -2915,8 +2907,30 @@ class RelayParameters:
             "last_acquisition": acquisition or previous["last_acquisition"],
             "last_failed_acquisition": (
                 acquisition
-                if acquisition is not None and not acquisition["accepted_offers"]
+                if acquisition is not None and not acquisition["confirmed_grants"]
                 else previous["last_failed_acquisition"]
+            ),
+            "recent_sessions": (
+                *previous["recent_sessions"][-31:],
+                {
+                    "finished_at": finished_at,
+                    "operation": "mutation" if mutation else "read",
+                    "reused_connection": reused,
+                    "success": error is None,
+                    "failure": failure if error is not None else None,
+                    "acquisition": acquisition,
+                    "read_requests": session.read_requests if real_session else 0,
+                    "lookup_requests": session.lookup_requests if real_session else 0,
+                    "mutation_requests": session.mutation_requests if real_session else 0,
+                    "release_attempts": session.release_attempts if real_session else 0,
+                    "release_confirmation": (
+                        session.release_confirmation if real_session else None
+                    ),
+                    "release_recovered": bool(
+                        real_session and session.release_recoveries
+                    ),
+                    "phase_seconds": {k: round(v, 3) for k, v in phases.items()},
+                },
             ),
             "sessions": previous["sessions"] + 1,
             "lookup_requests": previous["lookup_requests"]
@@ -2934,7 +2948,13 @@ class RelayParameters:
             "release_attempts": previous["release_attempts"]
             + (session.release_attempts if real_session else 0),
             "release_failures": previous["release_failures"]
-            + (int(session.release_failed) if real_session else 0),
+            + (
+                int(session.release_failed or session.release_deadline_misses > 0)
+                if real_session
+                else 0
+            ),
+            "release_recoveries": previous["release_recoveries"]
+            + (session.release_recoveries if real_session else 0),
             "read_resync_attempts": previous["read_resync_attempts"]
             + (session.read_resync_attempts if real_session else 0),
             "read_resync_successes": previous["read_resync_successes"]
@@ -2967,13 +2987,6 @@ class RelayParameters:
             ):
                 raise ValueError("Invalid read-only timing trial")
             delay = self.cooldown_remaining(probe_gap=probe_gap)
-            if (not reuse or mutation) and self._last_session_end is not None:
-                # Scalar read probes do not establish post-write settling or
-                # safe accelerated mutation/reconnect behavior.
-                delay = max(
-                    delay,
-                    self._last_session_end + SESSION_GAP_SECONDS - monotonic(),
-                )
             if delay > 0:
                 sleep(delay)
             started = monotonic()
@@ -2992,7 +3005,7 @@ class RelayParameters:
             reused = False
             retain = reuse and self.keep_connected
             try:
-                if not retain or monotonic() >= self._idle_deadline:
+                if not retain:
                     self._close_connection()
                 if self._connection_session is not None:
                     try:
@@ -3030,7 +3043,7 @@ class RelayParameters:
             else:
                 self._failure_streak = 0
             finally:
-                if (
+                if not (
                     retain
                     and failure is None
                     and session is not None
@@ -3038,8 +3051,6 @@ class RelayParameters:
                     and session.release_confirmation
                     in ("controller_offer", "controller_live_packet")
                 ):
-                    self._retain_connection()
-                else:
                     self._close_connection()
                 self._last_read_released = (
                     reuse
@@ -3052,10 +3063,7 @@ class RelayParameters:
                 )
                 self._last_session_end = monotonic()
                 elapsed = self._last_session_end - started
-                gap = self._cooldown()
-                if not self._last_read_released:
-                    gap = max(gap, SESSION_GAP_SECONDS)
-                self._next_session = self._last_session_end + gap
+                self._next_session = self._last_session_end + self._cooldown()
                 self._record_session(
                     session,
                     failure,
@@ -3063,6 +3071,7 @@ class RelayParameters:
                     elapsed if connect_seconds is None else connect_seconds,
                     started - waiting if delay > 0 else 0.0,
                     reused=reused,
+                    mutation=mutation,
                 )
                 self._health = {**self._health, "last_inter_grant_seconds": inter_grant}
 

@@ -12,6 +12,7 @@ from time import monotonic
 
 SELF_ADDRESS = 0x0020
 VBUS_PORT = 7053
+CONTROLLER_INACTIVITY_SECONDS = 10
 
 
 # Only fixed, integration-defined messages can leave the integration. Never
@@ -168,6 +169,9 @@ class VBusSession:
         self.read_requests = 0
         self.lookup_cache_hits = 0
         self.release_attempts = 0
+        self.release_deadline_misses = 0
+        self.release_recoveries = 0
+        self.mutation_requests = 0
         self.read_resync_attempts = 0
         self.read_resync_successes = 0
         self.other_live_packets = 0
@@ -319,6 +323,8 @@ class VBusSession:
                 self.lookup_requests += 1
             elif command & 0xFF80 == 0x0300:
                 self.read_requests += 1
+            if mutating:
+                self.mutation_requests += 1
             self.connection.settimeout(timeout)
             try:
                 self.connection.sendall(frame)
@@ -487,6 +493,8 @@ class VBusSession:
             "other_source_offers": 0,
             "other_destination_offers": 0,
             "accepted_offers": 0,
+            "confirmed_grants": 0,
+            "recovery_confirmation": None,
         }
 
         def offered(packet):
@@ -521,13 +529,20 @@ class VBusSession:
             # ownership. The controller returns after inactivity; observe
             # normal traffic before the outer owner can open another grant.
             try:
-                self._wait_for_master(address, 10)
+                self._wait_for_master(address, CONTROLLER_INACTIVITY_SECONDS)
             except (OSError, VBusError):
                 pass
+            else:
+                self.acquisition_stats["recovery_confirmation"] = (
+                    self.release_confirmation
+                )
+            finally:
+                self.release_confirmation = None
             raise VBusTransientError(
                 "VBus bus acquisition failed", "acquire", command=0x0300, index=0
             ) from error
         self.phase_seconds["grant_confirmation"] = monotonic() - started
+        self.acquisition_stats["confirmed_grants"] = 1
         self._initial_changeset = (address, changeset)
         try:
             yield self
@@ -557,6 +572,7 @@ class VBusSession:
         self.release_confirmation = None
         self.other_live_packets = 0
         self.other_release_offers = 0
+        last_send = started
         try:
             for attempt, timeout in enumerate((1.5, 1.5)):
                 if attempt == 0 or not (
@@ -567,11 +583,28 @@ class VBusSession:
                         Datagram(address, SELF_ADDRESS, 0x0600).encode()
                     )
                     self.release_attempts += 1
+                    last_send = monotonic()
                 try:
                     self._wait_for_master(address, timeout)
                 except TimeoutError:
                     if attempt == 1:
-                        raise
+                        # Both reference response windows elapsed. Observe
+                        # controller inactivity recovery, without sending a
+                        # third release or replaying a parameter operation.
+                        self.release_deadline_misses += 1
+                        remaining = CONTROLLER_INACTIVITY_SECONDS - (
+                            monotonic() - last_send
+                        )
+                        recovery_started = monotonic()
+                        try:
+                            self._wait_for_master(address, remaining)
+                        finally:
+                            self.phase_seconds["release_recovery"] = (
+                                monotonic() - recovery_started
+                            )
+                        self.release_recoveries += 1
+                        self.release_failed = False
+                        return
                 else:
                     self.release_failed = False
                     return

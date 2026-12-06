@@ -1085,6 +1085,7 @@ async def async_get_config_entry_diagnostics(hass, entry):
             "devices": devices,
             "last_error": last_error,
             "last_relay_action": getattr(relay, "last_relay_action", None),
+            "recent_relay_actions": getattr(relay, "recent_relay_actions", ()),
             "operational_catalogue": (
                 "verified"
                 if relay and relay._configuration_catalog() is not None
