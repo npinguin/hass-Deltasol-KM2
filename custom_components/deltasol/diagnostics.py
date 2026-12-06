@@ -181,11 +181,8 @@ def selector_wait_reason(runtime):
     if not runtime.coordinator.last_update_success:
         return "telemetry_unavailable"
     api = runtime.coordinator.api
-    if (
-        not relay.last_update_success
-        or (api.parameter_transport_health() or {}).get(
-            "consecutive_transport_failures", 0
-        )
+    if not relay.last_update_success or (api.parameter_transport_health() or {}).get(
+        "consecutive_transport_failures", 0
     ):
         return "parameter_unavailable"
     if relay.has_priority_control_work():
