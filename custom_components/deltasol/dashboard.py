@@ -1157,12 +1157,8 @@ async def ws_protocol_test(hass, connection, msg):
             or entry.runtime_data is not runtime
             or registered is None
             or registered.config_entry_id != entry.entry_id
-            or not user.permissions.check_entity(
-                registered.entity_id, POLICY_CONTROL
-            )
-            or not user.permissions.check_entity(
-                registered.entity_id, POLICY_READ
-            )
+            or not user.permissions.check_entity(registered.entity_id, POLICY_CONTROL)
+            or not user.permissions.check_entity(registered.entity_id, POLICY_READ)
             or (current := er.async_get(hass).async_get(registered.entity_id)) is None
             or current.unique_id != registered.unique_id
             or current.config_entry_id != entry.entry_id
@@ -1174,9 +1170,7 @@ async def ws_protocol_test(hass, connection, msg):
 
     try:
         guard()
-        row = scoped_control(
-            hass, user, entry.entry_id, registered.entity_id
-        )
+        row = scoped_control(hass, user, entry.entry_id, registered.entity_id)
         if row.get("role") != "relay_mode" or not msg.get("confirmed"):
             raise HomeAssistantError("Select and confirm a safe native relay")
         result = relay.start_protocol_test(
