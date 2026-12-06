@@ -743,6 +743,22 @@ def telemetry_registry_inventory(telemetry, rows, devices, entry_id):
     return sorted(records, key=lambda row: (row["registered_route"], row["entity_ref"]))
 
 
+def capture_identity_current(runtime, capture, controller, discovery):
+    """Same identity boundary for diagnostics and explicit backup exports."""
+    relay = runtime.vbus_coordinator
+    return bool(
+        runtime.coordinator.last_update_success
+        and capture
+        and not runtime.capture_needs_confirmation
+        and capture.controller == controller
+        and relay
+        and relay.last_update_success
+        and discovery
+        and discovery.controller == controller
+        and discovery.changeset == capture.changeset
+    )
+
+
 def snapshot_capture(capture):
     """Copy only mutable capture evidence, not the shared static catalogue."""
     if capture is None:
@@ -997,17 +1013,7 @@ async def async_get_config_entry_diagnostics(hass, entry):
     if relay and not relay.last_update_success:
         last_error = ERROR_CODES.get(str(relay.last_exception), "parameter_error")
     capture = runtime.capture
-    capture_current = bool(
-        telemetry.last_update_success
-        and capture
-        and not runtime.capture_needs_confirmation
-        and capture.controller == controller
-        and relay
-        and relay.last_update_success
-        and discovery
-        and discovery.controller == controller
-        and discovery.changeset == capture.changeset
-    )
+    capture_current = capture_identity_current(runtime, capture, controller, discovery)
     # Snapshot mutable capture observations while on the HA thread. Catalogue
     # definitions and observation records are read-only; the worker owns its
     # result dictionary and cannot access HA registries or runtime state.
