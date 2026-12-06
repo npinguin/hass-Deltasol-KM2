@@ -6002,6 +6002,23 @@ class ParameterTests(unittest.TestCase):
                     explicit.last_observation(by_name[sibling.name]),
                     initial.last_observation(by_name[sibling.name]),
                 )
+                # An unrelated failed Discovery object must not add another
+                # grant before the same two verified property reads.
+                unrelated = ("function", "unresolved_optional")
+                incomplete = replace(
+                    initial, incomplete=True, failed_objects=(unrelated,)
+                )
+                grants.reset_mock()
+                session.read.reset_mock()
+                session.resolve.reset_mock()
+                recovered = self.api.discover(
+                    telemetry(), previous=incomplete, scope=scope
+                ).reconcile(incomplete)
+                self.assertEqual(grants.call_count, 2)
+                self.assertEqual(session.read.call_args_list, expected_reads)
+                self.assertEqual(session.resolve.call_args_list, expected_lookups)
+                self.assertEqual(recovered.configuration, current.configuration)
+                self.assertEqual(recovered.failed_objects, (unrelated,))
                 # An explicit demand with no property grant still verifies
                 # layout once, without observing or renewing another property.
                 grants.reset_mock()
