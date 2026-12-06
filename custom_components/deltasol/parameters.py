@@ -1671,15 +1671,15 @@ def routine_settings_batch(
         batches = tuple(setting_batches(candidates, controller_address))
         return batches[0] if len(batches) == 1 else None
 
-    if scope.rotate_inventory:
-        # Only original due adaptable properties may share the existing
-        # relay planning grant; optional rotation remains separate.
-        if not scope.relays:
-            return None
+    if scope.rotate_inventory and scope.relays:
+        # Only original due adaptable properties may share a relay grant.
+        # A selector-only turn can instead finish its own bounded batch.
         live_names = {cap.setting.name for cap in previous.configuration.values()}
         settings = tuple(
             setting for setting in settings if setting.name in scope.names & live_names
         )
+    elif scope.rotate_inventory and scope.names:
+        return None
 
     if scope.relays and scope.names:
         combined = bounded_batch(settings, SETTINGS_PER_GRANT)
@@ -1945,6 +1945,8 @@ def _read_settings(
     inventory,
     requested=None,
     reasons=None,
+    *,
+    schema_verified=False,
 ):
     """Re-read exact hashes and conditional dependencies, never probe writes."""
     # Reuse only same-grant relay registration evidence. Both polling and
@@ -2005,14 +2007,15 @@ def _read_settings(
             expected[name] = index
     if not expected:
         return {}
-    # Keep the complete native function assignment context for both
-    # observation and independent action validation.
+    # Only an explicitly verified anchor in this same read-only grant
+    # may replace the duplicate Schema check. All hashes and values still
+    # receive their live changeset checks; actions never use this shortcut.
     observed = session.read_parameter_observations(
         profile.address,
         expected,
         changeset,
         expected=expected,
-        schema=profile.schema_index,
+        schema=None if schema_verified else profile.schema_index,
     )
     values = _observed_values(observed, expected)
     # The first phase verified the exact live Schema in this grant.
@@ -3515,7 +3518,7 @@ class RelayParameters:
             candidates.update(known_names)
             rotation_stable = (
                 scope.rotate_inventory
-                and scope.relays
+                and (scope.relays or (not scope.names and bool(fresh)))
                 and selectors_unchanged
                 and not invalidated
                 and not (new_names & scope.names)
@@ -3655,6 +3658,7 @@ class RelayParameters:
                         controller,
                         inventory,
                         reasons=quality,
+                        schema_verified=True,
                     )
                     completed = batch, observed, quality, datetime.now(UTC)
             return snapshot, settings, hints, completed

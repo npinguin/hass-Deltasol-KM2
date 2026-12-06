@@ -7073,6 +7073,50 @@ class ParameterTests(unittest.TestCase):
                 {settings[0].name: 1, settings[1].name: 1, settings[2].name: 0},
             )
 
+    def test_selector_only_rotation_reuses_verified_planning_grant(self):
+        c = parameters_configuration
+        selector = c.Dependency("Native_Type", 90, (1,))
+        setting = c.Setting(
+            "Display", 100, "Display", "switch", True, installed_by=selector
+        )
+        profile = replace(parameters.PROFILES[0], settings=(setting,))
+        catalog = object()
+        self.session.read.return_value = profile.configuration_changeset
+        self.values[selector.name] = (selector.index, 1)
+        self.values[setting.name] = (setting.index, 0)
+        with (
+            patch.object(parameters, "PROFILES", (profile,)),
+            patch.object(
+                parameters.ControllerProfile,
+                "settings_for",
+                return_value=profile.settings,
+            ),
+        ):
+            initial = self.api.discover(telemetry(), catalog=catalog)
+            self.values[setting.name] = (setting.index, 1)
+            scope = parameters.RefreshScope(rotate_inventory=True, routine=True)
+            before = self.api.transport_health()["sessions"]
+            independent = self.api.discover(
+                telemetry(),
+                catalog=catalog,
+                previous=initial,
+                scope=replace(scope, routine=False),
+            ).reconcile(initial)
+            self.assertEqual(self.api.transport_health()["sessions"], before + 2)
+            before = self.api.transport_health()["sessions"]
+            self.session.read_parameter_observations.reset_mock()
+            combined = self.api.discover(
+                telemetry(), catalog=catalog, previous=initial, scope=scope
+            ).reconcile(initial)
+            self.assertEqual(self.api.transport_health()["sessions"], before + 1)
+            self.assertEqual(combined.configuration, independent.configuration)
+            self.assertEqual(combined.selector_hints, independent.selector_hints)
+            calls = self.session.read_parameter_observations.call_args_list
+            self.assertEqual(sum("Schema" in call.args[1] for call in calls), 1)
+            self.assertFalse(any(call.kwargs.get("schema") for call in calls))
+            self.assertTrue(any(setting.name in call.args[1] for call in calls))
+            self.session.write_verified.assert_not_called()
+
     def test_stable_rotation_combines_original_due_operating_grant(self):
         c = parameters_configuration
         selector = c.Dependency("Native_Type", 90, (1,))
