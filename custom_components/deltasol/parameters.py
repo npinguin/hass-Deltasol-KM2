@@ -1150,7 +1150,9 @@ class RelayDiscovery:
                         ):
                             continue
                     elif (
-                        status != "not_resolved" or index is not None or value is not None
+                        status != "not_resolved"
+                        or index is not None
+                        or value is not None
                     ):
                         continue
                     snapshot.selector_hints[name] = ParameterObservation(
@@ -1233,10 +1235,12 @@ class RelayDiscovery:
         return replace(
             self,
             selector_hints={**self.selector_hints, **selectors},
-            cached_selectors=self.cached_selectors | selectors.keys(),
+            cached_selectors=self.cached_selectors.union(selectors),
             selector_total=max(self.selector_total, restored.selector_total),
             selector_cursor=(
-                self.selector_cursor if self.selector_hints else restored.selector_cursor
+                self.selector_cursor
+                if self.selector_hints
+                else restored.selector_cursor
             ),
             retained_relays={**self.retained_relays, **relays},
             retained_settings={**self.retained_settings, **settings},
@@ -3331,9 +3335,15 @@ class RelayParameters:
                         (name, row)
                         for name, row in previous.selector_hints.items()
                         if name in layout
-                        and (row.index is None or row.index == layout[name])
+                        and (
+                            row.index is None
+                            or row.index == layout[name]
+                            or row.status == "layout_mismatch"
+                        )
                     )
-                    cached_selectors = previous.cached_selectors & selector_hints.keys()
+                    cached_selectors = previous.cached_selectors.intersection(
+                        selector_hints
+                    )
                     cursor = previous.selector_cursor
                 if selectors:
                     missing = [
@@ -3364,7 +3374,7 @@ class RelayParameters:
                 batch,
                 cursor,
                 len(selectors),
-                cached_selectors - fresh_selectors.keys(),
+                cached_selectors.difference(fresh_selectors),
             )
 
         def verify_scoped_layout(session):
@@ -3687,7 +3697,7 @@ class RelayParameters:
                 times.update(dict.fromkeys(capabilities, relay_stamp))
             if catalog is not None and selector_total:
                 selector_hints.update(observed)
-                cached_selectors = cached_selectors - observed.keys()
+                cached_selectors = cached_selectors.difference(observed)
             snapshot = replace(
                 previous,
                 capabilities=capabilities,
