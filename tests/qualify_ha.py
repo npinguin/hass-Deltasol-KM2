@@ -9188,6 +9188,7 @@ async def start_held_capture(hass, entry, button, *, after_offset=0):
             await hass.services.async_call(
                 "button", "press", {"entity_id": button}, blocking=True
             )
+
             async def wait_for_offer():
                 while not Peer.offer_waiting.is_set():
                     if runtime.capture_task.done():
