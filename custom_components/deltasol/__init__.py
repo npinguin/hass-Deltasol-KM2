@@ -2970,9 +2970,12 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             # Do not delay the next legal control grant behind HTTP polling.
             self.hass.async_create_task(self.telemetry.async_request_refresh())
 
-    def _request_control_recovery(self):
-        """Use the existing HA refresh request after an external grant fault."""
-        self._prioritize_control_recovery()
+    def _request_control_recovery(self, *, scoped=False):
+        """Queue read-only recovery, without widening a local fault."""
+        if scoped:
+            self.update_interval = self._recovery_interval()
+        else:
+            self._prioritize_control_recovery()
         if not self.runtime.closing:
             self.hass.async_create_task(self.async_request_refresh())
 
@@ -3036,9 +3039,10 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                 self._request_control_recovery()
             elif observed == identity and (
                 isinstance(error, VBusTransientError)
-                or ERROR_CODES.get(str(error)) in ("unsupported_parameter", "read_refused")
+                or ERROR_CODES.get(str(error))
+                in ("unsupported_parameter", "read_refused")
             ):
-                self._request_control_recovery()
+                self._request_control_recovery(scoped=True)
             else:
                 self.async_set_update_error(error)
             raise HomeAssistantError(
@@ -4713,7 +4717,16 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                     self._async_save_change(unique_id, prepared), loop
                 ).result()
 
-            live = await self.telemetry.async_action_telemetry(capability, refresh=True)
+            try:
+                live = await self.telemetry.async_action_telemetry(
+                    capability, refresh=True
+                )
+            except HomeAssistantError:
+                if not self.closing and not self.runtime.closing:
+                    self._pending_names.add(capability.setting.name)
+                    self._pending_weekly_owners.update(capability.owners)
+                    self._request_control_recovery(scoped=True)
+                raise
             if self.closing:
                 raise HomeAssistantError("Configuration capability is unavailable")
             uncertain = None
@@ -4733,7 +4746,9 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                 # caller was cancelled. Recover read-only, never replay.
                 if not self.closing and not self.runtime.closing:
                     self._invalidate_uncertain_control(
-                        unique_id, capability, VBusError("Configuration outcome uncertain")
+                        unique_id,
+                        capability,
+                        VBusError("Configuration outcome uncertain"),
                     )
                 raise
             except ConfigurationConstraintRejected:
@@ -4759,13 +4774,22 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                     code = ERROR_CODES.get(str(error))
                     cause_code = ERROR_CODES.get(str(error.__cause__))
                     if cause_code not in (
-                        "authentication", "invalid_credentials", "changeset_changed",
-                        "unsupported_layout", "unknown_changeset",
+                        "authentication",
+                        "invalid_credentials",
+                        "changeset_changed",
+                        "unsupported_layout",
+                        "unknown_changeset",
                     ) and (
-                        isinstance(error, (ConfigurationWriteUncertain, VBusTransientError))
-                        or code in (
-                            "unsupported_parameter", "read_refused", "identity_changed",
-                            "readback_mismatch", "acknowledgement_mismatch",
+                        isinstance(
+                            error, (ConfigurationWriteUncertain, VBusTransientError)
+                        )
+                        or code
+                        in (
+                            "unsupported_parameter",
+                            "read_refused",
+                            "identity_changed",
+                            "readback_mismatch",
+                            "acknowledgement_mismatch",
                             "write_outcome_uncertain",
                         )
                     ):
@@ -4914,11 +4938,12 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             # device's independently verified observations. The command path
             # still verifies its own exact identity, layout and bus release.
             self._publish_action(snapshot)
+            self._request_control_recovery(scoped=True)
         else:
             self.data = snapshot
             self.async_set_update_error(error)
             self.async_update_listeners()
-        self._request_control_recovery()
+            self._request_control_recovery()
 
     async def _async_set_mode(self, unique_id, option, *, timing=None):
         if self.closing:
@@ -4942,7 +4967,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             except HomeAssistantError:
                 if not self.closing and not self.runtime.closing:
                     self._pending_relay_recovery.add(unique_id)
-                    self._request_control_recovery()
+                    self._request_control_recovery(scoped=True)
                 raise
             if self.closing:
                 raise HomeAssistantError("Relay capability is unavailable")
