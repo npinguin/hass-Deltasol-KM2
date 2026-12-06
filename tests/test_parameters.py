@@ -8641,7 +8641,9 @@ class ActionCompletionTests(unittest.IsolatedAsyncioTestCase):
                     "encode_action": parameters.encode_action,
                     "run_parameter_job": run,
                     "ERROR_CODES": parameters.ERROR_CODES,
-                    "find_profile": Mock(return_value=(None, identity if current else None)),
+                    "find_profile": Mock(
+                        return_value=(None, identity if current else None)
+                    ),
                 }
                 exec(  # noqa: S102
                     compile(
@@ -8831,8 +8833,15 @@ class ActionCompletionTests(unittest.IsolatedAsyncioTestCase):
         group = parameters.PROFILES[0].groups[1]
         module_identity = parameters.DeviceIdentity(0, group.address, "EM1", "gateway")
         module_relay = parameters.RelayCapability(
-            group, 1, group.indices[0], 123, identity, module_identity,
-            False, 2, "activation_and_observed_module"
+            group,
+            1,
+            group.indices[0],
+            123,
+            identity,
+            module_identity,
+            False,
+            2,
+            "activation_and_observed_module",
         )
         controller_relay = capability
         for fault in (
@@ -8889,7 +8898,9 @@ class ActionCompletionTests(unittest.IsolatedAsyncioTestCase):
                         "Controller telemetry is unavailable"
                     )
 
-                async def run(*_, fault=fault, owner=owner):
+                async def run(
+                    *_, fault=fault, owner=owner, snapshot=snapshot, verified=verified
+                ):
                     if fault in ("identity", "module"):
                         owner.telemetry.has_action_identity.return_value = False
                     elif fault == "closing":
@@ -8915,7 +8926,9 @@ class ActionCompletionTests(unittest.IsolatedAsyncioTestCase):
                     "VBusError": parameters.VBusError,
                     "VBusTransientError": parameters.VBusTransientError,
                     "ERROR_CODES": parameters.ERROR_CODES,
-                    "find_profile": Mock(return_value=(None, None if fault == "identity" else identity)),
+                    "find_profile": Mock(
+                        return_value=(None, None if fault == "identity" else identity)
+                    ),
                     "find_device": Mock(return_value=identity),
                     "run_parameter_job": job,
                 }
