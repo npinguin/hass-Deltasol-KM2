@@ -339,6 +339,30 @@ class HttpTiming:
                 return
         passed = self.supported(sample, interval, count)
         sample["passed"] = passed
+        routes = evidence.get("routes", ())
+        if (
+            not passed
+            and not self.slow_windows
+            and sample["compared"] == count
+            and 0 < sample["renewed"] < count
+            and 0 <= age <= interval
+            and len(routes) == count
+            and all(route["status"] in ("renewed", "not_renewed") for route in routes)
+            and sum(route["status"] == "renewed" for route in routes)
+            == sample["renewed"]
+            and not any(
+                prior["interval"] == interval
+                and prior.get("reason") == "partial_renewal_pending"
+                for prior in self.samples
+            )
+        ):
+            # One partially renewed, bounded-age route cohort is not proof
+            # that HTTP must slow down. Allow one further comparable window.
+            # Do not count this window as a pass or change packet freshness.
+            sample["reason"] = "partial_renewal_pending"
+            self.samples.append(sample)
+            self.consecutive = 0
+            return
         self.samples.append(sample)
         if passed:
             self.consecutive += 1

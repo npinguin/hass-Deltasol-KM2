@@ -468,6 +468,43 @@ class HttpTimingTests(unittest.TestCase):
         timing.start("gateway", 2, self.now, duration=0.3)
         self.assertEqual(timing.candidate, 1)
 
+    def test_partial_route_renewal_gets_one_nonqualifying_window(self):
+        for repeated in (False, True):
+            with self.subTest(repeated=repeated):
+                timing = discovery.HttpTiming(minimum_interval=0, periodic=False)
+                timing.start("gateway", 2, self.now, duration=4)
+                evidence = {
+                    "compared_packets": 2,
+                    "renewed_packets": 1,
+                    "routes": [
+                        {"status": "renewed"},
+                        {"status": "not_renewed"},
+                    ],
+                }
+                self.now += timedelta(seconds=5)
+                timing.observe("gateway", 2, evidence, 5, 0.1, 2, self.now)
+                self.assertEqual(timing.candidate, 5)
+                self.assertFalse(timing.samples[-1]["passed"])
+                self.assertEqual(timing.consecutive, 0)
+                self.assertEqual(
+                    timing.samples[-1]["reason"], "partial_renewal_pending"
+                )
+                if repeated:
+                    self.now += timedelta(seconds=5)
+                    timing.observe("gateway", 2, evidence, 5, 0.1, 2, self.now)
+                    self.assertEqual(timing.candidate, 10)
+                    self.assertIsNone(timing.latest)
+                else:
+                    for spacing in (5, 5, 6, 6):
+                        self.sample(timing, spacing)
+                    self.assertEqual(timing.interval("gateway"), 6)
+                    self.assertTrue(
+                        all(
+                            sample["passed"]
+                            for sample in timing.latest["samples"][-2:]
+                        )
+                    )
+
     def test_renewal_only_widening_can_reprobe_lower_and_restore_on_failure(self):
         timing = self.timing
         timing.periodic = False
