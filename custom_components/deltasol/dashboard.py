@@ -1221,8 +1221,9 @@ def observed_result(kind, state, value):
 
 
 def action_error_code(error, dispatched):
-    """Only report rejection when no command was dispatched or it was refused."""
-    if not dispatched or str(error) in (
+    """Distinguish rejected, uncertain and confirmed-but-incomplete actions."""
+    message = str(error)
+    if not dispatched or message in (
         "Configuration capability is unavailable",
         "Relay capability is unavailable",
         "Controller telemetry is unavailable",
@@ -1236,8 +1237,19 @@ def action_error_code(error, dispatched):
         "Configuration parameter is no longer supported",
         "Invalid configuration value",
         "Unsupported relay mode",
+        "Relay parameter is no longer supported",
+        "Relay options changed; rediscover first",
+        "Request rejected; dependent reconciliation incomplete",
+        "Request rejected; dependent native entities not ready",
     ):
         return "action_rejected"
+    if message in (
+        "Mutation verified; dependent reconciliation incomplete",
+        "Mutation verified; dependent native entities not ready",
+        "Readback confirmed; live identity no longer current",
+        "Configuration readback confirmed; change record pending",
+    ):
+        return "action_confirmed_incomplete"
     return "action_uncertain"
 
 
@@ -1335,9 +1347,13 @@ async def ws_action(hass, connection, msg):
         connection.send_error(
             msg["id"],
             code,
-            "Action rejected"
-            if code == "action_rejected"
-            else "Action outcome uncertain; check live state",
+            {
+                "action_rejected": "Action rejected",
+                "action_confirmed_incomplete": (
+                    "Readback confirmed; reconciliation incomplete"
+                ),
+                "action_uncertain": "Action outcome uncertain; check live state",
+            }[code],
         )
 
 
