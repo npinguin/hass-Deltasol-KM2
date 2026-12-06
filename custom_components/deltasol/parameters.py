@@ -4299,9 +4299,7 @@ class RelayParameters:
             raise VBusError("Relay capability or controller identity changed")
         if option not in capability.options:
             raise VBusError("Unsupported relay mode")
-        with self._session(
-            profile.address, reuse=True, mutation=True
-        ) as session:
+        with self._session(profile.address, reuse=True, mutation=True) as session:
             changeset = session.read(profile.address, 0)
             if changeset != capability.changeset:
                 raise VBusError("Controller changeset changed; rediscover first")

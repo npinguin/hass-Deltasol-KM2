@@ -483,7 +483,10 @@ class VBusTests(unittest.TestCase):
     def test_discovery_releases_bus_on_failure(self):
         conn = Mock()
         conn.recv.side_effect = [
-            response(0x0500), response(0x0100, 0, 12345), b"", live_packet()
+            response(0x0500),
+            response(0x0100, 0, 12345),
+            b"",
+            live_packet(),
         ]
         session = vbus.VBusSession(conn)
         with self.assertRaises(vbus.VBusError), session.bus(ADDRESS):
@@ -494,7 +497,10 @@ class VBusTests(unittest.TestCase):
     def test_release_retries_only_release_on_silence(self):
         conn = Mock()
         conn.recv.side_effect = [
-            response(0x0500), response(0x0100, 0, 12345), TimeoutError(), live_packet()
+            response(0x0500),
+            response(0x0100, 0, 12345),
+            TimeoutError(),
+            live_packet(),
         ]
         session = vbus.VBusSession(conn)
         with session.bus(ADDRESS):
@@ -527,7 +533,10 @@ class VBusTests(unittest.TestCase):
                 conn = Mock()
                 offer = vbus.Datagram(destination, ADDRESS, 0x0500).encode()
                 conn.recv.side_effect = [
-                    response(0x0500), response(0x0100, 0, 12345), offer[:9], offer[9:]
+                    response(0x0500),
+                    response(0x0100, 0, 12345),
+                    offer[:9],
+                    offer[9:],
                 ]
                 session = vbus.VBusSession(conn)
                 with session.bus(ADDRESS):
@@ -687,7 +696,10 @@ class VBusTests(unittest.TestCase):
     def test_release_unconfirmed_preserves_failure(self):
         conn = Mock()
         conn.recv.side_effect = [
-            response(0x0500), response(0x0100, 0, 12345), TimeoutError(), TimeoutError()
+            response(0x0500),
+            response(0x0100, 0, 12345),
+            TimeoutError(),
+            TimeoutError(),
         ]
         session = vbus.VBusSession(conn)
         with self.assertRaises(vbus.VBusTransientError), session.bus(ADDRESS):

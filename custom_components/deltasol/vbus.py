@@ -280,7 +280,14 @@ class VBusSession:
                 return packet
 
     def request(
-        self, address, command, index=0, value=0, *, replies=(0x0100,), acquisition=False
+        self,
+        address,
+        command,
+        index=0,
+        value=0,
+        *,
+        replies=(0x0100,),
+        acquisition=False,
     ):
         """Correlate replies; only established read requests may retransmit."""
         self._initial_changeset = None
