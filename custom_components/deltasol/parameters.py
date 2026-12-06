@@ -1645,7 +1645,10 @@ def routine_settings_batch(
         or scope.objects
         or scope.owners
         or scope.recovery_relays
-        or previous.failed_objects
+        or any(
+            setting.object_key(controller_address) in previous.failed_objects
+            for setting in settings
+        )
         or not settings
     ):
         return None
@@ -3736,12 +3739,13 @@ class RelayParameters:
             and not scope.owners
             and not scope.recovery_relays
             and not recover_weekly_owners
-            and not previous.failed_objects
             and previous.profile == profile
             and previous.changeset is not None
         )
         # Reuse the executor and coordinator guard even for a pure plan.
-        # No grant or cooldown is consumed before the real property batch.
+        # Unrelated failed objects are retained by planned_setting_grants,
+        # not a reason to perform a separate layout-only planning grant.
+        # Each actual property grant still verifies the live layout.
         operation = (
             partial(read_scoped, None)
             if local_plan
