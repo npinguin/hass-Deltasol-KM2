@@ -3695,6 +3695,7 @@ class ParameterTests(unittest.TestCase):
                     "total": 5,
                     "attempted": 4,
                     "observed": 3,
+                    "cached": 0,
                     "refused": 0,
                     "unresolved": 1,
                     "layout_mismatch": 0,
@@ -3702,11 +3703,35 @@ class ParameterTests(unittest.TestCase):
                 },
             )
             self.assertFalse(first.configuration)
+            stored = json.loads(json.dumps(first.inventory_checkpoint()))
+            restored = parameters.RelayDiscovery.restore_inventory(
+                stored, profile, first.controller, first.changeset, vendor
+            )
+            self.assertFalse(restored.configuration)
+            self.assertFalse(restored.capabilities)
+            self.assertEqual(restored.selector_hints, first.selector_hints)
+            self.assertEqual(restored.selector_coverage["observed"], 0)
+            self.assertEqual(restored.selector_coverage["cached"], 4)
+            self.assertEqual(restored.selector_coverage["pending"], 1)
+            stored["selectors"]["Type1"][0] += 1
+            invalid = parameters.RelayDiscovery.restore_inventory(
+                stored, profile, first.controller, first.changeset, vendor
+            )
+            self.assertNotIn("Type1", invalid.selector_hints)
             self.values["Type4"] = (304, 1)
-            second = self.api.discover(telemetry(), {}, vendor, first)
+            self.session.read_parameter_observations.reset_mock()
+            second = self.api.discover(telemetry(), {}, vendor, restored)
+            read_names = {
+                name
+                for call in self.session.read_parameter_observations.call_args_list
+                for name in call.args[1]
+            }
+            self.assertIn("Type4", read_names)
+            self.assertFalse(read_names & {"Type0", "Type1", "Type2", "Type3"})
             self.assertEqual(len(second.selector_hints), 5)
             self.assertEqual(second.selector_total, 5)
-            self.assertEqual(second.selector_coverage["observed"], 4)
+            self.assertEqual(second.selector_coverage["observed"], 1)
+            self.assertEqual(second.selector_coverage["cached"], 4)
             self.assertEqual(second.selector_coverage["pending"], 0)
             capability = next(iter(second.configuration.values()))
             self.assertEqual(capability.setting.name, "Value4")
@@ -9052,6 +9077,7 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
         snapshot = SimpleNamespace(
             controller=identity,
             changeset=123,
+            cached_selectors=frozenset(),
             selector_coverage={"pending": 0},
             inventory_cursor=None,
             inventory_pending=None,

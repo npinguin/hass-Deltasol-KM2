@@ -4332,8 +4332,11 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                             unresolved
                             or result.incomplete
                             or any(
-                                (row := result.selector_hints.get(owner)) is not None
-                                and row.status not in ("read", "layout_mismatch")
+                                owner in result.cached_selectors
+                                or (
+                                    (row := result.selector_hints.get(owner)) is not None
+                                    and row.status not in ("read", "layout_mismatch")
+                                )
                                 for owner in requested_owners
                             )
                         )

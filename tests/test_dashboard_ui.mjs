@@ -658,6 +658,10 @@ test("selector progress counts attempts separately from successful reads",()=>{
   assert.ok(summary.includes(p.t("selectors_unresolved")+": 12"));
   assert.ok(summary.includes(p.t("selectors_refused")+": 1"));
   assert.ok(summary.includes(p.t("selectors_pending")+": 0"));
+  p.current().health.selector_coverage.cached=16;
+  p.current().health.selector_coverage.observed=140;
+  assert.ok(p.summary().includes(p.t("selectors_cached")+": 16"));
+  assert.ok(p.summary().includes(p.t("selectors_read")+": 140"));
   p.current().health.selector_coverage.pending=153;
   p.current().health.selector_coverage.attempted=16;
   p.current().health.selector_wait_reason="selectors_wait_controls";
