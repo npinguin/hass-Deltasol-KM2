@@ -3091,9 +3091,7 @@ class RelayParameters:
                     "release_recovered": bool(
                         real_session and session.release_recoveries
                     ),
-                    "release_offer": (
-                        session.release_offer if real_session else None
-                    ),
+                    "release_offer": (session.release_offer if real_session else None),
                     "phase_seconds": {k: round(v, 3) for k, v in phases.items()},
                 },
             ),

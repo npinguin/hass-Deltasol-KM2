@@ -996,9 +996,7 @@ class VBusTests(unittest.TestCase):
         sent = [
             vbus.Datagram.decode(call.args[0]) for call in conn.sendall.call_args_list
         ]
-        self.assertEqual(
-            [p.command for p in sent], [0x1100, 0x1100, 0x1100, 0x0300]
-        )
+        self.assertEqual([p.command for p in sent], [0x1100, 0x1100, 0x1100, 0x0300])
         self.assertEqual(session.lookup_requests, 3)
         self.assertEqual(session.mutation_requests, 0)
         with self.assertRaises(vbus.VBusTransientError):
