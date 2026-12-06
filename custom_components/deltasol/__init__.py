@@ -4800,6 +4800,8 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                 "outcome": (
                     "confirmed"
                     if completed
+                    else "readback_confirmed_dependencies_incomplete"
+                    if "published" in timing
                     else "readback_confirmed_publication_failed"
                     if "readback" in timing
                     else "dispatched_outcome_unconfirmed"
