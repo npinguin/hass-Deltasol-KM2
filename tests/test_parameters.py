@@ -8875,7 +8875,8 @@ class ActionCompletionTests(unittest.IsolatedAsyncioTestCase):
                 job.assert_awaited_once_with(owner.hass, operation, "value")
                 if requests and success and release:
                     self.assertEqual(
-                        owner._post_write, (capability, {"source": {"packet": 2}}, stamp)
+                        owner._post_write,
+                        (capability, {"source": {"packet": 2}}, stamp),
                     )
                     self.assertEqual(
                         owner.post_write_status["status"], "waiting_for_renewal"
