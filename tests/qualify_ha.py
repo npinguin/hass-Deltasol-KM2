@@ -11679,7 +11679,11 @@ async def developer_smoke(directory, phase):
                 assert capture.offset >= prior["capture_offset"]
                 assert capture.catalog.matches(ADDRESS, CHANGESET)
                 assert {d.name for d in capture.candidates} == expected_names
-                assert Peer.writes == Peer.saves == Peer.bulk_saves == 0
+                # Developer process boundaries retain cumulative peer counters.
+                # Compare the real pre-shutdown totals, not a reset-to-zero fixture.
+                assert (Peer.writes, Peer.saves, Peer.bulk_saves) == tuple(
+                    prior["peer"][key] for key in ("writes", "saves", "bulk_saves")
+                )
                 print(
                     "DEVELOPER_VBUS active capture restart and catalogue recovery PASS",
                     flush=True,
