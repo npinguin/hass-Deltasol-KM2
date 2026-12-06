@@ -99,7 +99,9 @@ def encode_set(records):
             raise BackupError("Invalid SET key")
         entry = b"\x1a" + key.to_bytes(4, "big")
         if type(value) is int:
-            entry += _encode_argument(0 if value >= 0 else 1, value if value >= 0 else -1 - value)
+            entry += _encode_argument(
+                0 if value >= 0 else 1, value if value >= 0 else -1 - value
+            )
         elif isinstance(value, bytes) and value:
             entry += _encode_argument(2, len(value)) + value
         else:
@@ -155,7 +157,10 @@ def storage_schema(catalog):
                 raise BackupError("Unverified storage blob")
         rows.append(
             StorageRecord(
-                row.name, row.index, size, row.index in protected_indices
+                row.name,
+                row.index,
+                size,
+                row.index in protected_indices or row.name == "FirmwareSignature",
             )
         )
     rows.sort(key=lambda row: row.index)
@@ -202,7 +207,10 @@ def _capture_record(capture, row):
             None,
             0,
         )
-    if type(observed.value) is not int or not -(1 << 31) <= observed.value <= 0xFFFFFFFF:
+    if (
+        type(observed.value) is not int
+        or not -(1 << 31) <= observed.value <= 0xFFFFFFFF
+    ):
         return "invalid", None, 0
     if row.size is None:
         return "read", observed.value, 1
@@ -275,7 +283,11 @@ def backup_report(capture, current, native_data=None):
         "capture_status": capture.status,
         "identity_status": "confirmed" if current else "historical",
         "value_semantics": "observations_during_capture_not_live_poll",
-        "recovery_set_complete": False,
+        "recovery_set_complete": (
+            current
+            and capture.status == "complete"
+            and counts.get("read", 0) == len(schema)
+        ),
         "required_records": len(schema),
         "required_words": sum((row.size or 4) // 4 for row in schema.values()),
         "observed_words": observed_words,
