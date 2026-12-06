@@ -1966,7 +1966,10 @@ def http_renewal_evidence(previous, current, packet_times, excluded):
                     else "not_renewed"
                 ),
             }
-            for (device, (destination, protocol, command)), sample in observations.items()
+            for (
+                device,
+                (destination, protocol, command),
+            ), sample in observations.items()
         ],
     }
 
