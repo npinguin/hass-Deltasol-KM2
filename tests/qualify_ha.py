@@ -5001,38 +5001,10 @@ async def qualify(directory, phase):
         assert hass.states.get(display).state == "°F"
         assert hass.states.get(daylight).state == "off"
 
-        # Stop the actual HA process with an incomplete active capture. The
-        # following restart phase must restore the same committed checkpoint.
-        with patch("custom_components.deltasol.discovery.BATCH_SIZE", 1):
-            runtime = entry.runtime_data
-            capture = await start_held_capture(hass, entry, button, after_offset=1)
-            assert capture.status == "running" and capture.offset == 1
-            marker = {"started_at": capture.started_at, "offset": capture.offset}
-            (directory / "qualification-active.json").write_text(
-                json.dumps(marker), encoding="utf-8"
-            )
-            stop_task = asyncio.create_task(hass.async_stop(force=True))
-            try:
-                async with asyncio.timeout(5):
-                    while not (
-                        runtime.closing
-                        or runtime.stop_capture
-                        or runtime.capture_task.cancelling()
-                    ):
-                        await asyncio.sleep(0.01)
-                assert not stop_task.done()
-            finally:
-                Peer.offer_release.set()
-                await stop_task
-            stopped = True
-        checkpoint = json.loads(
-            (directory / ".storage" / f"deltasol.{entry.entry_id}.discovery").read_text(
-                encoding="utf-8"
-            )
-        )["data"]
-        assert checkpoint["resume"] is True
-        assert checkpoint["capture"]["started_at"] == marker["started_at"]
-        assert 1 <= checkpoint["capture"]["offset"] < expected_config_count
+        await native_active_capture_shutdown(
+            hass, entry, button, directory, expected_config_count
+        )
+        stopped = True
 
     async def save_upgrade_boundary(next_phase, *, admin_id=None):
         nonlocal stopped
@@ -9196,6 +9168,8 @@ async def start_held_capture(hass, entry, button, *, after_offset=0):
 
     Peer.offer_waiting.clear()
     Peer.offer_release.clear()
+    mutations = (Peer.writes, Peer.saves, Peer.bulk_saves)
+    wait_seconds = {"priority": 0.0, "eligible": 0.0}
     try:
         with patch.object(api, "read_configuration_batch", new=hold_batch):
             await hass.services.async_call(
@@ -9207,11 +9181,21 @@ async def start_held_capture(hass, entry, button, *, after_offset=0):
                     if runtime.capture_task.done():
                         runtime.capture_task.result()
                         return False
+                    # P0/P1/P2 restoration can legitimately defer Discovery.
+                    # Preserve the 10s eligible-grant limit separately from
+                    # the existing 90s autonomous restoration bound. Observe
+                    # actual admission debt, not an unconditional longer wait.
+                    priority = not armed and relay.has_priority_control_work()
+                    started = time.monotonic()
                     await asyncio.sleep(0.01)
+                    category = "priority" if priority else "eligible"
+                    wait_seconds[category] += time.monotonic() - started
+                    if wait_seconds["eligible"] >= 10:
+                        return Peer.offer_waiting.is_set()
                 return True
 
             try:
-                offered = await asyncio.wait_for(wait_for_offer(), timeout=10)
+                offered = await asyncio.wait_for(wait_for_offer(), timeout=90)
             except TimeoutError:
                 offered = False
             # The peer holds the offer before sending it. Its wire-grant
@@ -9227,6 +9211,7 @@ async def start_held_capture(hass, entry, button, *, after_offset=0):
                 and not Peer.owner.locked()
             ), {
                 "capture_batch_armed": armed,
+                "admission_wait_seconds": wait_seconds,
                 "capture_status": getattr(runtime.capture, "status", None),
                 "capture_offset": getattr(runtime.capture, "offset", None),
                 "capture_error": getattr(runtime.capture, "error", None),
@@ -9254,11 +9239,69 @@ async def start_held_capture(hass, entry, button, *, after_offset=0):
             }
         assert entry.runtime_data is runtime
         assert runtime.capture.status == "running"
+        assert (Peer.writes, Peer.saves, Peer.bulk_saves) == mutations
+        print(
+            "NATIVE_CONTRACT held capture admission PASS "
+            f"priority={wait_seconds['priority']:.2f}s "
+            f"eligible={wait_seconds['eligible']:.2f}s "
+            f"offset={runtime.capture.offset}",
+            flush=True,
+        )
     except BaseException:
         Peer.hold_next_offer = False
         Peer.offer_release.set()
         raise
     return runtime.capture
+
+
+async def native_active_capture_shutdown(
+    hass, entry, button, directory, expected_config_count
+):
+    """Stop the actual HA owner while holding the next read-only capture grant."""
+    mutations = (Peer.writes, Peer.saves, Peer.bulk_saves)
+    with patch("custom_components.deltasol.discovery.BATCH_SIZE", 1):
+        runtime = entry.runtime_data
+        capture = await start_held_capture(hass, entry, button, after_offset=1)
+        try:
+            assert capture.status == "running" and capture.offset == 1
+            marker = {"started_at": capture.started_at, "offset": capture.offset}
+            stop_task = asyncio.create_task(hass.async_stop(force=True))
+            try:
+                async with asyncio.timeout(5):
+                    while not (
+                        runtime.closing
+                        or runtime.stop_capture
+                        or runtime.capture_task.cancelling()
+                    ):
+                        await asyncio.sleep(0.01)
+                assert not stop_task.done()
+            finally:
+                Peer.offer_release.set()
+                await stop_task
+        finally:
+            Peer.offer_release.set()
+    checkpoint = json.loads(
+        (directory / ".storage" / f"deltasol.{entry.entry_id}.discovery").read_text(
+            encoding="utf-8"
+        )
+    )["data"]
+    assert checkpoint["resume"] is True
+    assert checkpoint["capture"]["started_at"] == marker["started_at"]
+    # Restart must retain the actual committed prefix, including a batch
+    # that finished safely while shutdown drained the held operation.
+    committed = checkpoint["capture"]["offset"]
+    assert marker["offset"] <= committed < expected_config_count
+    marker["offset"] = committed
+    (directory / "qualification-active.json").write_text(
+        json.dumps(marker), encoding="utf-8"
+    )
+    assert not Peer.owner.locked()
+    assert (Peer.writes, Peer.saves, Peer.bulk_saves) == mutations
+    print(
+        f"NATIVE_CONTRACT active capture shutdown PASS offset={committed}",
+        flush=True,
+    )
+    return marker
 
 
 async def native_active_capture_reload(hass, entry, registry, button):
@@ -11049,9 +11092,18 @@ async def developer_smoke(directory, phase):
     )
     from custom_components import deltasol
 
+    if phase == "smoke-monitoring-stored":
+        from custom_components.deltasol.catalog import CatalogError
+
+        initial_catalog = patch(
+            "custom_components.deltasol.load_catalog",
+            side_effect=CatalogError("Qualification catalogue unavailable"),
+        )
+
     normal_read_gap = deltasol.DISCOVERY_BATCH_GAP_SECONDS
     pacing = ExitStack()
     boundary = None
+    stopped = False
 
     def developer_capture_boundary(next_phase):
         runtime = entry.runtime_data
@@ -11597,6 +11649,22 @@ async def developer_smoke(directory, phase):
                 "isolated-gateway_7112_TemperatureHysteresisSelector_configuration",
             }
             assert required <= set(prior["cohort"]), prior["cohort"]
+            if phase == "smoke-monitoring-stored":
+                assert prior["active_capture"]
+                assert runtime.capture is None
+                assert runtime.checkpoint_error == "checkpoint_catalogue_unavailable"
+                path = directory / ".storage" / f"deltasol.{entry.entry_id}.discovery"
+                stored = json.loads(path.read_text(encoding="utf-8"))["data"]
+                assert stored["resume"] is True
+                assert stored["capture"]["started_at"] == prior["capture_started_at"]
+                assert stored["capture"]["offset"] == prior["capture_offset"]
+                # Restore the actual local archive after missing-catalogue
+                # startup, without recapture, checkpoint fabrication or writes.
+                assert await hass.config_entries.async_reload(entry.entry_id)
+                await await_parameter_start(entry)
+                runtime = entry.runtime_data
+                assert runtime.capture.started_at == prior["capture_started_at"]
+                assert runtime.capture.offset >= prior["capture_offset"]
             await await_native_control_recovery(vbus_owner(runtime), prior["cohort"])
             if runtime.auto_start_task:
                 await runtime.auto_start_task
@@ -11605,7 +11673,19 @@ async def developer_smoke(directory, phase):
             capture = runtime.capture
             assert capture and capture.status == "complete"
             assert capture.started_at == prior["capture_started_at"]
-            assert capture.offset == prior["capture_offset"]
+            if phase == "smoke-monitoring-stored":
+                expected_names = qualification_fixture_names()
+                assert capture.offset == len(expected_names)
+                assert capture.offset >= prior["capture_offset"]
+                assert capture.catalog.matches(ADDRESS, CHANGESET)
+                assert {d.name for d in capture.candidates} == expected_names
+                assert Peer.writes == Peer.saves == Peer.bulk_saves == 0
+                print(
+                    "DEVELOPER_VBUS active capture restart and catalogue recovery PASS",
+                    flush=True,
+                )
+            else:
+                assert capture.offset == prior["capture_offset"]
             # Drain native entity registration after the positively verified
             # cohort returns; do not force a poll or relax the action checks.
             await hass.async_block_till_done()
@@ -11630,7 +11710,25 @@ async def developer_smoke(directory, phase):
                 boundary = developer_capture_boundary("smoke-archive-stored")
             elif phase == "smoke-archive-stored":
                 await representative_refresh(hass, entry, registry, directory, button)
-                boundary = developer_capture_boundary("smoke-monitoring-stored")
+                prepared = developer_capture_boundary("smoke-monitoring-stored")
+                # Exercise the exact full-archive EM1 fault and held-capture
+                # shutdown before Ready, not only the small-fixture reload.
+                await native_priority_control_recovery(hass, entry, registry, EM_UID)
+                with qualification_capture_filter():
+                    marker = await native_active_capture_shutdown(
+                        hass,
+                        entry,
+                        button,
+                        directory,
+                        len(qualification_fixture_names()),
+                    )
+                stopped = True
+                boundary = {
+                    **prepared,
+                    "capture_started_at": marker["started_at"],
+                    "capture_offset": marker["offset"],
+                    "active_capture": True,
+                }
             else:
                 async with asyncio.timeout(100):
                     await native_monitoring_lifecycle(hass, entry, registry)
@@ -11990,7 +12088,8 @@ async def developer_smoke(directory, phase):
                 assert "resol" not in hass.data.get(DATA_PANELS, {})
     finally:
         try:
-            await hass.async_stop(force=True)
+            if not stopped:
+                await hass.async_stop(force=True)
         finally:
             pacing.close()
         # The body returns from individual journeys; persist only after a real
