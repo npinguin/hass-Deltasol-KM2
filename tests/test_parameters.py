@@ -3719,6 +3719,26 @@ class ParameterTests(unittest.TestCase):
             )
             self.assertNotIn("Type1", invalid.selector_hints)
             self.values["Type4"] = (304, 1)
+            historical = {
+                **first.selector_hints,
+                "Type1": parameters.ParameterObservation(999, 0, "read"),
+            }
+            self.session.read_parameter_observations.reset_mock()
+            seeded = self.api.discover(telemetry(), historical, vendor)
+            read_names = {
+                name
+                for call in self.session.read_parameter_observations.call_args_list
+                for name in call.args[1]
+            }
+            self.assertEqual(seeded.cached_selectors, {"Type2", "Type3"})
+            self.assertFalse(read_names & seeded.cached_selectors)
+            self.assertTrue({"Type0", "Type1", "Type4"} <= read_names)
+            self.assertEqual(seeded.selector_coverage["observed"], 2)
+            self.assertEqual(seeded.selector_coverage["pending"], 0)
+            self.assertEqual(
+                {cap.setting.name for cap in seeded.configuration.values()},
+                {"Value4"},
+            )
             self.session.read_parameter_observations.reset_mock()
             second = self.api.discover(telemetry(), {}, vendor, restored)
             read_names = {

@@ -3348,6 +3348,22 @@ class RelayParameters:
                         selector_hints
                     )
                     cursor = previous.selector_cursor
+                # A compatible capture can seed exact successful historical
+                # selector hints, not live coverage or command permission.
+                # Unknown or mismatched capture rows still need a live turn.
+                historical = {
+                    name: row
+                    for name, index in selectors
+                    if name not in selector_hints
+                    and (row := (configuration_hints or {}).get(name)) is not None
+                    and row.status == "read"
+                    and type(row.index) is int
+                    and row.index == index
+                    and type(row.value) is int
+                    and -(2**31) <= row.value < 2**31
+                }
+                selector_hints.update(historical)
+                cached_selectors = cached_selectors.union(historical)
                 if selectors:
                     missing = [
                         (name, index)
