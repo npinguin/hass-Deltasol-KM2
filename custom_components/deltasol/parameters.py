@@ -3345,7 +3345,8 @@ class RelayParameters:
                     and session is not None
                     and session.release_failed is False
                     and (
-                        not acquire and test_trace is not None
+                        not acquire
+                        and test_trace is not None
                         or session.release_confirmation
                         in ("controller_offer", "controller_live_packet")
                     )
@@ -4711,7 +4712,9 @@ class RelayParameters:
         with self._lock:
             observer = (
                 open_passive_vbus(
-                    self.host, self.password, trace=True,
+                    self.host,
+                    self.password,
+                    trace=True,
                     test_route=(profile.address, capability.index),
                 )
                 if passive
@@ -4760,7 +4763,9 @@ class RelayParameters:
                                     current = replace(current, value=raw)
                                     observed = current.current_option
                                     if observed is None:
-                                        raise VBusError("Unsupported current relay mode")
+                                        raise VBusError(
+                                            "Unsupported current relay mode"
+                                        )
                                 result["steps"].append(
                                     {
                                         "command": command,

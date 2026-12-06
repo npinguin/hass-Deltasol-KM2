@@ -480,8 +480,16 @@ class DeltasolApi:
         return self._parameters.set_mode(telemetry, capability, option)
 
     def protocol_test_step(
-        self, telemetry, capability, kind, commands, reuse, isolate_http,
-        passive, stop, result,
+        self,
+        telemetry,
+        capability,
+        kind,
+        commands,
+        reuse,
+        isolate_http,
+        passive,
+        stop,
+        result,
     ):
         """Use the same parameter owner; optionally exclude HTTP wire traffic."""
         if not self.supports_parameter_access:

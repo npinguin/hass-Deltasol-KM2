@@ -425,10 +425,15 @@ class VBusSession:
         if self._test_route is not None and isinstance(frame, Datagram):
             address, index = self._test_route
             if (
-                (frame.source == address and frame.destination in (0, SELF_ADDRESS)
-                 or frame.source == SELF_ADDRESS and frame.destination == address)
+                (
+                    frame.source == address
+                    and frame.destination in (0, SELF_ADDRESS)
+                    or frame.source == SELF_ADDRESS
+                    and frame.destination == address
+                )
                 and (
-                    frame.command in (0x0500, 0x0600) and frame.index == 0
+                    frame.command in (0x0500, 0x0600)
+                    and frame.index == 0
                     or frame.command in (0x0100, 0x0200, 0x0300, 0x4300)
                     and frame.index in (0, index)
                 )

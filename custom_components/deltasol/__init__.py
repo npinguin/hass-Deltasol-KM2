@@ -5522,13 +5522,17 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                     ):
                         raise ValueError("Mode is not supported by this relay")
                     await self._async_post_write_recovery(new_request=True)
-                    await run_parameter_job(self.hass, self.api.close_parameter_connection)
+                    await run_parameter_job(
+                        self.hass, self.api.close_parameter_connection
+                    )
                     for cycle in range(repeats):
                         for kind, commands in groups:
                             guard()
                             self._check_open()
                             if stop.is_set() or monotonic() - started >= 180:
-                                result["status"] = "stopped" if stop.is_set() else "time_limit"
+                                result["status"] = (
+                                    "stopped" if stop.is_set() else "time_limit"
+                                )
                                 return result
                             row = {"cycle": cycle + 1, "kind": kind, "steps": []}
                             result["steps"].append(row)
@@ -5537,7 +5541,9 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                                 row["seconds"] = commands
                                 continue
                             prior = capability
-                            live = await self.telemetry.async_action_telemetry(capability)
+                            live = await self.telemetry.async_action_telemetry(
+                                capability
+                            )
                             guard()
                             self._check_open()
                             if stop.is_set():
@@ -5566,15 +5572,27 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                             except asyncio.CancelledError:
                                 stop.set()
                                 await asyncio.gather(job, return_exceptions=True)
-                                if mutation and not self.closing and not self.runtime.closing:
+                                if (
+                                    mutation
+                                    and not self.closing
+                                    and not self.runtime.closing
+                                ):
                                     self._invalidate_uncertain_control(
-                                        unique_id, prior, VBusError("Relay outcome uncertain")
+                                        unique_id,
+                                        prior,
+                                        VBusError("Relay outcome uncertain"),
                                     )
                                 raise
                             except (VBusError, HomeAssistantError):
-                                if kind == "grant" and not self.closing and not self.runtime.closing:
+                                if (
+                                    kind == "grant"
+                                    and not self.closing
+                                    and not self.runtime.closing
+                                ):
                                     self._invalidate_uncertain_control(
-                                        unique_id, prior, VBusError("Protocol test failed")
+                                        unique_id,
+                                        prior,
+                                        VBusError("Protocol test failed"),
                                     )
                                 raise
                             if kind == "grant" and row["steps"]:
@@ -5595,7 +5613,9 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                     result["status"] = "stopped" if stop.is_set() else "complete"
                 finally:
                     # No test connection or paused admission survives any exit.
-                    await run_parameter_job(self.hass, self.api.close_parameter_connection)
+                    await run_parameter_job(
+                        self.hass, self.api.close_parameter_connection
+                    )
         except (VBusError, HomeAssistantError, ValueError) as error:
             result["status"] = "failed"
             result["error"] = ERROR_CODES.get(str(error), "protocol_test_failed")

@@ -1115,7 +1115,9 @@ async def ws_protocol_test(hass, connection, msg):
 
     try:
         guard()
-        row = scoped_control(hass, connection.user, entry.entry_id, registered.entity_id)
+        row = scoped_control(
+            hass, connection.user, entry.entry_id, registered.entity_id
+        )
         if row.get("role") != "relay_mode" or not msg.get("confirmed"):
             raise HomeAssistantError("Select and confirm a safe native relay")
         result = await relay.async_protocol_test(
@@ -1129,7 +1131,11 @@ async def ws_protocol_test(hass, connection, msg):
         )
         guard()
     except (ValueError, VBusError, HomeAssistantError):
-        connection.send_error(msg["id"], "protocol_test_rejected", "Test rejected or unavailable; check sequence and relay")
+        connection.send_error(
+            msg["id"],
+            "protocol_test_rejected",
+            "Test rejected or unavailable; check sequence and relay",
+        )
         return
     connection.send_result(msg["id"], result)
 
