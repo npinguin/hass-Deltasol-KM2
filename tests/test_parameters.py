@@ -6378,6 +6378,58 @@ class ParameterTests(unittest.TestCase):
             self.assertNotIn(setting.name, read_names)
             self.session.write_verified.assert_not_called()
 
+    def test_recovery_batch_bounds_auto_relays_and_keeps_manual_priority(self):
+        self.activate_modules()
+        data = {**telemetry(), **module(1), **module(2)}
+        self.values[NAME] = (2019, 2)
+        initial = self.api.discover(data)
+        requested = set(initial.capabilities)
+        self.assertEqual(requested, {UID, M1_UID, M2_UID})
+        inventory = parameters.device_inventory(data)
+        first = initial.recovery_relay_batch(requested, inventory)
+        self.assertEqual(first, {UID})
+        before = self.api.transport_health()["sessions"]
+        recovered = self.api.discover(
+            data,
+            previous=initial,
+            scope=parameters.RefreshScope(
+                recovery_relays=frozenset(first), control_recovery=True
+            ),
+        ).reconcile(initial)
+        self.assertEqual(self.api.transport_health()["sessions"], before + 1)
+        self.assertEqual(set(recovered.capabilities), first)
+        self.assertEqual(set(recovered.retained_relays), requested - first)
+        second = recovered.recovery_relay_batch(requested - first, inventory)
+        self.assertEqual(len(second), 1)
+        resumed = self.api.discover(
+            data,
+            previous=recovered,
+            scope=parameters.RefreshScope(recovery_relays=frozenset(second)),
+        ).reconcile(recovered)
+        self.assertEqual(set(resumed.capabilities), first | second)
+        self.assertEqual(
+            resumed.last_observation(UID), recovered.last_observation(UID)
+        )
+        self.assertEqual(
+            resumed.recovery_relay_batch(requested - first - second, inventory),
+            requested - first - second,
+        )
+        manual = replace(
+            initial,
+            capabilities={
+                **initial.capabilities,
+                M1_UID: replace(initial.capabilities[M1_UID], value=1),
+            },
+        )
+        self.assertEqual(manual.recovery_relay_batch(requested, inventory), {M1_UID})
+        self.assertEqual(
+            manual.recovery_relay_batch(
+                requested, parameters.device_inventory(telemetry())
+            ),
+            {UID},
+        )
+        self.session.write_verified.assert_not_called()
+
     def test_local_relay_recovery_preserves_independent_observations(self):
         setting = parameters_configuration.Setting("Test_A", 100, "A", "switch", True)
         profile = replace(parameters.PROFILES[0], settings=(setting,))
@@ -9480,6 +9532,7 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
             "recovered_startup",
             "recovered_relay",
             "recovered_exact_relay",
+            "recovered_relay_batch",
             "local_refusal",
             "recovered_parameter_only",
             "recovered_changed_layout",
@@ -9722,9 +9775,12 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                         owner._last_full_attempt = None
                     if phase in ("recovered_relay", "recovered_exact_relay"):
                         owner._pending_relay_recovery.add("relay")
+                    if phase == "recovered_relay_batch":
+                        owner._pending_relay_recovery.update({"relay", "other"})
+                        snapshot.recovery_relay_batch = Mock(return_value={"relay"})
                     health.return_value = {"consecutive_transport_failures": 0}
                     result = snapshot
-                    if phase == "recovered_exact_relay":
+                    if phase in ("recovered_exact_relay", "recovered_relay_batch"):
                         relay = SimpleNamespace(current_option="On")
                         result = SimpleNamespace(
                             **{
@@ -9744,7 +9800,16 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                     # Broad restoration is P1, not a queued P0 command.
                     self.assertFalse(owner._pending_names)
                     snapshot.recovery_inventory_names.assert_not_called()
-                    if phase in ("recovered_relay", "recovered_exact_relay"):
+                    if phase == "recovered_relay_batch":
+                        snapshot.recovery_relay_batch.assert_called_once_with(
+                            {"relay", "other"}, owner.telemetry.observed_inventory
+                        )
+                        self.assertEqual(
+                            read.call_args.kwargs["scope"].recovery_relays, {"relay"}
+                        )
+                        self.assertEqual(owner._pending_relay_recovery, {"other"})
+                        self.assertTrue(owner._control_recovery)
+                    elif phase in ("recovered_relay", "recovered_exact_relay"):
                         self.assertEqual(
                             read.call_args.kwargs["scope"].recovery_relays,
                             frozenset({"relay"}),

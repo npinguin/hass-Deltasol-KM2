@@ -4106,7 +4106,12 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                     requested_names.clear()
                     requested_owners.clear()
             recovery = self._pending_relay_recovery.copy()
-            self._pending_relay_recovery.clear()
+            if previous and previous.controller == identity and len(recovery) > 1:
+                recovery = previous.recovery_relay_batch(
+                    recovery, self.telemetry.observed_inventory
+                )
+            # Preserve the remaining recovery queue across grants and actions.
+            self._pending_relay_recovery.difference_update(recovery)
             if self._control_recovery and not was_current and not recovery:
                 # No retained relay scope: require normal live revalidation.
                 self._control_recovery = False

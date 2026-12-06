@@ -866,6 +866,38 @@ class RelayDiscovery:
             **self.configuration,
         }
 
+    def recovery_relay_batch(self, requested, inventory):
+        """Keep exact manual priority; bound other recovery to one live device."""
+        known = self.known_relays
+        observed = {
+            uid: cap
+            for uid in requested
+            if (cap := known.get(uid)) is not None and cap.matches(inventory)
+        }
+        if not observed:
+            # Keep the existing missing-owner/registration recovery path.
+            return set(requested)
+        manual = {
+            uid
+            for uid, cap in observed.items()
+            if cap.current_option not in (None, "Auto")
+        }
+        if manual:
+            return manual
+        # Older unverified observations precede recently recovered siblings.
+        # Prefer the controller on a tie; never invent a numeric batch limit.
+        first = min(
+            observed,
+            key=lambda uid: (
+                self.last_observation(uid)[1] or datetime.min.replace(tzinfo=UTC),
+                observed[uid].device != self.controller,
+                uid,
+            ),
+        )
+        return {
+            uid for uid, cap in observed.items() if cap.group == observed[first].group
+        }
+
     def recovery_setting_names(self):
         """Revalidate operating controls and their known controller context."""
         settings = tuple(cap.setting for cap in self.known_settings.values())
