@@ -743,8 +743,11 @@ test("protocol console requires Engineering and sends the selected bounded seque
   p.render=()=>{};
   const s=p.protocolState();
   assert.ok(p.protocolView().includes("VBus Protocol Test"));
+  assert.ok(!p.protocolView().includes('id="protocol-relay"'));
+  p.protocolMode(false);
   assert.ok(p.protocolView().includes("select.relay"));
-  s.checked=true;s.raw=false;s.entity="select.relay";s.confirmed=true;s.script="ACQUIRE\nGET\nRELEASE";s.repeats=3;s.reuse=false;s.isolate=true;s.passive=true;
+  assert.ok(!p.protocolView().includes('id="protocol-address"'));
+  s.checked=true;s.entity="select.relay";s.confirmed=true;s.script="ACQUIRE\nGET\nRELEASE";s.repeats=3;s.reuse=false;s.isolate=true;s.passive=true;
   const calls=[];
   p._hass.callWS=async request=>{
     calls.push(request);
@@ -846,4 +849,42 @@ test("protocol console recovers backend evidence after admission disconnect with
   assert.equal(s.result.steps[0].steps[0].response.value,2);
   assert.equal(s.result.passive_final.rx_sequence,26);
   assert.equal(calls.filter(r=>r.operation==="run").length,1);
+});
+
+
+test("Diagnostics protocol modes keep independent drafts and relevant fields",()=>{
+  const p=model(true,true);p.render=()=>{};
+  const s=p.protocolState();
+  assert.equal(s.reuse,false);
+  assert.equal(s.repeats,1);
+  assert.equal(s.script,"ACQUIRE\nGET CHANGESET\nRELEASE");
+  assert.ok(p.protocolView().includes("Advanced test options"));
+  assert.ok(p.protocolView().includes("Command reference"));
+  assert.ok(p.protocolView().includes('id="protocol-address"'));
+  assert.ok(!p.protocolView().includes('id="protocol-relay"'));
+  s.script="ACQUIRE\nGET 2173\nRELEASE";s.confirmed=true;
+  p.protocolMode(false);
+  assert.equal(s.confirmed,false);
+  assert.equal(s.script,"ACQUIRE\nGET\nRELEASE");
+  assert.ok(p.protocolView().includes('id="protocol-relay"'));
+  assert.ok(!p.protocolView().includes('id="protocol-address"'));
+  assert.ok(!p.protocolView().includes('id="protocol-timeout"'));
+  s.script="ACQUIRE\nREADBACK\nRELEASE";
+  p.protocolMode(true);
+  assert.equal(s.script,"ACQUIRE\nGET 2173\nRELEASE");
+  p.protocolMode(false);
+  assert.equal(s.script,"ACQUIRE\nREADBACK\nRELEASE");
+  s.running=true;p.protocolMode(true);assert.equal(s.raw,false);
+});
+
+test("Diagnostics opens the retained protocol status instead of Engineering",()=>{
+  const p=model(true,true);p.render=()=>{};
+  p.current().objects[0].capabilities.push({entity_id:"sensor.bus",depth:"diagnostics",section:"diagnostics",kind:"sensor",role:"vbus_communication"});
+  const calls=[];
+  p.engineering=()=>calls.push("engineering");
+  p.protocolRefresh=poll=>calls.push(["status",poll]);
+  p.selectTab("diagnostics");
+  assert.deepEqual(calls,[["status",true]]);
+  p.selectTab("engineering");
+  assert.deepEqual(calls,[["status",true],"engineering"]);
 });
