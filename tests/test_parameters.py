@@ -9346,7 +9346,7 @@ class ActionCompletionTests(unittest.IsolatedAsyncioTestCase):
                 else:
                     self.assertIsNone(owner._post_write)
 
-    async def test_auto_reset_completes_dependencies_before_returning(self):
+    async def test_auto_reset_ignores_prior_renewal_and_completes_dependencies(self):
         path = (
             Path(__file__).resolve().parents[1]
             / "custom_components/deltasol/__init__.py"
@@ -9409,7 +9409,9 @@ class ActionCompletionTests(unittest.IsolatedAsyncioTestCase):
         owner._async_confirm_action_dependencies.side_effect = confirm
         job = AsyncMock(side_effect=[prior, verified])
         owner._async_mutation_job = job
-        owner._async_post_write_recovery = AsyncMock()
+        owner._async_post_write_recovery = AsyncMock(
+            side_effect=AssertionError("Prior write must not gate a command")
+        )
         namespace = {"run_parameter_job": job}
         exec(  # noqa: S102
             compile(ast.Module(body=[method], type_ignores=[]), str(path), "exec"),
@@ -9425,6 +9427,7 @@ class ActionCompletionTests(unittest.IsolatedAsyncioTestCase):
         owner.telemetry.async_action_telemetry.assert_awaited_with(prior)
         owner._async_confirm_action_dependencies.assert_awaited_once()
         self.assertEqual(job.await_count, 2)
+        owner._async_post_write_recovery.assert_not_awaited()
         owner.hass.async_create_task.assert_not_called()
 
     async def test_relay_readback_uses_same_current_owner_boundary(self):
@@ -10102,16 +10105,6 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                 health = owner.api.parameter_transport_health
                 health.return_value = {"consecutive_transport_failures": 1}
                 owner._async_refresh_missing_measurements = AsyncMock()
-                if phase == "post_write_pending":
-                    owner._post_write_ready.return_value = False
-                    owner.telemetry.async_request_refresh = AsyncMock()
-                    owner._pending_names.add("dependent")
-                    self.assertIs(await refresh(owner), snapshot)
-                    owner.telemetry.async_request_refresh.assert_awaited_once()
-                    self.assertEqual(owner._pending_names, {"dependent"})
-                    owner._async_restore_initial_observations.assert_not_awaited()
-                    owner._async_refresh_missing_measurements.assert_not_awaited()
-                    continue
                 if phase == "capture_handoff":
                     owner._capture_waiting = True
                     owner._capture_turn.set()
@@ -10359,7 +10352,13 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                     self.assertTrue(owner.last_update_success)
                     owner._async_performance_cycle.assert_not_awaited()
                     continue
-                if phase in ("priority_partial", "priority_confirmed"):
+                if phase in (
+                    "priority_partial",
+                    "priority_confirmed",
+                    "post_write_pending",
+                ):
+                    if phase == "post_write_pending":
+                        owner._post_write_ready.return_value = False
                     health.return_value = {"consecutive_transport_failures": 0}
                     owner._pending_names.add("target")
                     owner._pending_weekly_owners.add("weekly")
