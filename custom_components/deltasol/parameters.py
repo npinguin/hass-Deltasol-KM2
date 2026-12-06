@@ -4751,66 +4751,66 @@ class RelayParameters:
                 )
                 self._test_observer = context, context.__enter__()
             try:
-            with self._session(
-                profile.address,
-                acquire=kind == "grant",
-                reuse=reuse,
-                mutation=mutation,
-                test_trace=result,
-                test_index=capability.index,
-                test_stop=stop,
-            ) as session:
-                if kind == "listen":
-                    stop.wait(commands)
-                elif not stop.is_set():
-                    current = self._verified_relay(
-                        session, profile, controller, capability
-                    )
-                    result["steps"].append(
-                        {"command": "ACQUIRE", "value": current.changeset}
-                    )
-                    for command, value in commands:
-                        if stop.is_set():
-                            break
-                        if command == "SET":
-                            # Recheck the same native contract before each
-                            # independent physical change in this grant.
-                            current = self._verified_relay(
-                                session, profile, controller, current
-                            )
+                with self._session(
+                    profile.address,
+                    acquire=kind == "grant",
+                    reuse=reuse,
+                    mutation=mutation,
+                    test_trace=result,
+                    test_index=capability.index,
+                    test_stop=stop,
+                ) as session:
+                    if kind == "listen":
+                        stop.wait(commands)
+                    elif not stop.is_set():
+                        current = self._verified_relay(
+                            session, profile, controller, capability
+                        )
+                        result["steps"].append(
+                            {"command": "ACQUIRE", "value": current.changeset}
+                        )
+                        for command, value in commands:
                             if stop.is_set():
                                 break
-                            current = self._write_relay(
-                                session, profile, current, value
+                            if command == "SET":
+                                # Recheck the same native contract before each
+                                # independent physical change in this grant.
+                                current = self._verified_relay(
+                                    session, profile, controller, current
+                                )
+                                if stop.is_set():
+                                    break
+                                current = self._write_relay(
+                                    session, profile, current, value
+                                )
+                                observed = current.current_option
+                            elif command == "CHANGESET":
+                                observed = session.read(profile.address, 0)
+                                if observed != current.changeset:
+                                    raise VBusError(
+                                        "Controller changeset changed; rediscover first"
+                                    )
+                            else:
+                                raw = session.read(profile.address, current.index)
+                                current = replace(current, value=raw)
+                                observed = current.current_option
+                                if observed is None:
+                                    raise VBusError(
+                                        "Unsupported current relay mode"
+                                    )
+                            result["steps"].append(
+                                {
+                                    "command": command,
+                                    "requested": value,
+                                    "value": observed,
+                                    "monotonic": monotonic(),
+                                }
                             )
-                            observed = current.current_option
-                        elif command == "CHANGESET":
-                            observed = session.read(profile.address, 0)
-                            if observed != current.changeset:
-                                raise VBusError(
-                                    "Controller changeset changed; rediscover first"
-                                )
-                        else:
-                            raw = session.read(profile.address, current.index)
-                            current = replace(current, value=raw)
-                            observed = current.current_option
-                            if observed is None:
-                                raise VBusError(
-                                    "Unsupported current relay mode"
-                                )
-                        result["steps"].append(
-                            {
-                                "command": command,
-                                "requested": value,
-                                "value": observed,
-                                "monotonic": monotonic(),
-                            }
-                        )
-                        if command == "EXPECT" and observed != value:
-                            result["expectation_failed"] = True
-                            break
-            if kind == "grant":
-                result["steps"].append({"command": "RELEASE"})
+                            if command == "EXPECT" and observed != value:
+                                result["expectation_failed"] = True
+                                break
+                if kind == "grant":
+                    result["steps"].append({"command": "RELEASE"})
             finally:
                 if self._test_observer is not None:
                     result["passive"] = self._test_observer[1]()
