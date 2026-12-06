@@ -804,7 +804,54 @@ const CALIBRATION_COPY={
   }
 };
 const MENU_COPY={en:{ha_menu:"Open Home Assistant menu"},nl:{ha_menu:"Open Home Assistant-menu"},fr:{ha_menu:"Ouvrir le menu Home Assistant"},de:{ha_menu:"Home Assistant-Menü öffnen"},it:{ha_menu:"Apri il menu Home Assistant"}};
-const TEXT_SOURCES=[MENU_COPY,CALIBRATION_COPY,DIAGNOSTIC_COPY,CHANGE_COPY,OUTPUT_COPY,OBSERVATION_COPY,CONTRACT_COPY,EVIDENCE_COPY,TASK_COPY,RELATION_COPY,LIVE_COPY,OBJECT_COPY,WEEK_COPY,ENGINEERING_COPY,STATUS_COPY,COPY,UX_COPY,PUBLIC_COPY];
+const BACKUP_COPY = {
+  "en": {
+    "backup_download": "Download settings snapshot",
+    "backup_compare": "Compare native SET",
+    "backup_running": "Preparing configuration snapshot…",
+    "backup_done": "Configuration snapshot downloaded. Observed words",
+    "backup_compare_done": "SET comparison downloaded. Changed / not observed",
+    "backup_notice": "Captured configuration only; not a complete native recovery backup.",
+    "backup_error": "Invalid SET file or configuration capture unavailable."
+  },
+  "nl": {
+    "backup_download": "Instellingensnapshot downloaden",
+    "backup_compare": "Native SET vergelijken",
+    "backup_running": "Configuratiesnapshot voorbereiden…",
+    "backup_done": "Configuratiesnapshot gedownload. Waargenomen woorden",
+    "backup_compare_done": "SET-vergelijking gedownload. Gewijzigd / niet waargenomen",
+    "backup_notice": "Vastgelegde configuratie; geen volledige native herstelbackup.",
+    "backup_error": "Ongeldig SET-bestand of configuratiecapture niet beschikbaar."
+  },
+  "fr": {
+    "backup_download": "Télécharger la configuration capturée",
+    "backup_compare": "Comparer un fichier SET",
+    "backup_running": "Préparation de la configuration…",
+    "backup_done": "Configuration téléchargée. Mots observés",
+    "backup_compare_done": "Comparaison SET téléchargée. Modifiés / non observés",
+    "backup_notice": "Configuration capturée ; pas une sauvegarde native de restauration complète.",
+    "backup_error": "Fichier SET invalide ou capture indisponible."
+  },
+  "de": {
+    "backup_download": "Konfigurationssnapshot herunterladen",
+    "backup_compare": "Native SET vergleichen",
+    "backup_running": "Konfigurationssnapshot wird erstellt…",
+    "backup_done": "Konfigurationssnapshot heruntergeladen. Erfasste Wörter",
+    "backup_compare_done": "SET-Vergleich heruntergeladen. Geändert / nicht erfasst",
+    "backup_notice": "Erfasste Konfiguration; keine vollständige native Wiederherstellungssicherung.",
+    "backup_error": "Ungültige SET-Datei oder Konfigurationserfassung nicht verfügbar."
+  },
+  "it": {
+    "backup_download": "Scarica configurazione acquisita",
+    "backup_compare": "Confronta file SET nativo",
+    "backup_running": "Preparazione della configurazione…",
+    "backup_done": "Configurazione scaricata. Parole osservate",
+    "backup_compare_done": "Confronto SET scaricato. Modificati / non osservati",
+    "backup_notice": "Configurazione acquisita; non un backup nativo completo di ripristino.",
+    "backup_error": "File SET non valido o acquisizione non disponibile."
+  }
+};
+const TEXT_SOURCES=[BACKUP_COPY,MENU_COPY,CALIBRATION_COPY,DIAGNOSTIC_COPY,CHANGE_COPY,OUTPUT_COPY,OBSERVATION_COPY,CONTRACT_COPY,EVIDENCE_COPY,TASK_COPY,RELATION_COPY,LIVE_COPY,OBJECT_COPY,WEEK_COPY,ENGINEERING_COPY,STATUS_COPY,COPY,UX_COPY,PUBLIC_COPY];
 const TEXT=Object.fromEntries(["en","nl","fr","de","it"].map(lang=>[lang,Object.assign({},...TEXT_SOURCES.map(source=>source[lang]))]));
 const LABELS={
   en:{"anlage wf# activity":"Arrangement function # · Activity","anlage wf# weekly timer enabled":"Arrangement function # · Weekly timer enabled","anlauf mode":"Startup mode","drainback befuellzeit":"Drainback filling time","drainback drainimpuls_dauer":"Drainback drain pulse duration","drainback drainimpuls_verzoegerung":"Drainback drain pulse delay","drainback erholungszeit":"Drainback recovery time","drainback initialisierungszeit":"Drainback initialization time","feststoffkessel modulation rise":"Solid-fuel boiler modulation rise","feststoffkessel sink maximum temperature":"Solid-fuel boiler sink maximum temperature","feststoffkessel source minimum temperature":"Solid-fuel boiler source minimum temperature","feststoffkessel switch-off differential":"Solid-fuel boiler switch-off differential","feststoffkessel switch-on differential":"Solid-fuel boiler switch-on differential","feststoffkessel target differential":"Solid-fuel boiler target differential","feststoffkessel target temperature":"Solid-fuel boiler target temperature","funktionsblock switch-off differential":"Function block switch-off differential","funktionsblock switch-on differential":"Function block switch-on differential","funktionsblock target differential":"Function block target differential","heating pumpe # manual mode":"Heating pump # · Manual mode","heating ventil # manual mode":"Heating valve # · Manual mode","heizung heizkreis# activity":"Heating circuit # · Activity","heizung heizkreis# nachheizung activity":"Heating circuit # · Supplementary heating activity","heizung heizkreis# raumthermostat# temporary activation":"Heating circuit # · Room thermostat # · Temporary activation","heizung heizkreis# raumthermostat# weekly timer enabled":"Heating circuit # · Room thermostat # · Weekly timer enabled","heizung heizkreis# weekly timer enabled":"Heating circuit # · Weekly timer enabled","heizung wf# activity":"Heating function # · Activity","heizung wf# weekly timer enabled":"Heating function # · Weekly timer enabled","nachlauf mode":"Run-on mode","ruecklaufanhebung switch-off differential":"Return temperature boost switch-off differential","ruecklaufanhebung switch-on differential":"Return temperature boost switch-on differential","solar sp# activity":"Solar store # · Activity","solar wf# activity":"Solar function # · Activity","solar wf# bereitschaft activity":"Solar function # · Standby activity","solar wf# bypass activity":"Solar function # · Bypass activity","solar wf# csbypass activity":"Solar function # · CS bypass activity","solar wf# drainback activity":"Solar function # · Drainback activity","solar wf# roehrenkollektor activity":"Solar function # · Tube collector activity","solar wf# zieltemperatur activity":"Solar function # · Target temperature activity","waermeaustausch modulation rise":"Heat exchange modulation rise","waermeaustausch sink maximum temperature":"Heat exchange sink maximum temperature","waermeaustausch source minimum temperature":"Heat exchange source minimum temperature","waermeaustausch switch-off differential":"Heat exchange switch-off differential","waermeaustausch switch-on differential":"Heat exchange switch-on differential","waermeaustausch target differential":"Heat exchange target differential","wmz# activity":"Heat meter # · Activity"},
@@ -1472,6 +1519,33 @@ class ResolDashboard extends HTMLElement {
     }catch{if(active())this.notice=this.t("error");}
     if(active())this.render();
   }
+  async backup(file){
+    if(!this.current()?.engineering||this.backupRequest)return;
+    const request={id:this.context};
+    this.backupRequest=request;
+    const active=()=>this.backupRequest===request&&this.context===request.id&&this.tab==="engineering"&&this.current()?.engineering;
+    this.notice=this.t("backup_running");this.render();
+    try{
+      const message={type:"deltasol/dashboard/backup",entry_id:request.id};
+      if(file){
+        if(!file.size||file.size>2*1024*1024)throw new Error("SET length");
+        const bytes=new Uint8Array(await file.arrayBuffer());
+        let binary="";
+        for(let i=0;i<bytes.length;i+=8192)binary+=String.fromCharCode(...bytes.subarray(i,i+8192));
+        message.native_set=btoa(binary);
+      }
+      if(!active())return;
+      const result=await this.decodeEngineeringReport(await this._hass.callWS(message));
+      if(!active())return;
+      const url=URL.createObjectURL(new Blob([JSON.stringify(result,null,2)],{type:"application/json"}));
+      const link=document.createElement("a");link.href=url;
+      link.download=file?"resol-set-comparison.json":"resol-configuration-snapshot.json";
+      link.click();setTimeout(()=>URL.revokeObjectURL(url),0);
+      const counts=result.comparison?.counts||{};
+      this.notice=file?this.t("backup_compare_done")+" "+(counts.changed||0)+" / "+(counts.not_observed||0):this.t("backup_done")+" "+result.observed_words+" / "+result.required_words;
+    }catch{if(active())this.notice=this.t("backup_error");}
+    finally{const visible=active();if(this.backupRequest===request)this.backupRequest=null;if(visible)this.render();}
+  }
   async decodeEngineeringReport(payload){
     if(payload.encoding!=="gzip+base64")return payload;
     const bytes=Uint8Array.from(atob(payload.data),char=>char.charCodeAt(0));
@@ -1508,7 +1582,7 @@ class ResolDashboard extends HTMLElement {
     const comparison=discovery.comparison||{};
     const changes=Object.keys(comparison.changes||{}).length;
     const object=this.current()?.objects.find(asset=>asset.id===this.object);
-    return '<section class="card"><div class="toolbar"><h2 class="grow">'+escape(this.t("diagnostics"))+'</h2><button data-report-refresh>'+escape(this.t("refresh"))+'</button><button data-export>'+escape(this.t("export"))+'</button></div><div class="grid"><div><h3>'+escape(this.t("live"))+'</h3><p>'+escape(access.status||this.t("unknown"))+'</p><p>'+escape(access.reference_profile||"")+' · '+escape(access.discovery_changeset||"")+'</p></div><div><h3>'+escape(this.t("capture"))+'</h3><p>'+escape(discovery.status||this.t("unknown"))+'</p><p>'+escape(discovery.finished_at||discovery.started_at||"")+'</p></div><div><h3>'+escape(this.t("comparison"))+'</h3><p>'+escape(comparison.status||this.t("not_confirmed"))+' · '+changes+' '+escape(this.t("changes"))+'</p></div></div><details data-disclosure="transport"><summary>'+escape(this.t("transport"))+'</summary><pre>'+this.engineeringSummary(report)+'</pre></details><h2>'+escape(this.t("inventory"))+'</h2>'+(object?'<p>'+escape(this.objectTitle(object))+'</p>':"")+'<div class="toolbar"><input id="technical-search" aria-label="'+escape(this.t("search"))+'" placeholder="'+escape(this.t("search"))+'" value="'+escape(this.query)+'"><select id="technical-filter" aria-label="'+escape(this.t("filter"))+'">'+["all","live","readonly","changes","object"].map(key=>'<option value="'+key+'" '+(this.filter===key?"selected":"")+'>'+escape(this.t(key))+'</option>').join("")+'</select></div><div class="technical" id="inventory"></div></section>';
+    return '<section class="card"><div class="toolbar"><h2 class="grow">'+escape(this.t("diagnostics"))+'</h2><button data-report-refresh>'+escape(this.t("refresh"))+'</button><button data-export>'+escape(this.t("export"))+'</button></div><div class="toolbar"><button data-backup-download '+(this.backupRequest?"disabled":"")+'>'+escape(this.t("backup_download"))+'</button><button data-backup-compare '+(this.backupRequest?"disabled":"")+'>'+escape(this.t("backup_compare"))+'</button><input id="native-set" type="file" accept=".set" hidden></div><p>'+escape(this.t("backup_notice"))+'</p><div class="grid"><div><h3>'+escape(this.t("live"))+'</h3><p>'+escape(access.status||this.t("unknown"))+'</p><p>'+escape(access.reference_profile||"")+' · '+escape(access.discovery_changeset||"")+'</p></div><div><h3>'+escape(this.t("capture"))+'</h3><p>'+escape(discovery.status||this.t("unknown"))+'</p><p>'+escape(discovery.finished_at||discovery.started_at||"")+'</p></div><div><h3>'+escape(this.t("comparison"))+'</h3><p>'+escape(comparison.status||this.t("not_confirmed"))+' · '+changes+' '+escape(this.t("changes"))+'</p></div></div><details data-disclosure="transport"><summary>'+escape(this.t("transport"))+'</summary><pre>'+this.engineeringSummary(report)+'</pre></details><h2>'+escape(this.t("inventory"))+'</h2>'+(object?'<p>'+escape(this.objectTitle(object))+'</p>':"")+'<div class="toolbar"><input id="technical-search" aria-label="'+escape(this.t("search"))+'" placeholder="'+escape(this.t("search"))+'" value="'+escape(this.query)+'"><select id="technical-filter" aria-label="'+escape(this.t("filter"))+'">'+["all","live","readonly","changes","object"].map(key=>'<option value="'+key+'" '+(this.filter===key?"selected":"")+'>'+escape(this.t(key))+'</option>').join("")+'</select></div><div class="technical" id="inventory"></div></section>';
   }
   inventoryEntries(){
     const discovery=this.report?.configuration_discovery||{}, live=this.report?.configuration_controls||{}, contracts=this.report?.operational_contracts||{}, reference=this.report?.reference_inventory||{}, history=discovery.parameters||{}, changes=discovery.comparison?.changes||{};
@@ -1604,6 +1678,7 @@ class ResolDashboard extends HTMLElement {
   change(event){
     const target=event.target;
     if(target.id==="installation"){this.context=target.value;this.notice="";this.object="";this.editor=null;this.report=null;this.engineeringRequest=null;if(!this.tabs().includes(this.tab))this.tab="overview";this.render();if(this.tab==="engineering")this.engineering();}
+    if(target.id==="native-set"&&target.files?.[0])this.backup(target.files[0]);
     if(target.id==="object")this.selectObject(target.value);
     if(target.id==="technical-filter"){this.filter=target.value;this.page=0;this.renderInventory();}
     if(target.dataset.window!==undefined&&this.editor){this.editor.windows[Number(target.dataset.window)][Number(target.dataset.edge)]=target.value;this.editor.review=null;this.render();}
@@ -1630,6 +1705,8 @@ class ResolDashboard extends HTMLElement {
     else if(d.preview!==undefined&&this.editor){this.action(this.row(this.editor.id),this.editor.windows.map(pair=>pair.join("-")).join(", "),true);}
     else if(d.save!==undefined&&this.editor?.review){this.action(this.row(this.editor.id),this.editor.review.value);}
     else if(d.reportRefresh!==undefined){this.engineering();}
+    else if(d.backupDownload!==undefined){this.backup();}
+    else if(d.backupCompare!==undefined){this.shadowRoot.querySelector("#native-set")?.click();}
     else if(d.page!==undefined){this.page+=Number(d.page);this.renderInventory();}
     else if(d.export!==undefined&&this.report){const url=URL.createObjectURL(new Blob([JSON.stringify(this.engineeringExport(),null,2)],{type:"application/json"}));const a=document.createElement("a");a.href=url;a.download="resol-diagnostics.json";a.click();setTimeout(()=>URL.revokeObjectURL(url),0);}
   }
