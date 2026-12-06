@@ -101,6 +101,8 @@ model over additional abstractions, schedulers or state stores. The maintenance
 guide's communication rule ownership and admission/progress contract are normative:
 one rule, one owner; policy is shared, execution revalidates; diagnostics observes.
 
+**Backup & Compare (DS-PAR-01/02/05; owner-approved parallel work in #34).** Reuse the current ConfigurationCapture, verified catalogue and Engineering permissions. Export an explicit configuration-only JSON snapshot with per-record and packed-word coverage, capture interval, stale/partial status and no sensitive values. Accept a locally supplied BX Plus native SET file for read-only integrity/schema validation and compare its observed values with the current capture using exact native hash/index/encoding bindings; report changed, equal, incomplete and unavailable separately. Never upload vendor binaries, retain uploaded SET contents in HA storage, expose operator codes, or perform a mutation. Native recovery SET generation requires every required record and word including separately authorized protected values; no default/zero fill, historical substitution or claim of atomic capture. A diagnostic capture, syntactically valid SET and JobParam completion alone do not prove a complete live recovery backup. JobParam remains an optional later transport under the same active owner, pending capability and release proof. Preserve existing discovery, diagnostics and all controls. The isolated codec and comparison work do not establish full live backup or restore acceptance.
+
 ## Features
 
 <details>
