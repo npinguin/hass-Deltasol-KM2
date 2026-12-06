@@ -286,6 +286,7 @@ class VBusSession:
 
     def __init__(self, connection):
         self.connection = connection
+        self.single_release = False
         self.buffer = bytearray()
         self._received_at = None
         self._frame_started_at = None
@@ -1096,13 +1097,13 @@ class VBusSession:
         except BaseException as error:
             self.phase_seconds["operation"] = monotonic() - started
             try:
-                self._release(master, **({"single": True} if raw_test else {}))
+                self._release(master, **({"single": True} if raw_test or self.single_release else {}))
             except (OSError, VBusError):
                 error.add_note("VBus bus release also failed")
             raise
         else:
             self.phase_seconds["operation"] = monotonic() - started
-            self._release(master, **({"single": True} if raw_test else {}))
+            self._release(master, **({"single": True} if raw_test or self.single_release else {}))
         finally:
             self._initial_changeset = None
             self._master_address = None
