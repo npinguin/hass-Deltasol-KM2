@@ -9445,6 +9445,78 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
             ),
         )
 
+    async def test_command_only_after_bootstrap_never_opens_background_grant(self):
+        path = (
+            Path(__file__).resolve().parents[1]
+            / "custom_components/deltasol/__init__.py"
+        )
+        names = {
+            "_async_update_data",
+            "_async_confirm_action_dependencies",
+            "_async_refresh_missing_measurements",
+            "async_commission",
+            "_async_performance_step",
+            "async_read_configuration_batch",
+        }
+        methods = [
+            node
+            for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
+            if isinstance(node, ast.AsyncFunctionDef) and node.name in names
+        ]
+        identity = parameters.DeviceIdentity(0, 0x7112, "controller", "gateway")
+        namespace = {
+            "UpdateFailed": RuntimeError,
+            "VBusError": parameters.VBusError,
+            "find_profile": Mock(return_value=(None, identity)),
+        }
+        exec(  # noqa: S102
+            compile(ast.Module(body=methods, type_ignores=[]), str(path), "exec"),
+            namespace,
+        )
+        snapshot = SimpleNamespace(controller=identity)
+        owner = SimpleNamespace(
+            runtime=SimpleNamespace(closing=False, command_only=True),
+            closing=False,
+            _command_only_bootstrapped=True,
+            _lock=asyncio.Lock(),
+            last_update_success=True,
+            telemetry=SimpleNamespace(last_update_success=True, observed_inventory=()),
+            data=snapshot,
+            _pending_names={"existing"},
+            _pending_weekly_owners=set(),
+            _pending_relay_recovery={"uncertain"},
+            api=Mock(),
+        )
+        # No discovery, recovery, timing, fallback or API calls after bootstrap,
+        # even with pending control debt. Do not clear the retained debt.
+        for _ in range(3):
+            self.assertIs(await namespace["_async_update_data"](owner), snapshot)
+        await namespace["_async_refresh_missing_measurements"](owner, identity)
+        await namespace["async_commission"](owner)
+        await namespace["_async_performance_step"](owner, snapshot, snapshot)
+        await namespace["_async_confirm_action_dependencies"](
+            owner, {"dependent"}, {"weekly"}
+        )
+        with self.assertRaises(parameters.VBusError):
+            await namespace["async_read_configuration_batch"](owner, None, ())
+        self.assertEqual(owner._pending_names, {"existing", "dependent"})
+        self.assertEqual(owner._pending_weekly_owners, {"weekly"})
+        self.assertEqual(owner._pending_relay_recovery, {"uncertain"})
+        owner.api.assert_not_called()
+        self.assertEqual(owner.api.mock_calls, [])
+        owner.last_update_success = False
+        with self.assertRaises(RuntimeError):
+            await namespace["_async_update_data"](owner)
+        owner.last_update_success = True
+        owner.telemetry.last_update_success = False
+        with self.assertRaises(RuntimeError):
+            await namespace["_async_update_data"](owner)
+        owner.telemetry.last_update_success = True
+        namespace["find_profile"].return_value = (None, None)
+        with self.assertRaises(RuntimeError):
+            await namespace["_async_update_data"](owner)
+        self.assertEqual(owner.api.mock_calls, [])
+
     async def test_refresh_uses_completed_action_health(self):
         path = (
             Path(__file__).resolve().parents[1]

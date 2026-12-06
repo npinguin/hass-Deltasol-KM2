@@ -221,6 +221,13 @@ def vbus_communication_summary(runtime):
     )
     return {
         "status": status,
+        "command_only_test": getattr(runtime, "command_only", False),
+        "command_only_bootstrapped": getattr(relay, "_command_only_bootstrapped", False),
+        "deferred_read_demand": {
+            "properties": len(getattr(relay, "_pending_names", ())),
+            "weekly_owners": len(getattr(relay, "_pending_weekly_owners", ())),
+            "relays": len(getattr(relay, "_pending_relay_recovery", ())),
+        },
         "post_write_recovery": getattr(relay, "post_write_status", None),
         **{
             name: health.get(name, 0)

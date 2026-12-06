@@ -25,6 +25,7 @@ from .const import (
     CONF_DASHBOARD,
     CONF_ENGINEERING,
     CONF_KEEP_CONNECTED,
+    CONF_VBUS_COMMAND_ONLY,
     CONF_VBUS_MAX_LOAD,
     CONF_VBUS_PASSWORD,
     CONF_VBUS_PERFORMANCE,
@@ -399,6 +400,9 @@ class ResolOptionsFlow(OptionsFlow):
                         CONF_KEEP_CONNECTED,
                         self.config_entry.options.get(CONF_KEEP_CONNECTED, True),
                     ),
+                    CONF_VBUS_COMMAND_ONLY: user_input.get(
+                        CONF_VBUS_COMMAND_ONLY, options.get(CONF_VBUS_COMMAND_ONLY, False)
+                    ),
                     CONF_DASHBOARD: user_input.get(CONF_DASHBOARD, False),
                     CONF_ENGINEERING: user_input.get(CONF_ENGINEERING, False),
                     **(
@@ -427,6 +431,10 @@ class ResolOptionsFlow(OptionsFlow):
                 vol.Optional(
                     CONF_ENGINEERING,
                     default=self.config_entry.options.get(CONF_ENGINEERING, False),
+                ): bool,
+                vol.Optional(
+                    CONF_VBUS_COMMAND_ONLY,
+                    default=options.get(CONF_VBUS_COMMAND_ONLY, False),
                 ): bool,
                 vol.Optional(
                     CONF_VBUS_PERFORMANCE,

@@ -72,6 +72,7 @@ from .const import (
     CONF_DASHBOARD,
     CONF_ENGINEERING,
     CONF_KEEP_CONNECTED,
+    CONF_VBUS_COMMAND_ONLY,
     CONF_VBUS_MAX_LOAD,
     CONF_VBUS_PASSWORD,
     CONF_VBUS_PERFORMANCE,
@@ -170,6 +171,7 @@ class RuntimeData:
 
     coordinator: DataUpdateCoordinator
     vbus_coordinator: "DeltasolVBusCoordinator | None" = None
+    command_only: bool = False
     performance_test: VBusPerformanceTest = dataclass_field(
         default_factory=VBusPerformanceTest
     )
@@ -277,6 +279,7 @@ async def _async_setup_coordinator(hass, config_entry, coordinator):
         coordinator,
         capture_store=store,
         reload_config=_reload_config(config_entry),
+        command_only=config_entry.options.get(CONF_VBUS_COMMAND_ONLY) is True,
         performance_test=VBusPerformanceTest(
             periodic=config_entry.options.get(CONF_VBUS_PERFORMANCE, True),
             keep_connected=config_entry.options.get(CONF_KEEP_CONNECTED, True),
@@ -457,6 +460,7 @@ def _reload_config(entry):
     }
     options = communication_options(options)
     options.setdefault(CONF_VBUS_MAX_LOAD, 0)
+    options.setdefault(CONF_VBUS_COMMAND_ONLY, False)
     options.setdefault(
         CONF_SCAN_INTERVAL,
         entry.data.get(CONF_SCAN_INTERVAL, DEFAULT_HTTP_MINIMUM_INTERVAL),
@@ -1117,6 +1121,13 @@ async def _async_restore_and_resume(hass, entry, runtime):
     async with runtime.capture_lock:
         if runtime.closing:
             return
+        if getattr(runtime, "command_only", False):
+            # Keep the existing capture and resume intention without acquiring
+            # another parameter grant in the isolation experiment.
+            if runtime.capture is None or runtime.capture_needs_confirmation:
+                await _async_restore_capture(hass, runtime)
+            runtime.notify_capture()
+            return
         # The verified native bootstrap already established live identity and
         # scalar seed controls. Prefer real commissioning before optional
         # catalogue acquisition/resume, including first recovery from offline.
@@ -1178,7 +1189,11 @@ async def _async_restore_and_resume(hass, entry, runtime):
 async def _async_start_initial_capture(hass, entry, runtime):
     """Acquire the pinned catalogue outside setup; never replace a checkpoint."""
     async with runtime.capture_lock:
-        if runtime.closing or runtime.capture is not None:
+        if (
+            runtime.closing
+            or runtime.capture is not None
+            or getattr(runtime, "command_only", False)
+        ):
             return
         restore_required = runtime.checkpoint_error == "checkpoint_catalogue_missing"
         incompatible = runtime.checkpoint_error == "checkpoint_incompatible"
@@ -1268,6 +1283,8 @@ async def _async_toggle_capture_locked(hass, entry, runtime):
         await _async_save_capture(runtime)
         runtime.notify_capture()
         return
+    if getattr(runtime, "command_only", False):
+        raise HomeAssistantError("Discovery paused in Active VBus command-only test")
     telemetry = runtime.coordinator
     if not telemetry.last_update_success or not telemetry.api.supports_parameter_access:
         raise HomeAssistantError("Controller parameter access is unavailable")
@@ -1313,6 +1330,8 @@ async def _async_toggle_capture_locked(hass, entry, runtime):
 
 
 async def _start_capture(hass, entry, runtime):
+    if getattr(runtime, "command_only", False):
+        return
     capture = runtime.capture
     runtime.discovery_retry_after = None
     capture.status = "running"
@@ -2152,7 +2171,7 @@ class DeltasolTelemetryCoordinator(DataUpdateCoordinator):
         if runtime is None or runtime.closing:
             raise HomeAssistantError("Communication owner is unavailable")
         self.http_timing.request()
-        if runtime.vbus_coordinator:
+        if runtime.vbus_coordinator and not getattr(runtime, "command_only", False):
             runtime.performance_test.request_recalibration()
             await asyncio.gather(
                 self.async_request_refresh(),
@@ -2794,6 +2813,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
         self._lock = asyncio.Lock()
         self.closing = False
         self.initial_refresh = True
+        self._command_only_bootstrapped = False
         self._observations_restored = False
         self._routine_priority = None
         self._capture_waiting = False
@@ -3282,6 +3302,12 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
         """Reconcile the exact affected observations, without another mutation."""
         if not names and not owners:
             return
+        if getattr(self.runtime, "command_only", False):
+            # Keep affected controls invalidated and their exact read debt.
+            # A confirmed write is not evidence that dependent values changed.
+            self._pending_names.update(names)
+            self._pending_weekly_owners.update(owners)
+            return
         outcome = "Mutation verified" if mutation_verified else "Request rejected"
         # The caller already owns the same coordinator lock as polling and
         # discovery. Do not send a debounced refresh request and return before
@@ -3591,6 +3617,8 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
 
     async def _async_refresh_missing_measurements(self, identity, *, http_failed=False):
         """Use one read-only grant for missing or invalid mapped HTTP fields."""
+        if getattr(self.runtime, "command_only", False):
+            return
         telemetry = self.telemetry
         if (
             identity is None
@@ -3768,6 +3796,8 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
 
     async def async_commission(self):
         """Prioritize the existing bounded read-only benchmark before capture."""
+        if getattr(self.runtime, "command_only", False):
+            return
         test = self.runtime.performance_test
         async with self._lock:
             if test.commissioning_status != "not_started":
@@ -3876,6 +3906,8 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
         self, snapshot, expected_snapshot, *, commissioning=False
     ):
         """One bounded benchmark grant through the existing parameter owner."""
+        if getattr(self.runtime, "command_only", False):
+            return
         test = self.runtime.performance_test
         now = datetime.now(UTC)
         if not test.due(now):
@@ -4030,6 +4062,26 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             self._observations_restored = True
 
     async def _async_update_data(self):
+        # The explicitly enabled isolation test admits bootstrap once, then
+        # only foreground commands. A failed or invalidated state is never
+        # promoted to live authority simply by returning retained data.
+        if getattr(self.runtime, "command_only", False) and (
+            self._command_only_bootstrapped
+        ):
+            async with self._lock:
+                if (
+                    self.closing
+                    or self.runtime.closing
+                    or not self.last_update_success
+                    or not self.telemetry.last_update_success
+                    or self.data is None
+                    or self.data.controller
+                    != find_profile(self.telemetry.observed_inventory)[1]
+                ):
+                    raise UpdateFailed(
+                        "Command-only test requires current bootstrap identity"
+                    )
+                return self.data
         # Planning and fault decisions use the completed action, not the
         # health of an intermediate transport session.
         if self.runtime.closing:
@@ -4615,7 +4667,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                     and not grant_metrics["deferred"]
                     and not health.get("consecutive_transport_failures", 0)
                 )
-            if optional:
+            if optional and not getattr(self.runtime, "command_only", False):
                 if scope and scope.routine:
                     if not fallback_first:
                         self._routine_priority = "measurement"
@@ -4753,6 +4805,10 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                         if self.has_priority_control_work()
                         else self._next_refresh_interval(result)
                     )
+                if getattr(self.runtime, "command_only", False) and not (
+                    self.api.parameter_transport_health() or {}
+                ).get("consecutive_transport_failures", 0):
+                    self._command_only_bootstrapped = True
                 return result
         except asyncio.CancelledError:
             async with self._lock:
@@ -4876,6 +4932,8 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
 
     async def async_read_configuration_batch(self, capture, names):
         """Admit one bounded capture grant through the same owner."""
+        if getattr(self.runtime, "command_only", False):
+            raise VBusError("Discovery paused in Active VBus command-only test")
         self._capture_waiting = True
         try:
             return await self._async_capture_grant(capture, names)
