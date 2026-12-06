@@ -8098,6 +8098,27 @@ class ParameterTests(unittest.TestCase):
         finally:
             self.api.close()
 
+    def test_em1_immediate_on_auto_reuses_confirmed_grants(self):
+        self.api.keep_connected = True
+        self.session.release_failed = False
+        self.session.release_confirmation = "controller_live_packet"
+        self.activate_modules()
+        self.values[M1_SPEED] = (2169, 0)
+        data = {**telemetry(), **module(1)}
+        try:
+            cap = self.discover(data)[M1_UID]
+            self.assertEqual(cap.options, ("Auto", "Off", "On"))
+            for _ in range(10):
+                for option, value in (("On", 4), ("Auto", 2), ("Off", 0), ("Auto", 2)):
+                    self.session.write_verified.return_value = value
+                    cap = self.api.set_mode(data, cap, option)
+                    self.values[M1_NAME] = (2173, value)
+                    self.assertEqual(cap.current_option, option)
+            self.connect.assert_called_once()
+            self.assertEqual(self.session.write_verified.call_count, 40)
+        finally:
+            self.api.close()
+
     def test_keep_connected_retains_healthy_idle_socket_and_recovers_stale_socket(self):
         self.api.keep_connected = True
         self.session.release_failed = False
