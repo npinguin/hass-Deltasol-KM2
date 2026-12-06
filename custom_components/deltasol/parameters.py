@@ -4862,12 +4862,8 @@ class RelayParameters:
         # The existing lock spans both grants; no background reader or other
         # command may overtake the explicit readback.
         with self._lock:
-            with self._session(
-                profile.address, reuse=True, mutation=True
-            ) as session:
-                current = self._verified_relay(
-                    session, profile, controller, capability
-                )
+            with self._session(profile.address, reuse=True, mutation=True) as session:
+                current = self._verified_relay(session, profile, controller, capability)
                 if not self.fresh_grants:
                     return self._write_relay(session, profile, current, option)
                 wanted = MODE_VALUES[option]
@@ -4877,9 +4873,7 @@ class RelayParameters:
             # On the KM2 fresh-grant path no GET follows SET on its socket.
             # A failed ACK or RELEASE exits above; never replay the write.
             with self._session(profile.address) as session:
-                verified = self._verified_relay(
-                    session, profile, controller, current
-                )
+                verified = self._verified_relay(session, profile, controller, current)
                 if verified.value != wanted:
                     raise VBusError("VBus write readback differs")
         return verified

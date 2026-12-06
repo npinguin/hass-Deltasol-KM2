@@ -4567,9 +4567,8 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                 )
             if observed != identity:
                 raise VBusError("Controller identity changed during discovery")
-            if (
-                self.data is not expected_snapshot
-                or (was_current and not self.last_update_success)
+            if self.data is not expected_snapshot or (
+                was_current and not self.last_update_success
             ):
                 raise RefreshSuperseded("Parameter refresh superseded by action")
 
@@ -4943,10 +4942,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                     self._pending_weekly_owners.difference_update(requested_owners)
                     self._pending_relay_recovery.difference_update(recovery)
                 if isinstance(error, RefreshSuperseded):
-                    if (
-                        self.last_update_success
-                        and self.data is not expected_snapshot
-                    ):
+                    if self.last_update_success and self.data is not expected_snapshot:
                         # A successful newer action is not a transport failure.
                         self.update_interval = self._next_refresh_interval(self.data)
                         return self.data
