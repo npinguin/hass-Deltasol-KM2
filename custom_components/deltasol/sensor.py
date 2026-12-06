@@ -29,7 +29,7 @@ from homeassistant.util.unit_conversion import (
 
 from . import (
     DeltasolConfigEntry,
-    DeltasolHttpCoordinator,
+    DeltasolTelemetryCoordinator,
     measurement_value,
     normalized_unit,
     physical_identifier,
@@ -796,7 +796,7 @@ class DeltasolSensor(CoordinatorEntity, SensorEntity):
 
     def __init__(
         self,
-        coordinator: DeltasolHttpCoordinator,
+        coordinator: DeltasolTelemetryCoordinator,
         unique_id: str,
         endpoint: DeltasolEndpoint,
         *,
@@ -808,7 +808,7 @@ class DeltasolSensor(CoordinatorEntity, SensorEntity):
         super().__init__(coordinator)
 
         # Set correct type for coordinator
-        self.coordinator: DeltasolHttpCoordinator = coordinator
+        self.coordinator: DeltasolTelemetryCoordinator = coordinator
 
         self._attr_unique_id = unique_id
         self.data_key = data_key if data_key is not None else unique_id

@@ -251,6 +251,59 @@ class CommunicationDiagnosticTests(unittest.TestCase):
 
 
 class TelemetryContinuityTests(unittest.TestCase):
+    def test_telemetry_owner_publishes_and_withdraws_active_fallback(self):
+        _, reconcile = load_sensor_properties()
+        namespace = reconcile.__globals__
+        namespace.update(datetime=datetime, UTC=UTC)
+        path = SENSOR_SOURCE.with_name("__init__.py")
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        owner = next(
+            node
+            for node in tree.body
+            if isinstance(node, ast.ClassDef)
+            and node.name == "DeltasolTelemetryCoordinator"
+        )
+        methods = [
+            node
+            for node in owner.body
+            if isinstance(node, ast.FunctionDef)
+            and node.name in (
+                "publish_parameter_fallbacks",
+                "withdraw_parameter_fallbacks",
+            )
+        ]
+        exec(  # noqa: S102
+            compile(ast.Module(body=methods, type_ignores=[]), str(path), "exec"),
+            namespace,
+        )
+        endpoint = namedtuple(
+            "Endpoint",
+            "value unit packet_at snapshot_at parameter_mapping http_packet_at",
+        )(20, "°C", INITIAL_TIME, INITIAL_TIME, None, None)
+        owner = SimpleNamespace(
+            telemetry_observations={"sensor": (endpoint, INITIAL_TIME)},
+            fallback_keys=set(),
+            async_update_listeners=Mock(),
+        )
+        namespace["publish_parameter_fallbacks"](
+            owner,
+            {"sensor": None},
+            {"sensor": ("Temperature", 225, 21.5, "°C")},
+            SimpleNamespace(address=0x7112),
+            0x2734DABC,
+        )
+        current, stamp = owner.telemetry_observations["sensor"]
+        self.assertEqual(current.value, 21.5)
+        self.assertEqual(current.parameter_mapping, "7112/2734DABC/Temperature/225")
+        self.assertEqual(current.http_packet_at, INITIAL_TIME)
+        self.assertIsNone(current.packet_at)
+        self.assertGreaterEqual(stamp, INITIAL_TIME)
+        self.assertEqual(owner.fallback_keys, {"sensor"})
+        namespace["withdraw_parameter_fallbacks"](owner)
+        self.assertFalse(owner.fallback_keys)
+        self.assertEqual(owner.telemetry_observations["sensor"], (current, stamp))
+        self.assertEqual(owner.async_update_listeners.call_count, 2)
+
     def test_unresolved_measurement_retry_is_bounded_and_exact(self):
         _, reconcile = load_sensor_properties()
         ns = reconcile.__globals__
