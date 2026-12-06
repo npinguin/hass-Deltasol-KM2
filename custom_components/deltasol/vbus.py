@@ -13,6 +13,7 @@ from time import monotonic
 SELF_ADDRESS = 0x0020
 VBUS_PORT = 7053
 CONTROLLER_INACTIVITY_SECONDS = 10
+OFFER_WINDOW_SECONDS = 0.4
 
 
 # Only fixed, integration-defined messages can leave the integration. Never
@@ -159,6 +160,7 @@ class VBusSession:
         self.buffer = bytearray()
         self._read_lookup_cache = None
         self._initial_changeset = None
+        self._offer_received = None
         self.reset_operation_metrics()
 
     def reset_operation_metrics(self):
@@ -323,6 +325,11 @@ class VBusSession:
                 self.lookup_requests += 1
             elif command & 0xFF80 == 0x0300:
                 self.read_requests += 1
+            if acquisition and self._offer_received is not None:
+                delay = monotonic() - self._offer_received
+                self.phase_seconds["offer_to_first_request"] = delay
+                if delay > OFFER_WINDOW_SECONDS:
+                    raise VBusTransientError("VBus bus acquisition failed", "acquire")
             if mutating:
                 self.mutation_requests += 1
             self.connection.settimeout(timeout)
@@ -506,6 +513,7 @@ class VBusSession:
                 key = "other_destination_offers"
             else:
                 self.acquisition_stats["accepted_offers"] += 1
+                self._offer_received = monotonic()
                 return True
             self.acquisition_stats[key] += 1
             return False

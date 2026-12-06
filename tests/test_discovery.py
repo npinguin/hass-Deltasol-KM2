@@ -468,6 +468,73 @@ class HttpTimingTests(unittest.TestCase):
         timing.start("gateway", 2, self.now, duration=0.3)
         self.assertEqual(timing.candidate, 1)
 
+    def test_renewal_only_widening_can_reprobe_lower_and_restore_on_failure(self):
+        timing = self.timing
+        timing.periodic = False
+        timing.start("gateway", 2, self.now, duration=4)
+        self.sample(timing, 5, renewed=0)
+        self.sample(timing, 10, renewed=0)
+        for spacing in (20, 20, 23, 23):
+            self.sample(timing, spacing)
+        self.assertEqual(timing.interval("gateway"), 23)
+        self.now += timedelta(minutes=5)
+        for _ in range(2):
+            self.now += timedelta(seconds=23)
+            timing.check_health(
+                "gateway",
+                2,
+                {"compared_packets": 2, "renewed_packets": 2},
+                23,
+                0.2,
+                1,
+                self.now,
+            )
+        self.assertTrue(timing.requested)
+        timing.start("gateway", 2, self.now, duration=0.2)
+        self.assertEqual(timing.candidate, 12)
+        self.sample(timing, 12, renewed=1)
+        self.assertEqual(timing.status, "lower_trial_rejected")
+        self.assertEqual(timing.interval("gateway"), 23)
+        self.assertFalse(timing.due(self.now))
+        self.now += timedelta(minutes=5)
+        for _ in range(2):
+            self.now += timedelta(seconds=23)
+            timing.check_health(
+                "gateway",
+                2,
+                {"compared_packets": 2, "renewed_packets": 2},
+                23,
+                0.2,
+                1,
+                self.now,
+            )
+        timing.start("gateway", 2, self.now, duration=0.2)
+        for spacing in (12, 12, 14, 14):
+            self.sample(timing, spacing)
+        self.assertEqual(timing.interval("gateway"), 14)
+        self.assertEqual(timing.previous["interval_seconds"], 23)
+
+    def test_transient_route_loss_does_not_replace_verified_profile(self):
+        timing = self.measured()
+        original = timing.latest
+        self.assertTrue(
+            timing.check_health("missing-route", 1, None, None, None, None, self.now)
+        )
+        self.assertIs(timing.latest, original)
+        self.assertFalse(timing.due(self.now))
+        self.assertEqual(timing.interval("missing-route"), 5)
+        timing.check_health(
+            "gateway",
+            2,
+            {"compared_packets": 2, "renewed_packets": 2},
+            6,
+            0.1,
+            0.5,
+            self.now,
+        )
+        self.assertIs(timing.latest, original)
+        self.assertEqual(timing.interval("gateway"), 6)
+
     def test_commission_measures_and_confirms_margin(self):
         timing = self.measured()
         self.assertEqual(timing.status, "measured")
@@ -567,6 +634,9 @@ class HttpTimingTests(unittest.TestCase):
         self.sample(timing, 1)
         self.assertEqual(timing.samples, [])
         self.sample(timing, 5, context="changed")
+        self.assertTrue(timing.active)
+        self.assertEqual(timing.samples, [])
+        self.sample(timing, 5, context="changed")
         self.assertFalse(timing.active)
         self.assertEqual(timing.last_result["status"], "context_changed")
         self.assertTrue(timing.requested)
@@ -595,6 +665,11 @@ class HttpTimingTests(unittest.TestCase):
         self.assertTrue(timing.check_health(None, 0, None, None, None, None, self.now))
         self.assertIsNotNone(timing.latest)
         self.assertFalse(timing.requested)
+        self.assertTrue(
+            timing.check_health("replacement", 2, None, None, None, None, self.now)
+        )
+        self.assertIsNotNone(timing.latest)
+        self.assertFalse(timing.due(self.now))
         self.assertTrue(
             timing.check_health("replacement", 2, None, None, None, None, self.now)
         )

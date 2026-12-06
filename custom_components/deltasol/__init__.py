@@ -2286,7 +2286,8 @@ class DeltasolHttpCoordinator(DataUpdateCoordinator):
         await self.async_refresh()
         # One protocol inactivity cycle, not an arbitrary additional write
         # retry. Holding the VBus owner permits normal master broadcasts.
-        for _ in range(CONTROLLER_INACTIVITY_SECONDS // MIN_SCAN_INTERVAL + 1):
+        windows = CONTROLLER_INACTIVITY_SECONDS // MIN_SCAN_INTERVAL
+        for window in range(windows + 1):
             live = self.action_telemetry
             if self.has_action_identity(capability, live):
                 return live
@@ -2299,7 +2300,7 @@ class DeltasolHttpCoordinator(DataUpdateCoordinator):
                 or device not in (None, capability.device)
             ):
                 break
-            if _ == CONTROLLER_INACTIVITY_SECONDS // MIN_SCAN_INTERVAL:
+            if window == windows:
                 break
             await asyncio.sleep(MIN_SCAN_INTERVAL)
             await self.async_refresh()

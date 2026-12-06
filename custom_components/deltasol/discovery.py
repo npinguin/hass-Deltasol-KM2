@@ -153,7 +153,7 @@ class HttpTiming:
 
     def due(self, now):
         deadline = self.next_due()
-        return not self.active and (
+        return not self.active and not self.pending_context_windows and (
             self.requested
             or self.status == "deferred"
             or (
@@ -447,6 +447,9 @@ class HttpTiming:
                     for s in self.latest.get("samples", ())
                 )
             ):
+                self.next_lower_candidate = max(
+                    1, self.minimum_interval, ceil(duration * 1.25)
+                )
                 self.request()
                 return True
             if self.status == "context_changed":

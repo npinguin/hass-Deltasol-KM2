@@ -480,16 +480,20 @@ class DeltasolApi:
             payload = [
                 {"id": "1", "jsonrpc": "2.0", "method": method, "params": params}
             ]
-            response = self._http_request(
-                "POST", url, json=payload, timeout=HTTP_TIMEOUT
-            )
+            try:
+                response = self._http_request(
+                    "POST", url, json=payload, timeout=HTTP_TIMEOUT
+                )
+            except RequestException:
+                raise IntegrationError("RESOL HTTP request failed") from None
             if response.status_code in (401, 403):
                 raise IntegrationError("RESOL HTTP authentication failed")
             try:
                 response.raise_for_status()
-                rows = response.json()
             except RequestException:
                 raise IntegrationError("RESOL HTTP request failed") from None
+            try:
+                rows = response.json()
             except ValueError:
                 raise IntegrationError("RESOL HTTP response invalid") from None
             if (
