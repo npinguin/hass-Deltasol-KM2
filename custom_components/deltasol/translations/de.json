@@ -62,8 +62,8 @@
           "vbus_password": "VBus-Passwort für Fernzugriff",
           "enable_dashboard": "RESOL-Dashboard aktivieren",
           "show_engineering": "Engineering-Register anzeigen",
-          "keep_connected": "VBus-Verbindung offen halten",
-          "vbus_command_only_test": "Aktiver VBus: nur Befehle (Test)",
+          "keep_connected": "TCP-Wiederverwendung (Legacy)",
+          "vbus_command_only_test": "Engineering: nur Befehle",
           "periodic_vbus_performance_test": "Regelmäßige Kommunikationskalibrierung",
           "scan_interval": "Minimales HTTP-Abfrageintervall (Sekunden)",
           "vbus_maximum_load": "Maximale VBus-Kommunikationslast (%)"
@@ -78,6 +78,17 @@
           "scan_interval": "0 = Automatisch. Ein höheres Intervall begrenzt nur die normalen HTTP-Abfragen.",
           "vbus_maximum_load": "0 = Automatisch. Zielwert für Hintergrundverkehr: 10, 20, 30 oder 50 %. Notwendige Steuerung und Wiederherstellung haben Vorrang; ein einzelner Zugriff kann den Zielwert überschreiten."
         }
+      }
+    }
+  },
+  "selector": {
+    "vbus_maximum_load": {
+      "options": {
+        "0": "Automatisch",
+        "10": "10 %",
+        "20": "20 %",
+        "30": "30 %",
+        "50": "50 %"
       }
     }
   },
