@@ -1043,6 +1043,7 @@ class ResolDashboard extends HTMLElement {
     if(scopeChanged||reviewChanged||!this.editor&&!this.shadowRoot?.activeElement?.matches("input,select,textarea"))this.render();
     else this.updateObservationLabels();
     if(this.tab==="engineering"&&current?.engineering&&!this.report&&!this.engineeringRequest)this.engineering();
+    if(this.tab==="engineering"&&current?.engineering&&!this.protocolState().checked&&!this.protocolState().checking)this.protocolRefresh();
   }
   tabs(){
     const installation=this.current();
@@ -1062,7 +1063,7 @@ class ResolDashboard extends HTMLElement {
     if(tab!=="engineering"){this.report=null;this.engineeringRequest=null;}
     if(this.object&&!this.objectsForTab(tab).some(asset=>asset.id===this.object))this.object="";
     this.editor=null;this.notice="";this.page=0;
-    this.render();if(tab==="engineering")this.engineering();
+    this.render();if(tab==="engineering"){this.engineering();this.protocolRefresh(true);}
   }
   selectObject(id){
     if(id&&!this.objectsForTab().some(asset=>asset.id===id))return;
@@ -1355,17 +1356,17 @@ class ResolDashboard extends HTMLElement {
   }
   protocolState(){
     this.protocolTests??=new Map();
-    if(!this.protocolTests.has(this.context))this.protocolTests.set(this.context,{script:"ACQUIRE\nGET CHANGESET\nGET\nRELEASE\nWAIT 1\nACQUIRE\nGET\nRELEASE",entity:"",raw:true,address:"0x7112",timeout:1.5,repeats:1,reuse:true,isolate:false,passive:false,confirmed:false,running:false,result:null,clipboardNotice:""});
+    if(!this.protocolTests.has(this.context))this.protocolTests.set(this.context,{script:"ACQUIRE\nGET CHANGESET\nGET\nRELEASE\nWAIT 1\nACQUIRE\nGET\nRELEASE",entity:"",raw:true,address:"0x7112",timeout:1.5,repeats:1,reuse:true,isolate:false,passive:false,confirmed:false,running:false,checking:false,checked:false,statusText:"",result:null,clipboardNotice:""});
     return this.protocolTests.get(this.context);
   }
   protocolView(){
     if(!this.current()?.engineering)return "";
     const state=this.protocolState();
     const relays=this.rows().filter(row=>row.role==="relay_mode"&&row.control);
-    const disabled=state.running?"disabled":"";
+    const disabled=state.running||state.checking?"disabled":"";
     const check=(id,label,checked)=>'<label><input id="'+id+'" type="checkbox" '+(checked?"checked":"")+' '+disabled+'> '+escape(label)+'</label>';
     const output=this.protocolTrace(state.result);
-    return '<section class="card"><h2>VBus Protocol Test</h2><p>Real controller commands. Normal active grants wait; RX continues. Never test mutations on a hot solid-fuel installation. Stop does not undo a completed write.</p><div class="toolbar">'+check("protocol-raw","Raw protocol mode (no entity required)",state.raw)+'<label>Controller <input id="protocol-address" value="'+escape(state.address)+'" '+(state.running||!state.raw?"disabled":"") +'></label><label>Response timeout (s) <input type="number" id="protocol-timeout" min="0.1" max="5" step="0.1" value="'+escape(state.timeout)+'" '+(state.running||!state.raw?"disabled":"")+'></label></div><div class="toolbar"><label>Relay <select id="protocol-relay" '+(state.running||state.raw?"disabled":"")+'><option value="">Select relay</option>'+relays.map(row=>'<option value="'+escape(row.entity_id)+'" '+(state.entity===row.entity_id?"selected":"")+'>'+escape(this.capabilityLabel(row))+' — '+escape(row.entity_id)+'</option>').join("")+'</select></label><label>Repeat <input id="protocol-repeats" type="number" min="1" max="10" value="'+escape(state.repeats)+'" '+disabled+'></label></div><div class="toolbar">'+check("protocol-reuse","Reuse TCP connection",state.reuse)+check("protocol-isolate","Isolate HTTP during protocol step",state.isolate)+check("protocol-passive","Independent passive KM2 observer (experimental)",state.passive)+'</div><p>ACQUIRE / RELEASE manage the grant. Raw: GET index (GET or GET CHANGESET = index 0), LOOKUP hash, SET or SAVE index value, RAW hex [reply command]; WAIT / LISTEN seconds outside a grant. Raw mode sends each requested datagram once, with no automatic readback. Native mode: GET / SET mode / READBACK / EXPECT mode.</p><div class="toolbar"><label for="protocol-script">Command sequence</label><button data-protocol-clipboard="copy-script">Copy</button><button data-protocol-clipboard="paste" '+disabled+'>Paste</button><button data-protocol-clipboard="clear" '+disabled+'>Clear</button></div><textarea id="protocol-script" rows="10" maxlength="4096" style="width:100%;font-family:monospace" '+disabled+'>'+escape(state.script)+'</textarea><div class="toolbar">'+check("protocol-confirm","I confirm the installation is safe for mutations",state.confirmed)+'<button data-protocol-run '+(state.running||(!state.raw&&(!state.entity||!state.confirmed))?"disabled":"")+'>Start Test</button><button data-protocol-stop '+(!state.running?"disabled":"")+'>Stop Test</button><button data-protocol-export '+(!state.result?"disabled":"")+'>Export result</button></div><p role="status">'+escape(state.running?"Running — normal operation resumes automatically":state.result?.status||"Ready")+'</p><div class="toolbar"><label for="protocol-output">RX / TX response trace</label><button data-protocol-clipboard="copy-output" '+(!state.result?"disabled":"")+'>Copy</button> </div><p role="status">'+escape(state.clipboardNotice||"")+'</p><textarea id="protocol-output" rows="18" readonly style="width:100%;font-family:monospace">'+escape(output)+'</textarea></section>';
+    return '<section class="card"><h2>VBus Protocol Test</h2><p>Real controller commands. Normal active grants wait; RX continues. Never test mutations on a hot solid-fuel installation. Stop does not undo a completed write.</p><div class="toolbar">'+check("protocol-raw","Raw protocol mode (no entity required)",state.raw)+'<label>Controller <input id="protocol-address" value="'+escape(state.address)+'" '+(state.running||!state.raw?"disabled":"") +'></label><label>Response timeout (s) <input type="number" id="protocol-timeout" min="0.1" max="5" step="0.1" value="'+escape(state.timeout)+'" '+(state.running||!state.raw?"disabled":"")+'></label></div><div class="toolbar"><label>Relay <select id="protocol-relay" '+(state.running||state.raw?"disabled":"")+'><option value="">Select relay</option>'+relays.map(row=>'<option value="'+escape(row.entity_id)+'" '+(state.entity===row.entity_id?"selected":"")+'>'+escape(this.capabilityLabel(row))+' — '+escape(row.entity_id)+'</option>').join("")+'</select></label><label>Repeat <input id="protocol-repeats" type="number" min="1" max="10" value="'+escape(state.repeats)+'" '+disabled+'></label></div><div class="toolbar">'+check("protocol-reuse","Reuse TCP connection",state.reuse)+check("protocol-isolate","Isolate HTTP during protocol step",state.isolate)+check("protocol-passive","Independent passive KM2 observer (experimental)",state.passive)+'</div><p>ACQUIRE / RELEASE manage the grant. Raw: GET index (GET or GET CHANGESET = index 0), LOOKUP hash, SET or SAVE index value, RAW hex [reply command]; WAIT / LISTEN seconds outside a grant. Raw mode sends each requested datagram once, with no automatic readback. Native mode: GET / SET mode / READBACK / EXPECT mode.</p><div class="toolbar"><label for="protocol-script">Command sequence</label><button data-protocol-clipboard="copy-script">Copy</button><button data-protocol-clipboard="paste" '+disabled+'>Paste</button><button data-protocol-clipboard="clear" '+disabled+'>Clear</button></div><textarea id="protocol-script" rows="10" maxlength="4096" style="width:100%;font-family:monospace" '+disabled+'>'+escape(state.script)+'</textarea><div class="toolbar">'+check("protocol-confirm","I confirm the installation is safe for mutations",state.confirmed)+'<button data-protocol-run '+(state.running||state.checking||(!state.raw&&(!state.entity||!state.confirmed))?"disabled":"")+'>Start Test</button><button data-protocol-stop '+(!state.running?"disabled":"")+'>Stop Test</button><button data-protocol-refresh '+(state.checking?"disabled":"")+'>Retrieve status / result</button><button data-protocol-export '+(!state.result?"disabled":"")+'>Export result</button></div><p role="status">'+escape(state.statusText||(state.running?"Running — normal operation resumes automatically":state.result?.status||"Ready"))+'</p><div class="toolbar"><label for="protocol-output">RX / TX response trace</label><button data-protocol-clipboard="copy-output" '+(!state.result?"disabled":"")+'>Copy</button> </div><p role="status">'+escape(state.clipboardNotice||"")+'</p><textarea id="protocol-output" rows="18" readonly style="width:100%;font-family:monospace">'+escape(output)+'</textarea></section>';
   }
   protocolTrace(result){
     return result?JSON.stringify(result,null,2):"";
@@ -1407,20 +1408,66 @@ class ResolDashboard extends HTMLElement {
       field?.focus();field?.select();
     }
   }
+  async protocolRefresh(poll=false){
+    const state=this.protocolState(),entry=this.context;
+    if(!this.current()?.engineering||state.checking)return;
+    const request={type:"deltasol/dashboard/protocol_test",entry_id:entry};
+    const render=()=>{if(this.context===entry)this.render();};
+    state.checking=true;render();
+    try{
+      while(true){
+        const status=await this._hass.callWS({...request,operation:"status"});
+        state.checked=true;
+        state.running=["running","busy"].includes(status.status);
+        if(state.running){
+          state.statusText=status.status==="busy"?"Another administrator owns the active test.":"Running on Home Assistant — "+status.step_count+" steps started";
+          render();
+          if(!poll||status.status==="busy"||this.context!==entry||!this.isConnected)break;
+          await new Promise(resolve=>setTimeout(resolve,1000));
+          continue;
+        }
+        if(status.status==="idle"){
+          state.result=null;state.statusText="Ready";break;
+        }
+        const result={...status.result,steps:[]};
+        for(let step=0;step<status.step_count;step++){
+          result.steps.push(await this._hass.callWS({...request,operation:"evidence",run_id:status.run_id,step}));
+        }
+        if(status.has_passive_final)result.passive_final=await this._hass.callWS({...request,operation:"evidence",run_id:status.run_id,step:-1});
+        state.result=result;state.statusText=result.status;break;
+      }
+    }catch(error){
+      // A transport failure says nothing about the retained backend outcome.
+      state.checked=false;
+      state.statusText="Result not retrieved — reconnect and retrieve status. Do not repeat an uncertain command.";
+      if(!state.result)state.result=this.protocolError(error,"result_unavailable");
+    }finally{state.checking=false;render();}
+  }
   async protocolAction(stop=false){
     const state=this.protocolState(),entry=this.context;
     if(!this.current()?.engineering)return;
     if(stop){
-      try{await this._hass.callWS({type:"deltasol/dashboard/protocol_test",entry_id:entry,operation:"stop"});}
-      catch(error){state.result=this.protocolError(error,"stop_request_failed");this.render();}
+      try{
+        await this._hass.callWS({type:"deltasol/dashboard/protocol_test",entry_id:entry,operation:"stop"});
+        await this.protocolRefresh();
+      }catch(error){
+        state.statusText="Stop request not confirmed — retrieve status.";
+        if(!state.result)state.result=this.protocolError(error,"stop_request_failed");
+        if(this.context===entry)this.render();
+      }
       return;
     }
-    if(state.running||(!state.raw&&(!state.entity||!state.confirmed)))return;
-    state.running=true;state.result=null;this.render();
+    if(state.running||state.checking||(!state.raw&&(!state.entity||!state.confirmed)))return;
+    state.running=true;state.result=null;state.statusText="Submitting test";this.render();
     try{
-      state.result=await this._hass.callWS({type:"deltasol/dashboard/protocol_test",entry_id:entry,operation:"run",entity_id:state.entity,raw:state.raw,address:state.address,timeout:Number(state.timeout),script:state.script,repeats:Number(state.repeats),reuse:state.reuse,isolate_http:state.isolate,passive:state.passive,confirmed:state.confirmed});
-    }catch(error){state.result=this.protocolError(error);}
-    finally{state.running=false;state.confirmed=false;if(this.context===entry)this.render();}
+      await this._hass.callWS({type:"deltasol/dashboard/protocol_test",entry_id:entry,operation:"run",entity_id:state.entity,raw:state.raw,address:state.address,timeout:Number(state.timeout),script:state.script,repeats:Number(state.repeats),reuse:state.reuse,isolate_http:state.isolate,passive:state.passive,confirmed:state.confirmed});
+      if(this.context===entry)await this.protocolRefresh(true);
+    }catch(error){
+      const rejected=error?.code==="protocol_test_rejected"||error?.error?.code==="protocol_test_rejected";
+      state.running=!rejected;
+      state.result=this.protocolError(error,rejected?"failed":"admission_unknown");
+      state.statusText=rejected?"Test rejected":"Admission not confirmed — retrieve status before starting another test.";
+    }finally{state.confirmed=false;if(this.context===entry)this.render();}
   }
   diagnosticsView(){
     const rows=this.rows().filter(row=>row.depth==="diagnostics");
@@ -1780,6 +1827,7 @@ class ResolDashboard extends HTMLElement {
     else if(d.protocolClipboard!==undefined){this.protocolClipboard(d.protocolClipboard);}
     else if(d.protocolRun!==undefined){this.protocolAction();}
     else if(d.protocolStop!==undefined){this.protocolAction(true);}
+    else if(d.protocolRefresh!==undefined){this.protocolRefresh(true);}
     else if(d.protocolExport!==undefined){const result=this.protocolState().result;if(result){const url=URL.createObjectURL(new Blob([JSON.stringify(result,null,2)],{type:"application/json"}));const a=document.createElement("a");a.href=url;a.download="resol-protocol-test.json";a.click();setTimeout(()=>URL.revokeObjectURL(url),0);}}
     else if(d.backupDownload!==undefined){this.backup();}
     else if(d.backupCompare!==undefined){this.shadowRoot.querySelector("#native-set")?.click();}
