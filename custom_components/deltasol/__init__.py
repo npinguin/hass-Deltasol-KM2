@@ -4188,10 +4188,11 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                         self._background_read_gap
                         if was_current
                         and not self.initial_refresh
-                        and not recovering_controls
                         and not restoring_controls
-                        and not names
-                        and not owners
+                        and (
+                            (active_scope and active_scope.routine)
+                            or (not recovering_controls and not names and not owners)
+                        )
                         else None
                     ),
                     progress=(
@@ -4205,6 +4206,57 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                 )
 
             result = self.data if skip_discovery else await read_scope(scope, previous)
+            # A correlated local refusal can remain unresolved even though
+            # the controller and the released bus grant are healthy. Give
+            # the existing due-control planner a turn after that priority
+            # read, rather than starving independently observed siblings.
+            fair_scope = None
+            if (
+                scope
+                and not scope.routine
+                and not scope.control_recovery
+                and was_current
+                and result.controller == identity
+                and result.changeset == previous.changeset
+                and (result.capabilities or result.configuration)
+                and (
+                    scope.recovery_relays - result.capabilities.keys()
+                    or (
+                        scope.names
+                        and result.unresolved_control_reads(previous, scope.names)
+                    )
+                )
+            ):
+                async with self._lock:
+                    guard()
+                    health = self.api.parameter_transport_health() or {}
+                    if not health.get("consecutive_transport_failures", 0):
+                        disabled = disabled_static_setting_names(
+                            result,
+                            er.async_entries_for_config_entry(
+                                er.async_get(self.hass), self.telemetry.entry_id
+                            ),
+                            dr.async_get(self.hass),
+                            self.telemetry.entry_id,
+                        )
+                        due = result.due_scope(
+                            datetime.now(UTC),
+                            self._operational_refresh_interval(),
+                            INVENTORY_REFRESH_INTERVAL,
+                            lead=self._operational_refresh_lead(),
+                            excluded_names=disabled,
+                        )
+                        if due.names or due.relays:
+                            publish_progress(result)
+                            result = self.data
+                            fair_scope = RefreshScope(
+                                names=due.names,
+                                relays=due.relays,
+                                monitoring_disabled=disabled,
+                                routine=True,
+                            )
+                if fair_scope:
+                    result = await read_scope(fair_scope, expected_snapshot)
             if optional_scope and not grant_metrics["deferred"]:
                 async with self._lock:
                     guard()
