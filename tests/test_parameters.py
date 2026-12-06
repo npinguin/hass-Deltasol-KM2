@@ -8662,8 +8662,11 @@ class ActionCompletionTests(unittest.IsolatedAsyncioTestCase):
             if isinstance(node, ast.AsyncFunctionDef) and node.name == "_async_set_mode"
         )
         identity = parameters.DeviceIdentity(0, 0x7112, "controller", "gateway")
+        group = parameters.PROFILES[0].groups[1]
+        device = parameters.DeviceIdentity(0, group.address, "EM1", "gateway")
         prior = parameters.RelayCapability(
-            parameters.PROFILES[0].groups[0], 4, 2019, 123, identity, identity, False, 4
+            group, 1, group.indices[0], 123, identity, device, False, 4,
+            "activation_and_observed_module",
         )
         verified = replace(prior, value=2)
         uid = prior.unique_id
@@ -9459,7 +9462,7 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                         snapshot.capabilities = {"relay": snapshot.known_relays["relay"]}
                         order = []
 
-                        async def pending_read(*_, **kwargs):
+                        async def pending_read(*_, order=order, **kwargs):
                             selected = kwargs["scope"]
                             order.append("P3" if selected.rotate_inventory else "P1")
                             self.assertFalse(selected.relays)
