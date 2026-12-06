@@ -47,6 +47,14 @@ function journey(){
     for(let i=0;i<50&&!panel.brandUrl;i++)await new Promise(resolve=>setTimeout(resolve,0));
     check(brandRequest?.startsWith("/api/brands/integration/deltasol/"),"HA brand source not used");
     check(panel.brandUrl,"Native brand not available");
+    const logo=root.querySelector("header .brand");
+    check(logo.getBoundingClientRect().width>=60&&logo.getBoundingClientRect().height>=60,"Brand still too small");
+    const menu=root.querySelector("header [data-ha-menu]");
+    check(menu?.getBoundingClientRect().width>=44&&menu.getAttribute("aria-label"),"Accessible menu target missing");
+    let menuEvents=0;
+    document.addEventListener("hass-toggle-menu",event=>{check(event.bubbles&&event.composed,"HA navigation event must cross the panel boundary");menuEvents++;});
+    click("[data-ha-menu]");
+    check(menuEvents===1&&panel.tab==="overview","Menu did not delegate to HA");
     check(panel.current().objects.some(asset=>asset.object_kind==="solid_fuel"),"No native function object");
     check(root.textContent.includes(panel.t("telemetry_ok")),"Missing understandable connection status");
     check(!root.textContent.includes(panel.t("checkpoint")),"Technical checkpoint leaked into overview");
@@ -118,6 +126,8 @@ function journey(){
     click("[data-save]");await tick();
     check(calls.some(x=>x.entity_id==="text.week"&&!x.preview&&x.expected==="08:00-10:00"&&x.reference_token==="known-links"),"Missing reviewed schedule save");
     click('[data-tab="engineering"]');await tick();
+    click("[data-ha-menu]");
+    check(menuEvents===2&&panel.tab==="engineering","Menu missing in Engineering");
     check(root.textContent.includes("Schema"),"Missing native parameter inventory");
     const transport=root.querySelector('details[data-disclosure="transport"]');
     check(transport,"Missing Engineering transport disclosure");

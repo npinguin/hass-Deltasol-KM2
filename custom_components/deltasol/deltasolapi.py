@@ -45,6 +45,7 @@ class DeltasolApi:
         api_key=None,
         vbus_password=None,
         keep_connected=False,
+        maximum_load=0,
     ) -> None:
         """Initialise api."""
         self.data = None
@@ -59,7 +60,12 @@ class DeltasolApi:
         self._http_session = None
         self._http_closed = False
         self._parameters = (
-            RelayParameters(host, vbus_password, keep_connected=keep_connected)
+            RelayParameters(
+                host,
+                vbus_password,
+                keep_connected=keep_connected,
+                maximum_load=maximum_load,
+            )
             if vbus_password
             else None
         )
@@ -319,8 +325,22 @@ class DeltasolApi:
         """Cached, sanitized transport metrics, independent of HTTP state."""
         return self._parameters.transport_health() if self._parameters else None
 
-    def parameter_cooldown_remaining(self):
-        return self._parameters.cooldown_remaining() if self._parameters else 0
+    def parameter_cooldown_remaining(self, minimum_gap=0, *, probe_gap=None):
+        return (
+            self._parameters.cooldown_remaining(minimum_gap, probe_gap=probe_gap)
+            if self._parameters
+            else 0
+        )
+
+    def parameter_load_wait(self):
+        return self._parameters.load_wait() if self._parameters else 0
+
+    def parameter_timing(self):
+        return self._parameters.timing() if self._parameters else {}
+
+    def configure_parameter_timing(self, profile):
+        if self._parameters:
+            self._parameters.configure_timing(profile)
 
     def close_parameter_connection(self):
         if self._parameters:
@@ -362,7 +382,14 @@ class DeltasolApi:
         return result
 
     def read_configuration_batch(
-        self, telemetry, controller, names, changeset, packed=None, stable=None
+        self,
+        telemetry,
+        controller,
+        names,
+        changeset,
+        packed=None,
+        stable=None,
+        probe_gap=None,
     ):
         """Share the same parameter transport and lock as relay operations."""
         if not self.supports_parameter_access:
@@ -374,6 +401,7 @@ class DeltasolApi:
             changeset,
             packed,
             **({"stable": stable} if stable else {}),
+            **({"probe_gap": probe_gap} if probe_gap is not None else {}),
         )
 
     def read_temperatures_during_http_failure(

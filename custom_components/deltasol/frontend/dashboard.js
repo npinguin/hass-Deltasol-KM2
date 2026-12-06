@@ -33,7 +33,7 @@ const CHANGE_COPY={
   nl:{changes:"Configuratiewijzigingen",original:"Oorspronkelijk",previous:"Vorige",current_value:"Actueel",undo:"Ongedaan maken",restore:"Herstel origineel",accept:"Accepteer wijzigingen",change_confirmed:"Gewijzigd",change_external:"Extern gewijzigd; controleer actuele waarde",change_uncertain:"Vorige uitkomst onzeker; controleer actuele waarde",change_incompatible:"Oorspronkelijk contract gewijzigd",change_unavailable:"Actuele waarde niet beschikbaar",change_review:"Deze gecontroleerde wijziging bevestigen?",actual_speed:"Actueel toerental",relay_mode:"Handbediening",actual_unconfirmed:"Actuele uitgang niet bevestigd",return_auto:"Terug naar Auto"},
   fr:{changes:"Modifications de configuration",original:"Original",previous:"Précédent",current_value:"Actuel",undo:"Annuler la modification",restore:"Restaurer l’original",accept:"Accepter les modifications",change_confirmed:"Modifié",change_external:"Modifié ailleurs ; vérifier la valeur actuelle",change_uncertain:"Résultat incertain ; vérifier la valeur actuelle",change_incompatible:"Contexte original modifié",change_unavailable:"Valeur actuelle indisponible",change_review:"Confirmer cette modification vérifiée ?",actual_speed:"Vitesse réelle",relay_mode:"Commande manuelle",actual_unconfirmed:"Sortie réelle non confirmée",return_auto:"Revenir en Auto"}
 };
-const DIAGNOSTIC_COPY={"en":{},"nl":{"Desired polling":"Gewenst pollinginterval","Effective polling":"Effectief pollinginterval","Actual request spacing":"Werkelijk aanvraaginterval","Last response":"Laatste responstijd","Average response":"Gemiddelde responstijd","Maximum response":"Maximale responstijd","Successful polls":"Geslaagde polls","Failed polls":"Mislukte polls","Last successful poll":"Laatste geslaagde poll","Last error":"Laatste fout","Recovery reason":"Reden voor herstel","Reported fields":"Gerapporteerde velden","Relevant fields":"Relevante velden","Unobserved module fields":"Niet-waargenomen modulevelden","Cached relevant fields":"Gecachte relevante velden","Maximum reported packet age":"Maximale gerapporteerde pakketleeftijd","Recommended polling":"Aanbevolen pollinginterval","Recommendation evidence":"Bewijs voor aanbeveling","Comparable normal polling windows":"Vergelijkbare normale pollingvensters","Sampled packets":"Bemonsterde pakketten","Renewed packets":"Vernieuwde pakketten","Minimum sampled timestamp advance":"Minimale tijdstempeltoename","Maximum sampled timestamp advance":"Maximale tijdstempeltoename","Module presence":"Aanwezigheid modules","Successful sessions":"Geslaagde sessies","Failed sessions":"Mislukte sessies","TCP connections":"TCP-verbindingen","Reused connections":"Hergebruikte verbindingen","Connection reuse":"Hergebruik verbindingen","Reads":"Leesopdrachten","Lookups":"Opzoekingen","Release failures":"Mislukte busvrijgaven","Resync attempts":"Hersynchronisatiepogingen","Last session":"Laatste sessie","Failure phase":"Foutfase","Failure observed":"Fout waargenomen","Session timings":"Sessietijden","Maximum":"Maximum","Last":"Laatste","Periodic":"Periodiek","Next due":"Volgende uitvoering","Wait reason":"Wachtreden","Active samples":"Actieve metingen","Comparable context":"Vergelijkbare context","Comparison evidence":"Vergelijkingsbewijs","Latest benchmark":"Laatste benchmark","Previous benchmark":"Vorige benchmark","Release":"Release","Finished":"Voltooid op","Result":"Resultaat","Stop reason":"Stopreden","Maximum verified batch":"Maximale geverifieerde batch","Batch":"Batch","Passed / samples":"Geslaagd / metingen","Mean (s)":"Gemiddelde (s)","no_previous_report":"Geen vorige meting","workload_not_recorded":"Werklast niet geregistreerd","context_changed":"Context gewijzigd","comparable":"Vergelijkbaar","source_observed":"Bron waargenomen","previously_observed_unavailable":"Eerder waargenomen, nu niet beschikbaar","not_observed":"Niet waargenomen","connected":"Verbonden","connection_error":"Verbindingsfout","empty_snapshot":"Lege momentopname","not_configured":"Niet geconfigureerd","waiting":"Wachtend","current_interval_supported":"Huidig interval ondersteund door metingen","insufficient_comparable_renewal_evidence":"Onvoldoende vergelijkbaar vernieuwingsbewijs"},"fr":{"Desired polling":"Intervalle souhaité","Effective polling":"Intervalle effectif","Actual request spacing":"Intervalle réel des requêtes","Last response":"Dernier temps de réponse","Average response":"Temps de réponse moyen","Maximum response":"Temps de réponse maximal","Successful polls":"Interrogations réussies","Failed polls":"Interrogations échouées","Last successful poll":"Dernière interrogation réussie","Last error":"Dernière erreur","Recovery reason":"Motif de récupération","Reported fields":"Champs signalés","Relevant fields":"Champs pertinents","Unobserved module fields":"Champs de modules non observés","Cached relevant fields":"Champs pertinents en cache","Maximum reported packet age":"Âge maximal signalé des paquets","Recommended polling":"Intervalle recommandé","Recommendation evidence":"Éléments de recommandation","Comparable normal polling windows":"Fenêtres d’interrogation normales comparables","Sampled packets":"Paquets échantillonnés","Renewed packets":"Paquets renouvelés","Minimum sampled timestamp advance":"Avance minimale d’horodatage","Maximum sampled timestamp advance":"Avance maximale d’horodatage","Module presence":"Présence des modules","Successful sessions":"Sessions réussies","Failed sessions":"Sessions échouées","TCP connections":"Connexions TCP","Reused connections":"Connexions réutilisées","Connection reuse":"Réutilisation des connexions","Reads":"Lectures","Lookups":"Recherches","Release failures":"Échecs de libération","Resync attempts":"Tentatives de resynchronisation","Last session":"Dernière session","Failure phase":"Phase d’échec","Failure observed":"Échec observé","Session timings":"Durées des sessions","Maximum":"Maximum","Last":"Dernier","Periodic":"Périodique","Next due":"Prochaine exécution","Wait reason":"Motif d’attente","Active samples":"Mesures actives","Comparable context":"Contexte comparable","Comparison evidence":"Éléments de comparaison","Latest benchmark":"Dernier test de performance","Previous benchmark":"Test de performance précédent","Release":"Version","Finished":"Terminé le","Result":"Résultat","Stop reason":"Motif d’arrêt","Maximum verified batch":"Lot maximal vérifié","Batch":"Lot","Passed / samples":"Réussies / mesures","Mean (s)":"Moyenne (s)","no_previous_report":"Aucune mesure précédente","workload_not_recorded":"Charge de travail non enregistrée","context_changed":"Contexte modifié","comparable":"Comparable","source_observed":"Source observée","previously_observed_unavailable":"Précédemment observée, indisponible","not_observed":"Non observée","connected":"Connecté","connection_error":"Erreur de connexion","empty_snapshot":"Instantané vide","not_configured":"Non configuré","waiting":"En attente","current_interval_supported":"Intervalle actuel étayé par les mesures","insufficient_comparable_renewal_evidence":"Preuves de renouvellement comparables insuffisantes"}};
+const DIAGNOSTIC_COPY={"en":{},"nl":{"Minimum polling (0 = automatic)":"Minimaal pollinginterval (0 = automatisch)","Effective polling":"Effectief pollinginterval","Actual request spacing":"Werkelijk aanvraaginterval","Last response":"Laatste responstijd","Average response":"Gemiddelde responstijd","Maximum response":"Maximale responstijd","Successful polls":"Geslaagde polls","Failed polls":"Mislukte polls","Last successful poll":"Laatste geslaagde poll","Last error":"Laatste fout","Recovery reason":"Reden voor herstel","Reported fields":"Gerapporteerde velden","Relevant fields":"Relevante velden","Unobserved module fields":"Niet-waargenomen modulevelden","Cached relevant fields":"Gecachte relevante velden","Maximum reported packet age":"Maximale gerapporteerde pakketleeftijd","Recommended polling":"Aanbevolen pollinginterval","Recommendation evidence":"Bewijs voor aanbeveling","Comparable normal polling windows":"Vergelijkbare normale pollingvensters","Sampled packets":"Bemonsterde pakketten","Renewed packets":"Vernieuwde pakketten","Minimum sampled timestamp advance":"Minimale tijdstempeltoename","Maximum sampled timestamp advance":"Maximale tijdstempeltoename","Module presence":"Aanwezigheid modules","Successful sessions":"Geslaagde sessies","Failed sessions":"Mislukte sessies","TCP connections":"TCP-verbindingen","Reused connections":"Hergebruikte verbindingen","Connection reuse":"Hergebruik verbindingen","Reads":"Leesopdrachten","Lookups":"Opzoekingen","Release failures":"Mislukte busvrijgaven","Resync attempts":"Hersynchronisatiepogingen","Last session":"Laatste sessie","Failure phase":"Foutfase","Failure observed":"Fout waargenomen","Session timings":"Sessietijden","Maximum":"Maximum","Last":"Laatste","Periodic":"Periodiek","Next due":"Volgende uitvoering","Wait reason":"Wachtreden","Active samples":"Actieve metingen","Comparable context":"Vergelijkbare context","Comparison evidence":"Vergelijkingsbewijs","Latest benchmark":"Laatste benchmark","Previous benchmark":"Vorige benchmark","Release":"Release","Finished":"Voltooid op","Result":"Resultaat","Stop reason":"Stopreden","Maximum verified batch":"Maximale geverifieerde batch","Batch":"Batch","Passed / samples":"Geslaagd / metingen","Mean (s)":"Gemiddelde (s)","no_previous_report":"Geen vorige meting","workload_not_recorded":"Werklast niet geregistreerd","context_changed":"Context gewijzigd","comparable":"Vergelijkbaar","source_observed":"Bron waargenomen","previously_observed_unavailable":"Eerder waargenomen, nu niet beschikbaar","not_observed":"Niet waargenomen","connected":"Verbonden","connection_error":"Verbindingsfout","empty_snapshot":"Lege momentopname","not_configured":"Niet geconfigureerd","waiting":"Wachtend","current_interval_supported":"Huidig interval ondersteund door metingen","insufficient_comparable_renewal_evidence":"Onvoldoende vergelijkbaar vernieuwingsbewijs"},"fr":{"Minimum polling (0 = automatic)":"Intervalle minimal (0 = automatique)","Effective polling":"Intervalle effectif","Actual request spacing":"Intervalle réel des requêtes","Last response":"Dernier temps de réponse","Average response":"Temps de réponse moyen","Maximum response":"Temps de réponse maximal","Successful polls":"Interrogations réussies","Failed polls":"Interrogations échouées","Last successful poll":"Dernière interrogation réussie","Last error":"Dernière erreur","Recovery reason":"Motif de récupération","Reported fields":"Champs signalés","Relevant fields":"Champs pertinents","Unobserved module fields":"Champs de modules non observés","Cached relevant fields":"Champs pertinents en cache","Maximum reported packet age":"Âge maximal signalé des paquets","Recommended polling":"Intervalle recommandé","Recommendation evidence":"Éléments de recommandation","Comparable normal polling windows":"Fenêtres d’interrogation normales comparables","Sampled packets":"Paquets échantillonnés","Renewed packets":"Paquets renouvelés","Minimum sampled timestamp advance":"Avance minimale d’horodatage","Maximum sampled timestamp advance":"Avance maximale d’horodatage","Module presence":"Présence des modules","Successful sessions":"Sessions réussies","Failed sessions":"Sessions échouées","TCP connections":"Connexions TCP","Reused connections":"Connexions réutilisées","Connection reuse":"Réutilisation des connexions","Reads":"Lectures","Lookups":"Recherches","Release failures":"Échecs de libération","Resync attempts":"Tentatives de resynchronisation","Last session":"Dernière session","Failure phase":"Phase d’échec","Failure observed":"Échec observé","Session timings":"Durées des sessions","Maximum":"Maximum","Last":"Dernier","Periodic":"Périodique","Next due":"Prochaine exécution","Wait reason":"Motif d’attente","Active samples":"Mesures actives","Comparable context":"Contexte comparable","Comparison evidence":"Éléments de comparaison","Latest benchmark":"Dernier test de performance","Previous benchmark":"Test de performance précédent","Release":"Version","Finished":"Terminé le","Result":"Résultat","Stop reason":"Motif d’arrêt","Maximum verified batch":"Lot maximal vérifié","Batch":"Lot","Passed / samples":"Réussies / mesures","Mean (s)":"Moyenne (s)","no_previous_report":"Aucune mesure précédente","workload_not_recorded":"Charge de travail non enregistrée","context_changed":"Contexte modifié","comparable":"Comparable","source_observed":"Source observée","previously_observed_unavailable":"Précédemment observée, indisponible","not_observed":"Non observée","connected":"Connecté","connection_error":"Erreur de connexion","empty_snapshot":"Instantané vide","not_configured":"Non configuré","waiting":"En attente","current_interval_supported":"Intervalle actuel étayé par les mesures","insufficient_comparable_renewal_evidence":"Preuves de renouvellement comparables insuffisantes"}};
 const PUBLIC_COPY={
   "de": {
     "overview": "Übersicht",
@@ -257,7 +257,7 @@ const PUBLIC_COPY={
     "relay_mode": "Handbetrieb",
     "actual_unconfirmed": "Aktueller Ausgang nicht bestätigt",
     "return_auto": "Zurück zu Auto",
-    "Desired polling": "Gewünschtes Abfrageintervall",
+    "Minimum polling (0 = automatic)": "Minimales Abfrageintervall (0 = automatisch)",
     "Effective polling": "Effektives Abfrageintervall",
     "Actual request spacing": "Tatsächlicher Anfrageabstand",
     "Last response": "Letzte Antwortzeit",
@@ -549,7 +549,7 @@ const PUBLIC_COPY={
     "relay_mode": "Modalità manuale",
     "actual_unconfirmed": "Uscita attuale non confermata",
     "return_auto": "Torna ad Auto",
-    "Desired polling": "Intervallo di polling desiderato",
+    "Minimum polling (0 = automatic)": "Intervallo minimo (0 = automatico)",
     "Effective polling": "Intervallo di polling effettivo",
     "Actual request spacing": "Intervallo effettivo tra richieste",
     "Last response": "Ultimo tempo di risposta",
@@ -620,7 +620,171 @@ const PUBLIC_COPY={
     "insufficient_comparable_renewal_evidence": "Evidenze di rinnovo confrontabili insufficienti"
   }
 };
-const TEXT_SOURCES=[DIAGNOSTIC_COPY,CHANGE_COPY,OUTPUT_COPY,OBSERVATION_COPY,CONTRACT_COPY,EVIDENCE_COPY,TASK_COPY,RELATION_COPY,LIVE_COPY,OBJECT_COPY,WEEK_COPY,ENGINEERING_COPY,STATUS_COPY,COPY,UX_COPY,PUBLIC_COPY];
+const CALIBRATION_COPY={
+  "en": {},
+  "nl": {
+    "Error rate": "Foutpercentage",
+    "Recent error rate": "Recent foutpercentage",
+    "Recent attempts": "Recente pogingen",
+    "Calibration": "Herkalibratie",
+    "Effective communication load": "Effectieve communicatiebelasting",
+    "Benchmark communication load": "Gemeten benchmarkbelasting",
+    "Operating refresh target": "Doelinterval operationele verversing",
+    "Coordinator refresh interval": "Verversingsinterval coordinator",
+    "Latest attempt applied": "Laatste poging toegepast",
+    "Rejected profile": "Afgewezen profiel",
+    "awaiting_renewal": "Wacht op nieuwe meetgegevens",
+    "awaiting_http_renewal": "Wacht op vernieuwde HTTP-meetgegevens",
+    "http_renewal_timeout": "Geen tijdig bewijs van HTTP-vernieuwing",
+    "http_calibration": "HTTP-afstemming bezig",
+    "profile_verified": "Profiel geverifieerd",
+    "retained_profile": "Eerder profiel behouden",
+    "insufficient_timing_evidence": "Onvoldoende timingbewijs",
+    "deferred": "Uitgesteld",
+    "Communication load": "Communicatiebelasting",
+    "Maximum communication load": "Maximale communicatiebelasting",
+    "Load observation window": "Meetvenster belasting",
+    "Own grant time": "Eigen granttijd",
+    "Last recalibration": "Laatste herkalibratie",
+    "Last verified profile": "Laatst geverifieerd profiel",
+    "Next recalibration": "Volgende herkalibratie",
+    "Previous verified polling": "Vorig geverifieerd pollinginterval",
+    "Calibration result": "Herkalibratieresultaat",
+    "Effective cooldown": "Effectieve cooldown",
+    "Effective background gap": "Effectieve achtergrondpauze",
+    "TCP idle timeout": "TCP-idletimeout",
+    "Effective batch limit": "Effectieve batchlimiet",
+    "Completed attempts": "Afgeronde pogingen",
+    "Recent failures": "Recente fouten",
+    "Recent window start": "Begin recent meetvenster",
+    "Recent window end": "Einde recent meetvenster",
+    "Batch limit source": "Bron batchlimiet",
+    "measured": "Gemeten",
+    "default": "Standaard"
+  },
+  "fr": {
+    "Error rate": "Taux d’erreur",
+    "Recent error rate": "Taux d’erreur récent",
+    "Recent attempts": "Tentatives récentes",
+    "Calibration": "Étalonnage",
+    "Effective communication load": "Charge de communication effective",
+    "Benchmark communication load": "Charge mesurée du benchmark",
+    "Operating refresh target": "Intervalle cible de rafraîchissement opérationnel",
+    "Coordinator refresh interval": "Intervalle de rafraîchissement du coordinateur",
+    "Latest attempt applied": "Dernière tentative appliquée",
+    "Rejected profile": "Profil rejeté",
+    "awaiting_renewal": "En attente de nouvelles mesures",
+    "awaiting_http_renewal": "En attente de mesures HTTP renouvelées",
+    "http_renewal_timeout": "Renouvellement HTTP non confirmé dans le délai",
+    "http_calibration": "Ajustement HTTP en cours",
+    "profile_verified": "Profil vérifié",
+    "retained_profile": "Profil précédent conservé",
+    "insufficient_timing_evidence": "Mesures de temporisation insuffisantes",
+    "deferred": "Reporté",
+    "Communication load": "Charge de communication",
+    "Maximum communication load": "Charge de communication maximale",
+    "Load observation window": "Fenêtre de mesure",
+    "Own grant time": "Durée des accès propres",
+    "Last recalibration": "Dernier étalonnage",
+    "Last verified profile": "Dernier profil vérifié",
+    "Next recalibration": "Prochain étalonnage",
+    "Previous verified polling": "Intervalle précédent vérifié",
+    "Calibration result": "Résultat de l’étalonnage",
+    "Effective cooldown": "Pause effective",
+    "Effective background gap": "Pause de fond effective",
+    "TCP idle timeout": "Délai TCP inactif",
+    "Effective batch limit": "Limite de lot effective",
+    "Completed attempts": "Tentatives terminées",
+    "Recent failures": "Échecs récents",
+    "Recent window start": "Début de la fenêtre récente",
+    "Recent window end": "Fin de la fenêtre récente",
+    "Batch limit source": "Source de la limite de lot",
+    "measured": "Mesuré",
+    "default": "Par défaut"
+  },
+  "de": {
+    "Error rate": "Fehlerrate",
+    "Recent error rate": "Aktuelle Fehlerrate",
+    "Recent attempts": "Letzte Versuche",
+    "Calibration": "Kalibrierung",
+    "Effective communication load": "Effektive Kommunikationslast",
+    "Benchmark communication load": "Gemessene Benchmark-Last",
+    "Operating refresh target": "Zielintervall für Betriebswerte",
+    "Coordinator refresh interval": "Aktualisierungsintervall des Koordinators",
+    "Latest attempt applied": "Letzter Versuch angewendet",
+    "Rejected profile": "Abgelehntes Profil",
+    "awaiting_renewal": "Warten auf neue Messwerte",
+    "awaiting_http_renewal": "Warten auf erneuerte HTTP-Messwerte",
+    "http_renewal_timeout": "HTTP-Erneuerung nicht rechtzeitig bestätigt",
+    "http_calibration": "HTTP-Abstimmung läuft",
+    "profile_verified": "Profil geprüft",
+    "retained_profile": "Vorheriges Profil beibehalten",
+    "insufficient_timing_evidence": "Unzureichende Zeitmessungen",
+    "deferred": "Zurückgestellt",
+    "Communication load": "Kommunikationslast",
+    "Maximum communication load": "Maximale Kommunikationslast",
+    "Load observation window": "Lastmessfenster",
+    "Own grant time": "Eigene Zugriffszeit",
+    "Last recalibration": "Letzte Kalibrierung",
+    "Last verified profile": "Letztes geprüftes Profil",
+    "Next recalibration": "Nächste Kalibrierung",
+    "Previous verified polling": "Vorheriges geprüftes Abfrageintervall",
+    "Calibration result": "Kalibrierungsergebnis",
+    "Effective cooldown": "Effektive Wartezeit",
+    "Effective background gap": "Effektive Hintergrundpause",
+    "TCP idle timeout": "TCP-Leerlaufzeit",
+    "Effective batch limit": "Effektive Stapelgrenze",
+    "Completed attempts": "Abgeschlossene Versuche",
+    "Recent failures": "Letzte Fehler",
+    "Recent window start": "Beginn des aktuellen Messfensters",
+    "Recent window end": "Ende des aktuellen Messfensters",
+    "Batch limit source": "Quelle der Stapelgrenze",
+    "measured": "Gemessen",
+    "default": "Standard"
+  },
+  "it": {
+    "Error rate": "Tasso di errore",
+    "Recent error rate": "Tasso di errore recente",
+    "Recent attempts": "Tentativi recenti",
+    "Calibration": "Calibrazione",
+    "Effective communication load": "Carico di comunicazione effettivo",
+    "Benchmark communication load": "Carico misurato del benchmark",
+    "Operating refresh target": "Intervallo obiettivo di aggiornamento operativo",
+    "Coordinator refresh interval": "Intervallo di aggiornamento del coordinatore",
+    "Latest attempt applied": "Ultimo tentativo applicato",
+    "Rejected profile": "Profilo rifiutato",
+    "awaiting_renewal": "In attesa di nuove misure",
+    "awaiting_http_renewal": "In attesa di misure HTTP aggiornate",
+    "http_renewal_timeout": "Rinnovo HTTP non confermato entro il limite",
+    "http_calibration": "Calibrazione HTTP in corso",
+    "profile_verified": "Profilo verificato",
+    "retained_profile": "Profilo precedente mantenuto",
+    "insufficient_timing_evidence": "Misure temporali insufficienti",
+    "deferred": "Rinviato",
+    "Communication load": "Carico di comunicazione",
+    "Maximum communication load": "Carico massimo di comunicazione",
+    "Load observation window": "Finestra di misura",
+    "Own grant time": "Durata degli accessi propri",
+    "Last recalibration": "Ultima calibrazione",
+    "Last verified profile": "Ultimo profilo verificato",
+    "Next recalibration": "Prossima calibrazione",
+    "Previous verified polling": "Intervallo precedente verificato",
+    "Calibration result": "Risultato della calibrazione",
+    "Effective cooldown": "Pausa effettiva",
+    "Effective background gap": "Pausa in background effettiva",
+    "TCP idle timeout": "Timeout TCP inattivo",
+    "Effective batch limit": "Limite batch effettivo",
+    "Completed attempts": "Tentativi completati",
+    "Recent failures": "Errori recenti",
+    "Recent window start": "Inizio finestra recente",
+    "Recent window end": "Fine finestra recente",
+    "Batch limit source": "Origine del limite batch",
+    "measured": "Misurato",
+    "default": "Predefinito"
+  }
+};
+const MENU_COPY={en:{ha_menu:"Open Home Assistant menu"},nl:{ha_menu:"Open Home Assistant-menu"},fr:{ha_menu:"Ouvrir le menu Home Assistant"},de:{ha_menu:"Home Assistant-Menü öffnen"},it:{ha_menu:"Apri il menu Home Assistant"}};
+const TEXT_SOURCES=[MENU_COPY,CALIBRATION_COPY,DIAGNOSTIC_COPY,CHANGE_COPY,OUTPUT_COPY,OBSERVATION_COPY,CONTRACT_COPY,EVIDENCE_COPY,TASK_COPY,RELATION_COPY,LIVE_COPY,OBJECT_COPY,WEEK_COPY,ENGINEERING_COPY,STATUS_COPY,COPY,UX_COPY,PUBLIC_COPY];
 const TEXT=Object.fromEntries(["en","nl","fr","de","it"].map(lang=>[lang,Object.assign({},...TEXT_SOURCES.map(source=>source[lang]))]));
 const LABELS={
   en:{"anlage wf# activity":"Arrangement function # · Activity","anlage wf# weekly timer enabled":"Arrangement function # · Weekly timer enabled","anlauf mode":"Startup mode","drainback befuellzeit":"Drainback filling time","drainback drainimpuls_dauer":"Drainback drain pulse duration","drainback drainimpuls_verzoegerung":"Drainback drain pulse delay","drainback erholungszeit":"Drainback recovery time","drainback initialisierungszeit":"Drainback initialization time","feststoffkessel modulation rise":"Solid-fuel boiler modulation rise","feststoffkessel sink maximum temperature":"Solid-fuel boiler sink maximum temperature","feststoffkessel source minimum temperature":"Solid-fuel boiler source minimum temperature","feststoffkessel switch-off differential":"Solid-fuel boiler switch-off differential","feststoffkessel switch-on differential":"Solid-fuel boiler switch-on differential","feststoffkessel target differential":"Solid-fuel boiler target differential","feststoffkessel target temperature":"Solid-fuel boiler target temperature","funktionsblock switch-off differential":"Function block switch-off differential","funktionsblock switch-on differential":"Function block switch-on differential","funktionsblock target differential":"Function block target differential","heating pumpe # manual mode":"Heating pump # · Manual mode","heating ventil # manual mode":"Heating valve # · Manual mode","heizung heizkreis# activity":"Heating circuit # · Activity","heizung heizkreis# nachheizung activity":"Heating circuit # · Supplementary heating activity","heizung heizkreis# raumthermostat# temporary activation":"Heating circuit # · Room thermostat # · Temporary activation","heizung heizkreis# raumthermostat# weekly timer enabled":"Heating circuit # · Room thermostat # · Weekly timer enabled","heizung heizkreis# weekly timer enabled":"Heating circuit # · Weekly timer enabled","heizung wf# activity":"Heating function # · Activity","heizung wf# weekly timer enabled":"Heating function # · Weekly timer enabled","nachlauf mode":"Run-on mode","ruecklaufanhebung switch-off differential":"Return temperature boost switch-off differential","ruecklaufanhebung switch-on differential":"Return temperature boost switch-on differential","solar sp# activity":"Solar store # · Activity","solar wf# activity":"Solar function # · Activity","solar wf# bereitschaft activity":"Solar function # · Standby activity","solar wf# bypass activity":"Solar function # · Bypass activity","solar wf# csbypass activity":"Solar function # · CS bypass activity","solar wf# drainback activity":"Solar function # · Drainback activity","solar wf# roehrenkollektor activity":"Solar function # · Tube collector activity","solar wf# zieltemperatur activity":"Solar function # · Target temperature activity","waermeaustausch modulation rise":"Heat exchange modulation rise","waermeaustausch sink maximum temperature":"Heat exchange sink maximum temperature","waermeaustausch source minimum temperature":"Heat exchange source minimum temperature","waermeaustausch switch-off differential":"Heat exchange switch-off differential","waermeaustausch switch-on differential":"Heat exchange switch-on differential","waermeaustausch target differential":"Heat exchange target differential","wmz# activity":"Heat meter # · Activity"},
@@ -633,7 +797,7 @@ const MODE_LABELS={"nl":{"AND":"EN","Activated":"Geactiveerd","Auto":"Auto","Ave
 const DAYS=["Mo","Di","Mi","Do","Fr","Sa","So"];
 const SECTIONS = ["overview","solar","heating","hot_water","outputs","energy","settings","engineering","diagnostics"];
 const escape = value => String(value ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
-const style = " :host{display:block;color:var(--primary-text-color);background:var(--primary-background-color);min-height:100%;font:inherit}*{box-sizing:border-box}main{max-width:1440px;margin:auto;padding:clamp(12px,3vw,32px)}header{display:flex;gap:12px;align-items:center;flex-wrap:wrap}h1{font-size:1.8rem;margin:0}h2{font-size:1.1rem;margin:0 0 12px}h3{font-size:1rem;margin:0 0 6px}p{line-height:1.45}nav{display:flex;gap:6px;flex-wrap:wrap;border-bottom:1px solid var(--divider-color);padding:12px 0;margin:10px 0 18px}button,input,select{font:inherit;color:inherit;background:var(--card-background-color);border:1px solid var(--divider-color);border-radius:8px;padding:9px;max-width:100%}button{cursor:pointer;min-height:40px}button:disabled{opacity:.5;cursor:not-allowed}button.active,button.primary{background:var(--primary-color);color:var(--text-primary-color,#fff);border-color:transparent}button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid var(--primary-color);outline-offset:2px}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,320px),1fr));gap:14px}.card{padding:16px;border:1px solid var(--divider-color);border-radius:14px;background:var(--card-background-color);min-width:0}.line{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding:10px 0;border-bottom:1px solid var(--divider-color)}.line:last-child{border:0}.inspect{padding:0;border:0;background:none;text-align:left;min-height:32px;color:var(--primary-color);overflow-wrap:anywhere}.inspect .value{display:block;color:var(--primary-text-color)}.inspect .value.warning{color:var(--warning-color,#aa6b00)}.inspect:hover{text-decoration:underline}.brand{width:36px;height:36px;object-fit:contain}.value{font-weight:600;overflow-wrap:anywhere}.muted,small{color:var(--secondary-text-color)}.warning{color:var(--warning-color,#aa6b00)}.actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap}.grow{flex:1}.toolbar{margin:12px 0;display:flex;gap:8px;align-items:center;flex-wrap:wrap}.technical{overflow:auto;max-height:65vh}pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:.85rem}.notice{padding:10px 0;min-height:1.8em}.interval{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:8px 0}.interval input{max-width:135px}table{width:100%;border-collapse:collapse;text-align:left;font-size:.85rem}th,td{padding:8px;border-bottom:1px solid var(--divider-color);overflow-wrap:anywhere}a{color:var(--primary-color)}@media(max-width:520px){main{padding:12px}nav button{font-size:.9rem;padding:8px}.card{padding:12px}.line{align-items:flex-start}.actions{width:100%}header select{width:100%}}";
+const style = " :host{display:block;color:var(--primary-text-color);background:var(--primary-background-color);min-height:100%;font:inherit}*{box-sizing:border-box}main{max-width:1440px;margin:auto;padding:clamp(12px,3vw,32px)}header{display:flex;gap:12px;align-items:center;flex-wrap:wrap}h1{font-size:1.8rem;margin:0}h2{font-size:1.1rem;margin:0 0 12px}h3{font-size:1rem;margin:0 0 6px}p{line-height:1.45}nav{display:flex;gap:6px;flex-wrap:wrap;border-bottom:1px solid var(--divider-color);padding:12px 0;margin:10px 0 18px}button,input,select{font:inherit;color:inherit;background:var(--card-background-color);border:1px solid var(--divider-color);border-radius:8px;padding:9px;max-width:100%}button{cursor:pointer;min-height:40px}button:disabled{opacity:.5;cursor:not-allowed}button.active,button.primary{background:var(--primary-color);color:var(--text-primary-color,#fff);border-color:transparent}button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid var(--primary-color);outline-offset:2px}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,320px),1fr));gap:14px}.card{padding:16px;border:1px solid var(--divider-color);border-radius:14px;background:var(--card-background-color);min-width:0}.line{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding:10px 0;border-bottom:1px solid var(--divider-color)}.line:last-child{border:0}.inspect{padding:0;border:0;background:none;text-align:left;min-height:32px;color:var(--primary-color);overflow-wrap:anywhere}.inspect .value{display:block;color:var(--primary-text-color)}.inspect .value.warning{color:var(--warning-color,#aa6b00)}.inspect:hover{text-decoration:underline}.brand{width:64px;height:64px;object-fit:contain;flex:none}.ha-menu{width:44px;height:44px;min-height:44px;flex:none;border-radius:50%;display:grid;place-items:center;padding:0;background:transparent}.ha-menu svg{width:24px;height:24px;pointer-events:none}.value{font-weight:600;overflow-wrap:anywhere}.muted,small{color:var(--secondary-text-color)}.warning{color:var(--warning-color,#aa6b00)}.actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap}.grow{flex:1}.toolbar{margin:12px 0;display:flex;gap:8px;align-items:center;flex-wrap:wrap}.technical{overflow:auto;max-height:65vh}pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:.85rem}.notice{padding:10px 0;min-height:1.8em}.interval{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:8px 0}.interval input{max-width:135px}table{width:100%;border-collapse:collapse;text-align:left;font-size:.85rem}th,td{padding:8px;border-bottom:1px solid var(--divider-color);overflow-wrap:anywhere}a{color:var(--primary-color)}@media(max-width:520px){main{padding:12px}nav button{font-size:.9rem;padding:8px}.card{padding:12px}.line{align-items:flex-start}.actions{width:100%}header select{width:100%}}";
 class ResolDashboard extends HTMLElement {
   constructor() {
     super();
@@ -1122,6 +1286,11 @@ class ResolDashboard extends HTMLElement {
     const value=(raw,unit="")=>raw==null?this.t("not_confirmed"):typeof raw==="number"?this.formatNumber(raw)+unit:typeof raw==="boolean"?this.optionLabel(raw?"On":"Off"):this.t(String(raw))===String(raw)?String(raw).replaceAll("_"," "):this.t(String(raw));
     const line=(label,raw,unit="")=>'<div class="line"><span>'+escape(this.t(label))+'</span><strong>'+escape(value(raw,unit))+'</strong></div>';
     const metric=(attrs,label,key,unit="")=>line(label,attrs[key],unit);
+    const timestamp=raw=>raw?new Date(raw).toLocaleString(this.language()):null;
+    const dateLine=(label,raw)=>line(label,timestamp(raw));
+    const details=(row,body)=>'<details data-disclosure="'+escape(JSON.stringify(["diagnostics",row.entity_id]))+'"><summary>'+escape(this.t("details"))+'</summary>'+body+'</details>';
+    const rates=a=>metric(a,"Error rate","error_rate_percent"," %")+metric(a,"Recent error rate","recent_error_rate_percent"," %")+metric(a,"Recent attempts","recent_error_rate_attempts");
+    const rateDetails=a=>metric(a,"Completed attempts","error_rate_attempts")+metric(a,"Recent failures","recent_error_rate_failures")+dateLine("Recent window start",a.recent_error_rate_from)+dateLine("Recent window end",a.recent_error_rate_to);
     const stageTable=report=>{
       if(!report)return '<p class="muted">'+escape(this.t("not_confirmed"))+'</p>';
       return line("Release",report.release_version)+line("Finished",report.finished_at)+line("Result",report.status)+line("Stop reason",report.reason)+line("Maximum verified batch",report.maximum_verified_batch)+'<table><thead><tr><th>'+escape(this.t("Batch"))+'</th><th>'+escape(this.t("Passed / samples"))+'</th><th>'+escape(this.t("Mean (s)"))+'</th><th>'+escape(this.t("Failed sessions"))+'</th><th>'+escape(this.t("Release failures"))+'</th></tr></thead><tbody>'+Object.entries(report.stages||{}).map(([size,s])=>'<tr><td>'+escape(size)+'</td><td>'+escape(s.passed+" / "+s.samples)+'</td><td>'+escape(value(s.mean_seconds))+'</td><td>'+escape(s.failed_sessions)+'</td><td>'+escape(s.release_failures)+'</td></tr>').join("")+'</tbody></table>';
@@ -1130,18 +1299,26 @@ class ResolDashboard extends HTMLElement {
       const state=this.state(row),a=state?.attributes||{};
       let body=line(this.t("status"),state?.state);
       if(row.role==="http_communication"){
-        body+=[["Desired polling","desired_poll_interval_seconds"," s"],["Effective polling","effective_poll_interval_seconds"," s"],["Actual request spacing","last_spacing_seconds"," s"],["Last response","last_duration_seconds"," s"],["Average response","average_duration_seconds"," s"],["Maximum response","maximum_duration_seconds"," s"],["Successful polls","successful_polls"],["Failed polls","failed_polls"],["Last successful poll","last_success_at"],["Last error","last_error"],["Recovery reason","recovery_reason"],["Reported fields","reported_field_count"],["Relevant fields","relevant_field_count"],["Unobserved module fields","unobserved_module_field_count"],["Cached relevant fields","cached_relevant_field_count"],["Maximum reported packet age","maximum_reported_packet_age_seconds"," s"],["Recommended polling","recommended_poll_interval_seconds"," s"],["Recommendation evidence","recommendation_status"],["Comparable normal polling windows","comparable_poll_windows"]].map(([label,key,unit])=>metric(a,label,key,unit)).join("");
-        if(a.renewal_evidence)body+=line("Sampled packets",a.renewal_evidence.compared_packets)+line("Renewed packets",a.renewal_evidence.renewed_packets)+line("Minimum sampled timestamp advance",a.renewal_evidence.minimum_advance_seconds," s")+line("Maximum sampled timestamp advance",a.renewal_evidence.maximum_advance_seconds," s");
-        if(Object.keys(a.module_presence||{}).length)body+='<h3>'+escape(this.t("Module presence"))+'</h3>'+Object.entries(a.module_presence).map(([address,status])=>line(address,status)).join("");
-      }else if(row.role==="vbus_communication"){
-        body+=[["Successful sessions","successful_sessions"],["Failed sessions","failed_sessions"],["TCP connections","tcp_connections"],["Reused connections","reused_connections"],["Connection reuse","connection_reuse_percent"," %"],["Reads","read_requests"],["Lookups","lookup_requests"],["Release failures","release_failures"],["Resync attempts","read_resync_attempts"],["Last session","last_session_finished_at"]].map(([label,key,unit])=>metric(a,label,key,unit)).join("");
-        if(a.last_failure)body+=line("Last error",a.last_failure.error)+line("Failure phase",a.last_failure.phase)+line("Failure observed",a.last_failure.observed_at);
-        body+='<h3>'+escape(this.t("Session timings"))+'</h3>'+Object.entries(a.phase_timings||{}).map(([phase,t])=>line(phase,t.average_seconds," s")+ '<small>'+escape(this.t("Maximum"))+': '+escape(value(t.maximum_seconds," s"))+' · '+escape(this.t("Last"))+': '+escape(value(t.last_seconds," s"))+'</small>').join("");
-      }else if(row.role==="vbus_performance"){
-        body+=[["Periodic","periodic"],["Next due","next_due"],["Wait reason","wait_reason"],["Active samples","active_sample_count"],["Comparable context","comparable"],["Comparison evidence","comparison_status"]].map(([label,key])=>metric(a,label,key)).join("");
-        body+='<h3>'+escape(this.t("Latest benchmark"))+'</h3>'+stageTable(a.latest)+'<h3>'+escape(this.t("Previous benchmark"))+'</h3>'+stageTable(a.previous);
+        body+=rates(a)+metric(a,"Effective polling","effective_poll_interval_seconds"," s")+metric(a,"Average response","average_duration_seconds"," s")+metric(a,"Calibration","timing_status")+dateLine("Last recalibration",a.last_recalibration_at)+metric(a,"Calibration result","last_recalibration_result")+dateLine("Last verified profile",a.last_verified_at)+dateLine("Next recalibration",a.next_recalibration_at);
+        let technical=metric(a,"Previous verified polling","previous_verified_interval_seconds"," s")+[["Minimum polling (0 = automatic)","desired_poll_interval_seconds"," s"],["Actual request spacing","last_spacing_seconds"," s"],["Last response","last_duration_seconds"," s"],["Maximum response","maximum_duration_seconds"," s"],["Successful polls","successful_polls"],["Failed polls","failed_polls"],["Last successful poll","last_success_at"],["Last error","last_error"],["Recovery reason","recovery_reason"],["Reported fields","reported_field_count"],["Relevant fields","relevant_field_count"],["Unobserved module fields","unobserved_module_field_count"],["Cached relevant fields","cached_relevant_field_count"],["Maximum reported packet age","maximum_reported_packet_age_seconds"," s"],["Recommended polling","recommended_poll_interval_seconds"," s"],["Recommendation evidence","recommendation_status"],["Comparable normal polling windows","comparable_poll_windows"]].map(([label,key,unit])=>metric(a,label,key,unit)).join("");
+        if(a.renewal_evidence)technical+=line("Sampled packets",a.renewal_evidence.compared_packets)+line("Renewed packets",a.renewal_evidence.renewed_packets)+line("Minimum sampled timestamp advance",a.renewal_evidence.minimum_advance_seconds," s")+line("Maximum sampled timestamp advance",a.renewal_evidence.maximum_advance_seconds," s");
+        if(Object.keys(a.module_presence||{}).length)technical+='<h3>'+escape(this.t("Module presence"))+'</h3>'+Object.entries(a.module_presence).map(([address,status])=>line(address,status)).join("");
+        body+=details(row,rateDetails(a)+technical);
         const button=rows.find(item=>item.role==="vbus_performance_test"&&item.kind==="button");
         if(button)body+=this.detail(button,true);
+      }else if(row.role==="vbus_communication"){
+        body+=rates(a)+metric(a,"Connection reuse","connection_reuse_percent"," %");
+        let technical=[["Successful sessions","successful_sessions"],["Failed sessions","failed_sessions"],["TCP connections","tcp_connections"],["Reused connections","reused_connections"],["Reads","read_requests"],["Lookups","lookup_requests"],["Release failures","release_failures"],["Resync attempts","read_resync_attempts"],["Last session","last_session_finished_at"]].map(([label,key,unit])=>metric(a,label,key,unit)).join("");
+        if(a.last_failure)technical+=line("Last error",a.last_failure.error)+line("Failure phase",a.last_failure.phase)+line("Failure observed",a.last_failure.observed_at);
+        technical+='<h3>'+escape(this.t("Session timings"))+'</h3>'+Object.entries(a.phase_timings||{}).map(([phase,t])=>line(phase,t.average_seconds," s")+ '<small>'+escape(this.t("Maximum"))+': '+escape(value(t.maximum_seconds," s"))+' · '+escape(this.t("Last"))+': '+escape(value(t.last_seconds," s"))+'</small>').join("");
+        const timing=a.effective_timing||{},load=timing.communication_load||{};
+        body+=metric(load,"Communication load","observed_percent"," %")+metric(load,"Effective communication load","target_percent"," %");
+        technical+=metric(load,"Maximum communication load","maximum_percent"," %")+metric(load,"Benchmark communication load","benchmark_percent"," %")+metric(load,"Load observation window","window_seconds"," s")+metric(load,"Own grant time","occupied_seconds"," s")+metric(timing,"Operating refresh target","operational_target_seconds"," s")+metric(timing,"Coordinator refresh interval","coordinator_refresh_seconds"," s");
+        body+=metric(timing,"Effective cooldown","cooldown_seconds"," s")+metric(timing,"Effective background gap","effective_background_gap_seconds"," s")+metric(timing,"TCP idle timeout","idle_seconds"," s")+metric(a,"Effective batch limit","capture_batch_limit")+details(row,rateDetails(a)+metric(a,"Batch limit source","capture_batch_source")+technical);
+      }else if(row.role==="vbus_performance"){
+        body+=metric(a,"Calibration","commissioning_status")+dateLine("Last recalibration",a.last_recalibration_at)+metric(a,"Calibration result","last_recalibration_result")+dateLine("Last verified profile",a.last_verified_at)+dateLine("Next recalibration",a.next_due);
+        const technical=metric(a,"Latest attempt applied","last_recalibration_applied")+dateLine("Rejected profile",a.rejected_timing_at)+[["Periodic","periodic"],["Wait reason","wait_reason"],["Active samples","active_sample_count"],["Comparable context","comparable"],["Comparison evidence","comparison_status"]].map(([label,key])=>metric(a,label,key)).join("");
+        body+=details(row,technical+'<h3>'+escape(this.t("Latest benchmark"))+'</h3>'+stageTable(a.latest)+'<h3>'+escape(this.t("Previous benchmark"))+'</h3>'+stageTable(a.previous));
       }
       return '<section class="card"><h2>'+this.entityLink(row)+'</h2>'+body+'</section>';
     }).join("")+'</div>';
@@ -1236,7 +1413,7 @@ class ResolDashboard extends HTMLElement {
     const count=this.attentionItems().length;
     const options=this.installations.map(item=>'<option value="'+escape(item.id)+'" '+(item.id===this.context?"selected":"")+'>'+escape(item.name)+'</option>').join("");
     const objects=assets.map(asset=>'<option value="'+escape(asset.id)+'" '+(asset.id===this.object?"selected":"")+'>'+escape(this.objectTitle(asset))+'</option>').join("");
-    const markup='<style>'+style+'</style><main><header>'+(this.brandUrl?'<img class="brand" alt="" src="'+escape(this.brandUrl)+'">':"")+'<h1 class="grow">RESOL</h1><select id="installation" aria-label="'+escape(this.t("installation"))+'">'+options+'</select><button data-refresh>'+escape(this.t("refresh"))+'</button></header><nav aria-label="'+escape(this.t("navigation"))+'">'+tabs.map(tab=>'<button data-tab="'+tab+'" class="'+(this.tab===tab?"active":"")+'" aria-current="'+(this.tab===tab?"page":"false")+'">'+escape(this.t(tab))+'</button>').join("")+'</nav><div role="status" aria-live="polite" class="notice">'+escape(this.feedback())+'</div>'+(!this.loaded?'<p>'+escape(this.t("loading"))+'</p>':!installation?'<p>'+escape(this.t("empty"))+'</p>':'<div class="toolbar"><select id="object" aria-label="'+escape(this.t("choose"))+'"><option value="">'+escape(this.t("all"))+'</option>'+objects+'</select>'+(this.tab==="overview"?'<span class="'+(count?"warning":"muted")+'">'+escape(count?this.t("attention")+": "+count:this.t("status"))+'</span>':"")+'</div>'+(this.tab==="settings"?'<section class="card"><h2>'+escape(this.t("configure"))+'</h2><p>'+escape(this.t("configure_help"))+'</p><p class="muted">'+escape(this.t("unsupported"))+'</p><a href="/config/integrations/integration/deltasol">'+escape(this.t("configure"))+'</a></section>':"")+(this.tab==="engineering"?this.summary()+this.engineeringView():"")+(this.tab==="overview"?this.summary()+this.attentionView()+(!this.object?this.routineView():""):"")+this.domainTask()+(this.tab==="settings"?this.changesView():"")+this.cards()+(this.tab==="settings"?this.weekView():this.object&&this.tab!=="engineering"?this.weekView(false):""))+(this.editor?this.editorView():"")+'</main>';
+    const markup='<style>'+style+'</style><main><header>'+(!this._hass?.kioskMode?'<button type="button" class="ha-menu" data-ha-menu aria-label="'+escape(this.t("ha_menu"))+'" title="'+escape(this.t("ha_menu"))+'"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 6-6 6 6 6"/></svg></button>':"")+(this.brandUrl?'<img class="brand" alt="" src="'+escape(this.brandUrl)+'">':"")+'<h1 class="grow">RESOL</h1><select id="installation" aria-label="'+escape(this.t("installation"))+'">'+options+'</select><button data-refresh>'+escape(this.t("refresh"))+'</button></header><nav aria-label="'+escape(this.t("navigation"))+'">'+tabs.map(tab=>'<button data-tab="'+tab+'" class="'+(this.tab===tab?"active":"")+'" aria-current="'+(this.tab===tab?"page":"false")+'">'+escape(this.t(tab))+'</button>').join("")+'</nav><div role="status" aria-live="polite" class="notice">'+escape(this.feedback())+'</div>'+(!this.loaded?'<p>'+escape(this.t("loading"))+'</p>':!installation?'<p>'+escape(this.t("empty"))+'</p>':'<div class="toolbar"><select id="object" aria-label="'+escape(this.t("choose"))+'"><option value="">'+escape(this.t("all"))+'</option>'+objects+'</select>'+(this.tab==="overview"?'<span class="'+(count?"warning":"muted")+'">'+escape(count?this.t("attention")+": "+count:this.t("status"))+'</span>':"")+'</div>'+(this.tab==="settings"?'<section class="card"><h2>'+escape(this.t("configure"))+'</h2><p>'+escape(this.t("configure_help"))+'</p><p class="muted">'+escape(this.t("unsupported"))+'</p><a href="/config/integrations/integration/deltasol">'+escape(this.t("configure"))+'</a></section>':"")+(this.tab==="engineering"?this.summary()+this.engineeringView():"")+(this.tab==="overview"?this.summary()+this.attentionView()+(!this.object?this.routineView():""):"")+this.domainTask()+(this.tab==="settings"?this.changesView():"")+this.cards()+(this.tab==="settings"?this.weekView():this.object&&this.tab!=="engineering"?this.weekView(false):""))+(this.editor?this.editorView():"")+'</main>';
     // Only the text of valid native read-only measurements is dynamic.
     // Availability, warnings, controls and permissions stay in the structure.
     const structure=markup.replace(/(<span class="value" data-live-value="[^"]*">)[^<]*(<\/span>)/g,"$1$2");
@@ -1410,6 +1587,7 @@ class ResolDashboard extends HTMLElement {
   click(event){
     const button=event.target.closest("button");if(!button||button.disabled)return;
     const d=button.dataset;
+    if(d.haMenu!==undefined){this.dispatchEvent(new CustomEvent("hass-toggle-menu",{bubbles:true,composed:true}));return;}
     if(d.inspect){this.inspect(this.row(d.inspect));return;}
     if(d.refresh!==undefined){this.load();if(this.tab==="engineering")this.engineering();}
     else if(d.tab)this.selectTab(d.tab);

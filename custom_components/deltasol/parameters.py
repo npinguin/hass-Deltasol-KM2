@@ -11,7 +11,7 @@ import asyncio
 import struct
 from collections import Counter
 from collections.abc import Callable
-from contextlib import contextmanager, nullcontext
+from contextlib import asynccontextmanager, contextmanager, nullcontext
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from functools import cached_property, partial
@@ -42,6 +42,7 @@ from .configuration import (
     is_operating_control,
     observed_function_assignments,
 )
+from .const import VBUS_LOAD_LIMITS
 from .vbus import (
     ERROR_CODES,
     ParameterObservation,
@@ -53,9 +54,11 @@ from .vbus import (
 # Initial conservative reconnect guard; tune against physical KM2 evidence.
 SESSION_GAP_SECONDS = 1.5
 SESSION_IDLE_SECONDS = 10
+LOAD_WINDOW_SECONDS = 60
 RELAY_RETRY_DELAYS = (2, 5)
 SESSION_FAILURE_GAPS = (2, 5, 10, 20, 30)
 NO_REFRESH_LEAD = timedelta(0)
+PROPERTY_RETRY_LIMIT = 3
 
 MODE_VALUES = {"Auto": 2, "Off": 0, "On": 4, "Min": 1, "Max": 3}
 OBSERVED_MODES = {value: name for name, value in MODE_VALUES.items()}
@@ -763,6 +766,10 @@ class ConfigurationWriteUncertain(VBusError):
         self.observed = observed
 
 
+class ReadDeferred(Exception):
+    """Ordinary work is not admitted; no transport operation failed."""
+
+
 @dataclass(frozen=True)
 class RefreshScope:
     """Read exact dependent properties or recover an entire failed object."""
@@ -811,6 +818,15 @@ class RelayDiscovery:
     property_reasons: dict[str, str] = field(default_factory=dict)
     # Runtime-only cursor; a restart independently revalidates the inventory.
     inventory_cursor: str | None = None
+    # Unexecuted property names and the proposed next cursor of a paused turn.
+    # This is scheduling evidence, never authority or persisted controller state.
+    inventory_pending: tuple[frozenset[str], str | None] | None = None
+    # Runtime-only consecutive unresolved property observations. Transport
+    # failures and unattempted/deferred work have their own existing evidence.
+    retry_counts: dict[str, int] = field(default_factory=dict)
+
+    def discovery_suspended(self, name):
+        return self.retry_counts.get(name, 0) >= PROPERTY_RETRY_LIMIT
 
     @property
     def selector_coverage(self):
@@ -862,6 +878,95 @@ class RelayDiscovery:
             and len(setting.expected) == 1
         )
         return names & {setting.name for setting in settings}
+
+    def recovery_inventory_names(self):
+        """Schedule missing known settings after operational recovery, not a rescan."""
+        return {
+            cap.setting.name
+            for uid, (cap, _) in self.retained_settings.items()
+            if uid not in self.configuration
+            and not self.discovery_suspended(cap.setting.name)
+            and self.property_reasons.get(cap.setting.name)
+            not in ("inactive", "monitoring_disabled", "layout_mismatch")
+        }
+
+    def restoration_read_names(
+        self, *, first_attempt=False, inventory=None, catalog=None
+    ):
+        """Keep missing controls P1; admit only structurally eligible reads."""
+        names = self.recovery_inventory_names()
+        if not first_attempt:
+            return names
+        if inventory is None:
+            return names - self.property_reasons.keys()
+        if (
+            not names
+            or self.profile is None
+            or self.controller is None
+            or find_device(inventory, self.controller.address) != self.controller
+        ):
+            return set()
+        contracts = {
+            setting.name
+            for setting in self.profile.settings_for(self.changeset, catalog)
+        }
+        # A temporarily absent owner or unavailable binding did not receive a
+        # property grant. Re-admit it when the exact structural evidence returns.
+        # Actual failed grants remain in the existing bounded object rotation.
+        return {
+            cap.setting.name
+            for uid, (cap, _) in self.retained_settings.items()
+            if uid not in self.configuration
+            and cap.setting.name in names & contracts
+            and cap.setting.object_key(self.controller.address)
+            not in self.failed_objects
+            and find_device(inventory, cap.device.address) == cap.device
+        }
+
+    def failed_recovery_scope(self, excluded_names=()):
+        """Admit known adaptable recovery before optional failed objects."""
+        missing = self.restoration_read_names() - set(excluded_names)
+        by_object = {}
+        for uid, (cap, _) in self.retained_settings.items():
+            setting = cap.setting
+            if uid not in self.configuration and setting.name in missing:
+                key = setting.object_key(self.controller.address)
+                by_object.setdefault(key, set()).add(setting.name)
+        priority = tuple(key for key in self.failed_objects if key in by_object)
+        objects = (priority or self.failed_objects)[:FAILED_OBJECTS_PER_REFRESH]
+        return frozenset(objects), frozenset(
+            name for key in objects for name in by_object.get(key, ())
+        )
+
+    def unresolved_control_reads(self, previous, names):
+        """Retain explicit demand until fresh readback or a proven invalid contract."""
+        if (
+            self.controller != previous.controller
+            or self.changeset != previous.changeset
+        ):
+            return set()
+        observed = {
+            cap.setting.name
+            for uid, cap in self.configuration.items()
+            if (stamp := self.last_observation(uid)[1]) is not None
+            and stamp != previous.last_observation(uid)[1]
+        }
+        known = {cap.setting.name for cap in previous.known_settings.values()}
+        return {
+            name
+            for name in set(names) - observed
+            if not self.discovery_suspended(name)
+            and self.property_reasons.get(name) not in ("inactive", "layout_mismatch")
+            and (
+                name in known
+                or self.property_reasons.get(name)
+                in (
+                    "parameter_unavailable",
+                    "read_refused",
+                    "requirements_not_confirmed",
+                )
+            )
+        }
 
     def affected_configuration(self, *names, timer_owner=None):
         """Find affected properties once for a set of changed native names."""
@@ -1045,6 +1150,31 @@ class RelayDiscovery:
                 continue
         return snapshot
 
+    def merge_restored_inventory(self, restored):
+        """Rebind missing history after catalogue recovery, never live authority."""
+        if (
+            self.controller != restored.controller
+            or self.changeset != restored.changeset
+        ):
+            return self
+        relays = {
+            uid: row
+            for uid, row in restored.retained_relays.items()
+            if uid not in self.known_relays
+        }
+        settings = {
+            uid: row
+            for uid, row in restored.retained_settings.items()
+            if uid not in self.known_settings
+        }
+        if not relays and not settings:
+            return self
+        return replace(
+            self,
+            retained_relays={**self.retained_relays, **relays},
+            retained_settings={**self.retained_settings, **settings},
+        )
+
     def operational_deadline(self, now, interval, *, lead=NO_REFRESH_LEAD):
         """Seconds until the oldest live operational read should start."""
         uids = (
@@ -1136,6 +1266,15 @@ class RelayDiscovery:
             capabilities=capabilities,
             configuration=configuration,
             selector_hints=selector_hints,
+            retry_counts={
+                name: count
+                for name, count in self.retry_counts.items()
+                if name not in dependents
+                and (
+                    not isinstance(capability, ConfigurationCapability)
+                    or name != capability.setting.name
+                )
+            },
             property_reasons={
                 name: reason
                 for name, reason in self.property_reasons.items()
@@ -1176,7 +1315,23 @@ class RelayDiscovery:
                 f"{known.controller.address:04X}/{known.changeset & 0xFFFFFFFF:08X}/"
                 f"{setting.name}/{setting.index}"
             )
+        retry = {}
+        if isinstance(known, ConfigurationCapability):
+            name = known.setting.name
+            count = self.retry_counts.get(name, 0)
+            retry = {
+                "retry_count": count,
+                "discovery_status": (
+                    "suspended"
+                    if self.discovery_suspended(name)
+                    or self.property_reasons.get(name) == "inactive"
+                    else "retry"
+                    if count
+                    else "active"
+                ),
+            }
         return {
+            **retry,
             "source": "vbus",
             "source_mapping": mapping,
             "property_identity": property_identity,
@@ -1504,40 +1659,43 @@ def routine_settings_batch(
         return batches[0] if len(batches) == 1 else None
 
     if scope.rotate_inventory:
-        # Only the original due operating names are eligible; background
-        # rotation stays in its own normal grants.
+        # Only original due adaptable properties may share the existing
+        # relay planning grant; optional rotation remains separate.
         if not scope.relays:
             return None
-        live_names = {
-            cap.setting.name
-            for cap in previous.configuration.values()
-            if is_operating_control(cap.setting)
-        }
-        static_names = {
-            setting.name for setting in settings if not is_operating_control(setting)
-        }
-        operating = tuple(
-            setting
-            for setting in settings
-            if setting.name in scope.names & live_names
-            and setting.name not in static_names
+        live_names = {cap.setting.name for cap in previous.configuration.values()}
+        settings = tuple(
+            setting for setting in settings if setting.name in scope.names & live_names
         )
-        return bounded_batch(operating, SETTINGS_PER_GRANT)
 
-    if scope.relays and any(is_operating_control(setting) for setting in settings):
-        # A due static property should not force another operational grant.
-        # Keep the whole mixed batch when it fits; otherwise retain all
-        # variants of operational names and leave the other work pending.
+    if scope.relays and scope.names:
         combined = bounded_batch(settings, SETTINGS_PER_GRANT)
         if combined is not None:
             return combined
-        static_names = {
-            setting.name for setting in settings if not is_operating_control(setting)
-        }
-        operating = tuple(
-            setting for setting in settings if setting.name not in static_names
-        )
-        return bounded_batch(operating, SETTINGS_PER_GRANT)
+        # Coalesce the oldest bounded prefix of due properties, irrespective
+        # of their everyday or static refresh frequency. Keep variants together.
+        stamps = {}
+        for uid, cap in previous.configuration.items():
+            stamp = previous.last_observation(uid)[1]
+            age = stamp.timestamp() if stamp is not None else float("-inf")
+            stamps[cap.setting.name] = min(
+                age, stamps.get(cap.setting.name, float("inf"))
+            )
+        due_names = {setting.name for setting in settings} & scope.names
+        chosen = None
+        selected = set()
+        for name in sorted(
+            due_names, key=lambda item: (stamps.get(item, float("inf")), item)
+        ):
+            selected.add(name)
+            trial = bounded_batch(
+                tuple(setting for setting in settings if setting.name in selected),
+                SETTINGS_PER_GRANT,
+            )
+            if trial is None:
+                break
+            chosen = trial
+        return chosen
     return bounded_batch(settings, ROUTINE_NAMES_PER_GRANT)
 
 
@@ -1587,25 +1745,34 @@ def planned_setting_grants(
         if known_weekly_owners.get(slot) or slot in linked_slots
     )
     priority = {key: index for index, key in enumerate(prior_failures)}
-    operating_stamps = {}
-    if scoped and scope.routine:
-        for uid, cap in previous.configuration.items():
-            if is_operating_control(cap.setting):
-                stamp = previous.last_observation(uid)[1]
-                operating_stamps[cap.setting.name] = (
-                    stamp.timestamp() if stamp is not None else float("-inf")
-                )
+    due_stamps = {}
+    if (
+        previous is not None
+        and previous.controller == controller
+        and previous.changeset == changeset
+    ):
+        for uid, cap in previous.known_settings.items():
+            stamp = previous.last_observation(uid)[1]
+            age = stamp.timestamp() if stamp is not None else float("-inf")
+            due_stamps[cap.setting.name] = min(
+                age, due_stamps.get(cap.setting.name, float("inf"))
+            )
 
     def rank(grant):
         batch, _ = grant
         return (
+            not (scoped and any(setting.name in scope.names for setting in batch)),
+            not any(
+                setting.name in due_stamps
+                and (not scoped or setting.object_key(profile.address) in scope.objects)
+                for setting in batch
+            ),
             min(
                 priority.get(setting.object_key(profile.address), len(priority))
                 for setting in batch
             ),
-            not any(is_operating_control(setting) for setting in batch),
             min(
-                (operating_stamps.get(setting.name, float("inf")) for setting in batch),
+                (due_stamps.get(setting.name, float("inf")) for setting in batch),
                 default=float("inf"),
             ),
         )
@@ -1745,19 +1912,14 @@ def _read_actor_dependencies(
 
 
 def inactive_contracts(settings, values):
-    """Only classify inactive when every variant has a disproved live selector."""
+    """Only classify inactive when every variant has a disproved live contract."""
     variants = {}
     for setting in settings:
         variants.setdefault(setting.name, []).append(setting)
     return {
         name
         for name, candidates in variants.items()
-        if all(
-            (selector := setting.installed_by) is not None
-            and type(values.get(selector.name)) is int
-            and not selector.matches(values)
-            for setting in candidates
-        )
+        if all(setting.inactive(values) for setting in candidates)
     }
 
 
@@ -2279,6 +2441,57 @@ async def run_parameter_job(hass, function, *args):
         raise
 
 
+@asynccontextmanager
+async def parameter_read_slot(
+    owner,
+    api,
+    minimum_gap=0,
+    *,
+    wakeup=None,
+    probe_gap=None,
+    budgeted=False,
+    defer_budget=False,
+):
+    """Wait for normal traffic outside the owner; allow capture to stop."""
+    while True:
+        if wakeup is not None and wakeup.is_set():
+            yield False
+            return
+        async with owner:
+            if wakeup is not None and wakeup.is_set():
+                yield False
+                return
+            gap = minimum_gap() if callable(minimum_gap) else minimum_gap
+            if probe_gap is not None:
+                delay = api.parameter_cooldown_remaining(probe_gap=probe_gap)
+            elif gap is None:
+                # A prioritized read still waits for the transport's base
+                # cooldown/backoff, without the optional background gap.
+                delay = api.parameter_cooldown_remaining()
+            else:
+                delay = (
+                    api.parameter_cooldown_remaining(gap)
+                    if gap or callable(minimum_gap)
+                    else 0
+                )
+            if budgeted:
+                budget_delay = api.parameter_load_wait()
+                if defer_budget and budget_delay > 0:
+                    yield False
+                    return
+                delay = max(delay, budget_delay)
+            if delay <= 0:
+                yield True
+                return
+        if wakeup is None:
+            await asyncio.sleep(delay)
+        else:
+            try:
+                await asyncio.wait_for(wakeup.wait(), timeout=delay)
+            except TimeoutError:
+                pass
+
+
 async def refresh_relay_modes(
     telemetry,
     lock=None,
@@ -2291,23 +2504,76 @@ async def refresh_relay_modes(
     scope=None,
     progress=None,
     interrupt_on_failure=False,
+    background_gap=None,
+    grant_metrics=None,
 ):
     """Serialize each read and its observation commit, yielding between grants."""
     owner = lock if lock is not None else nullcontext()
 
     async def read(operation):
+        spacing = 0
+
+        def current_gap():
+            nonlocal spacing
+            gap = background_gap() if callable(background_gap) else background_gap
+            spacing = gap or 0
+            return gap
+
         for delay in (
             (None,) if initial or interrupt_on_failure else (*RELAY_RETRY_DELAYS, None)
         ):
             try:
-                async with owner:
+                async with parameter_read_slot(
+                    owner,
+                    telemetry.api,
+                    current_gap if callable(background_gap) else background_gap,
+                    budgeted=background_gap is not None,
+                    defer_budget=bool(scope and scope.routine and progress),
+                ) as admitted:
+                    if not admitted:
+                        raise ReadDeferred
                     if guard is not None:
                         guard()
                     if not telemetry.last_update_success:
                         raise VBusTransientError(
                             "Controller telemetry is unavailable", "telemetry"
                         )
-                    return await run_parameter_job(telemetry.hass, operation)
+                    if grant_metrics is not None:
+                        before = telemetry.api.parameter_transport_health() or {}
+                        started = monotonic()
+                    try:
+                        return await run_parameter_job(telemetry.hass, operation)
+                    finally:
+                        if grant_metrics is not None:
+                            after = telemetry.api.parameter_transport_health() or {}
+                            # The owner is still held: unrelated capture and
+                            # foreground grants cannot enter these deltas.
+                            sessions = after.get("sessions", 0) - before.get(
+                                "sessions", 0
+                            )
+                            if sessions > 0:
+                                grant_metrics["sessions"] += sessions
+                                if callable(background_gap):
+                                    grant_metrics["spacing_seconds"] = (
+                                        grant_metrics.get("spacing_seconds", 0)
+                                        + sessions * spacing
+                                    )
+                                grant_metrics["elapsed_seconds"] += (
+                                    monotonic() - started
+                                )
+                                grant_metrics["occupied_seconds"] += max(
+                                    0,
+                                    after.get("occupied_grant_seconds", 0)
+                                    - before.get("occupied_grant_seconds", 0),
+                                )
+                            grant_metrics["faulted"] |= any(
+                                after.get(key, 0) != before.get(key, 0)
+                                for key in (
+                                    "failed_sessions",
+                                    "release_failures",
+                                    "read_resync_attempts",
+                                )
+                            )
             except VBusTransientError:
                 if delay is None:
                     raise
@@ -2335,7 +2601,7 @@ async def refresh_relay_modes(
                 try:
                     operation = (
                         batches.throw(result)
-                        if isinstance(result, VBusTransientError)
+                        if isinstance(result, (VBusTransientError, ReadDeferred))
                         else batches.send(result)
                     )
                 except StopIteration as finished:
@@ -2350,6 +2616,10 @@ async def refresh_relay_modes(
                     continue
             try:
                 result = await read(operation)
+            except ReadDeferred as deferred:
+                if grant_metrics is not None:
+                    grant_metrics["deferred"] = True
+                result = deferred
             except VBusTransientError as error:
                 # The existing generator owns partial-scope reconciliation.
                 # An interrupted first grant raises; a later failure can
@@ -2365,7 +2635,7 @@ async def refresh_relay_modes(
 class RelayParameters:
     """One serialized owner for all relay groups on the controller."""
 
-    def __init__(self, host, password, *, keep_connected=False):
+    def __init__(self, host, password, *, keep_connected=False, maximum_load=0):
         self.host = host
         self.password = password
         self.keep_connected = keep_connected
@@ -2375,6 +2645,17 @@ class RelayParameters:
         self._idle_deadline = 0.0
         self._idle_timer = None
         self._next_session = 0.0
+        self._last_session_end = None
+        self._last_read_released = False
+        self._timing_profile = None
+        self.maximum_load = (
+            maximum_load
+            if type(maximum_load) is int and maximum_load in VBUS_LOAD_LIMITS
+            else 0
+        )
+        self._load_started = monotonic()
+        self._load_observation = ((), 0.0)
+        self._rejected_timing = None
         self._failure_streak = 0
         self._health = {
             "sessions": 0,
@@ -2387,6 +2668,7 @@ class RelayParameters:
             "failed_sessions": 0,
             "release_attempts": 0,
             "release_failures": 0,
+            "occupied_grant_seconds": 0.0,
             "read_resync_attempts": 0,
             "read_resync_successes": 0,
             "other_live_packets": 0,
@@ -2406,15 +2688,132 @@ class RelayParameters:
         """Return an immutable snapshot without blocking the event loop."""
         return self._health
 
-    def cooldown_remaining(self):
-        return max(0, self._next_session - monotonic())
+    def timing(self):
+        """Effective timing, without acquiring a transport grant."""
+        profile = self._timing_profile
+        return {
+            "communication_load": self.communication_load(),
+            "minimum_cooldown_seconds": 0,
+            "default_idle_seconds": SESSION_IDLE_SECONDS,
+            "cooldown_seconds": self._cooldown(),
+            "background_gap_seconds": profile["gap"] if profile else None,
+            "idle_seconds": self._idle_seconds(),
+            "report": profile["report"] if profile else None,
+            "rejected_report": self._rejected_timing,
+        }
+
+    def configure_timing(self, profile):
+        """Apply verified timing only at the existing serialized grant boundary."""
+        if profile and (
+            profile["report"] == self._rejected_timing
+            or not 0 <= profile["gap"] <= 5
+            or not profile["gap"] < profile["idle"] <= SESSION_IDLE_SECONDS
+        ):
+            profile = None
+        self._timing_profile = dict(profile) if profile else None
+
+    def _idle_seconds(self):
+        profile = self._timing_profile
+        return (
+            profile["idle"] if profile and self.keep_connected else SESSION_IDLE_SECONDS
+        )
+
+    @staticmethod
+    def _occupied_seconds(intervals, now):
+        """Own grant time including release verification, not total bus traffic."""
+        return sum(
+            max(0, min(end, now) - max(start, now - LOAD_WINDOW_SECONDS))
+            for start, end in intervals
+        )
+
+    def _load_target(self):
+        # A scalar benchmark's occupancy is not a capacity limit for other
+        # workloads. Automatic pacing is the verified gap between grants.
+        return self.maximum_load / 100 if self.maximum_load else None
+
+    def communication_load(self):
+        intervals, _ = self._load_observation
+        now = monotonic()
+        window = min(LOAD_WINDOW_SECONDS, max(0, now - self._load_started))
+        occupied = self._occupied_seconds(intervals, now)
+        target = self._load_target()
+        benchmark = (
+            self._timing_profile.get("load_fraction") if self._timing_profile else None
+        )
+        return {
+            "maximum_percent": self.maximum_load or None,
+            "target_percent": round(target * 100, 2) if target is not None else None,
+            "benchmark_percent": (
+                round(benchmark * 100, 2) if benchmark is not None else None
+            ),
+            "window_seconds": round(window, 3),
+            "occupied_seconds": round(occupied, 3),
+            "observed_percent": (
+                round(100 * occupied / window, 2)
+                if self._health["sessions"] and window > 0
+                else None
+            ),
+            "basis": "own_grants_including_release_verification",
+        }
+
+    def load_wait(self):
+        """Admit ordinary work when a grant fits the explicit rolling budget.
+
+        Necessary control and recovery bypass admission. An individual grant
+        may exceed the target; allow it once the previous budget has drained.
+        """
+        intervals, last_cost = self._load_observation
+        target = self._load_target()
+        if target is None or not intervals:
+            return 0
+        now = monotonic()
+        budget = LOAD_WINDOW_SECONDS * target
+        available = max(0, budget - min(last_cost, budget))
+        if self._occupied_seconds(intervals, now) <= available:
+            return 0
+        low, high = now, now + LOAD_WINDOW_SECONDS
+        # The completed intervals only lose occupancy as time advances.
+        for _ in range(24):
+            middle = (low + high) / 2
+            if self._occupied_seconds(intervals, middle) > available:
+                low = middle
+            else:
+                high = middle
+        return max(0.01, high - now)
+
+    def cooldown_remaining(self, minimum_gap=0, *, probe_gap=None):
+        # Only a successful, positively released read may bypass its
+        # conservative healthy guard for a controlled read-only trial.
+        # An outstanding failure or write guard remains authoritative.
+        if (
+            probe_gap is not None
+            and self._last_read_released
+            and not self._failure_streak
+            and self._last_session_end is not None
+        ):
+            gap = max(probe_gap, minimum_gap)
+            return max(0, self._last_session_end + gap - monotonic())
+        if not self._next_session:
+            return 0
+        if self._last_session_end is not None:
+            deadline = max(
+                self._next_session,
+                self._last_session_end + max(minimum_gap, self._cooldown()),
+            )
+        else:
+            deadline = self._next_session + max(0, minimum_gap - self._cooldown())
+        return max(0, deadline - monotonic())
 
     def _cooldown(self):
         if not self._failure_streak:
-            return SESSION_GAP_SECONDS
-        return SESSION_FAILURE_GAPS[
-            min(self._failure_streak, len(SESSION_FAILURE_GAPS)) - 1
-        ]
+            profile = self._timing_profile
+            return profile["gap"] if profile else SESSION_GAP_SECONDS
+        return max(
+            SESSION_GAP_SECONDS,
+            SESSION_FAILURE_GAPS[
+                min(self._failure_streak, len(SESSION_FAILURE_GAPS)) - 1
+            ],
+        )
 
     def _close_connection(self):
         """Close only under the existing owner lock."""
@@ -2449,9 +2848,10 @@ class RelayParameters:
         self._idle_timer.start()
 
     def _retain_connection(self):
-        self._idle_deadline = monotonic() + SESSION_IDLE_SECONDS
+        idle = self._idle_seconds()
+        self._idle_deadline = monotonic() + idle
         if self._idle_timer is None:
-            self._schedule_idle_close(self._connection_context, SESSION_IDLE_SECONDS)
+            self._schedule_idle_close(self._connection_context, idle)
 
     def _record_session(
         self, session, error, elapsed, connect_seconds, cooldown_wait, *, reused=False
@@ -2463,8 +2863,21 @@ class RelayParameters:
             "cooldown_wait": cooldown_wait,
         }
         real_session = session is not None and isinstance(session.phase_seconds, dict)
+        occupied = 0.0
         if real_session:
             phases.update(session.phase_seconds)
+            grants = tuple(getattr(session, "grant_intervals", ()))
+            intervals, last_cost = self._load_observation
+            now = monotonic()
+            intervals = tuple(
+                (start, end)
+                for start, end in (*intervals, *grants)
+                if end > now - LOAD_WINDOW_SECONDS
+            )
+            if grants:
+                occupied = sum(end - start for start, end in grants)
+                last_cost = occupied
+            self._load_observation = intervals, last_cost
         timings = dict(previous["phase_timings"])
         for phase, seconds in phases.items():
             old = timings.get(phase, {})
@@ -2484,6 +2897,7 @@ class RelayParameters:
                 "phase": getattr(error, "phase", None),
                 "observed_at": datetime.now(UTC).isoformat(),
             }
+        finished_at = datetime.now(UTC).isoformat()
         acquisition = (
             session.acquisition_stats
             if real_session and isinstance(session.acquisition_stats, dict)
@@ -2493,7 +2907,11 @@ class RelayParameters:
             **previous,
             "active_session_started_at": None,
             "last_session_started_at": previous["active_session_started_at"],
-            "last_session_finished_at": datetime.now(UTC).isoformat(),
+            "last_session_finished_at": finished_at,
+            "recent_outcomes": (
+                *previous.get("recent_outcomes", ())[-99:],
+                (finished_at, error is not None),
+            ),
             "last_acquisition": acquisition or previous["last_acquisition"],
             "last_failed_acquisition": (
                 acquisition
@@ -2510,6 +2928,7 @@ class RelayParameters:
             "tcp_connections": previous["tcp_connections"]
             + int(session is not None and not reused),
             "reused_connections": previous["reused_connections"] + int(reused),
+            "occupied_grant_seconds": previous["occupied_grant_seconds"] + occupied,
             "successful_sessions": previous["successful_sessions"] + (error is None),
             "failed_sessions": previous["failed_sessions"] + (error is not None),
             "release_attempts": previous["release_attempts"]
@@ -2537,14 +2956,28 @@ class RelayParameters:
         }
 
     @contextmanager
-    def _session(self, address, *, acquire=True, reuse=False):
+    def _session(self, address, *, acquire=True, reuse=False, probe_gap=None):
         """Serialize grants; reuse only a positively released read connection."""
         with self._lock:
             waiting = monotonic()
-            delay = self._next_session - waiting
+            if probe_gap is not None and (not reuse or not 0 <= probe_gap <= 5):
+                raise ValueError("Invalid read-only timing trial")
+            delay = self.cooldown_remaining(probe_gap=probe_gap)
+            if not reuse and self._last_session_end is not None:
+                # Scalar read probes do not establish post-write settling or
+                # safe accelerated mutation/reconnect behavior.
+                delay = max(
+                    delay,
+                    self._last_session_end + SESSION_GAP_SECONDS - monotonic(),
+                )
             if delay > 0:
                 sleep(delay)
             started = monotonic()
+            inter_grant = (
+                max(0, started - self._last_session_end)
+                if self._last_session_end is not None
+                else None
+            )
             self._health = {
                 **self._health,
                 "active_session_started_at": datetime.now(UTC).isoformat(),
@@ -2586,6 +3019,9 @@ class RelayParameters:
                     or (session is not None and session.release_failed is True)
                 ):
                     self._failure_streak += 1
+                    if self._timing_profile:
+                        self._rejected_timing = self._timing_profile["report"]
+                        self._timing_profile = None
                 raise
             else:
                 self._failure_streak = 0
@@ -2601,8 +3037,20 @@ class RelayParameters:
                     self._retain_connection()
                 else:
                     self._close_connection()
-                elapsed = monotonic() - started
-                self._next_session = monotonic() + self._cooldown()
+                self._last_read_released = (
+                    reuse
+                    and failure is None
+                    and session is not None
+                    and session.release_failed is False
+                    and session.release_confirmation
+                    in ("controller_offer", "controller_live_packet")
+                )
+                self._last_session_end = monotonic()
+                elapsed = self._last_session_end - started
+                gap = self._cooldown()
+                if not self._last_read_released:
+                    gap = max(gap, SESSION_GAP_SECONDS)
+                self._next_session = self._last_session_end + gap
                 self._record_session(
                     session,
                     failure,
@@ -2611,10 +3059,13 @@ class RelayParameters:
                     started - waiting if delay > 0 else 0.0,
                     reused=reused,
                 )
+                self._health = {**self._health, "last_inter_grant_seconds": inter_grant}
 
-    def _read_only_session(self, address, operation):
+    def _read_only_session(self, address, operation, *, probe_gap=None):
         """One bounded same-connection resync after a confirmed release."""
-        with self._session(address, acquire=False, reuse=True) as session:
+        with self._session(
+            address, acquire=False, reuse=True, probe_gap=probe_gap
+        ) as session:
             session.read_resync_attempts = 0
             session.read_resync_successes = 0
             try:
@@ -2825,8 +3276,8 @@ class RelayParameters:
             if session is not None:
                 verify_scoped_layout(session)
             if scope.recovery_relays:
-                # Recover only the affected relay(s) after a channel failure.
-                # Other observations remain historical until revalidated.
+                # Read only requested relays; a channel failure does not
+                # retain unrelated live authority.
                 capabilities = {}
                 status = {}
                 module_flags = {}
@@ -2855,16 +3306,63 @@ class RelayParameters:
                         module_flags,
                     )
                     capabilities.update(relays)
+                times = dict.fromkeys(capabilities, datetime.now(UTC))
+                configuration = {}
+                if not scope.control_recovery:
+                    # An interrupted preflight need not invalidate unrelated
+                    # confirmed controls. A channel failure still starts empty.
+                    for uid, cap in previous.capabilities.items():
+                        group = cap.group.key
+                        if (
+                            uid not in scope.recovery_relays
+                            and cap.matches(inventory)
+                            and (
+                                group not in status
+                                or (
+                                    status[group]
+                                    in ("supported", "no_supported_relays")
+                                    and module_flags.get(group)
+                                    == previous.module_flags.get(group)
+                                )
+                            )
+                        ):
+                            capabilities[uid] = cap
+                            if status.get(group) == "no_supported_relays":
+                                status[group] = "supported"
+                    changed = {
+                        cap.name
+                        for uid, cap in previous.capabilities.items()
+                        if capabilities.get(uid) != cap
+                    }
+                    dependents, _, _ = previous.affected_configuration(*changed)
+                    configuration = {
+                        uid: cap
+                        for uid, cap in previous.configuration.items()
+                        if cap.setting.name not in dependents
+                        and find_device(inventory, cap.device.address) == cap.device
+                    }
+                    for uid in capabilities.keys() | configuration.keys():
+                        times.setdefault(
+                            uid,
+                            previous.observation_times.get(uid, previous.observed_at),
+                        )
+                    module_flags = {
+                        **{
+                            group: flags
+                            for group, flags in previous.module_flags.items()
+                            if group not in status
+                        },
+                        **module_flags,
+                    }
+                    status = {**previous.group_status, **status}
                 return (
                     replace(
                         previous,
                         capabilities=capabilities,
-                        configuration={},
+                        configuration=configuration,
                         group_status=status,
                         module_flags=module_flags,
-                        observation_times=dict.fromkeys(
-                            capabilities, datetime.now(UTC)
-                        ),
+                        observation_times=times,
                     ),
                     (),
                     {},
@@ -2910,7 +3408,8 @@ class RelayParameters:
             new_names = set()
             fresh = {}
             selectors_unchanged = False
-            if scope.rotate_inventory:
+            resume = previous.inventory_pending if scope.rotate_inventory else None
+            if scope.rotate_inventory and resume is None:
                 selector_hints, fresh, _, selector_cursor, selector_total = (
                     read_selectors(session, changeset, contracts)
                 )
@@ -2954,11 +3453,21 @@ class RelayParameters:
                 for cap in known_settings.values():
                     if cap.setting.weekly_slot and owner_names.intersection(cap.owners):
                         objects.add(("weekly", cap.setting.weekly_slot))
-            # Each selected property revalidates its own installed selector
-            # in the grant. Only shared weekly links need a planning read.
-            observed = {name: fresh[name] for name in owners if name in fresh}
+            # A restored day records its value, not live timer ownership.
+            # Resolve the current reference pool once for explicitly selected
+            # historical programs, before planning their normal verified reads.
+            reference_candidates = (
+                {owner.name: owner.index for owner in profile.weekly_owners}
+                if recover_weekly_owners
+                else owners
+            )
+            observed = {
+                name: fresh[name] for name in reference_candidates if name in fresh
+            }
             remaining_owners = {
-                name: index for name, index in owners.items() if name not in observed
+                name: index
+                for name, index in reference_candidates.items()
+                if name not in observed
             }
             if remaining_owners:
                 observed.update(
@@ -2998,7 +3507,10 @@ class RelayParameters:
                 and status == previous.group_status
                 and module_flags == previous.module_flags
             )
-            if scope.rotate_inventory:
+            if resume is not None:
+                rotating, inventory_cursor = resume
+                names.update(rotating - scope.monitoring_disabled)
+            elif scope.rotate_inventory:
                 rotating, inventory_cursor = inventory_rotation(
                     profile, contracts, candidates, previous, scope, hints, new_names
                 )
@@ -3007,8 +3519,11 @@ class RelayParameters:
                 setting.name
                 for setting in contracts
                 if (
-                    setting.object_key(profile.address) in objects
-                    or setting.name in names
+                    setting.name in names
+                    or (
+                        setting.object_key(profile.address) in objects
+                        and not previous.discovery_suspended(setting.name)
+                    )
                 )
                 and setting.name in candidates
             }
@@ -3016,6 +3531,25 @@ class RelayParameters:
             settings = tuple(
                 setting for setting in contracts if setting.name in selected_names
             )
+            detached = set()
+            if recover_weekly_owners and reference_candidates:
+                references = {
+                    weekly_reference(observed, name, index)
+                    for name, index in reference_candidates.items()
+                }
+                if None not in references:
+                    known_links = {
+                        cap.setting.weekly_slot
+                        for cap in known_settings.values()
+                        if cap.owners
+                    }
+                    detached = {
+                        setting.name
+                        for setting in settings
+                        if setting.weekly_slot is not None
+                        and setting.weekly_slot not in references
+                        and setting.weekly_slot not in known_links
+                    }
             # Explicit dependency/recovery demand always wins over optional
             # monitoring. Suspended leaves retain history, not live authority.
             suspended = scope.monitoring_disabled - selected_names
@@ -3024,7 +3558,10 @@ class RelayParameters:
                 uid: cap
                 for uid, cap in previous.configuration.items()
                 if physical_owners.get(cap.device.address) == cap.device
-                and cap.setting.object_key(profile.address) not in objects
+                and (
+                    cap.setting.object_key(profile.address) not in objects
+                    or previous.discovery_suspended(cap.setting.name)
+                )
                 and cap.setting.name not in selected_names
                 and cap.setting.name not in invalidated
                 and cap.setting.name not in suspended
@@ -3048,6 +3585,14 @@ class RelayParameters:
                 selector_cursor=selector_cursor,
                 selector_total=selector_total,
                 inventory_cursor=inventory_cursor,
+                inventory_pending=(
+                    None if scope.rotate_inventory else previous.inventory_pending
+                ),
+                retry_counts={
+                    name: count
+                    for name, count in previous.retry_counts.items()
+                    if name not in invalidated
+                },
                 property_reasons={
                     **{
                         name: reason
@@ -3063,6 +3608,7 @@ class RelayParameters:
                         unobserved_names & known_names,
                         "requirements_not_confirmed",
                     ),
+                    **dict.fromkeys(detached, "inactive"),
                 },
             )
             completed = None
@@ -3156,14 +3702,24 @@ class RelayParameters:
         scoped = scope is not None and previous is not None
         if scoped and previous.controller != controller:
             raise VBusError("Controller identity changed during discovery")
+        recover_weekly_owners = scoped and any(
+            cap.setting.weekly_slot is not None
+            and not cap.owners
+            and (
+                cap.setting.name in scope.names
+                or ("weekly", cap.setting.weekly_slot) in scope.objects
+            )
+            for cap in previous.known_settings.values()
+        )
         local_plan = (
             scoped
-            and scope.names
+            and (scope.names or (scope.rotate_inventory and previous.inventory_pending))
             and not scope.relays
-            and not scope.rotate_inventory
+            and (not scope.rotate_inventory or previous.inventory_pending is not None)
             and not scope.objects
             and not scope.owners
             and not scope.recovery_relays
+            and not recover_weekly_owners
             and not previous.failed_objects
             and previous.profile == profile
             and previous.changeset is not None
@@ -3179,7 +3735,10 @@ class RelayParameters:
                 read_scoped if scoped else read,
             )
         )
-        snapshot, settings, hints, completed = yield operation
+        try:
+            snapshot, settings, hints, completed = yield operation
+        except ReadDeferred:
+            return previous
         changeset = snapshot.changeset
         configuration = dict(snapshot.configuration)
         reasons = dict(snapshot.property_reasons)
@@ -3271,8 +3830,17 @@ class RelayParameters:
         known_names = (
             {cap.setting.name for cap in previous.known_settings.values()}
             if previous is not None
+            and previous.controller == controller
+            and previous.changeset == changeset
             else set()
         )
+        retry_counts = dict(snapshot.retry_counts)
+        if (
+            not scoped
+            and previous is not None
+            and (previous.controller == controller and previous.changeset == changeset)
+        ):
+            retry_counts = dict(previous.retry_counts)
         selected = {setting.object_key(profile.address) for setting in settings}
         failed = dict.fromkeys(
             key
@@ -3289,11 +3857,40 @@ class RelayParameters:
             else None
         )
         invalidated = set()
+        attempted = set()
+        transport_failed = set()
+        known_by_object = {}
+        if previous is not None and known_names:
+            for cap in previous.known_settings.values():
+                key = cap.setting.object_key(profile.address)
+                known_by_object.setdefault(key, set()).add(cap.setting.name)
 
         def invalidate(changed):
             if changed:
                 dependents, _, _ = prior_live.affected_configuration(*changed)
                 invalidated.update(dependents | changed)
+                for name in dependents | changed:
+                    retry_counts.pop(name, None)
+
+        def settled(name):
+            return (
+                reasons.get(name)
+                in ("inactive", "monitoring_disabled", "layout_mismatch")
+                or retry_counts.get(name, 0) >= PROPERTY_RETRY_LIMIT
+            )
+
+        def remaining_failures():
+            live = {cap.setting.name for cap in configuration.values()}
+            return tuple(
+                key
+                for key in failed
+                if key in transport_failed
+                or not (known_by_object.get(key, set()) & attempted)
+                or any(
+                    name not in live and not settled(name)
+                    for name in known_by_object[key]
+                )
+            )
 
         if prior_live is not None:
             changed = set()
@@ -3310,7 +3907,7 @@ class RelayParameters:
                     changed.add(name)
             invalidate(changed)
 
-        def checkpoint():
+        def checkpoint(*, deferred=False):
             # Unattempted live observations retain their original stamps.
             # Never revive a historical capability or one whose dependency
             # has just changed. Completed grants replace their entire scope.
@@ -3322,6 +3919,19 @@ class RelayParameters:
                 and cap.setting.name not in invalidated
                 and reasons.get(cap.setting.name) != "inactive"
             }
+            pending_failures = {
+                setting.object_key(profile.address)
+                for setting in settings
+                if setting.name in pending_names
+            }
+            retained_failures = tuple(
+                dict.fromkeys(
+                    [
+                        *remaining_failures(),
+                        *(key for key in prior_failures if key in pending_failures),
+                    ]
+                )
+            )
             return replace(
                 snapshot,
                 configuration={**waiting, **configuration},
@@ -3329,13 +3939,21 @@ class RelayParameters:
                     **{uid: prior_live.last_observation(uid)[1] for uid in waiting},
                     **times,
                 },
-                incomplete=True,
-                failed_objects=tuple(failed),
+                incomplete=bool(retained_failures) if deferred else True,
+                failed_objects=retained_failures if deferred else remaining_failures(),
+                retry_counts=dict(retry_counts),
                 property_reasons=dict(reasons),
                 # A foreground action can supersede this scan between grants.
                 # Only the final result commits the background rotation cursor.
                 inventory_cursor=(
                     previous.inventory_cursor if previous is not None else None
+                ),
+                inventory_pending=(
+                    (frozenset(pending_names), snapshot.inventory_cursor)
+                    if deferred and scoped and scope.rotate_inventory
+                    else previous.inventory_pending
+                    if previous is not None
+                    else None
                 ),
             )
 
@@ -3354,7 +3972,11 @@ class RelayParameters:
                         partial(checked_read, batch=batch, weekly=weekly_read),
                     )
                     stamp = datetime.now(UTC)
+            except ReadDeferred:
+                pending_names.update(setting.name for setting in batch)
+                return checkpoint(deferred=True)
             except VBusTransientError as error:
+                transport_failed.update(grant_objects(batch))
                 # Keep completed observations; unread controls remain
                 # historical. Commissioned refreshes stop after the first
                 # channel fault instead of continuing optional grants.
@@ -3396,30 +4018,63 @@ class RelayParameters:
                 configuration.update(observed)
                 reasons.update(quality)
                 times.update(dict.fromkeys(observed, stamp))
-                # A correlated refusal of a previously confirmed property is
-                # a local failure, not proof of absence. Reuse the bounded
-                # object recovery queue, without discarding healthy siblings.
-                # An unknown catalogue property or a known inactive property
-                # must not generate an endless retry workload.
-                for setting in batch:
-                    if setting.name in known_names and quality.get(setting.name) in (
-                        "read_refused",
-                        "parameter_unavailable",
+                # An attempted known property without verified readback
+                # remains P1. Only a proven invalid contract ends that demand.
+                observed_names = {cap.setting.name for cap in observed.values()}
+                batch_names = {setting.name for setting in batch}
+                attempted.update(batch_names)
+                for name in batch_names & known_names:
+                    if name in observed_names or reasons.get(name) in (
+                        "inactive",
+                        "monitoring_disabled",
+                        "layout_mismatch",
                     ):
+                        retry_counts.pop(name, None)
+                    else:
+                        retry_counts[name] = retry_counts.get(name, 0) + 1
+                for setting in batch:
+                    if (
+                        setting.name not in known_names
+                        or setting.name in observed_names
+                    ):
+                        continue
+                    reasons.setdefault(setting.name, "requirements_not_confirmed")
+                    if not settled(setting.name):
                         failed.setdefault(setting.object_key(profile.address), None)
             if progressive and index + 1 < len(grants):
                 yield checkpoint()
+        # Selection may not produce a weekly grant when its owner references
+        # were refused or unresolved. Keep that admitted property in the same
+        # bounded failed-object rotation, rather than losing its P1 demand.
+        live_names = {cap.setting.name for cap in configuration.values()}
+        for setting in settings:
+            if setting.name in known_names - live_names:
+                reasons.setdefault(setting.name, "requirements_not_confirmed")
+                if not settled(setting.name):
+                    failed.setdefault(setting.object_key(profile.address), None)
+        if scoped:
+            for name in (scope.names & known_names) - live_names:
+                reasons.setdefault(name, "requirements_not_confirmed")
+        remaining = remaining_failures()
         return replace(
             snapshot,
             configuration=configuration,
             observation_times=times,
-            incomplete=bool(failed),
-            failed_objects=tuple(failed),
+            incomplete=bool(remaining),
+            failed_objects=remaining,
+            retry_counts=retry_counts,
             property_reasons=reasons,
         )
 
     def read_configuration_batch(
-        self, telemetry, controller, names, changeset, packed=None, stable=None
+        self,
+        telemetry,
+        controller,
+        names,
+        changeset,
+        packed=None,
+        stable=None,
+        probe_gap=None,
     ):
         """One bounded read batch using the existing session and identity gates."""
         inventory = device_inventory(telemetry)
@@ -3451,7 +4106,9 @@ class RelayParameters:
                 **({"stable": stable} if stable else {}),
             )
 
-        observations = self._read_only_session(profile.address, read)
+        observations = self._read_only_session(
+            profile.address, read, probe_gap=probe_gap
+        )
         return {name: observations[name] for name in names}
 
     def set_configuration(

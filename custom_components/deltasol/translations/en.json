@@ -35,20 +35,20 @@
       "options": {
         "description": "Configuration of your Resol device:",
         "data": {
-          "scan_interval": "Scan interval (seconds)"
+          "scan_interval": "Minimum HTTP polling interval (seconds)"
         },
         "data_description": {
-          "scan_interval": "Defines update frequency. Optional and in seconds. Defaults to '300' (5 min), minimum value is '5' (5 sec)."
+          "scan_interval": "0 = Automatic. Set a higher interval only to limit ordinary HTTP polling."
         }
       },
       "dl23options": {
         "description": "Configuration of your Resol DL2/DL3 device:",
         "data": {
-          "scan_interval": "Scan interval (seconds)",
+          "scan_interval": "Minimum HTTP polling interval (seconds)",
           "api_key": "API key"
         },
         "data_description": {
-          "scan_interval": "Defines update frequency. Optional and in seconds. Defaults to '300' (5 min), minimum value is '5' (5 sec).",
+          "scan_interval": "0 = Automatic. Set a higher interval only to limit ordinary HTTP polling.",
           "api_key": "Applies the filter defined on the DL2/DL3. Use the ID of the filter defined on the Resol DL2/DL3 here."
         }
       }
@@ -63,14 +63,18 @@
           "enable_dashboard": "Enable RESOL dashboard",
           "show_engineering": "Show Engineering tab",
           "keep_connected": "Keep VBus connection open",
-          "periodic_vbus_performance_test": "Weekly VBus performance test"
+          "periodic_vbus_performance_test": "Periodic communication recalibration",
+          "scan_interval": "Minimum HTTP polling interval (seconds)",
+          "vbus_maximum_load": "Maximum VBus communication load (%)"
         },
         "data_description": {
           "vbus_password": "Separate from the HTTP/web password. Set it in the RESOL gateway's Remote access configuration.",
           "enable_dashboard": "One optional sidebar application for all enabled RESOL installations.",
           "show_engineering": "Administrator-only engineering tools in the same dashboard.",
-          "keep_connected": "Reuse the TCP connection for read operations; release the bus after each grant and close after 10 seconds idle. Writes retain independent connection verification.",
-          "periodic_vbus_performance_test": "Run a bounded read-only test on the existing parameter connection every seven days, after normal control and telemetry work."
+          "keep_connected": "Reuse the TCP connection for reads; the bus is released after each grant. Idle timeout is determined by commissioning.",
+          "periodic_vbus_performance_test": "Run bounded read-only communication measurements every seven days, after normal control and telemetry work.",
+          "scan_interval": "0 = Automatic. Set a higher interval only to limit ordinary HTTP polling.",
+          "vbus_maximum_load": "0 = Automatic. Set a target of 10, 20, 30 or 50% for ordinary/background work. Necessary control and recovery retain priority; individual grants may exceed the target."
         }
       }
     }
@@ -188,7 +192,7 @@
         "name": "Discover configuration (start/pause/resume)"
       },
       "vbus_performance_test": {
-        "name": "Run VBus performance test"
+        "name": "Recalibrate communication"
       }
     },
     "text": {

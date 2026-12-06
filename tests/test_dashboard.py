@@ -511,7 +511,7 @@ class DashboardTests(unittest.TestCase):
         )
         runtime = SimpleNamespace(
             coordinator=coordinator,
-            relay_coordinator=coordinator,
+            vbus_coordinator=coordinator,
             capture_listeners=set(),
         )
         entry = SimpleNamespace(

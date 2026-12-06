@@ -35,20 +35,20 @@
       "options": {
         "description": "Configuration de votre appareil Resol:",
         "data": {
-          "scan_interval": "Intervalle de balayage (secondes)"
+          "scan_interval": "Intervalle HTTP minimal (secondes)"
         },
         "data_description": {
-          "scan_interval": "Définit la fréquence de mise à jour. Facultatif et en secondes. La valeur par défaut est « 300 » (5 min), la valeur minimale est « 5 » (5 s)."
+          "scan_interval": "0 = Automatique. Augmenter cet intervalle uniquement pour limiter les interrogations HTTP normales."
         }
       },
       "dl23options": {
         "description": "Configuration de votre appareil Resol DL2/DL3:",
         "data": {
-          "scan_interval": "Intervalle de balayage (secondes)",
+          "scan_interval": "Intervalle HTTP minimal (secondes)",
           "api_key": "API key"
         },
         "data_description": {
-          "scan_interval": "Définit la fréquence de mise à jour. Facultatif et en secondes. La valeur par défaut est « 300 » (5 min), la valeur minimale est « 5 » (5 s).",
+          "scan_interval": "0 = Automatique. Augmenter cet intervalle uniquement pour limiter les interrogations HTTP normales.",
           "api_key": "Applique le filtre défini sur DL2/DL3. Utilisez ici l'ID du filtre défini sur Resol DL2/DL3."
         }
       }
@@ -63,14 +63,18 @@
           "enable_dashboard": "Activer le tableau de bord RESOL",
           "show_engineering": "Afficher l’onglet Engineering",
           "keep_connected": "Maintenir la connexion VBus ouverte",
-          "periodic_vbus_performance_test": "Test de performance VBus hebdomadaire"
+          "periodic_vbus_performance_test": "Réétalonnage périodique de la communication",
+          "scan_interval": "Intervalle HTTP minimal (secondes)",
+          "vbus_maximum_load": "Charge de communication VBus maximale (%)"
         },
         "data_description": {
           "vbus_password": "Distinct du mot de passe HTTP/web. Configurez-le dans les paramètres d'accès distant de la passerelle RESOL.",
           "enable_dashboard": "Une seule application latérale pour toutes les installations RESOL activées.",
           "show_engineering": "Outils techniques réservés aux administrateurs dans le même tableau de bord.",
-          "keep_connected": "Réutiliser la connexion TCP pour les lectures ; libérer le bus après chaque accès et fermer après 10 secondes d'inactivité. Les écritures conservent une vérification indépendante de la connexion.",
-          "periodic_vbus_performance_test": "Exécuter tous les sept jours un test limité en lecture seule via la connexion de paramètres existante, après les commandes et mesures normales."
+          "keep_connected": "Réutiliser la connexion TCP pour les lectures. Le bus est libéré après chaque accès. Le délai d’inactivité est déterminé automatiquement.",
+          "periodic_vbus_performance_test": "Exécuter tous les sept jours des mesures de communication limitées en lecture seule, après les commandes et mesures normales.",
+          "scan_interval": "0 = Automatique. Augmenter cet intervalle uniquement pour limiter les interrogations HTTP normales.",
+          "vbus_maximum_load": "0 = Automatique. Objectif de 10, 20, 30 ou 50 % pour le trafic ordinaire. Les commandes et la récupération nécessaires restent prioritaires ; un accès peut dépasser l’objectif."
         }
       }
     }
@@ -188,7 +192,7 @@
         "name": "Découvrir la configuration (démarrer/pause/reprendre)"
       },
       "vbus_performance_test": {
-        "name": "Lancer le test de performance VBus"
+        "name": "Réétalonner la communication"
       }
     },
     "text": {

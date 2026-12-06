@@ -308,13 +308,55 @@ class TelemetryContinuityTests(unittest.TestCase):
             )
         self.assertFalse(unresolved(plan, {}))
 
+    def test_all_configuration_platforms_use_the_existing_vbus_owner(self):
+        path = SENSOR_SOURCE.with_name("configuration_entity.py")
+        method = next(
+            node
+            for node in ast.parse(path.read_text(encoding="utf-8")).body
+            if isinstance(node, ast.FunctionDef)
+            and node.name == "register_configuration_entities"
+        )
+        namespace = {"callback": lambda fn: fn}
+        exec(  # noqa: S102
+            compile(ast.Module(body=[method], type_ignores=[]), str(path), "exec"),
+            namespace,
+        )
+        register = namespace["register_configuration_entities"]
+        for kind in ("select", "number", "switch", "text"):
+            with self.subTest(kind=kind):
+                capability = SimpleNamespace(setting=SimpleNamespace(kind=kind))
+                owner = SimpleNamespace(
+                    data=SimpleNamespace(known_settings={"uid": capability}),
+                    async_add_listener=Mock(),
+                )
+                entry = SimpleNamespace(
+                    runtime_data=SimpleNamespace(vbus_coordinator=owner),
+                    async_on_unload=Mock(),
+                )
+                add = Mock()
+                entity = SimpleNamespace(unique_id="uid")
+                factory = Mock(return_value=entity)
+                register(entry, add, kind, factory)
+                factory.assert_called_once_with(owner, capability)
+                add.assert_called_once_with([entity])
+                listener = owner.async_add_listener.call_args.args[0]
+                listener()
+                add.assert_called_once()
+                entry.async_on_unload.assert_called_once_with(
+                    owner.async_add_listener.return_value
+                )
+        # HTTP-only entries retain the same telemetry and no parameter owner.
+        entry.runtime_data.vbus_coordinator = None
+        add.reset_mock()
+        register(entry, add, "select", factory)
+        add.assert_not_called()
+
     def test_inventory_invalidation_requires_complete_revalidation(self):
         tree = ast.parse(SENSOR_SOURCE.with_name("__init__.py").read_text())
         relay = next(
             node
             for node in tree.body
-            if isinstance(node, ast.ClassDef)
-            and node.name == "DeltasolRelayCoordinator"
+            if isinstance(node, ast.ClassDef) and node.name == "DeltasolVBusCoordinator"
         )
         methods = [
             node
@@ -1072,6 +1114,41 @@ class TelemetryContinuityTests(unittest.TestCase):
         unknown = conflict._replace(packet_at=None)
         self.assertEqual(current(previous, {"a": unknown}), {"a": unknown})
 
+    def test_cached_http_does_not_replace_verified_vbus_history(self):
+        _, reconcile = load_sensor_properties()
+        endpoint = namedtuple(
+            "Endpoint",
+            "product_details value unit bus_src bus_dest packet_at "
+            "parameter_mapping http_packet_at",
+        )
+        vbus = endpoint(
+            {"serial": "gateway"},
+            23.4,
+            "°C",
+            "controller",
+            "gateway",
+            None,
+            "7112/2734DABC/Sensor_Regler_S1_Wert_C/225",
+            INITIAL_TIME,
+        )
+        previous = {"a": (vbus, INITIAL_TIME)}
+        http = vbus._replace(
+            value=20, packet_at=UPDATE_TIME, parameter_mapping=None, http_packet_at=None
+        )
+        self.assertEqual(
+            reconcile(previous, {"a": http}, "gateway", UPDATE_TIME, stale={"a"}),
+            previous,
+        )
+        self.assertEqual(
+            reconcile(previous, {"a": http}, "gateway", UPDATE_TIME),
+            {"a": (http, UPDATE_TIME)},
+        )
+        foreign = http._replace(product_details={"serial": "different"})
+        self.assertEqual(
+            reconcile(previous, {"a": foreign}, "different", UPDATE_TIME, stale={"a"}),
+            {"a": (foreign, UPDATE_TIME)},
+        )
+
     def test_cached_packet_age_uses_gateway_delta_or_original_receipt(self):
         _, reconcile = load_sensor_properties()
         stale = reconcile.__globals__["stale_packet_keys"]
@@ -1537,6 +1614,16 @@ class DeltasolSensorRegressionTests(unittest.TestCase):
         current[full].packet_at = UPDATE_TIME
         self.assertEqual(select(current, live, ())[short], full)
         self.assertEqual(select(current, live, {full})[short], short)
+        # Invalid data cannot outrank a valid cached equivalent observation.
+        current[full].value = None
+        self.assertEqual(
+            select(current, live, {short}, allow_cached=True)[short], short
+        )
+        # An actually verified fallback still takes precedence over cached data.
+        self.assertEqual(
+            select(current, live, {short}, {full}, allow_cached=True)[short], full
+        )
+        current[full].value = 55
         current[full].unit = "W"
         self.assertNotIn(short, ns["telemetry_equivalence_groups"](current, {})[0])
 
@@ -1573,6 +1660,7 @@ class DeltasolSensorRegressionTests(unittest.TestCase):
 
     def test_verified_fallback_uses_original_sensor_and_source_mapping(self):
         sensor = self.make_sensor({}, unit="°C")
+        original_identity = (sensor.unique_id, sensor.data_key, sensor._unit)
         endpoint = SimpleNamespace(
             value=23.4,
             unit="°C",
@@ -1606,6 +1694,38 @@ class DeltasolSensorRegressionTests(unittest.TestCase):
         self.assertEqual(attrs["freshness"], "cached")
         self.assertIsNone(attrs["observed_at"])
         self.assertEqual(sensor._last_observed_value, 23.4)
+        self.assertEqual(attrs["last_observed_value"], 23.4)
+        self.assertEqual(attrs["last_observed_at"], UPDATE_TIME.isoformat())
+        self.assertEqual(attrs["last_observed_source"], "vbus")
+        self.assertEqual(
+            attrs["last_observed_source_mapping"], endpoint.parameter_mapping
+        )
+        # Historical restoration alone must not grant live fallback authority.
+        sensor.coordinator.last_update_success = False
+        self.assertFalse(sensor.available)
+        self.assertIsNone(sensor.native_value)
+        attrs = sensor.extra_state_attributes
+        self.assertEqual(attrs["source"], "vbus")
+        self.assertEqual(attrs["observed_at"], UPDATE_TIME.isoformat())
+        self.assertEqual(attrs["last_observed_value"], 23.4)
+        # A new compatible HTTP observation renews value and metadata together.
+        sensor.coordinator.last_update_success = True
+        sensor.coordinator.stale_http_keys.clear()
+        received = UPDATE_TIME + timedelta(seconds=1)
+        sensor.coordinator.telemetry_observations = self.reconcile(
+            sensor.coordinator.telemetry_observations,
+            sensor.coordinator.data,
+            "gateway",
+            received,
+        )
+        attrs = sensor.extra_state_attributes
+        self.assertEqual(sensor.native_value, 14)
+        self.assertEqual(attrs["source"], "http")
+        self.assertEqual(attrs["observed_at"], received.isoformat())
+        self.assertNotIn("last_observed_source", attrs)
+        self.assertEqual(
+            (sensor.unique_id, sensor.data_key, sensor._unit), original_identity
+        )
 
     def test_alternative_route_requires_missing_or_invalid_exact_temperature(self):
         namespace = self.reconcile.__globals__

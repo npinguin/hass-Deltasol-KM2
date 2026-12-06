@@ -35,20 +35,20 @@
       "options": {
         "description": "Konfiguration deines Resol Gerätes:",
         "data": {
-          "scan_interval": "Aktualisierungsintervall (Sekunden)"
+          "scan_interval": "Minimales HTTP-Abfrageintervall (Sekunden)"
         },
         "data_description": {
-          "scan_interval": "Definiert die Aktualisierungshäufigkeit. Optional und in Sekunden. Standard ist '300' (5 min), der Mindestwert beträgt '5' (5 sek)."
+          "scan_interval": "0 = Automatisch. Ein höheres Intervall begrenzt nur die normalen HTTP-Abfragen."
         }
       },
       "dl23options": {
         "description": "Konfiguration deines Resol DL2/DL3 Gerätes:",
         "data": {
-          "scan_interval": "Aktualisierungsintervall (Sekunden)",
+          "scan_interval": "Minimales HTTP-Abfrageintervall (Sekunden)",
           "api_key": "API Filter"
         },
         "data_description": {
-          "scan_interval": "Definiert die Aktualisierungshäufigkeit. Optional und in Sekunden. Standard ist '300' (5 min), der Mindestwert beträgt '5' (5 sek).",
+          "scan_interval": "0 = Automatisch. Ein höheres Intervall begrenzt nur die normalen HTTP-Abfragen.",
           "api_key": "Wendet den auf dem DL2/DL3 definierten Filter an. Verwende hier die ID des auf dem Resol DL2/DL3 definierten Filters."
         }
       }
@@ -63,14 +63,18 @@
           "enable_dashboard": "RESOL-Dashboard aktivieren",
           "show_engineering": "Engineering-Register anzeigen",
           "keep_connected": "VBus-Verbindung offen halten",
-          "periodic_vbus_performance_test": "Wöchentlicher VBus-Leistungstest"
+          "periodic_vbus_performance_test": "Regelmäßige Kommunikationskalibrierung",
+          "scan_interval": "Minimales HTTP-Abfrageintervall (Sekunden)",
+          "vbus_maximum_load": "Maximale VBus-Kommunikationslast (%)"
         },
         "data_description": {
           "vbus_password": "Separat vom HTTP/Web-Passwort. In der Fernzugriff-Konfiguration des RESOL-Gateways einstellen.",
           "enable_dashboard": "Eine optionale Seitenleisten-Anwendung für alle aktivierten RESOL-Anlagen.",
           "show_engineering": "Engineering nur für Administratoren im selben Dashboard.",
-          "keep_connected": "TCP-Verbindung für Lesevorgänge wiederverwenden; Bus nach jedem Zugriff freigeben und nach 10 Sekunden Inaktivität trennen. Schreibvorgänge behalten die unabhängige Verbindungsprüfung.",
-          "periodic_vbus_performance_test": "Alle sieben Tage einen begrenzten Nur-Lese-Test über die vorhandene Parameterverbindung nach der normalen Steuerung und Messung ausführen."
+          "keep_connected": "TCP-Verbindung für Lesevorgänge wiederverwenden. Der Bus wird nach jedem Zugriff freigegeben. Die Leerlaufzeit wird automatisch ermittelt.",
+          "periodic_vbus_performance_test": "Alle sieben Tage begrenzte Nur-Lese-Kommunikationsmessungen nach der normalen Steuerung und Messung ausführen.",
+          "scan_interval": "0 = Automatisch. Ein höheres Intervall begrenzt nur die normalen HTTP-Abfragen.",
+          "vbus_maximum_load": "0 = Automatisch. Zielwert für Hintergrundverkehr: 10, 20, 30 oder 50 %. Notwendige Steuerung und Wiederherstellung haben Vorrang; ein einzelner Zugriff kann den Zielwert überschreiten."
         }
       }
     }
@@ -188,7 +192,7 @@
         "name": "Konfiguration erkennen (Start/Pause/Fortsetzen)"
       },
       "vbus_performance_test": {
-        "name": "VBus-Leistungstest starten"
+        "name": "Kommunikation neu kalibrieren"
       }
     },
     "text": {
