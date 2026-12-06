@@ -9128,6 +9128,123 @@ class ActionCompletionTests(unittest.IsolatedAsyncioTestCase):
                 refresh.assert_awaited_once()
 
 
+    async def test_auto_dependency_reconciliation_requires_fresh_readback(self):
+        path = (
+            Path(__file__).resolve().parents[1]
+            / "custom_components/deltasol/__init__.py"
+        )
+        method = next(
+            node
+            for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
+            if isinstance(node, ast.AsyncFunctionDef)
+            and node.name == "_async_confirm_action_dependencies"
+        )
+        identity = parameters.DeviceIdentity(0, 0x7112, "controller", "gateway")
+        setting = parameters_configuration.Setting(
+            "Target", 100, "Target", "switch", True
+        )
+        target = parameters_configuration.ConfigurationCapability(
+            setting, identity, identity, 123, 0
+        )
+        sibling = replace(
+            target, setting=replace(setting, name="Sibling", index=101)
+        )
+        uid = target.unique_id
+        stamp = datetime.now(UTC) - timedelta(seconds=1)
+        initial = parameters.RelayDiscovery(
+            None,
+            {},
+            {},
+            controller=identity,
+            changeset=123,
+            configuration={uid: target, sibling.unique_id: sibling},
+            observed_at=stamp,
+        )
+        previous = initial.invalidate_configuration({"Target"})
+        refresh = AsyncMock()
+        namespace = {
+            "asyncio": asyncio,
+            "HomeAssistantError": ValueError,
+            "VBusError": parameters.VBusError,
+            "VBusTransientError": parameters.VBusTransientError,
+            "ERROR_CODES": parameters.ERROR_CODES,
+            "RefreshScope": parameters.RefreshScope,
+            "find_profile": Mock(return_value=(None, identity)),
+            "refresh_relay_modes": refresh,
+        }
+        exec(  # noqa: S102
+            compile(ast.Module(body=[method], type_ignores=[]), str(path), "exec"),
+            namespace,
+        )
+        for fault in ("unresolved", "cached_owner", None):
+            with self.subTest(fault=fault):
+                if fault == "unresolved":
+                    result = replace(
+                        previous,
+                        property_reasons={"Target": "requirements_not_confirmed"},
+                    )
+                else:
+                    result = replace(
+                        previous,
+                        configuration={uid: target, sibling.unique_id: sibling},
+                        observation_times={
+                            uid: datetime.now(UTC),
+                            sibling.unique_id: stamp,
+                        },
+                        cached_selectors=(
+                            frozenset({"weekly"}) if fault else frozenset()
+                        ),
+                    )
+                refresh.reset_mock()
+                refresh.return_value = result
+                coordinator = SimpleNamespace(
+                    closing=False,
+                    runtime=SimpleNamespace(closing=False),
+                    data=previous,
+                    last_update_success=True,
+                    telemetry=SimpleNamespace(
+                        last_update_success=True, observed_inventory={}
+                    ),
+                    api=SimpleNamespace(
+                        parameter_transport_health=Mock(return_value={})
+                    ),
+                    _check_open=Mock(),
+                    _configuration_hints=Mock(return_value={}),
+                    _configuration_catalog=Mock(return_value=None),
+                    _pending_names={"Target", "Unrelated"},
+                    _pending_weekly_owners={"weekly"},
+                    _request_control_recovery=Mock(),
+                    async_set_update_error=Mock(),
+                    _publish_action=Mock(),
+                    _async_wait_action_entities=AsyncMock(),
+                )
+                confirm = namespace["_async_confirm_action_dependencies"]
+                if fault:
+                    with self.assertRaisesRegex(ValueError, "Mutation verified"):
+                        await confirm(coordinator, {"Target"}, {"weekly"})
+                    coordinator._request_control_recovery.assert_called_once_with(
+                        scoped=True
+                    )
+                    coordinator._async_wait_action_entities.assert_not_awaited()
+                    self.assertEqual(coordinator._pending_weekly_owners, {"weekly"})
+                else:
+                    await confirm(coordinator, {"Target"}, {"weekly"})
+                    coordinator._request_control_recovery.assert_not_called()
+                    coordinator._async_wait_action_entities.assert_awaited_once()
+                    self.assertFalse(coordinator._pending_weekly_owners)
+                self.assertEqual(
+                    coordinator._pending_names,
+                    {"Target", "Unrelated"} if fault == "unresolved" else {"Unrelated"},
+                )
+                published = coordinator._publish_action.call_args.args[0]
+                self.assertEqual(
+                    published.last_observation(sibling.unique_id),
+                    previous.last_observation(sibling.unique_id),
+                )
+                coordinator.async_set_update_error.assert_not_called()
+                refresh.assert_awaited_once()
+
+
 class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
     def coordinator(self, operation):
         async def execute(function, *args):
