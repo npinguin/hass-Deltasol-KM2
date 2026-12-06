@@ -165,6 +165,101 @@ class QualificationFixtureTests(unittest.TestCase):
         finally:
             peer.mode, peer.keep_connected, peer.grants, peer.writes = initial
 
+    def test_raw_protocol_console_exact_tcp_sequence_without_discovery(self):
+        peer = self.fixture["Peer"]
+        server_type = self.fixture["VBusServer"]
+        handler = self.fixture["VBusHandler"]
+        transport = importlib.import_module(f"{PACKAGE}.vbus")
+        script = "ACQUIRE\nGET CHANGESET\nSET 2019 4\nGET 2019\nSET 2019 2\nGET 2019\nRELEASE"
+        ((kind, commands),) = parameters.parse_protocol_test(script, raw_address=0x7112)
+        initial = (peer.mode, peer.keep_connected, peer.grants, peer.writes)
+        try:
+            peer.mode = 2
+            peer.keep_connected = True
+            with server_type(("127.0.0.1", 0), handler) as server:
+                thread = Thread(target=server.serve_forever, daemon=True)
+                thread.start()
+                try:
+                    with patch.object(transport, "VBUS_PORT", server.server_address[1]):
+                        owner = parameters.RelayParameters("127.0.0.1", "local-test")
+                        try:
+                            for cycle in range(2):
+                                row = {"steps": []}
+                                owner.raw_protocol_step(
+                                    0x7112,
+                                    kind,
+                                    commands,
+                                    True,
+                                    False,
+                                    Event(),
+                                    row,
+                                    1.5,
+                                )
+                                self.assertEqual(row["reused_tcp"], bool(cycle))
+                                self.assertEqual(row["mutation_requests"], 2)
+                                self.assertEqual(
+                                    row["acquisition"]["confirmed_grants"], 1
+                                )
+                                tx = [
+                                    transport.Datagram.decode(
+                                        bytes.fromhex(chunk["hex"])
+                                    )
+                                    for chunk in row["active"]["raw_chunks"]
+                                    if chunk["direction"] == "tx"
+                                ]
+                                self.assertEqual(
+                                    [(frame.command, frame.index) for frame in tx],
+                                    [
+                                        (0x0300, 0),
+                                        (0x0300, 0),
+                                        (0x0200, 2019),
+                                        (0x0300, 2019),
+                                        (0x0200, 2019),
+                                        (0x0300, 2019),
+                                        (0x0600, 0),
+                                    ],
+                                )
+                                self.assertEqual(
+                                    [
+                                        row["steps"][n]["response"]["value"]
+                                        for n in (2, 3, 4, 5)
+                                    ],
+                                    [4, 4, 2, 2],
+                                )
+                                self.assertNotIn(
+                                    "raw_chunks",
+                                    owner.transport_health()["last_wire_trace"],
+                                )
+                            self.assertEqual(
+                                owner.transport_health()["tcp_connections"], 1
+                            )
+                        finally:
+                            owner.close()
+                finally:
+                    server.shutdown()
+                    thread.join(timeout=3)
+            self.assertEqual(peer.grants - initial[2], 2)
+            self.assertEqual(peer.writes - initial[3], 4)
+            self.assertEqual(peer.mode, 2)
+            self.assertFalse(peer.owner.locked())
+        finally:
+            peer.mode, peer.keep_connected, peer.grants, peer.writes = initial
+
+    def test_raw_protocol_parser_preserves_exact_datagram(self):
+        wire = "aa127120002000037d08000000000034"
+        groups = parameters.parse_protocol_test(
+            f"ACQUIRE\nRAW {wire} 0x0100\nRELEASE", raw_address=0x7112
+        )
+        self.assertEqual(groups, (("grant", ((bytes.fromhex(wire), 0x0100),)),))
+        self.assertFalse(parameters.raw_mutation(bytes.fromhex(wire)))
+        for script in (
+            "ACQUIRE\nRAW aa00\nRELEASE",
+            "ACQUIRE\nSET 2019 4294967296\nRELEASE",
+            f"ACQUIRE\nRAW {wire}\nRELEASE",
+        ):
+            with self.subTest(script=script), self.assertRaises(ValueError):
+                parameters.parse_protocol_test(script, raw_address=0x7113)
+
     def test_protocol_console_validates_entire_sequence_before_admission(self):
         parse = parameters.parse_protocol_test
         self.assertEqual(

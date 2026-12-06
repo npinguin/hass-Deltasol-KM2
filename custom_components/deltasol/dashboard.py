@@ -1073,6 +1073,11 @@ async def ws_backup(hass, connection, msg):
         vol.Required("entry_id"): str,
         vol.Required("operation"): vol.In(("run", "stop")),
         vol.Optional("entity_id"): str,
+        vol.Optional("raw", default=False): bool,
+        vol.Optional("address", default="0x7112"): str,
+        vol.Optional("timeout", default=1.5): vol.All(
+            vol.Coerce(float), vol.Range(min=0.1, max=5)
+        ),
         vol.Optional("script"): vol.All(str, vol.Length(max=4096)),
         vol.Optional("repeats", default=1): vol.All(int, vol.Range(min=1, max=10)),
         vol.Optional("reuse", default=True): bool,
@@ -1095,6 +1100,35 @@ async def ws_protocol_test(hass, connection, msg):
         return
     if msg["operation"] == "stop":
         connection.send_result(msg["id"], {"stopping": relay.stop_protocol_test()})
+        return
+    if msg["raw"]:
+
+        def raw_guard():
+            if (
+                not engineering_enabled(entry, connection.user)
+                or entry.runtime_data is not runtime
+            ):
+                raise HomeAssistantError("Engineering is not enabled")
+
+        try:
+            raw_guard()
+            address = int(msg["address"], 0)
+            result = await relay.async_raw_protocol_test(
+                address,
+                msg.get("script", ""),
+                msg["repeats"],
+                msg["reuse"],
+                msg["isolate_http"],
+                msg["passive"],
+                msg["confirmed"],
+                msg["timeout"],
+                raw_guard,
+            )
+            raw_guard()
+        except (ValueError, VBusError, HomeAssistantError) as error:
+            connection.send_error(msg["id"], "protocol_test_rejected", str(error))
+            return
+        connection.send_result(msg["id"], result)
         return
     registered = er.async_get(hass).async_get(msg.get("entity_id", ""))
 
@@ -1136,12 +1170,8 @@ async def ws_protocol_test(hass, connection, msg):
             guard,
         )
         guard()
-    except (ValueError, VBusError, HomeAssistantError):
-        connection.send_error(
-            msg["id"],
-            "protocol_test_rejected",
-            "Test rejected or unavailable; check sequence and relay",
-        )
+    except (ValueError, VBusError, HomeAssistantError) as error:
+        connection.send_error(msg["id"], "protocol_test_rejected", str(error))
         return
     connection.send_result(msg["id"], result)
 

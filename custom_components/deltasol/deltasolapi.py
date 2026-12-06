@@ -480,6 +480,30 @@ class DeltasolApi:
             raise VBusError("VBus parameter access is not configured")
         return self._parameters.set_mode(telemetry, capability, option)
 
+    def raw_protocol_step(
+        self,
+        address,
+        kind,
+        commands,
+        reuse,
+        isolate_http,
+        passive,
+        stop,
+        result,
+        timeout,
+    ):
+        if not self.supports_parameter_access:
+            raise VBusError("VBus parameter access is not configured")
+        if (
+            passive
+            and (self.product or (self.product_details or {}).get("product")) != "km2"
+        ):
+            raise VBusError("Independent passive test requires KM2")
+        with self._http_lock if isolate_http else nullcontext():
+            return self._parameters.raw_protocol_step(
+                address, kind, commands, reuse, passive, stop, result, timeout
+            )
+
     def protocol_test_step(
         self,
         telemetry,
@@ -495,7 +519,10 @@ class DeltasolApi:
         """Use the same parameter owner; optionally exclude HTTP wire traffic."""
         if not self.supports_parameter_access:
             raise VBusError("VBus parameter access is not configured")
-        if passive and (self.product_details or {}).get("product") != "km2":
+        if (
+            passive
+            and (self.product or (self.product_details or {}).get("product")) != "km2"
+        ):
             raise VBusError("Independent passive test requires KM2")
         with self._http_lock if isolate_http else nullcontext():
             return self._parameters.protocol_test_step(

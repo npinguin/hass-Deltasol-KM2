@@ -744,7 +744,7 @@ test("protocol console requires Engineering and sends the selected bounded seque
   const s=p.protocolState();
   assert.ok(p.protocolView().includes("VBus Protocol Test"));
   assert.ok(p.protocolView().includes("select.relay"));
-  s.entity="select.relay";s.confirmed=true;s.script="ACQUIRE\nGET\nRELEASE";s.repeats=3;s.reuse=false;s.isolate=true;s.passive=true;
+  s.raw=false;s.entity="select.relay";s.confirmed=true;s.script="ACQUIRE\nGET\nRELEASE";s.repeats=3;s.reuse=false;s.isolate=true;s.passive=true;
   const calls=[];
   p._hass.callWS=async request=>{calls.push(request);return {status:"complete",steps:[{value:"Auto"}]};};
   await p.protocolAction();
@@ -764,4 +764,49 @@ test("protocol console requires Engineering and sends the selected bounded seque
   assert.equal(p.protocolView(),"");
   await p.protocolAction();
   assert.equal(calls.length,2);
+});
+
+
+test("protocol clipboard copies and pastes exact text without starting wire operations",async()=>{
+  const p=model(true,true);p.render=()=>{};
+  const s=p.protocolState(),calls=[];
+  p._hass.callWS=async()=>{throw new Error("unexpected wire action");};
+  const cb={writeText:async value=>calls.push(value),readText:async()=>"ACQUIRE\nGET CHANGESET\nRELEASE"};
+  await p.protocolClipboard("copy-script",cb);
+  assert.equal(calls[0],s.script);
+  s.confirmed=true;
+  await p.protocolClipboard("paste",cb);
+  assert.equal(s.script,"ACQUIRE\nGET CHANGESET\nRELEASE");
+  assert.equal(s.confirmed,false);
+  s.result={status:"complete",steps:[{cycle:1,kind:"grant",steps:[{command:"GET",value:"Auto"}]}]};
+  await p.protocolClipboard("copy-output",cb);
+  assert.deepEqual(JSON.parse(calls[1]),s.result);
+  s.running=true;await p.protocolClipboard("clear",cb);assert.ok(s.script);
+  s.running=false;await p.protocolClipboard("clear",cb);assert.equal(s.script,"");
+  assert.ok(p.protocolView().includes('data-protocol-clipboard="paste"'));
+});
+test("protocol console preserves original frames and structured websocket errors",async()=>{
+  const p=model(true,true);p.render=()=>{};
+  const s=p.protocolState();
+  s.entity="select.relay";s.confirmed=true;
+  const error={code:"unknown_error",message:"Observer failed",details:{phase:"handshake"}};
+  p._hass.callWS=async()=>{throw error;};
+  await p.protocolAction();
+  assert.deepEqual(JSON.parse(p.protocolTrace(s.result)),{status:"failed",error});
+  const result={status:"complete",steps:[{active:{raw_chunks:[{direction:"rx",hex:"aaff00"}],frames:[{disposition:"unmatched"}]}}]};
+  assert.deepEqual(JSON.parse(p.protocolTrace(result)),result);
+});
+
+
+test("raw protocol console starts without any relay, preserves raw address and timeout",async()=>{
+  const p=model(true,true);p.render=()=>{};
+  const s=p.protocolState(),calls=[];
+  assert.equal(s.raw,true);assert.equal(s.entity,"");assert.equal(s.confirmed,false);
+  assert.ok(p.protocolView().includes("data-protocol-run >"));
+  s.address="0x7112";s.timeout=2.3;s.script="ACQUIRE\nGET CHANGESET\nRELEASE";
+  p._hass.callWS=async request=>{calls.push(request);return {status:"complete",steps:[]};};
+  await p.protocolAction();
+  assert.equal(calls.length,1);assert.equal(calls[0].raw,true);
+  assert.equal(calls[0].entity_id,"");assert.equal(calls[0].address,"0x7112");
+  assert.equal(calls[0].timeout,2.3);assert.equal(calls[0].confirmed,false);
 });
