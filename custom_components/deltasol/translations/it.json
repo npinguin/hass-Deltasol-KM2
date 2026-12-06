@@ -62,8 +62,8 @@
           "vbus_password": "Password VBus per accesso remoto",
           "enable_dashboard": "Attiva il dashboard RESOL",
           "show_engineering": "Mostra la scheda Engineering",
-          "keep_connected": "Mantieni aperta la connessione VBus",
-          "vbus_command_only_test": "VBus attivo: solo comandi (test)",
+          "keep_connected": "Riutilizzo TCP (legacy)",
+          "vbus_command_only_test": "Engineering: solo comandi",
           "periodic_vbus_performance_test": "Ricalibrazione periodica della comunicazione",
           "scan_interval": "Intervallo HTTP minimo (secondi)",
           "vbus_maximum_load": "Carico massimo di comunicazione VBus (%)"
@@ -78,6 +78,17 @@
           "scan_interval": "0 = Automatico. Impostare un intervallo maggiore solo per limitare le normali richieste HTTP.",
           "vbus_maximum_load": "0 = Automatico. Obiettivo del 10, 20, 30 o 50% per il traffico ordinario. I comandi necessari e il ripristino mantengono la priorità; un singolo accesso può superare l’obiettivo."
         }
+      }
+    }
+  },
+  "selector": {
+    "vbus_maximum_load": {
+      "options": {
+        "0": "Automatico",
+        "10": "10 %",
+        "20": "20 %",
+        "30": "30 %",
+        "50": "50 %"
       }
     }
   },
