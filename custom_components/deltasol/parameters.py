@@ -3091,6 +3091,9 @@ class RelayParameters:
                     "release_recovered": bool(
                         real_session and session.release_recoveries
                     ),
+                    "release_offer": (
+                        session.release_offer if real_session else None
+                    ),
                     "phase_seconds": {k: round(v, 3) for k, v in phases.items()},
                 },
             ),
@@ -3238,30 +3241,40 @@ class RelayParameters:
                 self._health = {**self._health, "last_inter_grant_seconds": inter_grant}
 
     def _read_only_session(self, address, operation, *, probe_gap=None):
-        """One bounded same-connection resync after a confirmed release."""
-        with self._session(
-            address, acquire=False, reuse=True, probe_gap=probe_gap
-        ) as session:
-            session.read_resync_attempts = 0
-            session.read_resync_successes = 0
+        """One bounded read-only resync on a fresh TCP reply epoch."""
+        resync = False
+        with self._lock:
             try:
-                with session.bus(address), session.read_only_lookup_cache():
-                    result = operation(session)
-            except VBusTransientError as error:
-                if (
-                    error.phase != "response"
-                    or session.release_failed is not False
-                    or session.release_confirmation
-                    not in ("controller_offer", "controller_live_packet")
-                ):
+                with self._session(
+                    address, acquire=False, reuse=True, probe_gap=probe_gap
+                ) as session:
+                    try:
+                        with session.bus(address), session.read_only_lookup_cache():
+                            return operation(session)
+                    except VBusTransientError as error:
+                        resync = (
+                            error.phase == "response"
+                            and session.release_failed is False
+                            and session.release_confirmation
+                            in ("controller_offer", "controller_live_packet")
+                        )
+                        if resync:
+                            session.read_resync_attempts += 1
+                        # The failed session closes before another grant.
+                        raise
+            except VBusTransientError:
+                if not resync:
                     raise
-                session.read_resync_attempts += 1
-                # The earlier bus grant has ended. Await a new offer, then
-                # restart the entire read-only operation, not just one value.
+            # A release alone cannot disambiguate a delayed same-key reply.
+            # Restart the entire read-only operation on a new socket, never
+            # replay any mutation or transfer an uncertain grant.
+            with self._session(
+                address, acquire=False, reuse=True, probe_gap=probe_gap
+            ) as session:
                 with session.bus(address), session.read_only_lookup_cache():
                     result = operation(session)
                 session.read_resync_successes += 1
-            return result
+                return result
 
     def discover(
         self,
@@ -4424,7 +4437,8 @@ class RelayParameters:
                     profile.address, reuse=True, mutation=True
                 ) as session:
                     try:
-                        current = current_contract(session, wanted)
+                        with session.read_only_lookup_cache():
+                            current = current_contract(session, wanted)
                     except ConfigurationConstraintRejected as error:
                         # A rejected request has not written anything. Let the
                         # context manager prove release before reporting it.

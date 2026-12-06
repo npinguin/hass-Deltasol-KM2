@@ -16,6 +16,7 @@ SELF_ADDRESS = 0x0020
 VBUS_PORT = 7053
 CONTROLLER_INACTIVITY_SECONDS = 10
 OFFER_WINDOW_SECONDS = 0.4
+MASTER_CONTACT_SECONDS = 8
 READER_SOCKET_TIMEOUT = 0.5
 MAX_PENDING_FRAMES = 256
 
@@ -302,6 +303,12 @@ class VBusSession:
         self._read_lookup_cache = None
         self._initial_changeset = None
         self._offer_received = None
+        self._master_address = None
+        self._target_address = None
+        self._master_contacted_at = None
+        # A retry can leave another reply in flight on this TCP connection.
+        # It is not safe to use that reply for a later independent request.
+        self._ambiguous_replies = []
         self.reset_operation_metrics()
 
     def reset_operation_metrics(self):
@@ -320,6 +327,7 @@ class VBusSession:
         self.other_live_packets = 0
         self.other_release_offers = 0
         self.release_confirmation = None
+        self.release_offer = None
         self.release_failed = False
         self.acquisition_stats = None
         self._acquiring = False
@@ -390,7 +398,12 @@ class VBusSession:
     def prepare_for_grant(self):
         """Check the retained socket; do not drain or reset its reader."""
         with self._reader_condition:
-            if self._reader_error is not None or self._reader_stopping:
+            if (
+                self._reader_error is not None
+                or self._reader_stopping
+                or self._ambiguous_replies
+            ):
+                # A positively released grant is not a TCP reply epoch reset.
                 raise VBusTransientError("VBus connection closed", "receive")
             self._not_before = None
 
@@ -504,9 +517,22 @@ class VBusSession:
         *,
         replies=(0x0100,),
         acquisition=False,
+        master_contact=False,
     ):
         """Correlate replies; only established read requests may retransmit."""
         self._initial_changeset = None
+        if (
+            not acquisition
+            and not master_contact
+            and self._master_address is not None
+            and self._master_address != self._target_address
+            and address == self._target_address
+            and monotonic() - self._master_contacted_at >= MASTER_CONTACT_SECONDS
+        ):
+            # Java customizer contacts a distinct offering master periodically.
+            # Only a positively supplied master/target route may use this path.
+            self.request(self._master_address, 0x0300, master_contact=True)
+            self._master_contacted_at = monotonic()
         mutating = command & 0xFF80 in (0x0200, 0x0400, 0x1500) or command in (
             0x1400,
             0x1402,
@@ -515,7 +541,13 @@ class VBusSession:
         read_only = command in (0x1100, 0x1300) or command & 0xFF80 == 0x0300
         # The offer window is not a reusable grant. The initial changeset
         # request is sent once; a missed response requires passive recovery.
-        timeouts = (0.5,) if acquisition else (0.5, 1.0, 1.5) if read_only else (1.5,)
+        timeouts = (
+            (0.5,)
+            if acquisition or master_contact
+            else (0.5, 1.0, 1.5)
+            if read_only
+            else (1.5,)
+        )
         frame = Datagram(address, SELF_ADDRESS, command, index, value).encode()
 
         def matches(packet):
@@ -528,6 +560,16 @@ class VBusSession:
                     if command == 0x1100
                     else command == 0x1300 or packet.index == index
                 )
+            )
+
+        if any(matches(packet) for packet in self._ambiguous_replies):
+            # Neither a GET nor a SET ACK contains a wire transaction ID.
+            # Do not transmit another matching command on this connection.
+            raise VBusTransientError(
+                "VBus parameter response failed",
+                "response",
+                command=command,
+                index=index,
             )
 
         for attempt, timeout in enumerate(timeouts):
@@ -551,7 +593,13 @@ class VBusSession:
                     "VBus command send failed", "send", command=command, index=index
                 ) from error
             try:
-                return self.receive_matching(matches, timeout)
+                reply = self.receive_matching(matches, timeout)
+                if attempt:
+                    # Even a successful retry may leave an older same-key
+                    # reply outstanding. A different key can still be read,
+                    # but later grants require a fresh connection.
+                    self._ambiguous_replies.append(reply)
+                return reply
             except (OSError, VBusError) as error:
                 if mutating:
                     raise VBusError("VBus write outcome uncertain") from error
@@ -715,6 +763,11 @@ class VBusSession:
                         SELF_ADDRESS,
                     ):
                         self.release_confirmation = "controller_offer"
+                        self.release_offer = {
+                            "source": frame.source,
+                            "destination": frame.destination,
+                            "received_at_monotonic": self._last_frame_received_at,
+                        }
                         return
                     self.other_release_offers += 1
             elif isinstance(frame, Packet) and frame.source == address:
@@ -726,15 +779,22 @@ class VBusSession:
                 self.other_live_packets += 1
 
     @contextmanager
-    def bus(self, address):
-        """Acquire by a correlated changeset response, not by an offer alone."""
+    def bus(self, address, *, master_address=None):
+        """Acquire the verified offering master for an explicit parameter target.
+
+        The caller must positively identify a distinct master before using
+        it. The default retains the existing same-controller route.
+        """
+        master = address if master_address is None else master_address
         self._initial_changeset = None
         started = monotonic()
-        self._acquisition_address = address
+        self._acquisition_address = master
         self.prepare_for_grant()
         received_before = self._reader_bytes
         self.acquisition_stats = {
             "received_bytes": len(self.buffer) if self._reader is None else 0,
+            "master_address": master,
+            "target_address": address,
             "controller_live_headers": 0,
             "other_live_headers": 0,
             "non_offer_datagrams": 0,
@@ -748,7 +808,7 @@ class VBusSession:
         def offered(packet):
             if packet.command != 0x0500:
                 key = "non_offer_datagrams"
-            elif packet.source != address:
+            elif packet.source != master:
                 key = "other_source_offers"
             elif packet.destination not in (0, SELF_ADDRESS):
                 key = "other_destination_offers"
@@ -782,14 +842,14 @@ class VBusSession:
             self.phase_seconds["acquire"] = monotonic() - started
         started = monotonic()
         try:
-            changeset = self.request(address, 0x0300, acquisition=True).value
+            changeset = self.request(master, 0x0300, acquisition=True).value
         except (OSError, VBusError) as error:
             # The first request might have arrived but the response may be
             # lost. Do not transmit a release or any other request on assumed
             # ownership. The controller returns after inactivity; observe
             # normal traffic before the outer owner can open another grant.
             try:
-                self._wait_for_master(address, CONTROLLER_INACTIVITY_SECONDS)
+                self._wait_for_master(master, CONTROLLER_INACTIVITY_SECONDS)
             except (OSError, VBusError):
                 pass
             else:
@@ -803,21 +863,27 @@ class VBusSession:
             ) from error
         self.phase_seconds["grant_confirmation"] = monotonic() - started
         self.acquisition_stats["confirmed_grants"] = 1
-        self._initial_changeset = (address, changeset)
+        self._initial_changeset = (master, changeset)
+        self._master_address = master
+        self._target_address = address
+        self._master_contacted_at = monotonic()
         try:
             yield self
         except BaseException as error:
             self.phase_seconds["operation"] = monotonic() - started
             try:
-                self._release(address)
+                self._release(master)
             except (OSError, VBusError):
                 error.add_note("VBus bus release also failed")
             raise
         else:
             self.phase_seconds["operation"] = monotonic() - started
-            self._release(address)
+            self._release(master)
         finally:
             self._initial_changeset = None
+            self._master_address = None
+            self._target_address = None
+            self._master_contacted_at = None
             self.grant_intervals.append((started, monotonic()))
 
     def _release(self, address):
@@ -830,6 +896,7 @@ class VBusSession:
         started = monotonic()
         self.release_failed = True
         self.release_confirmation = None
+        self.release_offer = None
         self.other_live_packets = 0
         self.other_release_offers = 0
         last_send = started

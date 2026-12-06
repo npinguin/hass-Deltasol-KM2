@@ -5905,7 +5905,7 @@ async def qualify(directory, phase):
             make_relay_observations_due(vbus_owner(entry.runtime_data))
             Peer.silence_relay_response = True
             await observed(
-                "same connection response recovery",
+                "fresh connection response recovery after confirmed release",
                 vbus_owner(entry.runtime_data).async_refresh(),
             )
             assert not Peer.silence_relay_response

@@ -8158,7 +8158,7 @@ class ParameterTests(unittest.TestCase):
         self.assertEqual(len(parameters.device_inventory(data)), 2)
         self.assertEqual(set(self.discover(data)), {UID})
 
-    def test_read_only_resync_reacquires_on_the_same_authenticated_connection(self):
+    def test_read_only_resync_reacquires_on_a_fresh_authenticated_connection(self):
         transport = importlib.import_module(f"{PACKAGE}.vbus")
         connection = Mock()
         offer = transport.Datagram(0, 0x7112, 0x0500).encode()
@@ -8171,28 +8171,32 @@ class ParameterTests(unittest.TestCase):
             TimeoutError(),
             TimeoutError(),
             offer,
-            offer,
-            changeset,
-            reply,
-            offer,
         ]
-        session = transport.VBusSession(connection)
-        self.ctx.__enter__.return_value = session
+        recovered = Mock()
+        recovered.recv.side_effect = [offer, changeset, reply, offer]
+        self.ctx.__enter__.side_effect = [
+            transport.VBusSession(connection),
+            transport.VBusSession(recovered),
+        ]
         result = self.api._read_only_session(
             0x7112, lambda active: active.read(0x7112, 2019)
         )
         self.assertEqual(result, 2)
-        self.connect.assert_called_once()
+        self.assertEqual(self.connect.call_count, 2)
         commands = [
             transport.Datagram.decode(call.args[0]).command
-            for call in connection.sendall.call_args_list
+            for conn in (connection, recovered)
+            for call in conn.sendall.call_args_list
         ]
         self.assertEqual(
             commands,
             [0x0300, 0x0300, 0x0300, 0x0300, 0x0600, 0x0300, 0x0300, 0x0600],
         )
         health = self.api.transport_health()
-        self.assertEqual(health["sessions"], 1)
+        self.assertEqual(health["sessions"], 2)
+        self.assertEqual(health["failed_sessions"], 1)
+        self.assertEqual(health["successful_sessions"], 1)
+        self.assertEqual(health["tcp_connections"], 2)
         self.assertEqual(health["read_resync_attempts"], 1)
         self.assertEqual(health["read_resync_successes"], 1)
         self.assertEqual(health["release_attempts"], 2)
@@ -8214,18 +8218,24 @@ class ParameterTests(unittest.TestCase):
                     TimeoutError(),
                     TimeoutError(),
                     *(
-                        [offer, TimeoutError()]
+                        [offer]
                         if confirmed
                         else [TimeoutError(), TimeoutError(), TimeoutError()]
                     ),
                 ]
                 session = transport.VBusSession(connection)
-                self.ctx.__enter__.return_value = session
+                fresh = Mock()
+                fresh.recv.side_effect = TimeoutError()
+                self.ctx.__enter__.side_effect = [
+                    session,
+                    transport.VBusSession(fresh),
+                ]
                 api = parameters.RelayParameters("gateway", "secret")
                 with self.assertRaises(parameters.VBusTransientError):
                     api._read_only_session(
                         0x7112, lambda active: active.read(0x7112, 2019)
                     )
+                fresh.sendall.assert_not_called()
                 commands = [
                     transport.Datagram.decode(call.args[0]).command
                     for call in connection.sendall.call_args_list

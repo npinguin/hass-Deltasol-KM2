@@ -983,19 +983,62 @@ class VBusTests(unittest.TestCase):
             response(0x0100, 1321, vbus.parameter_hash(NAME)),
             response(0x0100, 1321, vbus.parameter_hash(NAME)),
             response(0x0100, 0, 12345),
-            response(0x0100, 1321, 2),
         ]
         session = vbus.VBusSession(conn)
         self.assertEqual(session.resolve(ADDRESS, NAME), 1321)
         self.assertEqual(session.read(ADDRESS, 0), 12345)
-        self.assertEqual(session.read(ADDRESS, 1321), 2)
+        # A delayed lookup ACK using the same index can satisfy a GET.
+        # Never dispatch that independent GET or SET on this reply epoch.
+        with self.assertRaises(vbus.VBusTransientError):
+            session.read(ADDRESS, 1321)
+        with self.assertRaises(vbus.VBusTransientError):
+            session.write_verified(ADDRESS, 1321, 2, 12345)
         sent = [
             vbus.Datagram.decode(call.args[0]) for call in conn.sendall.call_args_list
         ]
         self.assertEqual(
-            [p.command for p in sent], [0x1100, 0x1100, 0x1100, 0x0300, 0x0300]
+            [p.command for p in sent], [0x1100, 0x1100, 0x1100, 0x0300]
         )
         self.assertEqual(session.lookup_requests, 3)
+        self.assertEqual(session.mutation_requests, 0)
+        with self.assertRaises(vbus.VBusTransientError):
+            session.prepare_for_grant()
+
+    def test_distinct_master_and_target_release_and_periodic_contact(self):
+        target = 0x6651
+        conn = Mock()
+        conn.recv.side_effect = [
+            response(0x0500, source=target),
+            response(0x0500),
+            response(0x0100, 0, 12345),
+            response(0x0100, 0, 456, source=target),
+            response(0x0100, 0, 12345),
+            response(0x0100, 20, 7, source=target),
+            response(0x0500),
+        ]
+        session = vbus.VBusSession(conn)
+        with session.bus(target, master_address=ADDRESS):
+            self.assertEqual(session.read(target, 0), 456)
+            session._master_contacted_at -= vbus.MASTER_CONTACT_SECONDS + 1
+            self.assertEqual(session.read(target, 20), 7)
+        sent = [
+            vbus.Datagram.decode(call.args[0]) for call in conn.sendall.call_args_list
+        ]
+        self.assertEqual(
+            [(p.destination, p.command, p.index) for p in sent],
+            [
+                (ADDRESS, 0x0300, 0),
+                (target, 0x0300, 0),
+                (ADDRESS, 0x0300, 0),
+                (target, 0x0300, 20),
+                (ADDRESS, 0x0600, 0),
+            ],
+        )
+        self.assertEqual(session.acquisition_stats["other_source_offers"], 1)
+        self.assertEqual(session.acquisition_stats["master_address"], ADDRESS)
+        self.assertEqual(session.acquisition_stats["target_address"], target)
+        self.assertEqual(session.release_offer["source"], ADDRESS)
+        self.assertEqual(session.release_confirmation, "controller_offer")
 
     def test_release_inactivity_recovery_never_transmits_a_third_release(self):
         conn = Mock()
