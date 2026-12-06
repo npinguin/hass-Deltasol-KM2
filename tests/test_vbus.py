@@ -74,7 +74,9 @@ class VBusTests(unittest.TestCase):
             b"+DATA\r\n" + live_packet(),
         ]
         with (
-            patch.object(vbus.socket, "create_connection", return_value=conn) as connect,
+            patch.object(
+                vbus.socket, "create_connection", return_value=conn
+            ) as connect,
             vbus.open_passive_vbus("test-gateway", "test") as receive,
         ):
             packet, received_at = receive()
@@ -173,6 +175,7 @@ class VBusTests(unittest.TestCase):
                 active_peer.sendall(response(0x0100, index, value))
                 command(vbus.Datagram(ADDRESS, 0x20, 0x0600))
                 active_peer.sendall(live_packet())
+            passive_peer.sendall(live_packet())
             # After both transactions the passive owner must have sent
             # no bytes after the handshake, even when active replies arrived.
             self.assertEqual(passive_peer.recv(1), b"")
@@ -204,6 +207,8 @@ class VBusTests(unittest.TestCase):
                     self.assertEqual(
                         session.release_confirmation, "controller_live_packet"
                     )
+                # Consume the final copied reply and subsequent broadcast.
+                self.assertEqual(receive()[0].source, ADDRESS)
             result.result(timeout=5)
 
     def test_read_only_mapping_reuse_does_not_cache_values_or_cross_grants(self):
