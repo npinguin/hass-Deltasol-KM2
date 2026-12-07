@@ -1142,6 +1142,90 @@ class VBusTests(unittest.TestCase):
                     [0x0300, 0x0600],
                 )
 
+    def test_delayed_post_write_offer_and_fragmented_release_no_replay(self):
+        for offer_arrives in (True, False):
+            with self.subTest(offer_arrives=offer_arrives):
+                now = 100.0
+                timeout = 0.0
+                conn = Mock()
+                offer = vbus.Datagram(0, ADDRESS, 0x0500).encode()
+                marker = vbus.Datagram(0, ADDRESS, 0x0900, 2173, 2).encode()
+                packet = bytes.fromhex("aa10001271100001015a00007f7f067b")
+                frames = iter(
+                    [
+                        (0, offer),
+                        (0.08, response(0x0100, 0, 12345)),
+                        (0.06, response(0x0100, 2173, 2)),
+                        (0.07, response(0x0100, 0, 12345)),
+                        (0.06, response(0x0100, 2173, 2)),
+                        (1.5, packet),
+                        (34, marker),
+                        *(
+                            [
+                                (2, offer),
+                                (0.08, response(0x0100, 0, 12345)),
+                                (0.06, response(0x0100, 2173, 2)),
+                                (8, packet[:10]),
+                                (5, packet[10:]),
+                            ]
+                            if offer_arrives
+                            else [(61, offer)]
+                        ),
+                    ]
+                )
+
+                def settimeout(value):
+                    nonlocal timeout
+                    timeout = value
+
+                def recv(_size):
+                    nonlocal now
+                    delay, data = next(frames)
+                    if delay > timeout:
+                        now += timeout
+                        raise TimeoutError("VBus response timed out")
+                    now += delay
+                    return data
+
+                conn.settimeout.side_effect = settimeout
+                conn.recv.side_effect = recv
+                session = vbus.VBusSession(conn)
+                session.single_release = True
+                with patch.object(vbus, "monotonic", side_effect=lambda: now):
+                    with session.bus(ADDRESS):
+                        self.assertEqual(
+                            session.write_verified(ADDRESS, 2173, 2, 12345), 2
+                        )
+                    self.assertEqual(session.write_acknowledgements, 1)
+                    self.assertEqual(session.verified_writes, 1)
+                    self.assertEqual(session.release_attempts, 1)
+                    session.reset_operation_metrics()
+                    session.post_write_recovery = True
+                    if offer_arrives:
+                        with session.bus(ADDRESS):
+                            self.assertEqual(session.read(ADDRESS, 2173), 2)
+                        self.assertEqual(\n                            session.acquisition_stats["non_offer_datagrams"], 1\n                        )
+                        self.assertAlmostEqual(session.phase_seconds["acquire"], 36)
+                        self.assertAlmostEqual(session.phase_seconds["release"], 13)
+                        self.assertEqual(
+                            session.release_confirmation, "controller_live_packet"
+                        )
+                    else:
+                        with (
+                            self.assertRaisesRegex(
+                                vbus.VBusTransientError, "bus acquisition failed"
+                            ),
+                            session.bus(ADDRESS),
+                        ):
+                            self.fail("A marker is not a bus grant")
+                        self.assertAlmostEqual(session.phase_seconds["acquire"], 60)
+                sent = [
+                    vbus.Datagram.decode(call.args[0]).command
+                    for call in conn.sendall.call_args_list
+                ]
+                self.assertEqual(sent.count(0x0200), 1)
+                self.assertEqual(sent.count(0x0600), 2 if offer_arrives else 1)
+
     def test_release_retries_only_release_on_silence(self):
         conn = Mock()
         conn.recv.side_effect = [
