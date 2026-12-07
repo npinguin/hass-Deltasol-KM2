@@ -8534,6 +8534,8 @@ class ParameterTests(unittest.TestCase):
                 with self.api._session(0x7112, reuse=True, mutation=True):
                     pass
                 self.assertEqual(self.connect.call_count, 3)
+                for call in self.connect.call_args_list:
+                    self.assertTrue(call.kwargs["post_data_crlf"])
                 self.assertEqual(self.ctx.__exit__.call_count, 3)
                 self.session.prepare_for_grant.assert_not_called()
                 first.__exit__.assert_not_called()
