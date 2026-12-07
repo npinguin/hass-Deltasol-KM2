@@ -1653,9 +1653,7 @@ class ConfigurationPresentationTests(unittest.TestCase):
         )
         control = ns["ConfigurationEntity"]()
         control.setting = SimpleNamespace(options=(("Old", 0),))
-        binding = SimpleNamespace(
-            setting=SimpleNamespace(options=(("Current", 1),))
-        )
+        binding = SimpleNamespace(setting=SimpleNamespace(options=(("Current", 1),)))
         control.unique_id = "setting"
         control.capability = binding
         control.coordinator = SimpleNamespace(command_binding=lambda _: binding)
