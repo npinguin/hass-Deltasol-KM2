@@ -1459,6 +1459,52 @@ class VBusTests(unittest.TestCase):
         )
         self.assertEqual(session.grant_intervals, [])
 
+    def test_recovery_lookup_and_read_use_one_request_for_delayed_replies(self):
+        conn = Mock()
+        now = 100.0
+        timeout = 0.0
+        replies = iter(
+            [
+                (0.85, response(0x1101, 1321, vbus.parameter_hash(NAME))),
+                (1.004, response(0x0100, 1321, 4)),
+                (3.1, response(0x0100, 1321, 4)),
+            ]
+        )
+
+        def settimeout(value):
+            nonlocal timeout
+            timeout = value
+
+        def recv(_size):
+            nonlocal now
+            delay, reply = next(replies)
+            if delay > timeout:
+                now += timeout
+                raise TimeoutError()
+            now += delay
+            return reply
+
+        conn.settimeout.side_effect = settimeout
+        conn.recv.side_effect = recv
+        session = vbus.VBusSession(conn)
+        session.post_write_recovery = True
+        with patch.object(vbus, "monotonic", side_effect=lambda: now):
+            self.assertEqual(session.resolve(ADDRESS, NAME), 1321)
+            self.assertEqual(session.read(ADDRESS, 1321), 4)
+            self.assertAlmostEqual(now, 101.854)
+            self.assertFalse(session._ambiguous_replies)
+            with self.assertRaises(vbus.VBusTransientError):
+                session.read(ADDRESS, 1321)
+            self.assertAlmostEqual(now, 104.854)
+        self.assertEqual(
+            [
+                vbus.Datagram.decode(call.args[0]).command
+                for call in conn.sendall.call_args_list
+            ],
+            [0x1100, 0x0300, 0x0300],
+        )
+        self.assertEqual(session.mutation_requests, 0)
+
     def test_read_retry_follows_reference_and_resynchronizes(self):
         conn = Mock()
         conn.recv.side_effect = [
