@@ -125,6 +125,7 @@ class DashboardTests(unittest.TestCase):
                 "device_inventory",
                 "module_source_status",
                 "http_field_identity",
+                "ActorReferences",
             )
         }
         exec(compile(tree, str(PATH), "exec"), namespace)  # noqa: S102
@@ -222,7 +223,14 @@ class DashboardTests(unittest.TestCase):
                 ),
             },
         )
-        outputs = project(runtime, controller)["output_registry"]
+        projected = project(runtime, controller)
+        outputs = projected["output_registry"]
+        self.assertEqual(
+            projected["groups"]["controller"]["ports"]["output/R1"][
+                "native_output_slot"
+            ],
+            "controller/R1",
+        )
         self.assertEqual(len(outputs), 49)
         self.assertEqual(outputs["virtual/R1"]["assignment_status"], "assigned_role")
         self.assertEqual(outputs["virtual/R1"]["role"], 3)

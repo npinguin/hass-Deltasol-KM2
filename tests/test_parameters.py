@@ -1126,6 +1126,14 @@ class ParameterTests(unittest.TestCase):
         first = self.api.discover(telemetry())
         self.assertEqual(len(first.output_roles), 6)
         self.assertEqual(first.output_cursor, 6)
+        self.session.read_parameter_observations.reset_mock()
+        self.session.post_write_recovery = True
+        roles, cursor = parameters.read_output_roles(
+            self.session, first.profile, first.changeset, first
+        )
+        self.assertEqual((roles, cursor), (first.output_roles, first.output_cursor))
+        self.session.read_parameter_observations.assert_not_called()
+        self.session.post_write_recovery = False
         self.assertEqual(first.output_roles["virtual/R1"][0].value, 0x103)
         self.assertEqual(first.output_roles["virtual/R2"][0].value, 0)
         self.assertEqual(first.output_roles["virtual/R3"][0].status, "layout_mismatch")

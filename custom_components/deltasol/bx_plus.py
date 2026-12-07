@@ -214,9 +214,7 @@ def bx_plus_output_registry():
         *(("relay", n) for n in range(1, 40)),
     )
     for kind, number in outputs:
-        name, index = next(
-            iter(ActorReferences.output_layout((kind, number)).items())
-        )
+        name, index = next(iter(ActorReferences.output_layout((kind, number)).items()))
         group = port = None
         if kind == "analog":
             slot = f"analog/A{number}"

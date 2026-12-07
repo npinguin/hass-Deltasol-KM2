@@ -1188,9 +1188,14 @@ class ResolDashboard extends HTMLElement {
       }
     }
     if(Object.keys(hardware.output_registry||{}).length){
-      content+='<h3>'+escape(this.t("Native output registry"))+'</h3>';
+      const outputGroups={};
       for(const [slot,record] of Object.entries(hardware.output_registry)){
-        content+='<h4>'+escape(slot)+'</h4>'+fields(record,{parameter:"Native parameter",index:"Reference index",status:"Observation status",raw_role:"Raw role",assignment_status:"Assignment status",role:"Role",instance:"Instance",physical_address:"Mapped physical address",physical_port:"Mapped physical port",source_status:"Physical source",observed_at:"Last observation"});
+        (outputGroups[slot.split("/")[0]]??=[]).push([slot,record]);
+      }
+      content+='<h3>'+escape(this.t("Native output registry"))+'</h3>';
+      for(const [group,slots] of Object.entries(outputGroups)){
+        const read=slots.filter(([,record])=>record.status==="read").length;
+        content+='<details data-disclosure="'+escape(JSON.stringify(["native-output-registry",row.entity_id,group]))+'"><summary>'+escape(group+" · "+read+"/"+slots.length+" "+this.t("read"))+'</summary>'+slots.map(([slot,record])=>'<h4>'+escape(slot)+'</h4>'+fields(record,{parameter:"Native parameter",index:"Reference index",status:"Observation status",raw_role:"Raw role",assignment_status:"Assignment status",role:"Role",instance:"Instance",physical_address:"Mapped physical address",physical_port:"Mapped physical port",source_status:"Physical source",observed_at:"Last observation"})).join("")+'</details>';
       }
     }
     for(const [name,group] of Object.entries(hardware.groups||{})){

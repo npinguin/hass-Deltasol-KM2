@@ -7,7 +7,7 @@ from hashlib import sha256
 from math import isfinite
 from types import SimpleNamespace
 
-from .configuration import capability_device_key
+from .configuration import ActorReferences, capability_device_key
 from .const import CONF_VBUS_PASSWORD, DOMAIN
 from .discovery import compare_captures
 from .parameters import (
@@ -205,14 +205,21 @@ def controller_discovery_summary(runtime, target):
     output_registry = {}
     exact_layout = current and snapshot.changeset == profile.configuration_changeset
     if profile.native_output_registry:
-        for slot, (name, index, group_key, port) in (
-            profile.native_output_registry().items()
-        ):
+        for slot, (
+            name,
+            index,
+            group_key,
+            port,
+        ) in profile.native_output_registry().items():
             evidence = snapshot.output_roles.get(slot) if exact_layout else None
             row, stamp = evidence or (None, None)
-            raw = row.value if row is not None and row.status == "read" else None
+            raw = (
+                row.value
+                if row is not None and row.status == "read" and row.index == index
+                else None
+            )
             valid = type(raw) is int and 0 <= raw <= 0xFFFF
-            assigned = valid and 2 <= raw & 0xFF <= 70
+            assigned = ActorReferences.assigned_role(raw)
             group = next(
                 (group for group in profile.groups if group.key == group_key), None
             )
@@ -279,11 +286,11 @@ def controller_discovery_summary(runtime, target):
                     "speed_control": cap.speed_control,
                     "registration_source": cap.registration_source,
                 }
-        for record in output_registry.values():
+        for slot, record in output_registry.items():
             if record["physical_group"] == group.key:
                 port = ports.get(record["physical_port"])
                 if port is not None:
-                    port["native_role"] = record
+                    port["native_output_slot"] = slot
         for port in ports.values():
             port["observation_status"] = (
                 "source_unavailable"
@@ -329,7 +336,6 @@ def controller_discovery_summary(runtime, target):
     module_registry = {}
     for slot, expected_flags in profile.module_registry.items():
         group = next((group for group in profile.groups if group.key == slot), None)
-        exact_layout = current and snapshot.changeset == profile.configuration_changeset
         observed = snapshot.module_flags.get(slot, {}) if exact_layout else {}
         stamp = snapshot.module_flag_times.get(slot) if exact_layout else None
         module_registry[slot] = {
