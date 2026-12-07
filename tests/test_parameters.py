@@ -537,20 +537,32 @@ class ParameterTests(unittest.TestCase):
         profile, controller = parameters.find_profile(inventory)
         group = profile.groups[1]
         cap = parameters.RelayCapability(
-            group, 1, 2173, 123, controller,
-            parameters.find_device(inventory, group.address), False, 4,
+            group,
+            1,
+            2173,
+            123,
+            controller,
+            parameters.find_device(inventory, group.address),
+            False,
+            4,
         )
         uid = cap.unique_id
         stamp = datetime.now(UTC)
         snapshot = parameters.RelayDiscovery(
-            profile, {}, {}, controller=controller, changeset=123,
+            profile,
+            {},
+            {},
+            controller=controller,
+            changeset=123,
             retained_relays={uid: (cap, stamp)},
         )
         self.assertEqual(snapshot.command_binding(uid), cap)
         self.assertNotIn(uid, snapshot.capabilities)
         self.assertEqual(snapshot.last_observation(uid), (cap, stamp))
         self.assertIsNone(replace(snapshot, changeset=124).command_binding(uid))
-        removed = replace(snapshot, group_status={group.key: "not_registered_or_present"})
+        removed = replace(
+            snapshot, group_status={group.key: "not_registered_or_present"}
+        )
         self.assertIsNone(removed.command_binding(uid))
 
     def test_profile_packet_mapping_uses_shared_native_identity(self):
@@ -11360,7 +11372,9 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
             telemetry(address="6651", source="Other module"),
         ):
             self.assertIsNone(
-                parameters.identity_telemetry({**current, **conflict}, observations, cap)
+                parameters.identity_telemetry(
+                    {**current, **conflict}, observations, cap
+                )
             )
 
     async def test_capture_distinguishes_control_wait_from_http_outage(self):
@@ -11622,8 +11636,7 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
         owner = SimpleNamespace(
             data=current,
             telemetry_observations={
-                key: (endpoint, datetime.now(UTC))
-                for key, endpoint in previous.items()
+                key: (endpoint, datetime.now(UTC)) for key, endpoint in previous.items()
             },
             observed_inventory=parameters.device_inventory(current),
             last_update_success=True,
