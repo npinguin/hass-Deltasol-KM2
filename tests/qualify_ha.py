@@ -10724,7 +10724,8 @@ async def native_priority_control_recovery(hass, entry, registry, uid):
                 native = hass.states.get(manual)
                 assert native.attributes["command_identity_current"], native
                 assert (
-                    datetime.fromisoformat(native.attributes["last_observed_at"]) > stamp
+                    datetime.fromisoformat(native.attributes["last_observed_at"])
+                    > stamp
                 ), (native, stamp)
                 assert (Peer.writes, Peer.saves, Peer.bulk_saves) == mutations
                 async with asyncio.timeout(90):
@@ -10745,7 +10746,9 @@ async def native_priority_control_recovery(hass, entry, registry, uid):
                 native_sibling = hass.states.get(sibling)
                 assert native_sibling.state == "Auto", native_sibling
                 assert (
-                    datetime.fromisoformat(native_sibling.attributes["last_observed_at"])
+                    datetime.fromisoformat(
+                        native_sibling.attributes["last_observed_at"]
+                    )
                     > stamp
                 ), (native_sibling, stamp)
                 assert (Peer.writes, Peer.saves, Peer.bulk_saves) == mutations
