@@ -1582,9 +1582,9 @@ class ResolDashboard extends HTMLElement {
         if(passive.status){
           body+=metric(passive,"Passive telemetry","status");
           technical+=metric(passive,"Passive source","source")+metric(passive,"Observed packets","packet_count")+metric(passive,"Observed packet routes","route_count")+metric(passive,"Matched fields","matched_field_count")+metric(passive,"Relevant HTTP fields","relevant_http_field_count")+metric(passive,"Equal sampled values","equal_value_count")+metric(passive,"Different sampled values","different_value_count")+metric(passive,"Oldest matched receipt","oldest_matched_receipt_seconds"," s")+metric(passive,"Newest matched receipt","newest_matched_receipt_seconds"," s");
-          technical+=metric(passive,"Packet catalogue available","catalogue_available")+metric(passive,"Live authority","live_authority")+metric(passive,"Route evictions","route_evictions");
+          technical+=metric(passive,"Packet catalogue available","catalogue_available")+metric(passive,"Live authority","live_authority")+metric(passive,"Route evictions","route_evictions")+metric(passive,"Channel evidence","channel_evidence")+line("Observed wire protocols",(passive.observed_wire_protocols||[]).join(", "));
           if(Array.isArray(passive.topology)&&passive.topology.length){
-            technical+='<h3>'+escape(this.t("Passive topology"))+'</h3>'+passive.topology.map(route=>line([route.channel,route.source_address,route.destination_address,route.protocol,route.command].join(" / "),route.device_label||route.device_match)+line("Receipt age",route.receipt_age_seconds," s")).join("");
+            technical+='<h3>'+escape(this.t("Passive topology"))+'</h3>'+passive.topology.map(route=>line([route.channel,route.source_address,route.destination_address,route.protocol,route.command].join(" / "),route.device_label||route.device_match)+line("Evidence",route.evidence)+line("Receipt age",route.receipt_age_seconds," s")).join("");
           }
         }
         technical+=metric(load,"Effective communication load","target_percent"," %")+metric(a,"Connection reuse","connection_reuse_percent"," %");

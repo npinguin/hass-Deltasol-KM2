@@ -351,7 +351,7 @@ class DeltasolApi:
     def passive_broadcast_snapshot(self):
         """Observe the selected reader; never complete an active request."""
         if self.supports_parameter_access:
-            return self._parameters.broadcast_snapshot()
+            return self._parameters.broadcast_snapshot(include_routes=True)
         return None
 
     def begin_protocol_test(self):

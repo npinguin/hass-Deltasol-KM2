@@ -544,7 +544,7 @@ class VBusSession:
                 row.pop("value", None)
             return result
 
-    def broadcast_snapshot(self):
+    def broadcast_snapshot(self, *, include_routes=False):
         """Read bounded live wire evidence without taking a grant or event."""
         with self._reader_condition:
             if (
@@ -553,11 +553,31 @@ class VBusSession:
                 or self._reader_stopping
             ):
                 return None
-            return (
+            snapshot = (
                 self._broadcast_count,
                 self._broadcast_evictions,
                 tuple(self._broadcast_packets.values()),
             )
+            if not include_routes:
+                return snapshot
+            # Reuse the sanitized, bounded receive trace. Never export payloads,
+            # parameter values or transmit evidence as observed device routes.
+            routes = {}
+            for row in self._wire_trace:
+                if (
+                    row["direction"] != "rx"
+                    or row["protocol"] == 0x10
+                    or row["receipt"] is None
+                ):
+                    continue
+                route = (
+                    row["source"],
+                    row["destination"],
+                    row["protocol"],
+                    row["command"],
+                )
+                routes[route] = row["receipt"]
+            return (*snapshot, tuple((*route, at) for route, at in routes.items()))
 
     def prepare_for_grant(self):
         """Check the retained socket; do not drain or reset its reader."""

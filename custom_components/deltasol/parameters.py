@@ -3141,18 +3141,18 @@ class RelayParameters:
         """Return an immutable snapshot without blocking the event loop."""
         return self._health
 
-    def broadcast_snapshot(self):
+    def broadcast_snapshot(self, *, include_routes=False):
         """Observe one reader without waiting for the grant or connection lock."""
         if self.fresh_grants:
             receive = self._passive_snapshot
             if receive is None:
                 return None
-            snapshot = receive()
+            snapshot = receive(include_routes=True) if include_routes else receive()
             return snapshot if receive is self._passive_snapshot else None
         session = self._connection_session
         if session is None:
             return None
-        snapshot = session.broadcast_snapshot()
+        snapshot = session.broadcast_snapshot(include_routes=include_routes)
         return snapshot if session is self._connection_session else None
 
     def _close_passive(self):

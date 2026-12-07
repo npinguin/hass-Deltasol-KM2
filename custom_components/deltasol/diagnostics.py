@@ -220,6 +220,8 @@ def controller_discovery_summary(runtime, target):
                 else "reported_cached"
                 if port["properties"]
                 else "configuration_observed"
+                if port.get("relay_configuration", {}).get("status") == "observed"
+                else "configuration_timestamp_unconfirmed"
                 if "relay_configuration" in port
                 else "not_confirmed"
             )

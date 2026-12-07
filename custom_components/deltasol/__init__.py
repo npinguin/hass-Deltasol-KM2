@@ -2478,7 +2478,7 @@ class DeltasolTelemetryCoordinator(DataUpdateCoordinator):
             ):
                 self.passive_observation = {"status": "stream_unavailable"}
             return
-        count, evictions, packets = snapshot
+        count, evictions, packets, other_routes = snapshot
         matched = set()
         equal = set()
         different = set()
@@ -2501,6 +2501,7 @@ class DeltasolTelemetryCoordinator(DataUpdateCoordinator):
                     "source_address": f"0x{packet.source:04X}",
                     "destination_address": f"0x{packet.destination:04X}",
                     "protocol": "0x10",
+                    "evidence": "decoded_packet",
                     "command": f"0x{packet.command:04X}",
                     "device_match": match,
                     "device_label": label,
@@ -2524,6 +2525,20 @@ class DeltasolTelemetryCoordinator(DataUpdateCoordinator):
                     equal.add(key)
                 else:
                     different.add(key)
+        for source, destination, protocol, command, received_at in other_routes:
+            topology.append(
+                {
+                    "channel": 0,
+                    "source_address": f"0x{source:04X}",
+                    "destination_address": f"0x{destination:04X}",
+                    "protocol": f"0x{protocol:02X}",
+                    "command": f"0x{command:04X}",
+                    "evidence": "recent_wire_trace",
+                    "device_match": "semantic_mapping_unconfirmed",
+                    "device_label": None,
+                    "receipt_age_seconds": max(0, now - received_at),
+                }
+            )
         relevant = {
             key
             for key, endpoint in data.items()
@@ -2531,13 +2546,15 @@ class DeltasolTelemetryCoordinator(DataUpdateCoordinator):
             and http_field_identity(key, endpoint) is not None
         }
         self.passive_observation = {
-            "status": "observing" if packets else "waiting_for_broadcast",
+            "status": "observing" if topology else "waiting_for_broadcast",
             "source": (
                 "dedicated_passive_socket"
                 if self.api.dedicated_passive_stream
                 else "shared_active_socket"
             ),
             "channel": 0,
+            "channel_evidence": "default_data_mode",
+            "observed_wire_protocols": sorted({row["protocol"] for row in topology}),
             "packet_count": count,
             "route_count": len(packets),
             "route_evictions": evictions,

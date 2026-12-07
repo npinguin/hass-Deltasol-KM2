@@ -548,6 +548,26 @@ class VBusTests(unittest.TestCase):
                 self.assertEqual(len(rows), 1)
                 self.assertEqual(rows[0][0], second)
                 self.assertEqual(rows[0][2], 3)
+                # Same socket, valid non-packet protocol evidence is independent
+                # of the active waiter and never enters the packet value map.
+                telegram = vbus.Telegram(0x10, ADDRESS, 0x20, b"\x00" * 7)
+                peer.sendall(telegram.encode())
+                with session._reader_condition:
+                    self.assertTrue(
+                        session._reader_condition.wait_for(
+                            lambda: session._sequence == 4, timeout=2
+                        )
+                    )
+                evidence = session.broadcast_snapshot(include_routes=True)
+                self.assertEqual(evidence[:3], (count, evictions, rows))
+                self.assertEqual(
+                    {route[:4] for route in evidence[3]},
+                    {
+                        (ADDRESS, 0x20, 0x20, 0x0500),
+                        (ADDRESS, 0x10, 0x30, 0x20),
+                    },
+                )
+                self.assertTrue(all(route[4] is not None for route in evidence[3]))
                 session.reset_operation_metrics()
                 self.assertEqual(session.broadcast_snapshot()[2], rows)
                 self.assertEqual(session.mutation_requests, 0)
