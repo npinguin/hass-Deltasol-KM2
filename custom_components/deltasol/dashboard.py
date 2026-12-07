@@ -335,9 +335,7 @@ def capability_access(
         and state
         and state.state != "unavailable"
         and (
-            domain == "button"
-            or state.state != "unknown"
-            or (relay and relay_recovery)
+            domain == "button" or state.state != "unknown" or (relay and relay_recovery)
         )
         and (not relay or engineering)
         and user.permissions.check_entity(registered.entity_id, POLICY_CONTROL)
@@ -559,7 +557,17 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
             if access is None:
                 continue
             visible_rows.append(
-                (row, device, state, known, stamp, setting, relay_control, recovery, access)
+                (
+                    row,
+                    device,
+                    state,
+                    known,
+                    stamp,
+                    setting,
+                    relay_control,
+                    recovery,
+                    access,
+                )
             )
         # Apply the same native identity grouping only after permission and
         # visibility filtering. A denied primary cannot disclose its state.
