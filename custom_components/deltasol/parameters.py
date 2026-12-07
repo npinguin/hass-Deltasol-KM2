@@ -3527,7 +3527,9 @@ class RelayParameters:
                     test_trace["mutation_requests"] = session.mutation_requests
                     test_trace["post_write_recovery"] = session.post_write_recovery
                     test_trace["recovery_pending"] = self._post_write_recovery
-                    test_trace["write_acknowledgements"] = session.write_acknowledgements
+                    test_trace["write_acknowledgements"] = (
+                        session.write_acknowledgements
+                    )
                     test_trace["same_grant_readbacks"] = session.verified_writes
                 if not (
                     retain
