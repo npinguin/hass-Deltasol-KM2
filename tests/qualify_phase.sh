@@ -136,7 +136,7 @@ if [[ "$phase" == browser-start || "$phase" == browser-stop ]]; then
   fi
   mkdir -p "$Q"
   # Both source and packaged HA journeys use the same disposable Chrome.
-  google-chrome --headless --no-sandbox --disable-dev-shm-usage \
+  "${RESOL_BROWSER:-google-chrome}" --headless --no-sandbox --disable-dev-shm-usage \
     --remote-debugging-address=127.0.0.1 --remote-debugging-port=9222 \
     --user-data-dir="$Q/chrome" about:blank </dev/null >"$Q/chrome.log" 2>&1 &
   CHROME_PID=$!
