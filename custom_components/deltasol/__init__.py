@@ -1870,14 +1870,16 @@ def current_telemetry(previous, current, *, clock_candidates=None, rebased=None)
     return valid
 
 
-def stale_packet_keys(previous, current, received_at):
+def stale_packet_keys(previous, current, received_at, *, verified_interval=0):
     """Detect cached gateway packets, not the age of physical measurements.
 
     The gateway snapshot and packet timestamps share one clock. A repeated
     packet may also be timed from its original local receipt. Do not compare
     the gateway clock directly with Home Assistant's wall clock.
     """
-    maximum_age = timedelta(seconds=2 * MIN_SCAN_INTERVAL)
+    # A verified complete source-renewal window can exceed the provisional
+    # startup limit. A trial or user-configured interval alone cannot widen it.
+    maximum_age = timedelta(seconds=max(2 * MIN_SCAN_INTERVAL, verified_interval))
     stale = set()
     for key, endpoint in current.items():
         packet = getattr(endpoint, "packet_at", None)
@@ -2284,13 +2286,28 @@ class DeltasolTelemetryCoordinator(DataUpdateCoordinator):
             self.update_interval = self._normal_http_interval
             self._normal_http_interval = None
 
+    def _stale_packet_keys(self, previous, current, received_at):
+        """Use the verified cadence of this exact HTTP source cohort."""
+        context, count, _ = self.http_timing_evidence(current)
+        profile = self.http_timing.latest
+        verified_interval = (
+            profile["interval_seconds"]
+            if profile
+            and profile["context"] == context
+            and profile["route_count"] == count
+            else 0
+        )
+        return stale_packet_keys(
+            previous, current, received_at, verified_interval=verified_interval
+        )
+
     @property
     def action_telemetry(self):
-        """Never use demonstrably stale gateway packets for write authority."""
+        """Use current packet evidence for renewal monitoring, not identity."""
         if not self.last_update_success:
             return {}
         live = self.data or {}
-        stale = self.stale_http_keys | stale_packet_keys(
+        stale = self.stale_http_keys | self._stale_packet_keys(
             self.telemetry_observations, live, datetime.now(UTC)
         )
         return {
@@ -2563,8 +2580,8 @@ class DeltasolTelemetryCoordinator(DataUpdateCoordinator):
                 clock_candidates=self.packet_clock_candidates,
                 rebased=rebased,
             )
-            self.stale_http_keys = stale_packet_keys(historical, live, stamp)
             self.unobserved_module_keys = unobserved_module_routes(live)
+            self.stale_http_keys = self._stale_packet_keys(historical, live, stamp)
             self._update_http_cadence(http_recovery_reason(live))
             self.data = live
             self.source_routes = {
@@ -2837,10 +2854,10 @@ class DeltasolTelemetryCoordinator(DataUpdateCoordinator):
                         rebased=rebased,
                     )
                     received_at = datetime.now(UTC)
-                    self.stale_http_keys = stale_packet_keys(
+                    self.unobserved_module_keys = unobserved_module_routes(data)
+                    self.stale_http_keys = self._stale_packet_keys(
                         self.telemetry_observations, data, received_at
                     )
-                    self.unobserved_module_keys = unobserved_module_routes(data)
                     evidence = http_renewal_evidence(
                         previous_packet_times,
                         data,
@@ -5410,6 +5427,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             # One bounded, privacy-safe diagnostic record, not another
             # command owner or persisted action journal.
             self.last_relay_action = {
+                "_target": (unique_id, capability.changeset) if capability else None,
                 "relay": capability.key if capability else None,
                 "requested_mode": (
                     option if option in ("Auto", "Off", "On", "Min", "Max") else None
@@ -5448,6 +5466,23 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                         capability,
                         self.last_relay_action,
                     )
+
+    def relay_recovery_observation(self, unique_id):
+        """Project the existing exact recovery evidence for a native relay."""
+        known = self.data.known_relays.get(unique_id) if self.data else None
+        if known is None:
+            return None
+        for action in reversed(self.recent_relay_actions):
+            if action.get("_target") != (unique_id, known.changeset):
+                continue
+            if "recovery_observed_at" not in action:
+                return None
+            return {
+                "outcome": action["outcome"],
+                "mode": action["recovery_mode"],
+                "observed_at": action["recovery_observed_at"],
+            }
+        return None
 
     def _reconcile_relay_actions(self, snapshot):
         """Record later exact read evidence without claiming causal certainty."""

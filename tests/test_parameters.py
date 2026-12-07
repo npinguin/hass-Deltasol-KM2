@@ -6699,15 +6699,15 @@ class ParameterTests(unittest.TestCase):
             Path(__file__).resolve().parents[1]
             / "custom_components/deltasol/__init__.py"
         )
-        method = next(
+        methods = [
             node
             for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
             if isinstance(node, ast.FunctionDef)
-            and node.name == "_reconcile_relay_actions"
-        )
+            and node.name in ("_reconcile_relay_actions", "relay_recovery_observation")
+        ]
         namespace = {"replace": replace, "datetime": datetime}
         exec(  # noqa: S102
-            compile(ast.Module(body=[method], type_ignores=[]), str(path), "exec"),
+            compile(ast.Module(body=methods, type_ignores=[]), str(path), "exec"),
             namespace,
         )
         reconcile = namespace["_reconcile_relay_actions"]
@@ -6715,6 +6715,7 @@ class ParameterTests(unittest.TestCase):
         prior = initial.capabilities[UID]
         stamp = datetime.now(UTC)
         action = {
+            "_target": (UID, prior.changeset),
             "outcome": "dispatched_outcome_unconfirmed",
             "requested_mode": "Auto",
             "completed_at": stamp.isoformat(),
@@ -6739,6 +6740,8 @@ class ParameterTests(unittest.TestCase):
                     },
                 )
                 reconcile(owner, snapshot)
+                owner.data = snapshot
+                projection = namespace["relay_recovery_observation"]
                 if scenario in ("matching", "different"):
                     self.assertIsNot(owner.last_relay_action, action)
                     self.assertEqual(
@@ -6753,8 +6756,20 @@ class ParameterTests(unittest.TestCase):
                     self.assertEqual(
                         owner.recent_relay_actions, (owner.last_relay_action,)
                     )
+                    self.assertEqual(
+                        projection(owner, UID),
+                        {
+                            "outcome": expected,
+                            "mode": current.current_option,
+                            "observed_at": (stamp + timedelta(seconds=1)).isoformat(),
+                        },
+                    )
+                    self.assertIsNone(projection(owner, M1_UID))
+                    owner.recent_relay_actions += ({**action, "outcome": "confirmed"},)
+                    self.assertIsNone(projection(owner, UID))
                 else:
                     self.assertIs(owner.last_relay_action, action)
+                    self.assertIsNone(projection(owner, UID))
                 self.assertEqual(
                     bool(owner._pending_relay_actions), scenario == "stale"
                 )
