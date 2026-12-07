@@ -188,7 +188,9 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(observed["groups"]["M1"]["registration_status"], "supported")
         ports = observed["groups"]["controller"]["ports"]
         self.assertEqual(len(ports), 19)
-        self.assertEqual(ports["input/S9"]["declared_kind"], "configurable_impulse_input")
+        self.assertEqual(
+            ports["input/S9"]["declared_kind"], "configurable_impulse_input"
+        )
         self.assertEqual(ports["input/S9"]["observation_status"], "not_confirmed")
         self.assertEqual(
             observed["groups"]["controller"]["virtual_port_inventory"], "not_confirmed"

@@ -129,7 +129,9 @@ def native_source_inventory(telemetry):
                             len(route["live"] & eligible) if len(live) == 1 else 0
                         ),
                     }
-                    for (destination, protocol, command), route in sorted(routes.items())
+                    for (destination, protocol, command), route in sorted(
+                        routes.items()
+                    )
                 ],
             }
         )
@@ -175,6 +177,7 @@ def controller_discovery_summary(runtime, target):
                 )
                 if properties.get(name) != "reported_current":
                     properties[name] = quality
+
     def group_details(group):
         source = source_status[group.key]
         limits, declared = (
