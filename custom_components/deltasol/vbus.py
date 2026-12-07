@@ -340,6 +340,8 @@ class VBusSession:
         self.release_deadline_misses = 0
         self.release_recoveries = 0
         self.mutation_requests = 0
+        self.write_acknowledgements = 0
+        self.verified_writes = 0
         self.read_resync_attempts = 0
         self.read_resync_successes = 0
         self.other_live_packets = 0
@@ -727,7 +729,14 @@ class VBusSession:
         with self._listen(matches, transmitting=True) as wait:
             try:
                 self._send_frame(frame, timeout)
-                return wait(timeout)
+                reply = wait(timeout)
+                if (
+                    command & 0xFF80 in (0x0200, 0x0400)
+                    and reply.command == (0x0100 | (command & 0x7F))
+                    and reply.value == packet.value
+                ):
+                    self.write_acknowledgements += 1
+                return reply
             except (OSError, VBusError) as error:
                 raise VBusTransientError(
                     "Raw command response failed",
@@ -1122,7 +1131,10 @@ class VBusSession:
 
     def _release(self, address, *, single=False):
         """Keep one armed release waiter across the bounded recovery windows."""
-        single = single or self.post_write_recovery
+        recovering = self.post_write_recovery or (
+            single and self.mutation_requests > 0
+        )
+        single = single or recovering
         started = monotonic()
         self.release_failed = True
         self.release_confirmation = None
@@ -1137,7 +1149,7 @@ class VBusSession:
             ) as wait:
                 windows = (
                     (POST_WRITE_RELEASE_SECONDS,)
-                    if self.post_write_recovery
+                    if recovering
                     else (CONTROLLER_INACTIVITY_SECONDS,)
                     if single
                     else (1.5, 1.5)
@@ -1337,6 +1349,7 @@ class VBusSession:
             raise VBusError("Controller changeset changed during write")
         if self.read(address, index, subindex=subindex) != value:
             raise VBusError("VBus write readback differs")
+        self.verified_writes += 1
         return value
 
     def write_ack(self, address, index, value, *, save=False, subindex=0):
@@ -1356,6 +1369,7 @@ class VBusSession:
         )
         if ack.value != value:
             raise VBusError("VBus write acknowledgement differs")
+        self.write_acknowledgements += 1
 
     def write_packed_verified(self, address, index, before, wanted, changeset):
         """Write a caller-verified native Blob, not a fixed weekly wire shape."""
