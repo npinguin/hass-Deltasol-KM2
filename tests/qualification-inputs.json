@@ -1,5 +1,4 @@
 {
-  "rollback_version": "1.3.3",
-  "rollback_sha256": "c4febfee557f015ec0045761bd516ea9e264576d15b964c400642374e7151903",
-  "accept_predecessor_inventory_timeout_for_test": "1.3.4"
+  "rollback_version": "1.3.4",
+  "rollback_sha256": "9579d6bab6a791f5faf23ad967030502e6f5c078362582281c9540013659f370"
 }
