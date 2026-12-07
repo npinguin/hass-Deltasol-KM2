@@ -1418,6 +1418,39 @@ class RelayDiscovery:
             incomplete=True,
         ).reconcile(self)
 
+    def _inactive_relay_dependents(self, capability, dependents):
+        """Disprove only typed dependencies covered by the exact live readback."""
+        if not dependents or not self.profile:
+            return set()
+        observed = {
+            capability.name: (capability.index, capability.value),
+            capability.group.parameter(capability.number, "ODrehzahl"): (
+                capability.index - 4,
+                int(capability.speed_control),
+            ),
+        }
+        variants = {}
+        for setting in (
+            *self.profile.settings_for(self.changeset),
+            *(cap.setting for cap in self.known_settings.values()),
+        ):
+            if setting.name in dependents:
+                variants.setdefault(setting.name, []).append(setting)
+        return {
+            name
+            for name, candidates in variants.items()
+            if all(
+                setting.inactive(
+                    {
+                        key: value
+                        for key, (index, value) in observed.items()
+                        if setting.expected.get(key) == index
+                    }
+                )
+                for setting in candidates
+            )
+        }
+
     def after_action(self, capability, dependents):
         """Publish verified readback and retain invalidated observations."""
         uid = capability.unique_id
@@ -1429,6 +1462,7 @@ class RelayDiscovery:
         capabilities = self.capabilities
         selector_hints = self.selector_hints
         cached_selectors = self.cached_selectors
+        inactive = set()
         if isinstance(capability, ConfigurationCapability):
             configuration[uid] = capability
             name = capability.setting.name
@@ -1442,6 +1476,7 @@ class RelayDiscovery:
                 cached_selectors = cached_selectors - {name}
         else:
             capabilities = {**capabilities, uid: capability}
+            inactive = self._inactive_relay_dependents(capability, dependents)
         return replace(
             self,
             capabilities=capabilities,
@@ -1458,9 +1493,12 @@ class RelayDiscovery:
                 )
             },
             property_reasons={
-                name: reason
-                for name, reason in self.property_reasons.items()
-                if name not in dependents
+                **{
+                    name: reason
+                    for name, reason in self.property_reasons.items()
+                    if name not in dependents
+                },
+                **dict.fromkeys(inactive, "inactive"),
             },
         ).reconcile(self, verified_uid=uid)
 

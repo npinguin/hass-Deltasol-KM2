@@ -72,6 +72,7 @@ PERFORMANCE_STOP_REASONS = frozenset(
         "communication_load_limit",
         "http_renewal_timeout",
         "http_calibration",
+        "http_coverage_degraded",
     }
 )
 
@@ -689,6 +690,8 @@ def verified_performance_sample(sample):
         and not sample["release_failures"]
         and not sample["read_resync_attempts"]
         and sample["elapsed_seconds"] > 0
+        and sample["http_current_after"] >= sample["http_current_before"]
+        and sample["http_stale_after"] <= sample["http_stale_before"]
     )
 
 
@@ -1106,6 +1109,7 @@ class VBusPerformanceTest:
             and row["finished_at"] not in self.rejected_reports
             and row["status"] == "complete"
             and row["maximum_verified_batch"] > 0
+            and all(verified_performance_sample(sample) for sample in row["samples"])
             and row.get("workload_digest")
             and context
             and row.get("profile_context") == context
@@ -1352,6 +1356,8 @@ class VBusPerformanceTest:
             reason = reason or "resync_required"
         elif verified != len(names):
             reason = reason or "read_refused"
+        elif http_after[0] < http_before[0] or http_after[1] > http_before[1]:
+            reason = reason or "http_coverage_degraded"
         phase_seconds = {}
         for phase in PERFORMANCE_PHASES:
             old = before.get("phase_timings", {}).get(phase, {})

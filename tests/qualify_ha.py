@@ -9545,6 +9545,16 @@ async def native_fixed_module_relay(
             == registry.async_get(em).device_id
         )
         assert float(hass.states.get(feedback_entity).state) == initial_output
+        speed_entities = [
+            registry.async_get_entity_id(
+                "number", "deltasol", f"isolated-gateway_7112_{name}_configuration"
+            )
+            for name in ("Relais_Modul1_R1_MinDrehzahl", "Relais_Modul1_R1_MaxDrehzahl")
+        ]
+        assert all(speed_entities), speed_entities
+        assert all(
+            hass.states.get(entity).state == "unavailable" for entity in speed_entities
+        )
         # The speed settings cease to apply to a fixed relay; all
         # previously installed relay identities must still be observed.
         fixed_cohort = relay.data.capabilities.keys() | relay.data.configuration.keys()
@@ -9573,6 +9583,10 @@ async def native_fixed_module_relay(
             )
             assert Peer.em_mode == 2 and Peer.mode == main_mode
             assert float(hass.states.get(feedback_entity).state) == 100
+            assert all(
+                hass.states.get(entity).state == "unavailable"
+                for entity in speed_entities
+            )
         if exercise_browser:
             # The same installed-HA browser contract is used in developer
             # smoke and full packaged qualification, including a real held
@@ -9608,6 +9622,9 @@ async def native_fixed_module_relay(
     await await_native_control_recovery(relay, expected)
     assert registry.async_get_entity_id("select", "deltasol", EM_UID) == em
     assert hass.states.get(em).attributes["options"] == ["Auto", "Off", "Min", "Max"]
+    assert {
+        float(hass.states.get(entity).state) for entity in speed_entities
+    } == {Peer.settings[2170], Peer.settings[2171]}
     print("NATIVE_CONTRACT fixed EM1 R1 mode and independent output PASS", flush=True)
 
 
@@ -9889,6 +9906,15 @@ async def native_failed_action_recovery(
         exercise_browser=exercise_browser,
     )
 
+    # A refused mode read withdraws that observation, not an independently
+    # verified stable binding. A historical Auto is never current readback.
+    def require_unresolved_mode(entity_id):
+        state = hass.states.get(entity_id)
+        assert state.state in ("unknown", "unavailable"), state
+        if state.state == "unknown":
+            assert state.attributes["command_identity_current"] is True, state
+            assert state.attributes["last_observed_mode"] == "Auto", state
+
     # Exercise an exact correlated refusal on each relay family through the
     # actual independent peer. A healthy sibling must still accept commands.
     for target, sibling, index in (
@@ -9918,7 +9944,7 @@ async def native_failed_action_recovery(
                     assert str(error) == "Controller refused parameter read"
                 else:
                     raise AssertionError("Refused relay preflight reported success")
-            assert hass.states.get(target).state == "unavailable"
+            require_unresolved_mode(target)
             assert relay.last_update_success
             assert hass.states.get(sibling).state == "Auto"
             assert hass.states.get(display).state == unit_before
@@ -9929,7 +9955,7 @@ async def native_failed_action_recovery(
             assert sibling_mode in hass.states.get(sibling).attributes["options"]
             await set_mode(sibling, sibling_mode)
             await set_mode(sibling, "Auto")
-            assert hass.states.get(target).state == "unavailable"
+            require_unresolved_mode(target)
             assert hass.states.get(display).state == unit_before
             assert (Peer.writes, Peer.saves, Peer.bulk_saves) == (
                 before[0] + 2,

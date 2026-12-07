@@ -3904,6 +3904,12 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             return "capture_active"
         if any(cap.current_option != "Auto" for cap in snapshot.known_relays.values()):
             return "manual_override"
+        # Only optional probes defer: the ordinary HTTP and control paths
+        # stay independent, including while post-write renewal is pending.
+        if self._post_write is not None:
+            return "control_work_pending"
+        if self.telemetry.http_timing.active:
+            return "http_calibration"
         return None
 
     async def async_commission(self):
@@ -4034,8 +4040,9 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             test.wait_reason = reason or "control_work_pending"
             return
         transport = self.api.parameter_timing()
-        # The VBus grant and owner/layout evidence determine this trial.
-        # HTTP timestamps and calibration state are not admission criteria.
+        # No verified HTTP timing profile is required for a VBus trial.
+        # A concurrent optional HTTP calibration is deferred by the shared
+        # eligibility rule, not by a second scheduling mechanism.
         candidate = None
         if transport:
             candidate = test.probe_candidate(
@@ -4078,7 +4085,16 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             if not names:
                 return
             before = self.api.parameter_transport_health() or {}
-            http_before = (len(live), len(self.telemetry.stale_http_keys))
+
+            def http_coverage(data):
+                fields = (
+                    set(data)
+                    - self.telemetry.unobserved_module_keys
+                    - self.telemetry.fallback_keys
+                )
+                return fields, fields & self.telemetry.stale_http_keys
+
+            fields_before, stale_before = http_coverage(live)
             started = monotonic()
             observations = {}
             error = None
@@ -4114,6 +4130,11 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             ):
                 _LOGGER.debug("VBus benchmark parameter mapping changed during grant")
                 reason = reason or "context_changed"
+            fields_after, stale_after = http_coverage(live_after)
+            if fields_before - fields_after or (
+                (stale_after - stale_before) & fields_before
+            ):
+                reason = reason or "http_coverage_degraded"
             # Only adjacent grants from this workload establish measured gap
             # evidence; unrelated grants cannot be counted as probe repeats.
             actual_gap = after.get("last_inter_grant_seconds")
@@ -4137,8 +4158,8 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                 before,
                 after,
                 monotonic() - started,
-                http_before,
-                (len(live_after), len(self.telemetry.stale_http_keys)),
+                (len(fields_before), len(stale_before)),
+                (len(fields_after), len(stale_after)),
                 reason,
                 timing=probe,
             )
@@ -6040,6 +6061,15 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             )
             if timing is not None:
                 timing["published"] = monotonic()
+            # The verified native snapshot already disproves fixed-speed or
+            # manual-mode dependencies. Do not read an inapplicable setting.
+            inactive = {
+                name
+                for name in dependents
+                if self.data.property_reasons.get(name) == "inactive"
+            }
+            self._pending_names.difference_update(inactive)
+            dependents.difference_update(inactive)
             self._pending_names.update(dependents)
             self._pending_weekly_owners.update(owners)
             if (dependents or owners) and option == "Auto":

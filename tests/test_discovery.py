@@ -1240,6 +1240,32 @@ class VBusPerformanceTests(unittest.TestCase):
         restored.restore(checkpoint, "gateway")
         self.assertIsNone(restored.measured_transport_profile(self.snapshot, 1.5, 10))
 
+    def test_successful_parameter_reads_cannot_qualify_degraded_coverage(self):
+        for before, after in (((95, 0), (89, 0)), ((95, 0), (95, 41))):
+            with self.subTest(before=before, after=after):
+                test = discovery.VBusPerformanceTest(periodic=False)
+                test.request()
+                names = test.plan(self.snapshot, self.inventory, self.now)
+                test.record(
+                    names,
+                    {
+                        name: vbus.ParameterObservation(index, 1, "read")
+                        for name, index in names.items()
+                    },
+                    {},
+                    {"sessions": 1, "read_requests": len(names)},
+                    2.5,
+                    before,
+                    after,
+                )
+                report = test.latest
+                self.assertEqual(report["reason"], "http_coverage_degraded")
+                self.assertEqual(report["maximum_verified_batch"], 0)
+                self.assertEqual(report["samples"][0]["verified"], len(names))
+                self.assertFalse(test.active)
+                self.assertFalse(test.due(self.now))
+                self.assertEqual(discovery.restore_performance_report(report), report)
+
     def test_invalid_grants_cannot_support_batch_or_timing_evidence(self):
         test = discovery.VBusPerformanceTest()
         test.request()
@@ -1257,6 +1283,8 @@ class VBusPerformanceTests(unittest.TestCase):
             ("release_failures", 1),
             ("read_resync_attempts", 1),
             ("elapsed_seconds", 0),
+            ("http_current_after", 19),
+            ("http_stale_after", 1),
         ):
             with self.subTest(key=key):
                 sample = samples[0]
@@ -1448,7 +1476,10 @@ class VBusPerformanceTests(unittest.TestCase):
                         last_update_success=True,
                         fallback_keys=set(),
                         stale_http_keys=set(),
+                        unobserved_module_keys=set(),
+                        http_timing=SimpleNamespace(active=False),
                     ),
+                    _post_write=None,
                     api=api,
                     hass=object(),
                     data=snapshot,
@@ -1500,7 +1531,7 @@ class VBusPerformanceTests(unittest.TestCase):
                 owner._prioritize_control_recovery.assert_called_once()
                 read.assert_awaited_once()
 
-    def test_vbus_workload_applies_without_http_timing_and_seals_once(self):
+    def test_vbus_workload_defers_optional_http_trial_and_seals_once(self):
         path = (
             Path(__file__).resolve().parents[1]
             / "custom_components/deltasol/__init__.py"
@@ -1584,14 +1615,17 @@ class VBusPerformanceTests(unittest.TestCase):
             runtime=SimpleNamespace(
                 closing=False, capture_task=None, performance_test=test
             ),
-            # Deliberately no HTTP timing, timestamp or renewal attributes.
+            # No verified HTTP timing profile is required.
             telemetry=SimpleNamespace(
                 data={},
                 fallback_keys=set(),
                 stale_http_keys=set(),
+                unobserved_module_keys=set(),
+                http_timing=SimpleNamespace(active=False),
                 last_update_success=True,
                 observed_inventory=self.inventory,
             ),
+            _post_write=None,
             api=api,
             hass=object(),
             data=snapshot,
@@ -1660,6 +1694,18 @@ class VBusPerformanceTests(unittest.TestCase):
         self.assertEqual(owner._calibration_block_reason(snapshot), "http_not_current")
         owner.telemetry.last_update_success = True
         step = namespace["_async_performance_step"]
+        owner.telemetry.http_timing.active = True
+        self.assertEqual(owner._calibration_block_reason(snapshot), "http_calibration")
+        asyncio.run(step(owner, snapshot, snapshot))
+        self.assertFalse(test.active)
+        owner.telemetry.http_timing.active = False
+        owner._post_write = object()
+        self.assertEqual(
+            owner._calibration_block_reason(snapshot), "control_work_pending"
+        )
+        asyncio.run(step(owner, snapshot, snapshot))
+        self.assertFalse(test.active)
+        owner._post_write = None
         for _ in range(12):
             asyncio.run(step(owner, snapshot, snapshot))
         self.assertEqual(test.commissioning_status, "profile_verified")
@@ -2246,6 +2292,7 @@ class StartupCommissioningTests(unittest.IsolatedAsyncioTestCase):
                         fallback_keys=set(),
                         data={},
                         observed_inventory=(),
+                        http_timing=SimpleNamespace(active=False),
                     ),
                     _configuration_catalog=MagicMock(return_value=None),
                     api=SimpleNamespace(
