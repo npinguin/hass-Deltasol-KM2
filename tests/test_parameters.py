@@ -8533,13 +8533,13 @@ class ParameterTests(unittest.TestCase):
                     self.assertEqual(self.api.broadcast_snapshot(), (1, 0, ("live",)))
                 with self.api._session(0x7112, reuse=True, mutation=True):
                     pass
-                self.assertEqual(self.connect.call_count, 3)
+                self.assertEqual(self.connect.call_count, 1)
                 for call in self.connect.call_args_list:
                     self.assertTrue(call.kwargs["post_data_crlf"])
-                self.assertEqual(self.ctx.__exit__.call_count, 3)
-                self.session.prepare_for_grant.assert_not_called()
+                self.assertEqual(self.ctx.__exit__.call_count, 0)
+                self.assertEqual(self.session.prepare_for_grant.call_count, 2)
                 first.__exit__.assert_not_called()
-                self.assertEqual(self.api.timing()["connection_retention"], "per_grant")
+                self.assertEqual(self.api.timing()["connection_retention"], "until_fault_or_unload")
                 receive.return_value = None
                 self.assertIsNone(self.api.broadcast_snapshot())
                 self.api.refresh_passive_connection()
@@ -8572,7 +8572,20 @@ class ParameterTests(unittest.TestCase):
             self.assertEqual(
                 self.api._read_only_session(0x7112, lambda session: 42), 42
             )
+            self.ctx.__exit__.assert_not_called()
+            self.api.close()
             self.ctx.__exit__.assert_called_once()
+
+    def test_km2_explicit_fresh_grants_still_close_each_socket(self):
+        self.api.fresh_grants = True
+        self.session.release_failed = False
+        self.session.release_confirmation = "controller_live_packet"
+        for _ in range(2):
+            with self.api._session(0x7112, reuse=False, test_trace={}):
+                pass
+        self.assertEqual(self.connect.call_count, 2)
+        self.assertEqual(self.ctx.__exit__.call_count, 2)
+        self.session.prepare_for_grant.assert_not_called()
 
     def test_keep_connected_reuses_confirmed_read_and_relay_write_grants(self):
         self.api.keep_connected = True
@@ -8599,7 +8612,7 @@ class ParameterTests(unittest.TestCase):
         finally:
             self.api.close()
 
-    def test_fresh_relay_set_auto_uses_separate_released_grants(self):
+    def test_km2_relay_set_auto_uses_separate_released_grants_on_one_socket(self):
         self.api.fresh_grants = True
         self.api.keep_connected = True
         self.session.release_failed = False
@@ -8616,19 +8629,22 @@ class ParameterTests(unittest.TestCase):
                 with self.subTest(uid=uid, option=option):
                     self.connect.reset_mock()
                     self.ctx.__exit__.reset_mock()
+                    self.session.bus.return_value.__exit__.reset_mock()
                     self.session.write_ack.reset_mock()
                     self.session.read_parameter_observations.reset_mock()
 
                     def ack(address, actual_index, wanted, *, name=name, index=index):
                         self.assertEqual((address, actual_index), (0x7112, index))
-                        self.assertEqual(self.connect.call_count, 1)
+                        self.connect.assert_not_called()
+                        self.session.bus.return_value.__exit__.assert_not_called()
                         self.ctx.__exit__.assert_not_called()
                         self.values[name] = (index, wanted)
 
                     def observe(address, names, changeset, **kwargs):
                         if self.session.write_ack.called:
-                            self.assertEqual(self.connect.call_count, 2)
-                            self.ctx.__exit__.assert_called_once()
+                            self.connect.assert_not_called()
+                            self.ctx.__exit__.assert_not_called()
+                            self.session.bus.return_value.__exit__.assert_called_once()
                         return self.observe_parameters(
                             address, names, changeset, **kwargs
                         )
@@ -8638,8 +8654,9 @@ class ParameterTests(unittest.TestCase):
                     cap = self.api.set_mode(data, cap, option)
                     self.assertEqual(cap.current_option, option)
                     self.assertEqual(cap.value, value)
-                    self.assertEqual(self.connect.call_count, 2)
-                    self.assertEqual(self.ctx.__exit__.call_count, 2)
+                    self.connect.assert_not_called()
+                    self.ctx.__exit__.assert_not_called()
+                    self.assertEqual(self.session.bus.return_value.__exit__.call_count, 2)
                     self.session.write_ack.assert_called_once_with(0x7112, index, value)
                     self.session.write_verified.assert_not_called()
                     self.session.read_parameter_observations.side_effect = (
@@ -8648,7 +8665,7 @@ class ParameterTests(unittest.TestCase):
             self.connect.reset_mock()
             self.session.write_ack.reset_mock()
             self.assertEqual(self.api.set_mode(data, cap, "Auto").value, 2)
-            self.connect.assert_called_once()
+            self.connect.assert_not_called()
             self.session.write_ack.assert_not_called()
 
     def test_fresh_relay_readback_failure_never_replays_write(self):
@@ -8657,10 +8674,12 @@ class ParameterTests(unittest.TestCase):
         self.session.release_confirmation = "controller_live_packet"
         cap = self.discover()[UID]
         self.connect.reset_mock()
+        self.ctx.__exit__.reset_mock()
         # The write ACK alone cannot establish the requested mode.
         with self.assertRaisesRegex(parameters.VBusError, "readback differs"):
             self.api.set_mode(telemetry(), cap, "On")
-        self.assertEqual(self.connect.call_count, 2)
+        self.connect.assert_not_called()
+        self.ctx.__exit__.assert_called_once()
         self.session.write_ack.assert_called_once_with(0x7112, 2019, 4)
         self.session.write_verified.assert_not_called()
 
@@ -8670,12 +8689,16 @@ class ParameterTests(unittest.TestCase):
         self.session.release_confirmation = "controller_live_packet"
         cap = self.discover()[UID]
         self.connect.reset_mock()
+        self.ctx.__exit__.reset_mock()
+        self.session.bus.reset_mock()
         self.session.bus.return_value.__exit__.side_effect = (
             parameters.VBusTransientError("VBus release not confirmed", "release")
         )
         with self.assertRaisesRegex(parameters.VBusError, "release not confirmed"):
             self.api.set_mode(telemetry(), cap, "On")
-        self.connect.assert_called_once()
+        self.connect.assert_not_called()
+        self.ctx.__exit__.assert_called_once()
+        self.session.bus.assert_called_once()
         self.session.write_ack.assert_called_once_with(0x7112, 2019, 4)
 
     def test_keep_connected_repeated_relay_set_and_auto(self):
