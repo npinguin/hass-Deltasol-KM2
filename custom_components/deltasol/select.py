@@ -124,6 +124,8 @@ class DeltasolRelaySelect(CoordinatorEntity, SelectEntity):
             evidence.update(
                 snapshot.source_attributes(self.unique_id, available=cap is not None)
             )
+        if recovery := self.coordinator.relay_recovery_observation(self.unique_id):
+            evidence["relay_recovery"] = recovery
         if cap is None:
             return evidence
         return {

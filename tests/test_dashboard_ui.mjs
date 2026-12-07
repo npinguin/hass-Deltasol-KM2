@@ -154,7 +154,11 @@ test("live updates preserve navigation while a relay action is pending",async()=
   p._hass.states[row.entity_id].state="On";
   assert.ok(p.feedback().includes(p.t("action_uncertain")));
   row.last_observed_at="2026-12-07T09:02:00Z";
-  assert.ok(p.feedback().includes(p.t("mode_observed_after_recovery")));
+  assert.ok(p.feedback().includes(p.t("action_uncertain")));
+  assert.ok(!p.actionHint(row).includes(p.t("requested_mode_observed_after_recovery")));
+  p._hass.states[row.entity_id].attributes.relay_recovery={outcome:"requested_mode_observed_after_recovery",mode:"On",observed_at:"2026-12-07T09:02:00Z"};
+  assert.ok(p.actionHint(row).includes(p.t("requested_mode_observed_after_recovery")));
+  assert.ok(p.feedback().includes(p.t("action_uncertain")));
   row.availability="parameter_unavailable";
   p._hass.states[row.entity_id].state="unavailable";
   assert.ok(p.feedback().includes(p.t("action_uncertain")));
@@ -483,7 +487,11 @@ test("attention is grouped by observed condition and gateway failure is not repe
   assert.equal(p.attentionItems()[0].reason,"requirements_not_confirmed");
   assert.ok(p.attentionView().includes("Controleer de geïnstalleerde functie"));
   p.current().health.telemetry=false;
+  row.availability="telemetry_unavailable";
   assert.equal(p.attentionItems().length,1);assert.equal(p.attentionItems()[0].reason,"telemetry_unavailable");
+  const relay=p.row("select.heating");relay.role="relay_mode";
+  p._hass.states[relay.entity_id].state="On";
+  assert.ok(p.attentionItems().some(item=>item.reason==="override"));
 });
 test("unprofiled controller shows measurements, not advanced faults or empty tabs",()=>{
   const p=model(true,true),asset=p.current().objects[0];

@@ -5410,6 +5410,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             # One bounded, privacy-safe diagnostic record, not another
             # command owner or persisted action journal.
             self.last_relay_action = {
+                "_target": (unique_id, capability.changeset) if capability else None,
                 "relay": capability.key if capability else None,
                 "requested_mode": (
                     option if option in ("Auto", "Off", "On", "Min", "Max") else None
@@ -5448,6 +5449,23 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                         capability,
                         self.last_relay_action,
                     )
+
+    def relay_recovery_observation(self, unique_id):
+        """Project the existing exact recovery evidence for a native relay."""
+        known = self.data.known_relays.get(unique_id) if self.data else None
+        if known is None:
+            return None
+        for action in reversed(self.recent_relay_actions):
+            if action.get("_target") != (unique_id, known.changeset):
+                continue
+            if "recovery_observed_at" not in action:
+                return None
+            return {
+                "outcome": action["outcome"],
+                "mode": action["recovery_mode"],
+                "observed_at": action["recovery_observed_at"],
+            }
+        return None
 
     def _reconcile_relay_actions(self, snapshot):
         """Record later exact read evidence without claiming causal certainty."""

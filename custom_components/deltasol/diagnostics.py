@@ -886,6 +886,10 @@ async def async_get_config_entry_diagnostics(hass, entry):
     runtime = entry.runtime_data
     telemetry = runtime.coordinator
     relay = runtime.vbus_coordinator
+    relay_actions = [
+        {key: value for key, value in action.items() if key != "_target"}
+        for action in getattr(relay, "recent_relay_actions", ())
+    ]
     api = telemetry.api
     configured = bool(entry.options.get(CONF_VBUS_PASSWORD))
     inventory = device_inventory(telemetry.data)
@@ -1127,8 +1131,8 @@ async def async_get_config_entry_diagnostics(hass, entry):
             "reference_profile": profile.name if profile else None,
             "devices": devices,
             "last_error": last_error,
-            "last_relay_action": getattr(relay, "last_relay_action", None),
-            "recent_relay_actions": getattr(relay, "recent_relay_actions", ()),
+            "last_relay_action": relay_actions[-1] if relay_actions else None,
+            "recent_relay_actions": relay_actions,
             "operational_catalogue": (
                 "verified"
                 if relay and relay._configuration_catalog() is not None
