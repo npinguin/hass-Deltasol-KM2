@@ -530,6 +530,29 @@ class QualificationFixtureTests(unittest.TestCase):
 
 
 class ParameterTests(unittest.TestCase):
+    def test_retained_command_binding_is_not_a_live_value(self):
+        current = telemetry()
+        previous = module(1)
+        inventory = parameters.device_inventory({**current, **previous})
+        profile, controller = parameters.find_profile(inventory)
+        group = profile.groups[1]
+        cap = parameters.RelayCapability(
+            group, 1, 2173, 123, controller,
+            parameters.find_device(inventory, group.address), False, 4,
+        )
+        uid = cap.unique_id
+        stamp = datetime.now(UTC)
+        snapshot = parameters.RelayDiscovery(
+            profile, {}, {}, controller=controller, changeset=123,
+            retained_relays={uid: (cap, stamp)},
+        )
+        self.assertEqual(snapshot.command_binding(uid), cap)
+        self.assertNotIn(uid, snapshot.capabilities)
+        self.assertEqual(snapshot.last_observation(uid), (cap, stamp))
+        self.assertIsNone(replace(snapshot, changeset=124).command_binding(uid))
+        removed = replace(snapshot, group_status={group.key: "not_registered_or_present"})
+        self.assertIsNone(removed.command_binding(uid))
+
     def test_profile_packet_mapping_uses_shared_native_identity(self):
         c = parameters_configuration
         endpoints = telemetry()
@@ -8659,6 +8682,14 @@ class ParameterTests(unittest.TestCase):
         self.session.release_failed = False
         self.session.release_confirmation = "controller_live_packet"
         self.session.mutation_requests = 0
+        self.session.phase_seconds = {"acquire": 4.0, "release": 2.0}
+        for metric in (
+            "read_requests", "lookup_requests", "lookup_cache_hits",
+            "release_attempts", "release_deadline_misses", "release_recoveries",
+            "read_resync_attempts", "read_resync_successes",
+            "other_live_packets", "other_release_offers",
+        ):
+            setattr(self.session, metric, 0)
 
         with self.api._session(0x7112, reuse=True, mutation=True):
             self.assertFalse(self.session.post_write_recovery)
@@ -8696,11 +8727,23 @@ class ParameterTests(unittest.TestCase):
         self.session.release_failed = False
         self.session.release_confirmation = "controller_live_packet"
         self.session.mutation_requests = 0
+        self.session.phase_seconds = {"acquire": 4.0, "release": 2.0}
+        for metric in (
+            "read_requests", "lookup_requests", "lookup_cache_hits",
+            "release_attempts", "release_deadline_misses", "release_recoveries",
+            "read_resync_attempts", "read_resync_successes",
+            "other_live_packets", "other_release_offers",
+        ):
+            setattr(self.session, metric, 0)
 
         def observe(session):
             self.assertTrue(session.post_write_recovery)
             return 42
 
+        self.session.phase_seconds = {"acquire": 23.813, "release": 12.063}
+        self.assertEqual(self.api._read_only_session(0x7112, observe), 42)
+        self.assertTrue(self.api.transport_health()["post_write_recovery"])
+        self.session.phase_seconds = {"acquire": 4.0, "release": 2.0}
         self.assertEqual(self.api._read_only_session(0x7112, observe), 42)
         self.assertFalse(self.api.transport_health()["post_write_recovery"])
         with self.api._session(0x7112, reuse=True):
@@ -9754,6 +9797,7 @@ class ActionCompletionTests(unittest.IsolatedAsyncioTestCase):
                         owner.data = replace(snapshot, changeset=124)
                     elif fault == "telemetry":
                         owner.telemetry.last_update_success = False
+                        owner.telemetry.has_action_identity.return_value = False
                     elif fault == "cancel":
                         raise asyncio.CancelledError
                     elif fault == "transport":
@@ -11267,35 +11311,27 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
         await listener(hass, entry)
         reload_entry.assert_awaited_once_with(entry.entry_id)
 
-    async def test_command_identity_rejects_ambiguous_controller(self):
-        path = (
-            Path(__file__).resolve().parents[1]
-            / "custom_components/deltasol/__init__.py"
-        )
-        method = next(
-            node
-            for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
-            if isinstance(node, ast.FunctionDef) and node.name == "has_action_identity"
-        )
-        namespace = {
-            "device_inventory": parameters.device_inventory,
-            "find_profile": parameters.find_profile,
-            "find_device": parameters.find_device,
+    async def test_command_identity_reuses_only_exact_retained_binding(self):
+        current = telemetry()
+        previous = module(1)
+        inventory = parameters.device_inventory({**current, **previous})
+        controller = parameters.find_profile(inventory)[1]
+        target = parameters.find_device(inventory, 0x6651)
+        cap = SimpleNamespace(controller=controller, device=target)
+        observations = {
+            key: (endpoint, datetime.now(UTC)) for key, endpoint in previous.items()
         }
-        exec(  # noqa: S102
-            compile(ast.Module(body=[method], type_ignores=[]), str(path), "exec"),
-            namespace,
-        )
-        live = telemetry()
-        identity = parameters.find_profile(parameters.device_inventory(live))[1]
-        self.assertIsNotNone(identity)
-        capability = SimpleNamespace(controller=identity, device=identity)
-        coordinator = SimpleNamespace(action_telemetry=live)
-        ready = namespace["has_action_identity"]
-        self.assertTrue(ready(coordinator, capability))
-        self.assertFalse(ready(coordinator, capability, {}))
-        other = telemetry(channel="01", source="Other controller")
-        self.assertFalse(ready(coordinator, capability, {**live, **other}))
+        merged = parameters.identity_telemetry(current, observations, cap)
+        self.assertEqual(merged, {**current, **previous})
+        self.assertIsNone(parameters.identity_telemetry({}, observations, cap))
+        self.assertIsNone(parameters.identity_telemetry(current, {}, cap))
+        for conflict in (
+            telemetry(channel="01", source="Other controller"),
+            telemetry(address="6651", source="Other module"),
+        ):
+            self.assertIsNone(
+                parameters.identity_telemetry({**current, **conflict}, observations, cap)
+            )
 
     async def test_capture_distinguishes_control_wait_from_http_outage(self):
         path = (
@@ -11526,75 +11562,58 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(owner._normal_http_interval)
         self.assertIsNone(owner.http_recovery_reason)
 
-    async def test_command_preflight_renews_within_inactivity_cycle_not_wrong_identity(
-        self,
-    ):
+    async def test_command_preflight_uses_binding_without_http_wait(self):
         path = (
             Path(__file__).resolve().parents[1]
             / "custom_components/deltasol/__init__.py"
         )
-        method = next(
+        names = {"action_binding", "has_action_identity", "async_action_telemetry"}
+        methods = [
             node
             for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
-            if isinstance(node, ast.AsyncFunctionDef)
-            and node.name == "async_action_telemetry"
-        )
-        identity = object()
-        fresh = object()
-        device = SimpleNamespace(address=0x6651)
-        capability = SimpleNamespace(controller=identity, device=device)
-        observed = Mock(return_value=(None, identity))
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+            and node.name in names
+        ]
         namespace = {
-            "asyncio": asyncio,
-            "MIN_SCAN_INTERVAL": 5,
-            "CONTROLLER_INACTIVITY_SECONDS": 10,
+            "identity_telemetry": parameters.identity_telemetry,
             "HomeAssistantError": ValueError,
-            "find_profile": observed,
-            "find_device": Mock(return_value=device),
         }
         exec(  # noqa: S102
-            compile(ast.Module(body=[method], type_ignores=[]), str(path), "exec"),
+            compile(ast.Module(body=methods, type_ignores=[]), str(path), "exec"),
             namespace,
         )
+        current, previous = telemetry(), module(1)
+        full = {**current, **previous}
+        inventory = parameters.device_inventory(full)
+        capability = SimpleNamespace(
+            controller=parameters.find_profile(inventory)[1],
+            device=parameters.find_device(inventory, 0x6651),
+        )
         owner = SimpleNamespace(
-            action_telemetry=fresh,
-            has_action_identity=lambda _cap, live: live is fresh,
+            data=current,
+            telemetry_observations={
+                key: (endpoint, datetime.now(UTC))
+                for key, endpoint in previous.items()
+            },
+            observed_inventory=parameters.device_inventory(current),
+            last_update_success=True,
             async_refresh=AsyncMock(),
         )
-        self.assertIs(
-            await namespace["async_action_telemetry"](owner, capability), fresh
-        )
+        for name in names:
+            setattr(owner, name, types.MethodType(namespace[name], owner))
+        self.assertTrue(owner.has_action_identity(capability))
+        self.assertFalse(owner.has_action_identity(capability, current))
+        self.assertEqual(await owner.async_action_telemetry(capability), full)
         owner.async_refresh.assert_not_awaited()
-        for replacement in (False, True):
-            with self.subTest(replacement=replacement):
-                owner = SimpleNamespace(
-                    action_telemetry={},
-                    observed_inventory={},
-                    last_update_success=True,
-                    has_action_identity=lambda _cap, live: live is fresh,
-                )
-                observed.return_value = (None, object() if replacement else identity)
-                refreshes = []
-
-                async def refresh(owner=owner, refreshes=refreshes):
-                    refreshes.append(True)
-                    if len(refreshes) == 3:
-                        owner.action_telemetry = fresh
-
-                owner.async_refresh = AsyncMock(side_effect=refresh)
-                with patch.object(asyncio, "sleep", new_callable=AsyncMock) as wait:
-                    if replacement:
-                        with self.assertRaisesRegex(ValueError, "unavailable"):
-                            await namespace["async_action_telemetry"](owner, capability)
-                        wait.assert_not_awaited()
-                        owner.async_refresh.assert_awaited_once()
-                    else:
-                        result = await namespace["async_action_telemetry"](
-                            owner, capability
-                        )
-                        self.assertIs(result, fresh)
-                        self.assertEqual(wait.await_count, 2)
-                        self.assertEqual(owner.async_refresh.await_count, 3)
+        owner.last_update_success = False
+        with self.assertRaisesRegex(ValueError, "unavailable"):
+            await owner.async_action_telemetry(capability)
+        owner.last_update_success = True
+        owner.data = {**current, **telemetry(address="6651", source="Other")}
+        owner.observed_inventory = parameters.device_inventory(owner.data)
+        with self.assertRaisesRegex(ValueError, "unavailable"):
+            await owner.async_action_telemetry(capability)
+        owner.async_refresh.assert_not_awaited()
 
     async def test_foreground_action_runs_between_discovery_grants(self):
         lock = asyncio.Lock()
