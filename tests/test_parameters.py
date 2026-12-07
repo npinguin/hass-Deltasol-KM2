@@ -8539,7 +8539,9 @@ class ParameterTests(unittest.TestCase):
                 self.assertEqual(self.ctx.__exit__.call_count, 0)
                 self.assertEqual(self.session.prepare_for_grant.call_count, 2)
                 first.__exit__.assert_not_called()
-                self.assertEqual(self.api.timing()["connection_retention"], "until_fault_or_unload")
+                self.assertEqual(
+                    self.api.timing()["connection_retention"], "until_fault_or_unload"
+                )
                 receive.return_value = None
                 self.assertIsNone(self.api.broadcast_snapshot())
                 self.api.refresh_passive_connection()
@@ -8656,7 +8658,9 @@ class ParameterTests(unittest.TestCase):
                     self.assertEqual(cap.value, value)
                     self.connect.assert_not_called()
                     self.ctx.__exit__.assert_not_called()
-                    self.assertEqual(self.session.bus.return_value.__exit__.call_count, 2)
+                    self.assertEqual(
+                        self.session.bus.return_value.__exit__.call_count, 2
+                    )
                     self.session.write_ack.assert_called_once_with(0x7112, index, value)
                     self.session.write_verified.assert_not_called()
                     self.session.read_parameter_observations.side_effect = (
@@ -10948,7 +10952,9 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
             last_update_success=False,
         )
         coordinator._prioritize_restored_overrides()
-        self.assertEqual(coordinator._pending_relay_recovery, {"manual", "off", "fixed_min"})
+        self.assertEqual(
+            coordinator._pending_relay_recovery, {"manual", "off", "fixed_min"}
+        )
         self.assertEqual(coordinator._pending_names, {"Target"})
         self.assertEqual(coordinator._pending_weekly_owners, {"timer"})
         self.assertTrue(coordinator._control_recovery)
@@ -10957,7 +10963,9 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(snapshot.capabilities)
         self.assertFalse(snapshot.configuration)
         # No known override: normal first live refresh owns readiness.
-        snapshot.known_relays = {"auto": SimpleNamespace(current_option="Auto", value=2)}
+        snapshot.known_relays = {
+            "auto": SimpleNamespace(current_option="Auto", value=2)
+        }
         coordinator._pending_relay_recovery.clear()
         coordinator._control_recovery = False
         coordinator._prioritize_restored_overrides()
