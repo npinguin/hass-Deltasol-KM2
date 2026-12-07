@@ -8,7 +8,7 @@ import re
 from dataclasses import dataclass, replace
 from decimal import Decimal
 
-from .catalog import CatalogError, is_sensitive
+from .catalog import CatalogError, explicit_options, is_sensitive
 from .configuration import (
     BX_PLUS_SOLAR_SYSTEMS,
     ActorReferences,
@@ -260,24 +260,15 @@ def _temperature_reference(catalog, owner, number, suffix):
 
 
 def bx_plus_input_registry(catalog):
-    """Explicit native definitions; no guessed indices or physical wiring."""
+    """Exact 2.08 input references, separate from installed hardware."""
     layout = {}
-    for name, row in catalog.by_name.items():
-        match = re.fullmatch(
-            r"Sensor[A-Za-z]*_(Regler|Modul[1-5]|Virtuell)_S([1-9][0-9]*)_"
-            r"(Wert_[CF]|Typ|Type|SensorTyp|SensorType)",
-            name,
-        )
-        if (
-            match is None
-            or row.excluded is not None
-            or is_sensitive(row)
-            or type(row.index) is not int
-            or not 0 < row.index <= 65535
-        ):
-            continue
-        owner, raw_number, suffix = match.groups()
-        number = int(raw_number)
+    groups = (
+        ("Virtuell", "Hk", 7, 1695),
+        ("Virtuell", "Fv", 7, 1814),
+        ("Regler", "S", 21, 220),
+        *((f"Modul{n}", "S", 6, 915 + 102 * (n - 1)) for n in range(1, 6)),
+    )
+    for owner, prefix, count, base in groups:
         group = (
             "controller"
             if owner == "Regler"
@@ -285,44 +276,48 @@ def bx_plus_input_registry(catalog):
             if owner == "Virtuell"
             else "M" + owner[-1]
         )
-        slot = f"{group}/S{number}"
-        metadata = row.metadata
-        physical = None
-        options = {}
-        if suffix in ("Wert_C", "Wert_F"):
-            if _temperature_reference(catalog, owner, number, suffix[-1]) == (
-                name,
-                row.index,
-            ):
-                physical = group
-        elif (
-            metadata.get("rpt_storage") == "preferences"
-            and metadata.get("size_bytes") in (1, 2, 4)
-            and not metadata.get("unresolved_base")
-        ):
-            for option in metadata.get("value_text", ()):
-                raw = option.get("value")
-                if isinstance(raw, str) and re.fullmatch(r"-?[0-9]+", raw):
-                    value = int(raw)
-                    label = option.get("id") or option.get("label")
-                    if (
-                        -(2**31) <= value < 2**31
-                        and isinstance(label, str)
-                        and len(label) <= 100
-                        and label.isprintable()
-                    ):
-                        if value in options and options[value] != label:
-                            options = {}
-                            break
-                        options[value] = label
-        layout[name] = (
-            slot,
-            row.index,
-            physical,
-            row.type_id,
-            options,
-        )
-    return dict(sorted(layout.items(), key=lambda item: (item[1][1], item[0])))
+        for number in range(1, count + 1):
+            native = f"Sensor_{owner}_{prefix}{number}"
+            slot = f"{group}/{prefix}{number}"
+            index = base + 17 * (number - 1)
+            physical = (
+                group
+                if prefix == "S"
+                and any(
+                    _temperature_reference(catalog, owner, number, unit)
+                    for unit in ("C", "F")
+                )
+                else None
+            )
+            # None = catalogue-only; an empty dict = exact raw read, with
+            # no proven enum interpretation. Boolean is a known wire type.
+            specs = [
+                ("Moeglich", 2, "volatile", "Boolean", {0: "not_possible", 1: "possible"}),
+                ("Wert_C", 5, "volatile", "TemperatureCelsiusSensor", None),
+                ("Wert_F", 6, "volatile", "TemperatureFahrenheitSensor", None),
+            ]
+            if owner == "Virtuell":
+                specs.append(("Status", 3, "volatile", "WfX_Status", {}))
+            elif owner != "Regler" or number <= 15:
+                specs.append(("Type", 7, "preferences", "Sensor_Vt{0}_Type", {}))
+            for suffix, offset, storage, kind, options in specs:
+                name = f"{native}_{suffix}"
+                row = catalog.by_name.get(name)
+                if (
+                    row is None
+                    or row.excluded is not None
+                    or is_sensitive(row)
+                    or row.index != index + offset
+                    or row.metadata.get("rpt_storage") != storage
+                    or row.metadata.get("struct_ref") != native
+                    or row.metadata.get("unresolved_base")
+                    or kind not in row.metadata.get("type_chain", ())
+                ):
+                    continue
+                if suffix == "Type":
+                    options = explicit_options(row)
+                layout[name] = (slot, row.index, physical, row.type_id, options)
+    return layout
 
 
 def bx_plus_temperature_parameter_binding(

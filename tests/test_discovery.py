@@ -4704,6 +4704,19 @@ class DiscoveryTests(unittest.TestCase):
     def test_exact_vendor_archive(self):
         parsed = catalog.load_catalog(os.environ["RPT_ARCHIVE"])
         self.assertEqual(parsed.digest, catalog.BX_PLUS_SHA256)
+        inputs = bx_plus.bx_plus_input_registry(parsed)
+        self.assertEqual(len(inputs), 254)
+        self.assertEqual(len({row[0] for row in inputs.values()}), 65)
+        self.assertEqual(sum(row[4] is not None for row in inputs.values()), 124)
+        self.assertEqual(
+            inputs["Sensor_Virtuell_Hk1_Moeglich"][:3], ("virtual/Hk1", 1697, None)
+        )
+        self.assertEqual(
+            inputs["Sensor_Virtuell_Fv7_Status"][:3], ("virtual/Fv7", 1919, None)
+        )
+        self.assertEqual(inputs["Sensor_Regler_S1_Type"][1], 227)
+        self.assertEqual(inputs["Sensor_Regler_S1_Type"][4], {})
+        self.assertNotIn("Sensor_Virtuell_S1_Type", inputs)
         definitions = {d.name: d for d in parsed.definitions}
         self.assertGreater(len(definitions), 7000)
         self.assertEqual(definitions["Schema"].index, 86)

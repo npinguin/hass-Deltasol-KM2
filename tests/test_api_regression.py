@@ -260,6 +260,7 @@ class HttpRpcTests(unittest.TestCase):
                 "_km2_login",
                 "supports_gateway_discovery",
                 "_gateway_revision",
+                "_pending_dl3_channels",
                 "gateway_discovery_pending",
                 "gateway_discovery",
                 "discover_gateway_capabilities",

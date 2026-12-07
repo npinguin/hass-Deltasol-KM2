@@ -1158,59 +1158,49 @@ class ParameterTests(unittest.TestCase):
         self.session.write_verified.assert_not_called()
 
     def test_native_input_registry_uses_catalogue_and_shared_read_budget(self):
-        from importlib import import_module
-
-        catalogue = import_module(f"{PACKAGE}.catalog")
+        catalogue = importlib.import_module(f"{PACKAGE}.catalog")
         source = catalogue.CATALOG_SOURCES[0]
         profile = parameters.PROFILES[0]
-        selector_meta = {
-            "rpt_storage": "preferences",
-            "size_bytes": 1,
-            "value_text": [{"value": "3", "id": "Pt1000"}],
-        }
-        temperature_meta = {
-            "rpt_storage": "volatile",
-            "compound_ref": "Sensor_Regler_S1_Wert",
-            "storeFactor": "0.1",
-            "type_chain": ("TemperatureCelsiusSensor",),
-        }
+
+        def definition(name, index, storage, kind, **metadata):
+            return catalogue.Definition(
+                name,
+                index,
+                storage,
+                kind,
+                {
+                    "rpt_storage": storage,
+                    "struct_ref": name.rsplit("_", 1)[0],
+                    "type_chain": (kind,),
+                    **metadata,
+                },
+            )
+
         definitions = (
-            catalogue.Definition(
+            definition(
                 "Sensor_Regler_S1_Wert_C",
                 225,
                 "volatile",
                 "TemperatureCelsiusSensor",
-                temperature_meta,
+                struct_ref="Sensor_Regler_S1",
+                compound_ref="Sensor_Regler_S1_Wert",
+                storeFactor="0.1",
             ),
-            catalogue.Definition(
-                "Sensor_Regler_S1_Typ", 223, "preferences", "InputType", selector_meta
+            definition(
+                "Sensor_Regler_S1_Type", 227, "preferences", "Sensor_Vt{0}_Type"
             ),
-            catalogue.Definition(
-                "Sensor_Virtuell_S1_Typ",
-                1500,
-                "preferences",
-                "InputType",
-                selector_meta,
-            ),
-            catalogue.Definition(
-                "Sensor_Modul3_S1_Typ", 1600, "preferences", "InputType", selector_meta
-            ),
-            catalogue.Definition(
-                "Sensor_Regler_S2_Typ",
-                240,
-                "preferences",
-                "InputType",
-                selector_meta,
-                "ambiguous_hash",
-            ),
+            definition("Sensor_Virtuell_Hk1_Moeglich", 1697, "volatile", "Boolean"),
+            definition("Sensor_Virtuell_Hk1_Status", 1698, "volatile", "WfX_Status"),
+            definition("Sensor_Virtuell_S1_Type", 1500, "preferences", "Sensor_Vt{0}_Type"),
+            definition("Sensor_Modul3_S1_Type", 1125, "preferences", "Sensor_Vt{0}_Type"),
         )
         catalog = catalogue.Catalog(source.digest, definitions, source)
         self.session.read.return_value = profile.configuration_changeset
         self.values.update(
             {
-                "Sensor_Regler_S1_Typ": (223, 3),
-                "Sensor_Virtuell_S1_Typ": (1500, 99),
-                "Sensor_Modul3_S1_Typ": (1599, 3),
+                "Sensor_Regler_S1_Type": (227, 3),
+                "Sensor_Virtuell_Hk1_Moeglich": (1697, 2),
+                "Sensor_Virtuell_Hk1_Status": (1699, 99),
             }
         )
         hardware = parameters.read_hardware_registry(
@@ -1223,11 +1213,15 @@ class ParameterTests(unittest.TestCase):
         self.assertEqual(
             hardware["input_layout"]["Sensor_Regler_S1_Wert_C"][2], "controller"
         )
-        self.assertIsNone(hardware["input_layout"]["Sensor_Virtuell_S1_Typ"][2])
-        self.assertEqual(hardware["input_roles"]["Sensor_Regler_S1_Typ"][0].value, 3)
-        self.assertEqual(hardware["input_roles"]["Sensor_Virtuell_S1_Typ"][0].value, 99)
+        self.assertIsNone(hardware["input_layout"]["Sensor_Virtuell_Hk1_Status"][2])
+        self.assertEqual(hardware["input_roles"]["Sensor_Regler_S1_Type"][0].value, 3)
+        self.assertEqual(hardware["input_layout"]["Sensor_Regler_S1_Type"][4], {})
         self.assertEqual(
-            hardware["input_roles"]["Sensor_Modul3_S1_Typ"][0].status,
+            hardware["input_roles"]["Sensor_Virtuell_Hk1_Moeglich"][0].status,
+            "invalid_value",
+        )
+        self.assertEqual(
+            hardware["input_roles"]["Sensor_Virtuell_Hk1_Status"][0].status,
             "layout_mismatch",
         )
         self.session.read_parameter_observations.assert_called_once()
@@ -1241,6 +1235,10 @@ class ParameterTests(unittest.TestCase):
         self.assertEqual(lost["input_catalog_status"], "catalog_unavailable")
         self.assertEqual(lost["input_roles"], hardware["input_roles"])
         self.assertEqual(len(lost["output_roles"]), 9)
+        incompatible = parameters.read_hardware_registry(
+            self.session, profile, profile.configuration_changeset, object(), previous
+        )
+        self.assertEqual(incompatible["input_catalog_status"], "catalog_incompatible")
         rejected = parameters.read_hardware_registry(
             self.session, profile, 12345, catalog, previous
         )

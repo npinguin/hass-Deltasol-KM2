@@ -309,30 +309,41 @@ class DashboardTests(unittest.TestCase):
                     225,
                     "controller",
                     "TemperatureCelsiusSensor",
+                    None,
+                ),
+                "Sensor_Regler_S1_Type": (
+                    "controller/S1",
+                    227,
+                    "controller",
+                    "InputType",
                     {},
                 ),
-                "Sensor_Regler_S1_Typ": (
-                    "controller/S1",
-                    223,
+                "Sensor_Virtuell_Hk1_Moeglich": (
+                    "virtual/Hk1",
+                    1697,
                     None,
-                    "InputType",
-                    {3: "Pt1000"},
+                    "Boolean",
+                    {0: "not_possible", 1: "possible"},
                 ),
-                "Sensor_Virtuell_S1_Typ": (
-                    "virtual/S1",
-                    1500,
+                "Sensor_Virtuell_Hk1_Status": (
+                    "virtual/Hk1",
+                    1698,
                     None,
-                    "InputType",
-                    {3: "Pt1000"},
+                    "WfX_Status",
+                    {},
                 ),
             },
             input_roles={
-                "Sensor_Regler_S1_Typ": (
-                    parameters.ParameterObservation(223, 3, "read"),
+                "Sensor_Regler_S1_Type": (
+                    parameters.ParameterObservation(227, 3, "read"),
                     stamp,
                 ),
-                "Sensor_Virtuell_S1_Typ": (
-                    parameters.ParameterObservation(1500, 99, "read"),
+                "Sensor_Virtuell_Hk1_Moeglich": (
+                    parameters.ParameterObservation(1697, 1, "read"),
+                    stamp,
+                ),
+                "Sensor_Virtuell_Hk1_Status": (
+                    parameters.ParameterObservation(1698, 99, "read"),
                     stamp,
                 ),
             },
@@ -343,19 +354,23 @@ class DashboardTests(unittest.TestCase):
             "controller/S1",
         )
         configured = inputs["input_registry"]["controller/S1"]["definitions"][
-            "Sensor_Regler_S1_Typ"
+            "Sensor_Regler_S1_Type"
         ]
-        self.assertEqual(configured["configured_type"], "Pt1000")
-        virtual = inputs["input_registry"]["virtual/S1"]
+        self.assertEqual(configured["raw_value"], 3)
+        self.assertEqual(configured["type_status"], "type_unclassified")
+        virtual = inputs["input_registry"]["virtual/Hk1"]
         self.assertIsNone(virtual["physical_port"])
         self.assertEqual(
-            virtual["definitions"]["Sensor_Virtuell_S1_Typ"]["type_status"],
-            "type_unclassified",
+            virtual["definitions"]["Sensor_Virtuell_Hk1_Moeglich"]["availability_status"],
+            "possible",
+        )
+        self.assertEqual(
+            virtual["definitions"]["Sensor_Virtuell_Hk1_Status"]["raw_value"], 99
         )
         relay.data = replace(relay.data, input_catalog_status="catalog_unavailable")
         retained = project(runtime, controller)["input_registry"]["controller/S1"][
             "definitions"
-        ]["Sensor_Regler_S1_Typ"]
+        ]["Sensor_Regler_S1_Type"]
         self.assertEqual(retained["evidence"], "historical")
         self.assertEqual(retained["observed_at"], stamp.isoformat())
         relay.last_update_success = False

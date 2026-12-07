@@ -356,6 +356,7 @@ def controller_discovery_summary(runtime, target):
                 if row is not None and row.status == "read" and row.index == index
                 else None
             )
+            decoded = options.get(raw) if options is not None else None
             entry["definitions"][name] = {
                 "index": index,
                 "type": kind,
@@ -363,17 +364,21 @@ def controller_discovery_summary(runtime, target):
                     row.status
                     if row is not None
                     else "not_confirmed"
-                    if options
+                    if options is not None
                     else "catalog_declared"
                 ),
                 "raw_value": raw,
-                "configured_type": options.get(raw),
+                "decoded_value": decoded,
+                "configured_type": decoded if name.endswith("_Type") else None,
                 "type_status": (
                     "configured_type_observed"
-                    if raw in options
+                    if name.endswith("_Type") and decoded is not None
                     else "type_unclassified"
-                    if raw is not None
+                    if name.endswith("_Type") and raw is not None
                     else "not_confirmed"
+                ),
+                "availability_status": (
+                    decoded if name.endswith("_Moeglich") else None
                 ),
                 "observed_at": stamp.isoformat() if stamp else None,
                 "evidence": (

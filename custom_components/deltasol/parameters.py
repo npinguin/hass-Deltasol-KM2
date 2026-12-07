@@ -31,7 +31,7 @@ from .bx_plus import (
     native_menu_review_reason,
     weekly_settings_for,
 )
-from .catalog import CatalogError, decoded_value
+from .catalog import Catalog, CatalogError, decoded_value
 from .configuration import (
     ActorReferences,
     ConfigurationCapability,
@@ -1720,7 +1720,9 @@ def read_hardware_registry(session, profile, changeset, catalog, previous=None):
     if profile.native_input_registry is not None:
         if catalog is None:
             result["input_catalog_status"] = "catalog_unavailable"
-        elif not catalog.matches(profile.address, changeset):
+        elif not isinstance(catalog, Catalog) or not catalog.matches(
+            profile.address, changeset
+        ):
             result["input_catalog_status"] = "catalog_incompatible"
         else:
             if result["input_catalog_status"] != "catalog_verified":
@@ -1735,7 +1737,11 @@ def read_hardware_registry(session, profile, changeset, catalog, previous=None):
                 result["input_cursor"] = 0
             result["input_catalog_status"] = "catalog_verified"
     inputs = (
-        {name: row[1] for name, row in result["input_layout"].items() if row[4]}
+        {
+            name: row[1]
+            for name, row in result["input_layout"].items()
+            if row[4] is not None
+        }
         if result["input_catalog_status"] == "catalog_verified"
         else {}
     )
@@ -1783,7 +1789,8 @@ def read_hardware_registry(session, profile, changeset, catalog, previous=None):
         name, index, _, _ = outputs[slot]
         result["output_roles"][slot] = checked(name, index, 0, 0xFFFF)
     for name in selected_inputs:
-        result["input_roles"][name] = checked(name, inputs[name], -(2**31), 2**31 - 1)
+        lower, upper = (0, 1) if name.endswith("_Moeglich") else (-(2**31), 2**31 - 1)
+        result["input_roles"][name] = checked(name, inputs[name], lower, upper)
     return result
 
 
