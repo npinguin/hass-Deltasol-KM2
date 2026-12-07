@@ -317,6 +317,80 @@ class VBusTests(unittest.TestCase):
                 active.close()
                 connection.close()
 
+    def test_retained_socket_set_release_get_release_wire_order(self):
+        workload = ((True, 4), (False, 4), (True, 2), (False, 2))
+        active, connection = socket.socketpair()
+
+        def read_exact(count):
+            result = bytearray()
+            while len(result) < count:
+                chunk = connection.recv(count - len(result))
+                if not chunk:
+                    raise EOFError("Peer disconnected")
+                result.extend(chunk)
+            return bytes(result)
+
+        def peer():
+            observed = 2
+            connection.settimeout(3)
+            connection.sendall(b"+HELLO\r\n")
+            self.assertEqual(read_exact(11), b"PASS test\r\n")
+            connection.sendall(b"+OK\r\n")
+            self.assertEqual(read_exact(6), b"DATA\r\n")
+            connection.sendall(b"+DATA\r\n")
+            self.assertEqual(read_exact(2), b"\r\n")
+            for write, value in workload:
+                connection.sendall(response(0x0500))
+                self.assertEqual(
+                    vbus.Datagram.decode(read_exact(16)),
+                    vbus.Datagram(ADDRESS, 0x20, 0x0300),
+                )
+                connection.sendall(response(0x0100, 0, 12345))
+                frame = vbus.Datagram.decode(read_exact(16))
+                if write:
+                    self.assertEqual(
+                        frame, vbus.Datagram(ADDRESS, 0x20, 0x0200, 1321, value)
+                    )
+                    observed = value
+                else:
+                    self.assertEqual(frame, vbus.Datagram(ADDRESS, 0x20, 0x0300, 1321))
+                    self.assertEqual(observed, value)
+                connection.sendall(response(0x0100, 1321, observed))
+                self.assertEqual(
+                    vbus.Datagram.decode(read_exact(16)),
+                    vbus.Datagram(ADDRESS, 0x20, 0x0600),
+                )
+                connection.sendall(live_packet())
+            self.assertEqual(connection.recv(1), b"")
+
+        try:
+            with ThreadPoolExecutor(max_workers=1) as executor:
+                result = executor.submit(peer)
+                with patch.object(
+                    vbus.socket, "create_connection", return_value=active
+                ) as connect:
+                    with vbus.open_vbus(
+                        "test-gateway", "test", post_data_crlf=True
+                    ) as session:
+                        session.single_release = True
+                        for write, value in workload:
+                            session.reset_operation_metrics()
+                            with session.bus(ADDRESS):
+                                if write:
+                                    session.write_ack(ADDRESS, 1321, value)
+                                else:
+                                    self.assertEqual(session.read(ADDRESS, 1321), value)
+                            self.assertEqual(session.mutation_requests, int(write))
+                            self.assertEqual(session.release_attempts, 1)
+                            self.assertEqual(
+                                session.release_confirmation, "controller_live_packet"
+                            )
+                    connect.assert_called_once()
+                result.result(timeout=5)
+        finally:
+            active.close()
+            connection.close()
+
     def test_active_reader_preserves_fresh_idle_offer_and_rejects_old_reply(self):
         active, peer = socket.socketpair()
         session = vbus.VBusSession(active)
@@ -1030,6 +1104,126 @@ class VBusTests(unittest.TestCase):
                 ]
                 self.assertEqual(sent, [0x0300, 0x0600])
                 self.assertEqual(session.release_attempts, 1)
+
+    def test_post_write_recovery_waits_for_fresh_offer_and_full_release(self):
+        for recovery in (False, True):
+            with self.subTest(recovery=recovery):
+                conn = Mock()
+                conn.recv.side_effect = [
+                    response(0x0500),
+                    response(0x0100, 0, 12345),
+                    live_packet()[:5],
+                    live_packet()[5:],
+                ]
+                session = vbus.VBusSession(conn)
+                session.single_release = True
+                session.post_write_recovery = recovery
+                with (
+                    patch.object(
+                        session, "receive_matching", wraps=session.receive_matching
+                    ) as receive,
+                    patch.object(
+                        session, "_next_live_frame", wraps=session._next_live_frame
+                    ) as next_frame,
+                    session.bus(ADDRESS),
+                ):
+                    pass
+                self.assertEqual(receive.call_args.args[1], 60 if recovery else 20)
+                # The last frame deadline belongs to the single release waiter.
+                remaining = next_frame.call_args.args[0] - monotonic()
+                self.assertGreater(remaining, 29 if recovery else 9)
+                self.assertEqual(session.release_confirmation, "controller_live_packet")
+                self.assertEqual(session.release_attempts, 1)
+                self.assertEqual(
+                    [
+                        vbus.Datagram.decode(call.args[0]).command
+                        for call in conn.sendall.call_args_list
+                    ],
+                    [0x0300, 0x0600],
+                )
+
+    def test_delayed_post_write_offer_and_fragmented_release_no_replay(self):
+        for offer_arrives in (True, False):
+            with self.subTest(offer_arrives=offer_arrives):
+                self._exercise_delayed_post_write(offer_arrives)
+
+    def _exercise_delayed_post_write(self, offer_arrives):
+        now = 100.0
+        timeout = 0.0
+        conn = Mock()
+        offer = vbus.Datagram(0, ADDRESS, 0x0500).encode()
+        marker = vbus.Datagram(0, ADDRESS, 0x0900, 2173, 2).encode()
+        packet = bytes.fromhex("aa10001271100001015a00007f7f067b")
+        frames = iter(
+            [
+                (0, offer),
+                (0.08, response(0x0100, 0, 12345)),
+                (0.06, response(0x0100, 2173, 2)),
+                (0.07, response(0x0100, 0, 12345)),
+                (0.06, response(0x0100, 2173, 2)),
+                (1.5, packet),
+                (34, marker),
+                *(
+                    [
+                        (2, offer),
+                        (0.08, response(0x0100, 0, 12345)),
+                        (0.06, response(0x0100, 2173, 2)),
+                        (8, packet[:10]),
+                        (5, packet[10:]),
+                    ]
+                    if offer_arrives
+                    else [(61, offer)]
+                ),
+            ]
+        )
+
+        def settimeout(value):
+            nonlocal timeout
+            timeout = value
+
+        def recv(_size):
+            nonlocal now
+            delay, data = next(frames)
+            if delay > timeout:
+                now += timeout
+                raise TimeoutError("VBus response timed out")
+            now += delay
+            return data
+
+        conn.settimeout.side_effect = settimeout
+        conn.recv.side_effect = recv
+        session = vbus.VBusSession(conn)
+        session.single_release = True
+        with patch.object(vbus, "monotonic", side_effect=lambda: now):
+            with session.bus(ADDRESS):
+                self.assertEqual(session.write_verified(ADDRESS, 2173, 2, 12345), 2)
+            self.assertEqual(session.write_acknowledgements, 1)
+            self.assertEqual(session.verified_writes, 1)
+            self.assertEqual(session.release_attempts, 1)
+            session.reset_operation_metrics()
+            session.post_write_recovery = True
+            if offer_arrives:
+                with session.bus(ADDRESS):
+                    self.assertEqual(session.read(ADDRESS, 2173), 2)
+                self.assertEqual(session.acquisition_stats["non_offer_datagrams"], 1)
+                self.assertAlmostEqual(session.phase_seconds["acquire"], 36)
+                self.assertAlmostEqual(session.phase_seconds["release"], 13)
+                self.assertEqual(session.release_confirmation, "controller_live_packet")
+            else:
+                with (
+                    self.assertRaisesRegex(
+                        vbus.VBusTransientError, "bus acquisition failed"
+                    ),
+                    session.bus(ADDRESS),
+                ):
+                    self.fail("A marker is not a bus grant")
+                self.assertAlmostEqual(session.phase_seconds["acquire"], 60)
+        sent = [
+            vbus.Datagram.decode(call.args[0]).command
+            for call in conn.sendall.call_args_list
+        ]
+        self.assertEqual(sent.count(0x0200), 1)
+        self.assertEqual(sent.count(0x0600), 2 if offer_arrives else 1)
 
     def test_release_retries_only_release_on_silence(self):
         conn = Mock()

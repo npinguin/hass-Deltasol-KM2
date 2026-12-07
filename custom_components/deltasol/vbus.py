@@ -15,6 +15,8 @@ from time import monotonic
 SELF_ADDRESS = 0x0020
 VBUS_PORT = 7053
 CONTROLLER_INACTIVITY_SECONDS = 10
+POST_WRITE_OFFER_SECONDS = 60
+POST_WRITE_RELEASE_SECONDS = 30
 OFFER_WINDOW_SECONDS = 0.4
 MASTER_CONTACT_SECONDS = 8
 READER_SOCKET_TIMEOUT = 0.5
@@ -287,6 +289,7 @@ class VBusSession:
     def __init__(self, connection):
         self.connection = connection
         self.single_release = False
+        self.post_write_recovery = False
         self.buffer = bytearray()
         self._received_at = None
         self._frame_started_at = None
@@ -337,6 +340,8 @@ class VBusSession:
         self.release_deadline_misses = 0
         self.release_recoveries = 0
         self.mutation_requests = 0
+        self.write_acknowledgements = 0
+        self.verified_writes = 0
         self.read_resync_attempts = 0
         self.read_resync_successes = 0
         self.other_live_packets = 0
@@ -724,7 +729,14 @@ class VBusSession:
         with self._listen(matches, transmitting=True) as wait:
             try:
                 self._send_frame(frame, timeout)
-                return wait(timeout)
+                reply = wait(timeout)
+                if (
+                    command & 0xFF80 in (0x0200, 0x0400)
+                    and reply.command == (0x0100 | (command & 0x7F))
+                    and reply.value == packet.value
+                ):
+                    self.write_acknowledgements += 1
+                return reply
             except (OSError, VBusError) as error:
                 raise VBusTransientError(
                     "Raw command response failed",
@@ -1057,7 +1069,9 @@ class VBusSession:
         self._acquiring = True
         try:
             self.prepare_for_grant()
-            self.receive_matching(offered, 20)
+            self.receive_matching(
+                offered, POST_WRITE_OFFER_SECONDS if self.post_write_recovery else 20
+            )
         except (OSError, VBusError) as error:
             raise VBusTransientError(
                 "VBus bus acquisition failed", "acquire"
@@ -1117,6 +1131,8 @@ class VBusSession:
 
     def _release(self, address, *, single=False):
         """Keep one armed release waiter across the bounded recovery windows."""
+        recovering = self.post_write_recovery or (single and self.mutation_requests > 0)
+        single = single or recovering
         started = monotonic()
         self.release_failed = True
         self.release_confirmation = None
@@ -1129,7 +1145,13 @@ class VBusSession:
                 lambda frame: self._master_returned(address, frame),
                 transmitting=True,
             ) as wait:
-                windows = (CONTROLLER_INACTIVITY_SECONDS,) if single else (1.5, 1.5)
+                windows = (
+                    (POST_WRITE_RELEASE_SECONDS,)
+                    if recovering
+                    else (CONTROLLER_INACTIVITY_SECONDS,)
+                    if single
+                    else (1.5, 1.5)
+                )
                 for attempt, timeout in enumerate(windows):
                     with self._reader_condition:
                         if self._wait_result is not None:
@@ -1325,6 +1347,7 @@ class VBusSession:
             raise VBusError("Controller changeset changed during write")
         if self.read(address, index, subindex=subindex) != value:
             raise VBusError("VBus write readback differs")
+        self.verified_writes += 1
         return value
 
     def write_ack(self, address, index, value, *, save=False, subindex=0):
@@ -1344,6 +1367,7 @@ class VBusSession:
         )
         if ack.value != value:
             raise VBusError("VBus write acknowledgement differs")
+        self.write_acknowledgements += 1
 
     def write_packed_verified(self, address, index, before, wanted, changeset):
         """Write a caller-verified native Blob, not a fixed weekly wire shape."""

@@ -8533,13 +8533,15 @@ class ParameterTests(unittest.TestCase):
                     self.assertEqual(self.api.broadcast_snapshot(), (1, 0, ("live",)))
                 with self.api._session(0x7112, reuse=True, mutation=True):
                     pass
-                self.assertEqual(self.connect.call_count, 3)
+                self.assertEqual(self.connect.call_count, 1)
                 for call in self.connect.call_args_list:
                     self.assertTrue(call.kwargs["post_data_crlf"])
-                self.assertEqual(self.ctx.__exit__.call_count, 3)
-                self.session.prepare_for_grant.assert_not_called()
+                self.assertEqual(self.ctx.__exit__.call_count, 0)
+                self.assertEqual(self.session.prepare_for_grant.call_count, 2)
                 first.__exit__.assert_not_called()
-                self.assertEqual(self.api.timing()["connection_retention"], "per_grant")
+                self.assertEqual(
+                    self.api.timing()["connection_retention"], "until_fault_or_unload"
+                )
                 receive.return_value = None
                 self.assertIsNone(self.api.broadcast_snapshot())
                 self.api.refresh_passive_connection()
@@ -8572,7 +8574,56 @@ class ParameterTests(unittest.TestCase):
             self.assertEqual(
                 self.api._read_only_session(0x7112, lambda session: 42), 42
             )
+            self.ctx.__exit__.assert_not_called()
+            self.api.close()
             self.ctx.__exit__.assert_called_once()
+
+    def test_km2_explicit_fresh_grants_still_close_each_socket(self):
+        self.api.fresh_grants = True
+        self.session.release_failed = False
+        self.session.release_confirmation = "controller_live_packet"
+        for _ in range(2):
+            with self.api._session(0x7112, reuse=False, test_trace={}):
+                pass
+        self.assertEqual(self.connect.call_count, 2)
+        self.assertEqual(self.ctx.__exit__.call_count, 2)
+        self.session.prepare_for_grant.assert_not_called()
+
+    def test_post_write_recovery_survives_fault_and_clears_after_released_read(self):
+        self.api.fresh_grants = True
+        self.session.release_failed = False
+        self.session.release_confirmation = "controller_live_packet"
+        self.session.mutation_requests = 0
+
+        with self.api._session(0x7112, reuse=True, mutation=True):
+            self.assertFalse(self.session.post_write_recovery)
+        self.assertFalse(self.api.transport_health()["post_write_recovery"])
+
+        with self.api._session(0x7112, reuse=True, mutation=True):
+            self.session.mutation_requests = 1
+        self.assertTrue(self.api.transport_health()["post_write_recovery"])
+
+        self.session.mutation_requests = 0
+        self.session.bus.return_value.__enter__.side_effect = (
+            parameters.VBusTransientError("VBus bus acquisition failed", "acquire")
+        )
+        with (
+            self.assertRaises(parameters.VBusTransientError),
+            self.api._session(0x7112, reuse=True),
+        ):
+            self.fail("An unconfirmed grant must not execute a command")
+        self.assertTrue(self.session.post_write_recovery)
+        self.assertTrue(self.api.transport_health()["post_write_recovery"])
+        self.ctx.__exit__.assert_called_once()
+
+        self.session.bus.return_value.__enter__.side_effect = None
+        with self.api._session(0x7112, reuse=True):
+            self.assertTrue(self.session.post_write_recovery)
+        self.assertFalse(self.api.transport_health()["post_write_recovery"])
+        self.assertEqual(self.connect.call_count, 2)
+
+        with self.api._session(0x7112, reuse=True):
+            self.assertFalse(self.session.post_write_recovery)
 
     def test_keep_connected_reuses_confirmed_read_and_relay_write_grants(self):
         self.api.keep_connected = True
@@ -8599,7 +8650,7 @@ class ParameterTests(unittest.TestCase):
         finally:
             self.api.close()
 
-    def test_fresh_relay_set_auto_uses_separate_released_grants(self):
+    def test_km2_relay_set_auto_uses_separate_released_grants_on_one_socket(self):
         self.api.fresh_grants = True
         self.api.keep_connected = True
         self.session.release_failed = False
@@ -8616,19 +8667,22 @@ class ParameterTests(unittest.TestCase):
                 with self.subTest(uid=uid, option=option):
                     self.connect.reset_mock()
                     self.ctx.__exit__.reset_mock()
+                    self.session.bus.return_value.__exit__.reset_mock()
                     self.session.write_ack.reset_mock()
                     self.session.read_parameter_observations.reset_mock()
 
                     def ack(address, actual_index, wanted, *, name=name, index=index):
                         self.assertEqual((address, actual_index), (0x7112, index))
-                        self.assertEqual(self.connect.call_count, 1)
+                        self.connect.assert_not_called()
+                        self.session.bus.return_value.__exit__.assert_not_called()
                         self.ctx.__exit__.assert_not_called()
                         self.values[name] = (index, wanted)
 
                     def observe(address, names, changeset, **kwargs):
                         if self.session.write_ack.called:
-                            self.assertEqual(self.connect.call_count, 2)
-                            self.ctx.__exit__.assert_called_once()
+                            self.connect.assert_not_called()
+                            self.ctx.__exit__.assert_not_called()
+                            self.session.bus.return_value.__exit__.assert_called_once()
                         return self.observe_parameters(
                             address, names, changeset, **kwargs
                         )
@@ -8638,8 +8692,11 @@ class ParameterTests(unittest.TestCase):
                     cap = self.api.set_mode(data, cap, option)
                     self.assertEqual(cap.current_option, option)
                     self.assertEqual(cap.value, value)
-                    self.assertEqual(self.connect.call_count, 2)
-                    self.assertEqual(self.ctx.__exit__.call_count, 2)
+                    self.connect.assert_not_called()
+                    self.ctx.__exit__.assert_not_called()
+                    self.assertEqual(
+                        self.session.bus.return_value.__exit__.call_count, 2
+                    )
                     self.session.write_ack.assert_called_once_with(0x7112, index, value)
                     self.session.write_verified.assert_not_called()
                     self.session.read_parameter_observations.side_effect = (
@@ -8648,7 +8705,7 @@ class ParameterTests(unittest.TestCase):
             self.connect.reset_mock()
             self.session.write_ack.reset_mock()
             self.assertEqual(self.api.set_mode(data, cap, "Auto").value, 2)
-            self.connect.assert_called_once()
+            self.connect.assert_not_called()
             self.session.write_ack.assert_not_called()
 
     def test_fresh_relay_readback_failure_never_replays_write(self):
@@ -8657,10 +8714,12 @@ class ParameterTests(unittest.TestCase):
         self.session.release_confirmation = "controller_live_packet"
         cap = self.discover()[UID]
         self.connect.reset_mock()
+        self.ctx.__exit__.reset_mock()
         # The write ACK alone cannot establish the requested mode.
         with self.assertRaisesRegex(parameters.VBusError, "readback differs"):
             self.api.set_mode(telemetry(), cap, "On")
-        self.assertEqual(self.connect.call_count, 2)
+        self.connect.assert_not_called()
+        self.ctx.__exit__.assert_called_once()
         self.session.write_ack.assert_called_once_with(0x7112, 2019, 4)
         self.session.write_verified.assert_not_called()
 
@@ -8670,12 +8729,16 @@ class ParameterTests(unittest.TestCase):
         self.session.release_confirmation = "controller_live_packet"
         cap = self.discover()[UID]
         self.connect.reset_mock()
+        self.ctx.__exit__.reset_mock()
+        self.session.bus.reset_mock()
         self.session.bus.return_value.__exit__.side_effect = (
             parameters.VBusTransientError("VBus release not confirmed", "release")
         )
         with self.assertRaisesRegex(parameters.VBusError, "release not confirmed"):
             self.api.set_mode(telemetry(), cap, "On")
-        self.connect.assert_called_once()
+        self.connect.assert_not_called()
+        self.ctx.__exit__.assert_called_once()
+        self.session.bus.assert_called_once()
         self.session.write_ack.assert_called_once_with(0x7112, 2019, 4)
 
     def test_keep_connected_repeated_relay_set_and_auto(self):
@@ -10800,7 +10863,7 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
             if isinstance(node, ast.FunctionDef) and node.name in names
         ]
         self.assertEqual({method.name for method in methods}, names)
-        namespace = {}
+        namespace = {"OBSERVED_MODES": parameters.OBSERVED_MODES}
         exec(  # noqa: S102
             compile(ast.Module(body=methods, type_ignores=[]), str(path), "exec"),
             namespace,
@@ -10834,7 +10897,7 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
             _pending_names={"target"},
             last_update_success=True,
             data=SimpleNamespace(
-                known_relays={"manual": SimpleNamespace(current_option="Min")}
+                known_relays={"manual": SimpleNamespace(current_option="Min", value=1)}
             ),
             _recovery_interval=Mock(return_value=timedelta(seconds=10)),
             runtime=SimpleNamespace(closing=False),
@@ -10862,8 +10925,8 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
             last_update_success=True,
             data=SimpleNamespace(
                 known_relays={
-                    "manual": SimpleNamespace(current_option="Min"),
-                    "auto": SimpleNamespace(current_option="Auto"),
+                    "manual": SimpleNamespace(current_option="Min", value=1),
+                    "auto": SimpleNamespace(current_option="Auto", value=2),
                 }
             ),
             _recovery_interval=Mock(return_value=timedelta(seconds=10)),
@@ -10892,10 +10955,11 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
     async def test_restored_manual_priority_is_read_demand_only(self):
         snapshot = SimpleNamespace(
             known_relays={
-                "manual": SimpleNamespace(current_option="Min"),
-                "off": SimpleNamespace(current_option="Off"),
-                "auto": SimpleNamespace(current_option="Auto"),
-                "unknown": SimpleNamespace(current_option=None),
+                "manual": SimpleNamespace(current_option="Min", value=1),
+                "off": SimpleNamespace(current_option="Off", value=0),
+                "auto": SimpleNamespace(current_option="Auto", value=2),
+                "unknown": SimpleNamespace(current_option=None, value=None),
+                "fixed_min": SimpleNamespace(current_option=None, value=1),
             },
             known_settings={
                 "target": SimpleNamespace(
@@ -10924,7 +10988,9 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
             last_update_success=False,
         )
         coordinator._prioritize_restored_overrides()
-        self.assertEqual(coordinator._pending_relay_recovery, {"manual", "off"})
+        self.assertEqual(
+            coordinator._pending_relay_recovery, {"manual", "off", "fixed_min"}
+        )
         self.assertEqual(coordinator._pending_names, {"Target"})
         self.assertEqual(coordinator._pending_weekly_owners, {"timer"})
         self.assertTrue(coordinator._control_recovery)
@@ -10933,7 +10999,9 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(snapshot.capabilities)
         self.assertFalse(snapshot.configuration)
         # No known override: normal first live refresh owns readiness.
-        snapshot.known_relays = {"auto": SimpleNamespace(current_option="Auto")}
+        snapshot.known_relays = {
+            "auto": SimpleNamespace(current_option="Auto", value=2)
+        }
         coordinator._pending_relay_recovery.clear()
         coordinator._control_recovery = False
         coordinator._prioritize_restored_overrides()

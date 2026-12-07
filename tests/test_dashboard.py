@@ -32,6 +32,7 @@ class DashboardTests(unittest.TestCase):
             "enabled",
             "engineering_enabled",
             "capability_access",
+            "relay_auto_recovery",
             "capability_section",
             "capability_role",
             "capability_availability",
@@ -54,6 +55,7 @@ class DashboardTests(unittest.TestCase):
             "CONF_DASHBOARD": "enable_dashboard",
             "CONF_ENGINEERING": "show_engineering",
             "POLICY_CONTROL": "control",
+            "OBSERVED_MODES": {0: "Off", 1: "Min", 2: "Auto", 3: "Max", 4: "On"},
             "HomeAssistantError": ValueError,
             "isclose": isclose,
             "copy": copy,
@@ -244,6 +246,59 @@ class DashboardTests(unittest.TestCase):
             "unexpected service failure",
         ):
             self.assertEqual(classify(ValueError(error), True), "action_uncertain")
+
+    def test_live_nonselectable_relay_mode_authorizes_auto_only(self):
+        access = self.ns["capability_access"]
+        recovery = self.ns["relay_auto_recovery"]
+        service = self.ns["service_request"]
+        allowed = MagicMock(return_value=True)
+        user = SimpleNamespace(
+            is_admin=True, permissions=SimpleNamespace(check_entity=allowed)
+        )
+        row = SimpleNamespace(entity_id="select.em1_r1", entity_category=None)
+        state = SimpleNamespace(
+            state="unknown",
+            attributes={"observed_mode_value": 1, "command_identity_current": True},
+        )
+        capability = SimpleNamespace(
+            current_option=None, value=1, options=("Auto", "Off", "On")
+        )
+        telemetry = SimpleNamespace(has_action_identity=MagicMock(return_value=True))
+        self.assertTrue(recovery(state, capability, True, True, telemetry))
+        self.assertEqual(
+            access(row, None, state, user, True, relay=True, relay_recovery=True),
+            ("outputs", True),
+        )
+        self.assertEqual(
+            access(row, None, state, user, False, relay=True, relay_recovery=True),
+            ("outputs", False),
+        )
+        allowed.return_value = False
+        self.assertEqual(
+            access(row, None, state, user, True, relay=True, relay_recovery=True),
+            ("outputs", False),
+        )
+        auto_only = {"kind": "select", "return_auto_only": True}
+        self.assertEqual(
+            service(auto_only, "Auto"), ("select", "select_option", {"option": "Auto"})
+        )
+        for mode in ("On", "Off", "Min"):
+            with self.assertRaisesRegex(ValueError, "Only return to Auto"):
+                service(auto_only, mode)
+        self.assertFalse(recovery(state, None, True, True, telemetry))
+        self.assertFalse(recovery(state, capability, True, False, telemetry))
+        self.assertFalse(recovery(state, capability, False, True, telemetry))
+        telemetry.has_action_identity.return_value = False
+        self.assertFalse(recovery(state, capability, True, True, telemetry))
+        telemetry.has_action_identity.return_value = True
+        state.attributes["observed_mode_value"] = 4
+        self.assertFalse(recovery(state, capability, True, True, telemetry))
+        state.attributes["observed_mode_value"] = 1
+        state.attributes["command_identity_current"] = False
+        self.assertFalse(recovery(state, capability, True, True, telemetry))
+        state.attributes["command_identity_current"] = True
+        state.state = "unavailable"
+        self.assertFalse(recovery(state, capability, True, True, telemetry))
 
     def test_discovery_button_unknown_is_not_unavailable(self):
         row = SimpleNamespace(

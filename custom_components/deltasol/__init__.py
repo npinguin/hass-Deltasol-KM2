@@ -98,6 +98,7 @@ from .discovery import (
     performance_parameters,
 )
 from .parameters import (
+    OBSERVED_MODES,
     ConfigurationConstraintRejected,
     ConfigurationWriteUncertain,
     RefreshScope,
@@ -3267,7 +3268,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
         return {
             uid
             for uid, cap in known.items()
-            if cap.current_option not in (None, "Auto")
+            if OBSERVED_MODES.get(cap.value) not in (None, "Auto")
         }
 
     def _prioritize_restored_overrides(self, *, only=None):

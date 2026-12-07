@@ -2961,6 +2961,7 @@ class RelayParameters:
         self._lock = RLock()
         self._connection_context = None
         self._connection_session = None
+        self._post_write_recovery = False
         self._test_observer = None
         # A separate receive-only connection is never part of a grant.
         self.fresh_grants = False
@@ -3006,6 +3007,8 @@ class RelayParameters:
             "last_failure": None,
             "last_acquisition": None,
             "last_failed_acquisition": None,
+            "post_write_recovery": False,
+            "last_write_evidence": None,
             "active_session_started_at": None,
             "last_session_started_at": None,
             "last_session_finished_at": None,
@@ -3078,7 +3081,7 @@ class RelayParameters:
     def timing(self):
         """Effective timing, without acquiring a transport grant."""
         profile = self._timing_profile
-        retain = self.keep_connected and not self.fresh_grants
+        retain = self.keep_connected or self.fresh_grants
         return {
             "communication_load": self.communication_load(),
             "minimum_cooldown_seconds": 0,
@@ -3295,6 +3298,18 @@ class RelayParameters:
         self._health = {
             **previous,
             "last_wire_trace": wire,
+            "post_write_recovery": self._post_write_recovery,
+            "last_write_evidence": (
+                {
+                    "finished_at": finished_at,
+                    "acknowledgements": session.write_acknowledgements,
+                    "same_grant_readbacks": session.verified_writes,
+                    "release_confirmation": session.release_confirmation,
+                    "error": failure if error is not None else None,
+                }
+                if real_session and session.mutation_requests > 0
+                else previous.get("last_write_evidence")
+            ),
             "last_failed_wire_trace": (
                 wire
                 if error is not None and wire is not None
@@ -3434,8 +3449,7 @@ class RelayParameters:
             failure = None
             reused = False
             retain = reuse and (
-                test_trace is not None
-                or (self.keep_connected and not self.fresh_grants)
+                test_trace is not None or self.keep_connected or self.fresh_grants
             )
             try:
                 if not retain:
@@ -3457,6 +3471,9 @@ class RelayParameters:
                     self._connection_context = context
                 session = self._connection_session
                 session.single_release = self.fresh_grants
+                session.post_write_recovery = (
+                    self.fresh_grants or raw_test
+                ) and self._post_write_recovery
                 connect_seconds = 0.0 if reused else monotonic() - started
                 if reused:
                     session.reset_operation_metrics()
@@ -3490,6 +3507,16 @@ class RelayParameters:
                 if acquire or test_trace is None:
                     self._failure_streak = 0
             finally:
+                if session is not None and acquire and (self.fresh_grants or raw_test):
+                    # A dispatched mutation may slow the next grant even on a
+                    # fresh socket. Never clear this evidence on transport error.
+                    if mutation and session.mutation_requests:
+                        self._post_write_recovery = True
+                    elif failure is None and session.release_confirmation in (
+                        "controller_offer",
+                        "controller_live_packet",
+                    ):
+                        self._post_write_recovery = False
                 if test_trace is not None and session is not None:
                     test_trace["active"] = session.end_test_trace(
                         retain=retain and failure is None
@@ -3498,6 +3525,12 @@ class RelayParameters:
                     test_trace["acquisition"] = session.acquisition_stats
                     test_trace["release_confirmation"] = session.release_confirmation
                     test_trace["mutation_requests"] = session.mutation_requests
+                    test_trace["post_write_recovery"] = session.post_write_recovery
+                    test_trace["recovery_pending"] = self._post_write_recovery
+                    test_trace["write_acknowledgements"] = (
+                        session.write_acknowledgements
+                    )
+                    test_trace["same_grant_readbacks"] = session.verified_writes
                 if not (
                     retain
                     and failure is None
@@ -4777,7 +4810,14 @@ class RelayParameters:
                             )
                 if rejection is not None:
                     raise rejection
-                with self._session(profile.address) as session:
+                with self._session(
+                    profile.address,
+                    reuse=(
+                        self.fresh_grants
+                        and not setting.save
+                        and setting.weekly_slot is None
+                    ),
+                ) as session:
                     verified = current_contract(session)
                     if not same_context(verified) or verified.raw != wanted:
                         raise VBusError("Configuration reconnect readback differs")
@@ -4867,9 +4907,9 @@ class RelayParameters:
                 if current.value == wanted:
                     return current
                 session.write_ack(profile.address, current.index, wanted)
-            # On the KM2 fresh-grant path no GET follows SET on its socket.
-            # A failed ACK or RELEASE exits above; never replay the write.
-            with self._session(profile.address) as session:
+            # End the SET grant before GET; retain the healthy authenticated
+            # reader, not bus ownership. A failed ACK/RELEASE never replays SET.
+            with self._session(profile.address, reuse=True) as session:
                 verified = self._verified_relay(session, profile, controller, current)
                 if verified.value != wanted:
                     raise VBusError("VBus write readback differs")

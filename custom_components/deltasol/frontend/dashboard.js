@@ -1023,7 +1023,7 @@ class ResolDashboard extends HTMLElement {
   }
   applyProjection(installations){
     const before=this.current(),oldContext=this.context;
-    const scope=installation=>JSON.stringify((installation?.objects||[]).flatMap(asset=>asset.capabilities.map(row=>[asset.id,row.entity_id,row.depth,row.control])).sort());
+    const scope=installation=>JSON.stringify((installation?.objects||[]).flatMap(asset=>asset.capabilities.map(row=>[asset.id,row.entity_id,row.depth,row.control,row.return_auto_only])).sort());
     this.installations=installations;
     if(!this.current()){this.context=installations[0]?.id||"";this.object="";}
     const current=this.current(),action=this.actions?.get(this.context);
@@ -1123,6 +1123,7 @@ class ResolDashboard extends HTMLElement {
   }
   value(row){
     const state=this.state(row);
+    if(row.return_auto_only&&state?.state==="unknown"&&row.last_observed_value!=null)return this.optionLabel(row.last_observed_value);
     if(["inactive","module_not_observed","input_unconfirmed","previously_observed_unavailable"].includes(row.availability))return this.t(row.availability);
     if(!state||state.state==="unknown"||state.state==="unavailable"||row.availability&&row.availability!=="available")return this.t(state?.state==="unavailable"||row.availability&&row.availability!=="available"?"unavailable":"unknown");
     const unit=state.attributes.unit_of_measurement;
@@ -1130,7 +1131,7 @@ class ResolDashboard extends HTMLElement {
     return (row.kind==="select"||row.kind==="switch"?this.optionLabel(row.kind==="switch"?(state.state==="on"?"On":"Off"):state.state):numeric?this.formatNumber(Number(state.state)):state.state)+(unit?" "+unit:"");
   }
   valid(row){const state=this.state(row);return Boolean(state&&state.state!=="unknown"&&state.state!=="unavailable"&&(!row.availability||row.availability==="available"));}
-  canControl(row){return Boolean(row?.control&&(this.valid(row)||row.kind==="button"&&this.state(row)?.state==="unknown"));}
+  canControl(row){const state=this.state(row);return Boolean(row?.control&&(this.valid(row)||state?.state==="unknown"&&(row.kind==="button"||row.return_auto_only&&state.attributes?.options?.includes("Auto"))));}
   allowed(row){return this.canControl(row)&&!this.pending;}
   actionHint(row){
     const action=this.actions?.get(this.context);
@@ -1139,6 +1140,7 @@ class ResolDashboard extends HTMLElement {
   control(row,buttonLabel="apply"){
     const id=escape(row.entity_id), state=this.state(row), attrs=state?.attributes||{},disabled=this.allowed(row)?"":"disabled";
     if(!row.control)return "";
+    if(row.return_auto_only)return '<button data-action="'+id+'" data-value="&quot;Auto&quot;" '+disabled+'>'+escape(this.t("return_auto"))+'</button>';
     if(row.schedule)return '<button data-edit="'+id+'" '+disabled+'>'+escape(this.t("preview"))+'</button>';
     if(row.kind==="switch")return '<button data-action="'+id+'" data-value="'+(state?.state!=="on")+'" '+disabled+'>'+escape(this.t(state?.state==="on"?"off":"on"))+'</button>';
     if(row.kind==="button")return '<button data-action="'+id+'" data-value="null" '+disabled+'>'+escape(this.t(buttonLabel))+'</button>';
@@ -1155,7 +1157,7 @@ class ResolDashboard extends HTMLElement {
   }
   detail(row,control){
     const state=this.state(row);
-    const historical=!this.valid(row)&&row.last_observed_at&&row.last_observed_value!=null;
+    const historical=!this.valid(row)&&row.last_observed_at&&row.last_observed_value!=null&&!(row.return_auto_only&&state?.state==="unknown");
     const previous=historical?(typeof row.last_observed_value==="number"?this.formatNumber(row.last_observed_value):row.kind==="switch"?this.optionLabel(row.last_observed_value?"On":"Off"):this.optionLabel(row.last_observed_value))+(row.last_observed_unit?" "+row.last_observed_unit:""):"";
     const reason=row.availability&&!(["available","inactive","unavailable","unknown","module_not_observed","input_unconfirmed","previously_observed_unavailable"].includes(row.availability))?this.t(row.availability):"";
     const attrs=state?.attributes||{};
@@ -1802,7 +1804,7 @@ class ResolDashboard extends HTMLElement {
     return '<section class="card"><h2>'+escape(this.capabilityLabel(row))+'</h2><p>'+escape(this.t("confirm_schedule"))+'</p>'+editor.windows.map((pair,i)=>'<div class="interval"><label>'+escape(this.t("start"))+' <input type="time" step="900" data-window="'+i+'" data-edge="0" value="'+escape(pair[0])+'"></label><label>'+escape(this.t("end"))+' <input type="time" step="900" data-window="'+i+'" data-edge="1" value="'+escape(pair[1])+'"></label><button data-remove="'+i+'">'+escape(this.t("remove"))+'</button></div>').join("")+'<p>'+escape(this.t("shared"))+': '+escape((editor.review?.references||row.shared_references||[]).map(label=>this.weeklyOwnerLabel(label)).join(", ")||this.t("no_refs"))+'</p>'+(editor.review?'<p class="value">'+escape(editor.review.value)+'</p>':"")+'<div class="actions"><button data-add '+(editor.windows.length>=6?"disabled":"")+'>'+escape(this.t("add"))+'</button><button data-preview '+(this.pending?"disabled":"")+'>'+escape(this.t("preview"))+'</button><button data-save class="primary" '+(!editor.review||this.pending?"disabled":"")+'>'+escape(this.t("save"))+'</button><button data-cancel>'+escape(this.t("cancel"))+'</button></div></section>';
   }
   async action(row,value,preview=false){
-    if(!row||!this.allowed(row))return;
+    if(!row||!this.allowed(row)||row.return_auto_only&&value!=="Auto")return;
     const editor=this.editor,review=row.schedule&&!preview?editor?.review:null;
     const pending=this.beginAction(row,value);
     if(!pending)return;
