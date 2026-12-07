@@ -5167,11 +5167,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
         if getattr(self, "_protocol_test_stop", None) is not None:
             raise HomeAssistantError("Protocol test running; retry after completion")
         async with self._lock:
-            if (
-                self.closing
-                or not self.last_update_success
-                or not self.data
-            ):
+            if self.closing or not self.last_update_success or not self.data:
                 raise HomeAssistantError("Configuration capability is unavailable")
             capability = self.data.command_binding(unique_id)
             if capability is None or unique_id not in self.data.known_settings:
@@ -5937,11 +5933,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
         if getattr(self, "_protocol_test_stop", None) is not None:
             raise HomeAssistantError("Protocol test running; retry after completion")
         async with self._lock:
-            if (
-                self.closing
-                or not self.last_update_success
-                or not self.data
-            ):
+            if self.closing or not self.last_update_success or not self.data:
                 raise HomeAssistantError("Relay capability is unavailable")
             if timing is not None:
                 timing["admitted"] = monotonic()
