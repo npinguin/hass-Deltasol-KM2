@@ -36,6 +36,29 @@ test("single navigation, object context, role and unavailable state",()=>{
   assert.equal(p.allowed(p.row("select.heating")),false);
   assert.equal(p.value(p.row("select.heating")),"Niet beschikbaar");
 });
+test("live unsupported relay mode offers Auto only, never on unavailable evidence",async()=>{
+  const p=model(true,true),row=p.row("select.heating");
+  p._hass.language="en";
+  Object.assign(row,{role:"relay_mode",availability:"unknown",last_observed_value:"Min",return_auto_only:true});
+  p._hass.states[row.entity_id]={state:"unknown",attributes:{options:["Auto","Off","On"]}};
+  assert.equal(p.value(row),"Min");
+  assert.equal(p.allowed(row),true);
+  const html=p.control(row);
+  assert.ok(html.includes('data-value="&quot;Auto&quot;"'));
+  assert.ok(!html.includes("<select"));
+  assert.ok(!html.includes("disabled"));
+  let calls=0;
+  p._hass.callWS=async()=>{calls++;return {outcome:"observed",value:"Auto"};};
+  await p.action(row,"On");
+  assert.equal(calls,0);
+  p._hass.states[row.entity_id].state="unavailable";
+  assert.equal(p.allowed(row),false);
+  assert.equal(p.value(row),p.t("unavailable"));
+  assert.ok(p.control(row).includes("disabled"));
+  p._hass.states[row.entity_id].state="unknown";
+  row.return_auto_only=false;
+  assert.equal(p.allowed(row),false);
+});
 test("administrator Settings and optional Engineering share same object",()=>{
   const p=model(true,true);
   assert.ok(p.tabs().includes("settings"));
