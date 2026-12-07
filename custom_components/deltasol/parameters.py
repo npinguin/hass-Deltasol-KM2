@@ -710,6 +710,35 @@ def find_profile(inventory):
     return matches[0] if len(matches) == 1 else (None, None)
 
 
+def identity_telemetry(current, retained, capability):
+    """Reuse established target binding, not its historical measurement values.
+
+    A current exact controller is required. A missing module packet alone does
+    not invalidate its established identity. Any conflicting identity wins over
+    history. The caller must still check the live VBus changeset, registration,
+    parameter contract and value before writing.
+    """
+    current = current or {}
+    inventory = device_inventory(current)
+    if find_profile(inventory)[1] != capability.controller:
+        return None
+    target = capability.device
+    candidates = {device for device in inventory if device.address == target.address}
+    if candidates:
+        return current if find_device(inventory, target.address) == target else None
+    historical = device_inventory(retained)
+    if (
+        target.serial != capability.controller.serial
+        or target.channel != capability.controller.channel
+        or find_device(historical, target.address) != target
+    ):
+        return None
+    return {
+        **current,
+        **{key: retained[key] for key in historical[target] if key not in current},
+    }
+
+
 @dataclass(frozen=True)
 class RelayCapability:
     """One positively discovered output with its current permitted modes."""
