@@ -11,7 +11,6 @@ from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from . import physical_identifier
 from .configuration import is_operating_control
 from .const import DOMAIN
-from .parameters import find_device
 
 # Exact existing profile parameter identities; presentation only.
 _CONFIGURATION_NAMES = {
@@ -182,33 +181,20 @@ class ConfigurationEntity(CoordinatorEntity):
 
     @property
     def capability(self):
-        if (
-            not self.coordinator.last_update_success
-            or not self.coordinator.telemetry.last_update_success
-            or not self.coordinator.data
-        ):
+        binding = self.coordinator.command_binding(self.unique_id)
+        if binding is None:
             return None
-        capability = self.coordinator.data.configuration.get(self.unique_id)
-        if capability is None:
-            return None
-        inventory = self.coordinator.telemetry.observed_inventory
-        if (
-            find_device(inventory, capability.controller.address)
-            != capability.controller
-            or find_device(inventory, capability.device.address) != capability.device
-        ):
-            return None
-        return capability
+        return self.coordinator.data.configuration.get(self.unique_id)
 
     @property
     def _native_setting(self):
         """Current verified metadata; fallback is presentation only."""
-        capability = self.capability
-        return capability.setting if capability else self.setting
+        binding = self.coordinator.command_binding(self.unique_id)
+        return binding.setting if binding else self.setting
 
     @property
     def available(self):
-        return self.capability is not None
+        return self.coordinator.command_binding(self.unique_id) is not None
 
     @property
     def extra_state_attributes(self):
@@ -231,9 +217,7 @@ class ConfigurationEntity(CoordinatorEntity):
                 else snapshot.property_quality(self.unique_id)
             ),
             "command_identity_current": (
-                self.coordinator.telemetry.has_action_identity(capability)
-                if capability
-                else False
+                self.coordinator.command_binding(self.unique_id) is not None
             ),
             "parameter": self.setting.name,
             "native_function_slot": (
