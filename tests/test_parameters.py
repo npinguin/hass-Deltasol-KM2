@@ -8589,6 +8589,42 @@ class ParameterTests(unittest.TestCase):
         self.assertEqual(self.ctx.__exit__.call_count, 2)
         self.session.prepare_for_grant.assert_not_called()
 
+    def test_post_write_recovery_survives_fault_and_clears_after_released_read(self):
+        self.api.fresh_grants = True
+        self.session.release_failed = False
+        self.session.release_confirmation = "controller_live_packet"
+        self.session.mutation_requests = 0
+
+        with self.api._session(0x7112, reuse=True, mutation=True):
+            self.assertFalse(self.session.post_write_recovery)
+        self.assertFalse(self.api.transport_health()["post_write_recovery"])
+
+        with self.api._session(0x7112, reuse=True, mutation=True):
+            self.session.mutation_requests = 1
+        self.assertTrue(self.api.transport_health()["post_write_recovery"])
+
+        self.session.mutation_requests = 0
+        self.session.bus.return_value.__enter__.side_effect = (
+            parameters.VBusTransientError("VBus bus acquisition failed", "acquire")
+        )
+        with (
+            self.assertRaises(parameters.VBusTransientError),
+            self.api._session(0x7112, reuse=True),
+        ):
+            self.fail("An unconfirmed grant must not execute a command")
+        self.assertTrue(self.session.post_write_recovery)
+        self.assertTrue(self.api.transport_health()["post_write_recovery"])
+        self.ctx.__exit__.assert_called_once()
+
+        self.session.bus.return_value.__enter__.side_effect = None
+        with self.api._session(0x7112, reuse=True):
+            self.assertTrue(self.session.post_write_recovery)
+        self.assertFalse(self.api.transport_health()["post_write_recovery"])
+        self.assertEqual(self.connect.call_count, 2)
+
+        with self.api._session(0x7112, reuse=True):
+            self.assertFalse(self.session.post_write_recovery)
+
     def test_keep_connected_reuses_confirmed_read_and_relay_write_grants(self):
         self.api.keep_connected = True
         self.session.release_failed = False
