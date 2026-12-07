@@ -1131,9 +1131,7 @@ class VBusSession:
 
     def _release(self, address, *, single=False):
         """Keep one armed release waiter across the bounded recovery windows."""
-        recovering = self.post_write_recovery or (
-            single and self.mutation_requests > 0
-        )
+        recovering = self.post_write_recovery or (single and self.mutation_requests > 0)
         single = single or recovering
         started = monotonic()
         self.release_failed = True
