@@ -8696,10 +8696,16 @@ class ParameterTests(unittest.TestCase):
         self.session.mutation_requests = 0
         self.session.phase_seconds = {"acquire": 4.0, "release": 2.0}
         for metric in (
-            "read_requests", "lookup_requests", "lookup_cache_hits",
-            "release_attempts", "release_deadline_misses", "release_recoveries",
-            "read_resync_attempts", "read_resync_successes",
-            "other_live_packets", "other_release_offers",
+            "read_requests",
+            "lookup_requests",
+            "lookup_cache_hits",
+            "release_attempts",
+            "release_deadline_misses",
+            "release_recoveries",
+            "read_resync_attempts",
+            "read_resync_successes",
+            "other_live_packets",
+            "other_release_offers",
         ):
             setattr(self.session, metric, 0)
 
@@ -8741,10 +8747,16 @@ class ParameterTests(unittest.TestCase):
         self.session.mutation_requests = 0
         self.session.phase_seconds = {"acquire": 4.0, "release": 2.0}
         for metric in (
-            "read_requests", "lookup_requests", "lookup_cache_hits",
-            "release_attempts", "release_deadline_misses", "release_recoveries",
-            "read_resync_attempts", "read_resync_successes",
-            "other_live_packets", "other_release_offers",
+            "read_requests",
+            "lookup_requests",
+            "lookup_cache_hits",
+            "release_attempts",
+            "release_deadline_misses",
+            "release_recoveries",
+            "read_resync_attempts",
+            "read_resync_successes",
+            "other_live_packets",
+            "other_release_offers",
         ):
             setattr(self.session, metric, 0)
 
