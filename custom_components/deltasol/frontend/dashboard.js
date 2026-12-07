@@ -1601,7 +1601,7 @@ class ResolDashboard extends HTMLElement {
           }
         }
         if(Array.isArray(a.native_source_inventory)&&a.native_source_inventory.length){
-          technical+='<h3>'+escape(this.t("Native source inventory"))+'</h3>'+a.native_source_inventory.map(source=>line(source.channel+" / "+source.address,source.status)+line("Reported fields",source.reported_fields)+line("Eligible current fields",source.eligible_current_fields)+(source.routes||[]).map(route=>line([route.destination_address,route.protocol,route.command].join(" / "),route.status)+line("Eligible current fields",route.eligible_current_fields)).join("")).join("");
+          technical+='<h3>'+escape(this.t("Native source inventory"))+'</h3>'+a.native_source_inventory.map(source=>line(source.channel+" / "+source.address,source.status)+line("Reported fields",source.reported_fields)+line("Eligible current fields",source.eligible_current_fields)+line("Observed wire routes",source.wire_route_count)+(source.routes||[]).map(route=>line([route.destination_address,route.protocol,route.command].join(" / "),route.status)+line("Eligible current fields",route.eligible_current_fields)+(route.wire_evidence?line("Wire source",route.wire_evidence.source)+dateLine("Observed at",route.wire_evidence.observed_at)+metric(route.wire_evidence,"Receipt age at comparison","receipt_age_at_comparison_seconds"," s"):"")).join("")).join("");
         }
         body+=details(row,calibration,"Calibration")+details(row,rateDetails(a)+technical);
       }else if(row.role==="vbus_communication"){

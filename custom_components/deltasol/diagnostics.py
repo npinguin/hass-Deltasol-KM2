@@ -57,7 +57,7 @@ def module_presence(current, historical):
 
 
 def native_source_inventory(telemetry):
-    """Project reported sources per gateway/channel/address, including ambiguity."""
+    """Reconcile exact HTTP and wire routes; never promote wire sample authority."""
     serial = (telemetry.api.product_details or {}).get("serial")
     if not serial:
         return []
@@ -69,9 +69,69 @@ def native_source_inventory(telemetry):
             if device.serial != serial:
                 continue
             row = groups.setdefault(
-                (device.channel, device.address), {"live": {}, "historical": {}}
+                (device.channel, device.address),
+                {"live": {}, "historical": {}, "wire": {}},
             )
             row["live" if live else "historical"][device] = set(keys)
+
+    def add_wire(channel, route, evidence):
+        if type(channel) is not int or not 0 <= channel <= 255:
+            return
+        try:
+            address, destination, protocol, command = (
+                int(route[field], 16)
+                for field in (
+                    "source_address",
+                    "destination_address",
+                    "protocol",
+                    "command",
+                )
+            )
+        except (KeyError, TypeError, ValueError):
+            return
+        if protocol not in (0x10, 0x20, 0x30, 0x31) or not all(
+            0 <= value <= 0xFFFF for value in (address, destination, command)
+        ):
+            return
+        row = groups.setdefault(
+            (channel, address), {"live": {}, "historical": {}, "wire": {}}
+        )
+        row["wire"][(destination, protocol, command)] = evidence
+
+    if telemetry.last_update_success:
+        gateway = getattr(telemetry.api, "gateway_discovery", {}) or {}
+        if gateway.get("product") == "dl3" and gateway.get("status") == "observed":
+            samples = gateway.get("channel_observations", {})
+            for channel in gateway.get("channels") or ():
+                sample = samples.get(str(channel), {})
+                if sample.get("status") != "traffic_observed":
+                    continue
+                for route in sample.get("routes", ()):
+                    add_wire(
+                        channel,
+                        route,
+                        {
+                            "source": "selected_dl3_channel",
+                            "observed_at": sample.get("observed_at"),
+                        },
+                    )
+        else:
+            passive = getattr(telemetry, "passive_observation", {})
+            if passive.get("channel_evidence") == "default_data_mode":
+                for route in passive.get("topology", ()):
+                    if route.get("channel") != passive.get("channel"):
+                        continue
+                    add_wire(
+                        route["channel"],
+                        route,
+                        {
+                            "source": passive.get("source"),
+                            "evidence": route.get("evidence"),
+                            "receipt_age_at_comparison_seconds": route.get(
+                                "receipt_age_seconds"
+                            ),
+                        },
+                    )
     result = []
     for (channel, address), group in sorted(groups.items()):
         live = group["live"]
@@ -95,6 +155,8 @@ def native_source_inventory(telemetry):
                         {"historical": set(), "live": set()},
                     )
                     route[role].add(key)
+        for route_key in group["wire"]:
+            routes.setdefault(route_key, {"historical": set(), "live": set()})
         result.append(
             {
                 "channel": f"0x{channel:02X}",
@@ -107,8 +169,11 @@ def native_source_inventory(telemetry):
                     else "reported_not_fresh"
                     if live
                     else "previously_observed_unavailable"
+                    if group["historical"]
+                    else "wire_only"
                 ),
                 "reported_fields": len(keys),
+                "wire_route_count": len(group["wire"]),
                 "eligible_current_fields": len(eligible) if len(live) == 1 else 0,
                 "routes": [
                     {
@@ -123,6 +188,11 @@ def native_source_inventory(telemetry):
                             else "reported_not_fresh"
                             if route["live"]
                             else "previously_observed_unavailable"
+                            if route["historical"]
+                            else "wire_only"
+                        ),
+                        "wire_evidence": group["wire"].get(
+                            (destination, protocol, command)
                         ),
                         "reported_fields": len(route["live"]),
                         "eligible_current_fields": (
@@ -289,7 +359,13 @@ def controller_discovery_summary(runtime, target):
             entry["definitions"][name] = {
                 "index": index,
                 "type": kind,
-                "status": row.status if row is not None else "catalog_declared",
+                "status": (
+                    row.status
+                    if row is not None
+                    else "not_confirmed"
+                    if options
+                    else "catalog_declared"
+                ),
                 "raw_value": raw,
                 "configured_type": options.get(raw),
                 "type_status": (

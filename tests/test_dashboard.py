@@ -170,6 +170,58 @@ class DashboardTests(unittest.TestCase):
             inventory_summary(telemetry)[0]["routes"][0]["destination_address"],
             "0x7112",
         )
+        wire_route = {
+            "source_address": "0x7112",
+            "destination_address": "0x0010",
+            "protocol": "0x10",
+            "command": "0x0100",
+        }
+        telemetry.api.gateway_discovery = {
+            "status": "observed",
+            "product": "dl3",
+            "channels": [0, 3],
+            "channel_observations": {
+                str(channel): {
+                    "status": "traffic_observed",
+                    "observed_at": "2026-12-07T00:00:00+00:00",
+                    "routes": [wire_route],
+                }
+                for channel in (0, 3)
+            },
+        }
+        joined = {
+            (row["channel"], row["address"]): row
+            for row in inventory_summary(telemetry)
+        }
+        same = joined[("0x00", "0x7112")]
+        self.assertEqual(same["status"], "source_observed")
+        self.assertEqual(
+            same["routes"][0]["wire_evidence"]["source"], "selected_dl3_channel"
+        )
+        other = joined[("0x03", "0x7112")]
+        self.assertEqual(other["status"], "wire_only")
+        self.assertEqual(other["eligible_current_fields"], 0)
+        self.assertEqual(other["routes"][0]["status"], "wire_only")
+        telemetry.last_update_success = False
+        self.assertNotIn(
+            "0x03", {row["channel"] for row in inventory_summary(telemetry)}
+        )
+        telemetry.last_update_success = True
+        telemetry.api.gateway_discovery = {}
+        telemetry.passive_observation = {
+            "channel": 0,
+            "channel_evidence": "default_data_mode",
+            "source": "dedicated_passive_socket",
+            "topology": [
+                {**wire_route, "channel": 0, "receipt_age_seconds": 2},
+                {**wire_route, "channel": 3, "receipt_age_seconds": 1},
+            ],
+        }
+        matched = inventory_summary(telemetry)[0]["routes"][0]["wire_evidence"]
+        self.assertEqual(matched["receipt_age_at_comparison_seconds"], 2)
+        self.assertNotIn("observed_at", matched)
+        self.assertEqual(len(inventory_summary(telemetry)), 2)
+        telemetry.passive_observation = {}
         telemetry.stale_http_keys = set(current)
         self.assertTrue(
             all(

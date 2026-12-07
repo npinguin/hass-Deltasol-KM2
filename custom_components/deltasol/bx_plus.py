@@ -311,6 +311,9 @@ def bx_plus_input_registry(catalog):
                         and len(label) <= 100
                         and label.isprintable()
                     ):
+                        if value in options and options[value] != label:
+                            options = {}
+                            break
                         options[value] = label
         layout[name] = (
             slot,
