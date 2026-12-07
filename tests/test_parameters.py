@@ -9251,7 +9251,11 @@ class WeeklyReviewTests(unittest.IsolatedAsyncioTestCase):
             closing=False,
             last_update_success=True,
             telemetry=SimpleNamespace(last_update_success=True),
-            data=SimpleNamespace(configuration={"week": cap}),
+            data=SimpleNamespace(
+                configuration={"week": cap},
+                known_settings={"week": cap},
+                command_binding=lambda uid: cap if uid == "week" else None,
+            ),
             _async_post_write_recovery=AsyncMock(),
         )
         review = parameters_configuration.WeeklyReview("week", "08:00-10:00", "owners")
@@ -9714,6 +9718,9 @@ class ActionCompletionTests(unittest.IsolatedAsyncioTestCase):
             _publish_verified_action=Mock(),
             _async_confirm_action_dependencies=AsyncMock(),
         )
+
+        owner.data.known_relays = owner.data.capabilities
+        owner.data.command_binding = owner.data.capabilities.get
 
         def publish(uid, capability, *_args, **_kwargs):
             owner.data.capabilities[uid] = capability
