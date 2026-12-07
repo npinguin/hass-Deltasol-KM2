@@ -34,12 +34,13 @@ permissions; it is not required for automations or ordinary control.
   Only values actually reported by the controller are shown; no inferred totals.
 - **Weekly programs:** edit existing native day entities, or use the optional
   schedule editor to review shared references before saving each day.
-- **Connection loss:** unavailable means there is no current verified value or
-  control authority. Historical values are evidence, not live measurements.
-  Previously observed entities and settings remain registered. Allow the normal
-  refresh to recover; never repeat an uncertain command without checking its
-  live outcome. Offline restart requires a previously saved gateway identity
-  at the same configured endpoint.
+- **Connection loss:** identity, current value and communication health are
+  separate. A verified retained binding can admit a new live VBus contract
+  check; it never substitutes a historical value for a fresh read or bypasses
+  registration, schema, constraints or permissions. Unknown values retain their
+  original timestamps. A gateway outage or conflicting identity still blocks
+  command admission. Never replay an uncertain write. Offline restart requires
+  a previously saved gateway identity at the same configured endpoint.
 - **Engineering:** enable it only for diagnosis. It is administrator-only.
   Manual relay modes are not normal heating controls and must not be tested on
   a hot solid-fuel installation.
