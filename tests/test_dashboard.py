@@ -263,8 +263,7 @@ class DashboardTests(unittest.TestCase):
         capability = SimpleNamespace(
             current_option=None, value=1, options=("Auto", "Off", "On")
         )
-        telemetry = SimpleNamespace(has_action_identity=MagicMock(return_value=True))
-        self.assertTrue(recovery(state, capability, True, True, telemetry))
+        self.assertTrue(recovery(state, capability))
         self.assertEqual(
             access(row, None, state, user, True, relay=True, relay_recovery=True),
             ("outputs", True),
@@ -285,20 +284,41 @@ class DashboardTests(unittest.TestCase):
         for mode in ("On", "Off", "Min"):
             with self.assertRaisesRegex(ValueError, "Only return to Auto"):
                 service(auto_only, mode)
-        self.assertFalse(recovery(state, None, True, True, telemetry))
-        self.assertFalse(recovery(state, capability, True, False, telemetry))
-        self.assertFalse(recovery(state, capability, False, True, telemetry))
-        telemetry.has_action_identity.return_value = False
-        self.assertFalse(recovery(state, capability, True, True, telemetry))
-        telemetry.has_action_identity.return_value = True
+        self.assertFalse(recovery(state, None))
         state.attributes["observed_mode_value"] = 4
-        self.assertFalse(recovery(state, capability, True, True, telemetry))
+        self.assertFalse(recovery(state, capability))
         state.attributes["observed_mode_value"] = 1
         state.attributes["command_identity_current"] = False
-        self.assertFalse(recovery(state, capability, True, True, telemetry))
+        self.assertFalse(recovery(state, capability))
         state.attributes["command_identity_current"] = True
         state.state = "unavailable"
-        self.assertFalse(recovery(state, capability, True, True, telemetry))
+        self.assertFalse(recovery(state, capability))
+
+    def test_unknown_observation_does_not_remove_verified_relay_control(self):
+        access = self.ns["capability_access"]
+        availability = self.ns["capability_availability"]
+        user = SimpleNamespace(
+            is_admin=True,
+            permissions=SimpleNamespace(check_entity=MagicMock(return_value=True)),
+        )
+        row = SimpleNamespace(entity_id="select.em1_r1", entity_category=None)
+        state = SimpleNamespace(
+            state="unknown",
+            attributes={"source": "vbus", "command_identity_current": True},
+        )
+        self.assertEqual(availability(state, None, None, True, True), "unknown")
+        self.assertEqual(
+            access(row, None, state, user, True, relay=True), ("outputs", True)
+        )
+        state.attributes["command_identity_current"] = False
+        self.assertEqual(
+            access(row, None, state, user, True, relay=True), ("outputs", False)
+        )
+        state.attributes["command_identity_current"] = True
+        state.state = "unavailable"
+        self.assertEqual(
+            access(row, None, state, user, True, relay=True), ("outputs", False)
+        )
 
     def test_discovery_button_unknown_is_not_unavailable(self):
         row = SimpleNamespace(
