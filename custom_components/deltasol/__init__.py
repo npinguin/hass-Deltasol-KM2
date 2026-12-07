@@ -2603,6 +2603,7 @@ class DeltasolTelemetryCoordinator(DataUpdateCoordinator):
             or not self.last_update_success
         ):
             return
+
         def topology_signature():
             observation = self.passive_observation
             return (

@@ -111,6 +111,7 @@ if [[ "$phase" == developer-prepare || "$phase" == developer-run || "$phase" == 
         -v "$Q/config:/qualification" \
         -v "$GITHUB_WORKSPACE/tests/qualify_ha.py:/qualify.py:ro" \
         -v "$RUNNER_TEMP/BXPLUS_2.08.zip:/reference/BXPLUS_2.08.zip:ro" \
+        -v "$RUNNER_TEMP/vbus_specification.vsf:/reference/vbus_specification.vsf:ro" \
         "$HA_IMAGE" /qualify.py /qualification "$scenario"
       echo "DEVELOPER_PHASE $scenario completed in $((SECONDS - started))s"
       ;;
@@ -171,6 +172,9 @@ if [[ "$phase" == prepare || "$phase" == verify-inputs ]]; then
     curl --fail --location --retry 2 --connect-timeout 10 --max-time 60 \
       https://www.mastersolar.rs/wp-content/uploads/2021/02/BXPLUS_2.08.zip -o "$Q/BXPLUS_2.08.zip"
     echo "1bcc59cac3d4176c68de255fced3b95840bada06db33b0bdae0cddb007a9f079  $Q/BXPLUS_2.08.zip" | sha256sum -c -
+    curl --fail --location --retry 1 --connect-timeout 10 --max-time 30 \
+      https://raw.githubusercontent.com/danielwippermann/resol-vbus/ca988669c4bdb4f264f1432075523e77c6740d84/src/vbus_specification.vsf -o "$Q/vbus_specification.vsf"
+    echo "5895a28248adc88c099a562d2754f61c0dac5c3106f3cfc53c76351b367a8cbe  $Q/vbus_specification.vsf" | sha256sum -c -
     docker pull "$HA_IMAGE"
   fi
   exit 0
@@ -308,5 +312,6 @@ timeout --kill-after=15s "$phase_timeout" docker run --rm --name "$container" \
   -v "$Q/config:/qualification" \
   -v "$GITHUB_WORKSPACE/tests/qualify_ha.py:/qualify.py:ro" \
   -v "$Q/BXPLUS_2.08.zip:/reference/BXPLUS_2.08.zip:ro" \
+  -v "$Q/vbus_specification.vsf:/reference/vbus_specification.vsf:ro" \
   "$HA_IMAGE" /qualify.py /qualification "$phase"
 echo "QUALIFICATION_PHASE $phase completed in $((SECONDS - started))s"

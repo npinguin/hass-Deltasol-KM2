@@ -578,6 +578,28 @@ class TelemetryContinuityTests(unittest.TestCase):
         owner._publish_passive_activity()
         self.assertEqual(owner.compare_passive_broadcasts.call_count, 3)
 
+        # A wire-only route becomes visible in native diagnostics even when
+        # no physical sensor value or selection changes.
+        owner._http_timing_allowed.return_value = True
+        route = {
+            "channel": 0,
+            "source_address": "0x7112",
+            "destination_address": "0x0010",
+            "protocol": "0x31",
+            "command": "0x0001",
+            "device_match": "semantic_mapping_unconfirmed",
+            "device_label": None,
+        }
+        owner.compare_passive_broadcasts.side_effect = lambda data: (
+            owner.passive_observation.update(topology=[route])
+        )
+        owner._publish_passive_activity()
+        self.assertEqual(owner.async_update_listeners.call_count, 3)
+        # Receipt age alone is not a new topology or value.
+        route["receipt_age_seconds"] = 2
+        owner._publish_passive_activity()
+        self.assertEqual(owner.async_update_listeners.call_count, 3)
+
     def test_selected_passive_receipt_uses_canonical_history_and_expires(self):
         _, reconcile = load_sensor_properties()
         namespace = reconcile.__globals__

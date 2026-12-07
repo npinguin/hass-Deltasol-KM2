@@ -582,6 +582,13 @@ class Peer:
     deny_http = False
     deny_http_data = False
     gateway_serial = "isolated-gateway"
+    # Opt-in independent KM2 2.0.8 receive-only stream fixture. Ordinary
+    # legacy/candidate comparative peer workloads are unchanged.
+    streaming_test = False
+    stream_temperature_raw = None
+    stream_http_polls = 0
+    passive_connections = 0
+    passive_command_attempts = 0
     writes = 0
     saves = 0
     settings: ClassVar[dict[int, int]] = {
@@ -806,7 +813,38 @@ def datagram(destination, source, command, index=0, value=0):
     return bytes([170]) + body + bytes([127 - (sum(body) & 127)])
 
 
+def stream_temperature_packet(raw):
+    """Independent VBus 1.0 frame with one signed tenth-degree field."""
+    header = struct.pack("<HHBHB", 0x10, ADDRESS, 0x10, 0x100, 1)
+    payload = struct.pack("<h", raw) + bytes(2)
+    frame = bytes(x & 127 for x in payload) + bytes(
+        [sum((x >> 7) << i for i, x in enumerate(payload))]
+    )
+    return (
+        b"\xaa"
+        + header
+        + bytes([127 - (sum(header) & 127)])
+        + frame
+        + bytes([127 - (sum(frame) & 127)])
+    )
+
+
 class VBusHandler(socketserver.StreamRequestHandler):
+    def passive_stream(self):
+        Peer.passive_connections += 1
+        try:
+            while Peer.streaming_test:
+                if select.select([self.connection], [], [], 0.1)[0]:
+                    if self.rfile.read(1):
+                        Peer.passive_command_attempts += 1
+                    return
+                raw = Peer.stream_temperature_raw
+                if raw is None:
+                    return
+                self.wfile.write(stream_temperature_packet(raw))
+        except (ConnectionResetError, BrokenPipeError):
+            return
+
     def handle(self):
         self.wfile.write(b"+HELLO\r\n")
         if self.rfile.readline() != b"PASS local-test\r\n" or Peer.deny:
@@ -817,6 +855,13 @@ class VBusHandler(socketserver.StreamRequestHandler):
         if self.rfile.readline() != b"DATA\r\n":
             return
         self.wfile.write(b"+OK\r\n")
+        if Peer.streaming_test:
+            # RPT active KM2 connections send the documented post-DATA
+            # blank line; the independent passive observer sends no bytes.
+            if not select.select([self.connection], [], [], 0.5)[0]:
+                self.passive_stream()
+                return
+            assert self.rfile.read(2) == b"\r\n"
         if Peer.deny_offers:
             Peer.denied_offers += 1
             return
@@ -1532,9 +1577,10 @@ class HttpHandler(BaseHTTPRequestHandler):
             if port in GENERIC_GATEWAYS
             else Peer.gateway_serial
         )
+        version = "2.0.8" if Peer.streaming_test and port == 18080 else "2.0"
         data = (
             f'product = "{product}"\nvendor = "RESOL"\nserial = "{serial}"\n'
-            f'version = "2.0"\nbuild = "test"\nname = "{product}"\nfeatures = "VBus"\n'
+            f'version = "{version}"\nbuild = "test"\nname = "{product}"\nfeatures = "VBus"\n'
         )
         self.send(data.encode())
 
@@ -1548,9 +1594,20 @@ class HttpHandler(BaseHTTPRequestHandler):
         if request["method"] == "login":
             assert request["params"] == {"username": "admin", "password": "http-test"}
             result = {"authId": "test-auth"}
+        elif Peer.streaming_test and request["method"] == "deviceGetState":
+            assert request["params"] == {"authId": "test-auth"}
+            result = {"serial": Peer.gateway_serial, "vsf1CacheId": "test-vsf"}
+        elif Peer.streaming_test and request["method"] == "licensesGetFeatures":
+            assert request["params"] == {"authId": "test-auth"}
+            result = {
+                f"de.resol.{name}": name == "vbus2"
+                for name in ("modbus", "bacnet", "logging", "vpn", "vbus2")
+            }
         else:
             assert request["method"] == "dataGetCurrentData"
             assert request["params"]["authId"] == "test-auth"
+            if Peer.streaming_test and self.server.server_port == 18080:
+                Peer.stream_http_polls += 1
             if (
                 Peer.paced_wire is not None
                 and self.server.server_port == 18080
@@ -5207,6 +5264,7 @@ async def qualify(directory, phase):
                 await save_upgrade_boundary("upgrade-fallback")
             elif phase == "upgrade-fallback":
                 await fallback_recovery()
+                await native_passive_bootstrap(hass, entry, registry, directory)
                 await save_upgrade_boundary("upgrade-priority-local")
             elif phase == "upgrade-priority-local":
                 await native_priority_control_recovery(
@@ -7814,6 +7872,110 @@ async def native_hqm_fallback(hass, entry, registry):
             Peer.hqm_power_missing = False
             Peer.hqm_fields.clear()
             await telemetry.async_refresh()
+
+
+async def native_passive_bootstrap(hass, entry, registry, directory):
+    """Actual native HA source publication, loss and recovery on two sockets."""
+    uid = f"isolated-gateway_{SENSOR_UID}"
+    sensor = registry.async_get_entity_id("sensor", "deltasol", uid)
+    original = registry.async_get(sensor)
+    assert original
+    options = dict(entry.options)
+    previous_temperature = Peer.temperature
+    previous_keep = Peer.keep_connected
+    mutations = (Peer.writes, Peer.saves, Peer.bulk_saves)
+    path = directory / "deltasol" / "vbus_specification.vsf"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile("/reference/vbus_specification.vsf", path)
+
+    async def await_source(source, value, timeout):
+        async with asyncio.timeout(timeout):
+            while True:
+                state = hass.states.get(sensor)
+                if (
+                    state
+                    and state.attributes.get("source") == source
+                    and state.state not in ("unknown", "unavailable")
+                    and float(state.state) == value
+                ):
+                    return state
+                await asyncio.sleep(0.1)
+
+    # Stop the old gateway owner before the independent peer changes its
+    # advertised revision. The same HA entry and registry must survive.
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    try:
+        Peer.streaming_test = True
+        Peer.keep_connected = True
+        Peer.temperature = (42.0, "°C")
+        Peer.stream_temperature_raw = 471
+        Peer.stream_http_polls = 0
+        Peer.passive_connections = 0
+        Peer.passive_command_attempts = 0
+        hass.config_entries.async_update_entry(
+            entry,
+            options={
+                **options,
+                "scan_interval": 10,
+                "periodic_vbus_performance_test": False,
+            },
+        )
+        started = time.monotonic()
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        state = await await_source("vbus_passive", 47.1, 10)
+        assert state.attributes["captured_at"] is None
+        assert state.attributes["freshness"] == "recent_wire_receipt"
+        first_stamp = state.attributes["observed_at"]
+        polls = Peer.stream_http_polls
+        Peer.stream_temperature_raw = 483
+        state = await await_source("vbus_passive", 48.3, 5)
+        assert state.attributes["observed_at"] != first_stamp
+        assert Peer.stream_http_polls == polls, "stream waited for HTTP"
+        diagnostic = registry.async_get_entity_id(
+            "sensor", "deltasol", f"{entry.entry_id}_vbus_communication"
+        )
+        assert diagnostic
+        observed = hass.states.get(diagnostic).attributes["passive_observation"]
+        assert observed["catalogue_available"] and observed["live_authority"]
+        assert not observed["command_authority"]
+        assert any(
+            row["source_address"] == "0x7112"
+            and row["destination_address"] == "0x0010"
+            and row["protocol"] == "0x10"
+            for row in observed["topology"]
+        )
+        assert Peer.passive_connections == 1
+        print(
+            "NATIVE_CONTRACT RES-01 independent passive bootstrap "
+            f"elapsed={time.monotonic() - started:.2f}s HTTP={polls}",
+            flush=True,
+        )
+        Peer.stream_temperature_raw = None
+        await await_source("http", 42, 12)
+        connections = Peer.passive_connections
+        Peer.stream_temperature_raw = 496
+        # The existing HTTP owner automatically reconnects the observer;
+        # no native action, extra poller or test-only refresh is necessary.
+        await await_source("vbus_passive", 49.6, 25)
+        assert Peer.passive_connections > connections
+        assert Peer.passive_command_attempts == 0
+        assert registry.async_get(sensor).id == original.id
+        assert registry.async_get(sensor).device_id == original.device_id
+        assert (Peer.writes, Peer.saves, Peer.bulk_saves) == mutations
+        print("NATIVE_CONTRACT RES-01 stream loss/recovery PASS", flush=True)
+    finally:
+        if entry.runtime_data is not None:
+            assert await hass.config_entries.async_unload(entry.entry_id)
+        Peer.streaming_test = False
+        Peer.stream_temperature_raw = None
+        Peer.keep_connected = previous_keep
+        Peer.temperature = previous_temperature
+        hass.config_entries.async_update_entry(entry, options=options)
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await await_parameter_start(entry)
+        await await_native_control_recovery(vbus_owner(entry.runtime_data))
+    assert registry.async_get_entity_id("sensor", "deltasol", uid) == sensor
+    assert (Peer.writes, Peer.saves, Peer.bulk_saves) == mutations
 
 
 async def native_monitoring_lifecycle(hass, entry, registry):
@@ -12097,6 +12259,7 @@ async def developer_smoke(directory, phase):
                     await native_monitoring_lifecycle(hass, entry, registry)
                 async with asyncio.timeout(60):
                     await native_hqm_fallback(hass, entry, registry)
+                await native_passive_bootstrap(hass, entry, registry, directory)
                 assert await hass.config_entries.async_remove(entry.entry_id)
                 assert "resol" not in hass.data.get(DATA_PANELS, {})
             return
