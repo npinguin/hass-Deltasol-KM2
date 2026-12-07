@@ -124,6 +124,7 @@ def load_sensor_properties():
             "http_recovery_reason",
             "http_renewal_evidence",
             "reconcile_telemetry",
+            "passive_route_index",
         )
     ]
     exec(  # noqa: S102
@@ -371,6 +372,19 @@ class TelemetryContinuityTests(unittest.TestCase):
         self.assertIsNone(result[key].snapshot_at)
         self.assertEqual(result[key].http_packet_at, INITIAL_TIME)
         self.assertEqual(owner.data[key], endpoint)
+        identity = namespace["http_field_identity"]
+        count = Mock(wraps=identity)
+        namespace["http_field_identity"] = count
+        index = namespace["passive_route_index"](
+            owner.data, "gateway", owner.unobserved_module_keys
+        )
+        self.assertEqual(count.call_count, len(owner.data))
+        count.reset_mock()
+        self.assertEqual(
+            candidates(owner, catalog, packet, 0, "gateway", routes=index), result
+        )
+        count.assert_not_called()
+        namespace["http_field_identity"] = identity
         self.assertEqual(candidates(owner, catalog, packet, 0, "other"), {})
         owner.unobserved_module_keys.add(key)
         self.assertEqual(candidates(owner, catalog, packet, 0, "gateway"), {})
@@ -429,6 +443,7 @@ class TelemetryContinuityTests(unittest.TestCase):
             fallback_keys={"old"},
         )
         namespace["http_field_identity"] = lambda key, endpoint: ("device", key)
+        namespace["passive_route_index"] = Mock(return_value={})
         namespace["measurement_value"] = lambda endpoint, unit: endpoint.value
         compare = namespace["compare_passive_broadcasts"]
         compare(owner, data)
@@ -543,8 +558,8 @@ class TelemetryContinuityTests(unittest.TestCase):
         owner._publish_passive_activity()
         self.assertEqual(owner.compare_passive_broadcasts.call_count, 2)
         owner._http_refresh_active = False
-        owner.compare_passive_broadcasts.side_effect = (
-            lambda data: owner.passive_keys.clear()
+        owner.compare_passive_broadcasts.side_effect = lambda data: (
+            owner.passive_keys.clear()
         )
         owner.notify_passive_activity()
         owner._schedule_passive_publication()

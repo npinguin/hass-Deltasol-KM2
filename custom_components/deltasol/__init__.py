@@ -2047,6 +2047,22 @@ def reconcile_telemetry(
     return observations
 
 
+def passive_route_index(data, serial, excluded):
+    """Index the current exact routes for one comparison, not a second store."""
+    index = {}
+    for key, endpoint in data.items():
+        identity = http_field_identity(key, endpoint)
+        if identity is None or key in excluded:
+            continue
+        device, (destination, protocol, command, field_id) = identity
+        if device.serial != serial:
+            continue
+        route = (device.channel, device.address, destination, protocol, command)
+        fields = index.setdefault(route, {})
+        fields.setdefault(field_id, []).append((key, endpoint))
+    return index
+
+
 class DeltasolTelemetryCoordinator(DataUpdateCoordinator):
     """Own canonical telemetry, source reconciliation and publication."""
 
@@ -2540,10 +2556,7 @@ class DeltasolTelemetryCoordinator(DataUpdateCoordinator):
         previous = self.telemetry_observations
         selected = frozenset(self.passive_keys)
         self.compare_passive_broadcasts(self.data or {})
-        if (
-            self.telemetry_observations is not previous
-            or selected != self.passive_keys
-        ):
+        if self.telemetry_observations is not previous or selected != self.passive_keys:
             self.async_update_listeners()
 
     def stop_passive_publication(self):
@@ -2700,6 +2713,11 @@ class DeltasolTelemetryCoordinator(DataUpdateCoordinator):
         ages = []
         topology = []
         wire_candidates = {}
+        routes = (
+            passive_route_index(data, serial, self.unobserved_module_keys)
+            if self._passive_catalog is not None
+            else {}
+        )
         now = monotonic()
         for packet, received_at, _sequence in packets:
             if received_at is None:
@@ -2727,7 +2745,7 @@ class DeltasolTelemetryCoordinator(DataUpdateCoordinator):
             if self._passive_catalog is None:
                 continue
             candidates = self.passive_packet_candidates(
-                self._passive_catalog, packet, 0, serial, data=data
+                self._passive_catalog, packet, 0, serial, data=data, routes=routes
             )
             if not candidates:
                 continue
@@ -2800,7 +2818,7 @@ class DeltasolTelemetryCoordinator(DataUpdateCoordinator):
         }
 
     def passive_packet_candidates(
-        self, catalog, packet, channel, gateway_serial, *, data=None
+        self, catalog, packet, channel, gateway_serial, *, data=None, routes=None
     ):
         """Bind decoded fields to existing exact routes for source parity.
 
@@ -2815,34 +2833,23 @@ class DeltasolTelemetryCoordinator(DataUpdateCoordinator):
             or not gateway_serial
         ):
             return {}
-        fields = {
-            field.field_id: (field, value)
-            for field, value in catalog.decode_fields(packet)
-        }
-        if not fields:
+        if routes is None:
+            routes = passive_route_index(
+                self.data or {} if data is None else data,
+                gateway_serial,
+                self.unobserved_module_keys,
+            )
+        matches = routes.get(
+            (channel, packet.source, packet.destination, 0x10, packet.command), {}
+        )
+        if not matches:
             return {}
-        matches = {}
-        for key, endpoint in (self.data or {} if data is None else data).items():
-            identity = http_field_identity(key, endpoint)
-            if identity is None or key in self.unobserved_module_keys:
-                continue
-            device, (destination, protocol, command, field_id) = identity
-            if (
-                device.serial == gateway_serial
-                and device.channel == channel
-                and device.address == packet.source
-                and (destination, protocol, command)
-                == (packet.destination, 0x10, packet.command)
-                and field_id in fields
-            ):
-                matches.setdefault(field_id, []).append((key, endpoint))
-
         candidates = {}
-        for field_id, routes in matches.items():
-            if len(routes) != 1:
+        for field, value in catalog.decode_fields(packet):
+            bindings = matches.get(field.field_id, ())
+            if len(bindings) != 1:
                 continue
-            key, endpoint = routes[0]
-            field, value = fields[field_id]
+            key, endpoint = bindings[0]
             if field.unit_code is None or field.unit_text is None:
                 continue
             typed = endpoint
