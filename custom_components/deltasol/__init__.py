@@ -2327,6 +2327,12 @@ class DeltasolTelemetryCoordinator(DataUpdateCoordinator):
         """Stable identity for the existing live VBus contract check."""
         if not self.last_update_success:
             return None
+        if (
+            getattr(capability, "registration_source", None)
+            == "activation_and_observed_module"
+            and capability.device not in device_inventory(self.action_telemetry)
+        ):
+            return None
         return identity_telemetry(
             self.data,
             self.telemetry_observations,
@@ -2382,8 +2388,12 @@ class DeltasolTelemetryCoordinator(DataUpdateCoordinator):
         )
 
     async def async_action_telemetry(self, capability, *, refresh=False):
-        """Use established binding; never wait for an unrelated fresh packet."""
-        if refresh:
+        """Revalidate the independent source only when registration depends on it."""
+        if refresh or (
+            self.last_update_success
+            and getattr(capability, "registration_source", None)
+            == "activation_and_observed_module"
+        ):
             await self.async_refresh()
         binding = self.action_binding(capability)
         if binding is None:
@@ -6083,10 +6093,15 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             # mutation's unrelated HTTP renewal or bypass live authority.
             try:
                 live = await self.telemetry.async_action_telemetry(capability)
-            except HomeAssistantError:
+            except HomeAssistantError as error:
                 if not self.closing and not self.runtime.closing:
-                    self._pending_relay_recovery.add(unique_id)
-                    self._request_control_recovery(scoped=True)
+                    if (
+                        capability.registration_source == "activation_and_observed_module"
+                    ):
+                        self._invalidate_uncertain_control(unique_id, capability, error)
+                    else:
+                        self._pending_relay_recovery.add(unique_id)
+                        self._request_control_recovery(scoped=True)
                 raise
             if self.closing:
                 raise HomeAssistantError("Relay capability is unavailable")

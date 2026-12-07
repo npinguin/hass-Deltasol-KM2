@@ -754,6 +754,13 @@ def identity_telemetry(current, observations, capability, *, inventory=None):
     candidates = {device for device in inventory if device.address == target.address}
     if candidates:
         return current if find_device(inventory, target.address) == target else None
+    # The activation-only registration exception requires actual module
+    # observation. Historical identity alone cannot satisfy that exception.
+    if (
+        getattr(capability, "registration_source", None)
+        == "activation_and_observed_module"
+    ):
+        return None
     retained = {key: endpoint for key, (endpoint, _) in observations.items()}
     historical = device_inventory(retained)
     if (

@@ -11611,6 +11611,12 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
         }
         merged = parameters.identity_telemetry(current, observations, cap)
         self.assertEqual(merged, {**current, **previous})
+        cap.registration_source = "activation_and_observed_module"
+        self.assertIsNone(parameters.identity_telemetry(current, observations, cap))
+        self.assertEqual(
+            parameters.identity_telemetry(merged, observations, cap), merged
+        )
+        cap.registration_source = "controller_flags"
         self.assertIsNone(parameters.identity_telemetry({}, observations, cap))
         self.assertIsNone(parameters.identity_telemetry(current, {}, cap))
         for conflict in (
@@ -11894,6 +11900,23 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(owner.has_action_identity(capability, current))
         self.assertEqual(await owner.async_action_telemetry(capability), full)
         owner.async_refresh.assert_not_awaited()
+        capability.registration_source = "activation_and_observed_module"
+        owner.action_telemetry = current
+        namespace["device_inventory"] = parameters.device_inventory
+        self.assertFalse(owner.has_action_identity(capability))
+        with self.assertRaisesRegex(ValueError, "unavailable"):
+            await owner.async_action_telemetry(capability)
+        owner.async_refresh.assert_awaited_once()
+        owner.data = full
+        owner.observed_inventory = inventory
+        # A cached module row is insufficient when presence lookup is absent.
+        self.assertFalse(owner.has_action_identity(capability))
+        owner.action_telemetry = full
+        self.assertTrue(owner.has_action_identity(capability))
+        self.assertEqual(await owner.async_action_telemetry(capability), full)
+        self.assertEqual(owner.async_refresh.await_count, 2)
+        capability.registration_source = "controller_flags"
+        owner.async_refresh.reset_mock()
         owner.last_update_success = False
         with self.assertRaisesRegex(ValueError, "unavailable"):
             await owner.async_action_telemetry(capability)

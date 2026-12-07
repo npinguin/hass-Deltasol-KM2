@@ -575,6 +575,7 @@ class Peer:
     em_present = True
     unused_module_commands = False
     presence_lookup = True
+    absent_em_write_attempts = 0
     unresolved_presence_lookups = 0
     deny = False
     authentication_denials = 0
@@ -1037,6 +1038,8 @@ class VBusHandler(socketserver.StreamRequestHandler):
                     assert value in (0, 2, 4)
                     Peer.extra_values[index] = value
                 else:
+                    if index == EM_RELAY and not Peer.em_present:
+                        Peer.absent_em_write_attempts += 1
                     assert index == EM_RELAY and Peer.em_present
                     assert value in (
                         (0, 1, 2, 3) if Peer.em_speed_control else (0, 2, 4)
@@ -6060,6 +6063,7 @@ async def qualify(directory, phase):
         assert telemetry.observed_inventory is initial_inventory
         assert any(device.address == 0x6651 for device in initial_inventory)
         Peer.em_present = False
+        attempts = Peer.absent_em_write_attempts
         try:
             await set_mode(em, "Off")
         except HomeAssistantError:
@@ -6067,7 +6071,9 @@ async def qualify(directory, phase):
         else:
             raise AssertionError("Missing EM accepted")
         assert Peer.writes == 7
+        assert Peer.absent_em_write_attempts == attempts
         assert hass.states.get(em).state == "unavailable"
+        assert hass.states.get(select).state == "Auto"
         assert telemetry.observed_inventory is not initial_inventory
         assert all(device.address != 0x6651 for device in telemetry.observed_inventory)
         Peer.em_present = True
