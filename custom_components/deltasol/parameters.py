@@ -1734,17 +1734,11 @@ def read_hardware_registry(session, profile, changeset, catalog, previous=None):
                 result["input_cursor"] = 0
             result["input_catalog_status"] = "catalog_verified"
     inputs = (
-        {
-            name: row[1]
-            for name, row in result["input_layout"].items()
-            if row[4]
-        }
+        {name: row[1] for name, row in result["input_layout"].items() if row[4]}
         if result["input_catalog_status"] == "catalog_verified"
         else {}
     )
-    outputs = (
-        profile.native_output_registry() if profile.native_output_registry else {}
-    )
+    outputs = profile.native_output_registry() if profile.native_output_registry else {}
 
     def turn(keys, cursor, count):
         keys = tuple(keys)

@@ -1176,14 +1176,21 @@ class ParameterTests(unittest.TestCase):
         }
         definitions = (
             catalogue.Definition(
-                "Sensor_Regler_S1_Wert_C", 225, "volatile", "TemperatureCelsiusSensor",
+                "Sensor_Regler_S1_Wert_C",
+                225,
+                "volatile",
+                "TemperatureCelsiusSensor",
                 temperature_meta,
             ),
             catalogue.Definition(
                 "Sensor_Regler_S1_Typ", 223, "preferences", "InputType", selector_meta
             ),
             catalogue.Definition(
-                "Sensor_Virtuell_S1_Typ", 1500, "preferences", "InputType", selector_meta
+                "Sensor_Virtuell_S1_Typ",
+                1500,
+                "preferences",
+                "InputType",
+                selector_meta,
             ),
             catalogue.Definition(
                 "Sensor_Modul3_S1_Typ", 1600, "preferences", "InputType", selector_meta

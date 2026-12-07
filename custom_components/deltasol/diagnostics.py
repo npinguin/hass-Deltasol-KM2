@@ -255,7 +255,13 @@ def controller_discovery_summary(runtime, target):
         snapshot.input_catalog_status if exact_layout else "not_confirmed"
     )
     if exact_layout:
-        for name, (slot, index, physical, kind, options) in snapshot.input_layout.items():
+        for name, (
+            slot,
+            index,
+            physical,
+            kind,
+            options,
+        ) in snapshot.input_layout.items():
             entry = input_registry.setdefault(
                 slot,
                 {

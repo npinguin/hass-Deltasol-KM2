@@ -249,21 +249,35 @@ class DashboardTests(unittest.TestCase):
             input_catalog_status="catalog_verified",
             input_layout={
                 "Sensor_Regler_S1_Wert_C": (
-                    "controller/S1", 225, "controller", "TemperatureCelsiusSensor", {}
+                    "controller/S1",
+                    225,
+                    "controller",
+                    "TemperatureCelsiusSensor",
+                    {},
                 ),
                 "Sensor_Regler_S1_Typ": (
-                    "controller/S1", 223, None, "InputType", {3: "Pt1000"}
+                    "controller/S1",
+                    223,
+                    None,
+                    "InputType",
+                    {3: "Pt1000"},
                 ),
                 "Sensor_Virtuell_S1_Typ": (
-                    "virtual/S1", 1500, None, "InputType", {3: "Pt1000"}
+                    "virtual/S1",
+                    1500,
+                    None,
+                    "InputType",
+                    {3: "Pt1000"},
                 ),
             },
             input_roles={
                 "Sensor_Regler_S1_Typ": (
-                    parameters.ParameterObservation(223, 3, "read"), stamp
+                    parameters.ParameterObservation(223, 3, "read"),
+                    stamp,
                 ),
                 "Sensor_Virtuell_S1_Typ": (
-                    parameters.ParameterObservation(1500, 99, "read"), stamp
+                    parameters.ParameterObservation(1500, 99, "read"),
+                    stamp,
                 ),
             },
         )
