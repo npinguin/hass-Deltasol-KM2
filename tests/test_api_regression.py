@@ -429,9 +429,34 @@ class HttpRpcTests(unittest.TestCase):
         self.assertEqual(evidence["channel_evidence"], "dl3_command_list")
         self.assertEqual(evidence["status"], "observed")
         self.assertTrue(evidence["observed_at"])
+        client._parameters.gateway_channel.return_value = {
+            "status": "traffic_observed",
+            "frame_count": 1,
+            "routes": [
+                {
+                    "source_address": "0x7112",
+                    "destination_address": "0x0010",
+                    "protocol": "0x10",
+                    "command": "0x0100",
+                }
+            ],
+        }
         client.test_clock.return_value = 9999
         client.discover_gateway_capabilities()
         client._parameters.gateway_channels.assert_called_once()
+        client._parameters.gateway_channel.assert_called_once_with(1)
+        client.discover_gateway_capabilities()
+        client._parameters.gateway_channel.assert_called_once_with(1)
+        client.test_clock.return_value = 10059
+        client.discover_gateway_capabilities()
+        self.assertEqual(
+            [call.args[0] for call in client._parameters.gateway_channel.call_args_list],
+            [1, 3],
+        )
+        records = client.gateway_discovery["channel_observations"]
+        self.assertEqual(set(records), {"1", "3"})
+        self.assertEqual(records["1"]["routes"], records["3"]["routes"])
+        self.assertFalse(client.gateway_discovery_pending)
         client._http_request.assert_not_called()
         client.product_details["build"] = "other"
         self.assertEqual(client.gateway_discovery["status"], "not_probed")
@@ -441,6 +466,34 @@ class HttpRpcTests(unittest.TestCase):
         client.product_details["version"] = "private nonversion"
         client.discover_gateway_capabilities()
         self.assertIsNone(client.gateway_discovery["firmware"])
+
+    def test_dl3_selected_channel_retries_are_bounded_and_do_not_starve_siblings(self):
+        client = self.client()
+        client.product = "dl3"
+        client._parameters = Mock()
+        client._parameters.gateway_channels.return_value = (1, 3)
+        client._parameters.gateway_channel.side_effect = [
+            TimeoutError(),
+            {"status": "selected_no_traffic", "frame_count": 0, "routes": []},
+            client.test_transient_error(),
+            {"status": "traffic_observed", "frame_count": 1, "routes": []},
+            TimeoutError(),
+        ]
+        client.discover_gateway_capabilities()
+        for stamp in (160, 220, 280, 340, 400, 460):
+            client.test_clock.return_value = stamp
+            client.discover_gateway_capabilities()
+        records = client.gateway_discovery["channel_observations"]
+        self.assertEqual(records["1"]["attempts"], 3)
+        self.assertEqual(records["1"]["status"], "unavailable")
+        self.assertEqual(records["3"]["attempts"], 2)
+        self.assertEqual(records["3"]["status"], "traffic_observed")
+        self.assertFalse(client.gateway_discovery_pending)
+        self.assertEqual(
+            [call.args[0] for call in client._parameters.gateway_channel.call_args_list],
+            [1, 3, 1, 3, 1],
+        )
+        client._http_request.assert_not_called()
 
     def test_dl3_channel_timeout_and_rejection_are_not_empty_success(self):
         client = self.client()

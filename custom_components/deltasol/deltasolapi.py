@@ -640,6 +640,20 @@ class DeltasolApi:
             details.get("build"),
         )
 
+    @staticmethod
+    def _pending_dl3_channels(result):
+        observed = result.get("channel_observations", {})
+        return [
+            channel
+            for channel in result.get("channels", ())
+            if str(channel) not in observed
+            or (
+                observed[str(channel)]["status"]
+                in ("unavailable", "selected_no_traffic")
+                and observed[str(channel)]["attempts"] < 3
+            )
+        ]
+
     @property
     def gateway_discovery_pending(self):
         if not self.supports_gateway_discovery:
@@ -648,6 +662,8 @@ class DeltasolApi:
         if observation is None or observation[0] != self._gateway_revision():
             return True
         _, result, attempts, retry_at = observation
+        if self.product == "dl3" and result["status"] == "observed":
+            return monotonic() >= retry_at and bool(self._pending_dl3_channels(result))
         return (
             result["status"] in ("partial", "unavailable")
             and attempts < 3
@@ -679,6 +695,13 @@ class DeltasolApi:
                     "dl3_command_list" if "channels" in result else None
                 ),
                 "observed_at": result.get("observed_at"),
+                "channel_observations": {
+                    channel: {
+                        **record,
+                        "routes": [dict(route) for route in record.get("routes", ())],
+                    }
+                    for channel, record in result.get("channel_observations", {}).items()
+                },
             }
         return {
             "status": result["status"],
@@ -705,6 +728,41 @@ class DeltasolApi:
             )
             result = {"status": "unavailable"}
             if self.product == "dl3":
+                if (
+                    observation is not None
+                    and observation[0] == revision
+                    and observation[1]["status"] == "observed"
+                ):
+                    result = dict(observation[1])
+                    records = dict(result.get("channel_observations", {}))
+                    # Finish each first turn before retrying quiet or failed ones.
+                    channel = min(
+                        self._pending_dl3_channels(result),
+                        key=lambda candidate: (
+                            records.get(str(candidate), {}).get("attempts", 0),
+                            candidate,
+                        ),
+                    )
+                    record = {"status": "unavailable"}
+                    try:
+                        record = self._parameters.gateway_channel(channel)
+                    except (OSError, VBusTransientError):
+                        pass
+                    except VBusError:
+                        record["status"] = "rejected_or_invalid"
+                    records[str(channel)] = {
+                        **record,
+                        "attempts": records.get(str(channel), {}).get("attempts", 0) + 1,
+                        "observed_at": datetime.datetime.now(datetime.UTC).isoformat(),
+                    }
+                    result["channel_observations"] = records
+                    self._gateway_discovery = (
+                        revision,
+                        result,
+                        observation[2],
+                        monotonic() + 60,
+                    )
+                    return
                 try:
                     channels = self._parameters.gateway_channels()
                 except (OSError, VBusTransientError):

@@ -1787,6 +1787,53 @@ class VBusTests(unittest.TestCase):
                     vbus.VBusSession(conn).discover_channels("test")
                 self.assertEqual(conn.sendall.call_count, 2)
 
+    def test_dl3_selected_channel_decodes_mixed_routes_without_binary_send(self):
+        conn = Mock()
+        packet = vbus.Packet(0x10, ADDRESS, 0x100, b"\x00" * 4).encode()
+        datagram = vbus.Datagram(0x20, ADDRESS, 0x500).encode()
+        telegram = vbus.Telegram(0x10, ADDRESS, 0, b"", 0x31).encode()
+        conn.recv.side_effect = [
+            b"+HELLO\r\n",
+            b"+OK\r\n",
+            b"+OK\r\n",
+            b"+DATA\r\n" + packet[:8],
+            packet[8:] + datagram + telegram,
+            TimeoutError(),
+        ]
+        result = vbus.VBusSession(conn).observe_dl3_channel("test", 3)
+        self.assertEqual(result["status"], "traffic_observed")
+        self.assertEqual(result["frame_count"], 3)
+        self.assertEqual(
+            {route["protocol"] for route in result["routes"]},
+            {"0x10", "0x20", "0x31"},
+        )
+        self.assertEqual(
+            [call.args[0] for call in conn.sendall.call_args_list],
+            [b"PASS test\r\n", b"CHANNEL 3\r\n", b"DATA\r\n"],
+        )
+
+    def test_dl3_selected_channel_quiet_or_rejected(self):
+        conn = Mock()
+        conn.recv.side_effect = [
+            b"+HELLO\r\n",
+            b"+OK\r\n",
+            b"+OK\r\n",
+            b"+DATA\r\n",
+            TimeoutError(),
+        ]
+        result = vbus.VBusSession(conn).observe_dl3_channel("test", 1)
+        self.assertEqual(
+            result, {"status": "selected_no_traffic", "frame_count": 0, "routes": []}
+        )
+        conn.reset_mock()
+        conn.recv.side_effect = [b"+HELLO\r\n", b"+OK\r\n", b"-DENIED\r\n"]
+        with self.assertRaises(vbus.VBusError):
+            vbus.VBusSession(conn).observe_dl3_channel("test", 3)
+        self.assertEqual(
+            [call.args[0] for call in conn.sendall.call_args_list],
+            [b"PASS test\r\n", b"CHANNEL 3\r\n"],
+        )
+
     def test_dl3_channel_list_never_queries_after_denied_password(self):
         conn = Mock()
         conn.recv.side_effect = [b"+HELLO\r\n", b"-DENIED\r\n"]

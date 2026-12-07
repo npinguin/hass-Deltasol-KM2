@@ -730,11 +730,56 @@ class VBusSession:
         """Authenticate with the local VBus gateway and enter data mode."""
         deadline = monotonic() + 5
         self._authenticate_command(password, deadline)
+        self._enter_data_mode(deadline, post_data_crlf=post_data_crlf)
+
+    def _enter_data_mode(self, deadline, *, post_data_crlf=False):
         self.connection.sendall(b"DATA\r\n")
         self._line(deadline)
         if post_data_crlf:
             # RPT 2.02 Dl2VBusConnection sends an empty line after +DATA.
             self.connection.sendall(b"\r\n")
+
+    def observe_dl3_channel(self, password, channel):
+        """Select one advertised DL3 channel; never send a binary command."""
+        if type(channel) is not int or not 0 <= channel <= 255:
+            raise VBusError("Invalid DL3 channel")
+        deadline = monotonic() + 3
+        self._authenticate_command(password, deadline)
+        self.connection.sendall(f"CHANNEL {channel}\r\n".encode("ascii"))
+        self._line(deadline)
+        self._enter_data_mode(deadline)
+        # DATA is irreversible. This dedicated, bounded observation connection
+        # closes after the sample; neither a grant nor a reader thread is needed.
+        deadline = monotonic() + 1.5
+        routes = set()
+        count = 0
+        while count < 32:
+            try:
+                frame = self._next_live_frame(deadline)
+            except TimeoutError:
+                break
+            protocol = (
+                0x10
+                if isinstance(frame, Packet)
+                else 0x20
+                if isinstance(frame, Datagram)
+                else frame.protocol
+            )
+            routes.add((frame.source, frame.destination, protocol, frame.command))
+            count += 1
+        return {
+            "status": "traffic_observed" if count else "selected_no_traffic",
+            "frame_count": count,
+            "routes": [
+                {
+                    "source_address": f"0x{source:04X}",
+                    "destination_address": f"0x{destination:04X}",
+                    "protocol": f"0x{protocol:02X}",
+                    "command": f"0x{command:04X}",
+                }
+                for source, destination, protocol, command in sorted(routes)
+            ],
+        }
 
     def _datagram_matches(self, predicate, frame):
         if isinstance(frame, Datagram):
@@ -1540,6 +1585,12 @@ def read_gateway_channels(host, password):
     """One bounded DL3 command connection; never send binary VBus traffic."""
     with socket.create_connection((host, VBUS_PORT), timeout=2) as connection:
         return VBusSession(connection).discover_channels(password)
+
+
+def read_gateway_channel(host, password, channel):
+    """Bounded independent DL3 observation; no binary transmit path."""
+    with socket.create_connection((host, VBUS_PORT), timeout=2) as connection:
+        return VBusSession(connection).observe_dl3_channel(password, channel)
 
 
 @contextmanager

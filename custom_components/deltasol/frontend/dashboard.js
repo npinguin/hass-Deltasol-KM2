@@ -1593,6 +1593,11 @@ class ResolDashboard extends HTMLElement {
           technical+=Object.entries(gateway.licensed_features||{}).map(([name,licensed])=>line(name,licensed==null?null:licensed?"licensed":"not_licensed")).join("");
           if(Array.isArray(gateway.channels)){
             technical+=line("Reported channels",gateway.channels.length?gateway.channels.join(", "):"none_reported")+metric(gateway,"Channel evidence","channel_evidence")+dateLine("Observed at",gateway.observed_at);
+            for(const channel of gateway.channels){
+              const evidence=gateway.channel_observations?.[String(channel)];
+              technical+=line(this.t("Bus channel")+" "+channel,evidence?.status||"not_confirmed");
+              if(evidence)technical+=metric(evidence,"Observed frames","frame_count")+dateLine("Observed at",evidence.observed_at)+(evidence.routes||[]).map(route=>line([route.source_address,route.destination_address,route.protocol,route.command].join(" / "),"traffic_observed")).join("");
+            }
           }
         }
         if(Array.isArray(a.native_source_inventory)&&a.native_source_inventory.length){

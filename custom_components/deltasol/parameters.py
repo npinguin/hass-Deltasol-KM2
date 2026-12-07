@@ -58,6 +58,7 @@ from .vbus import (
     VBusTransientError,
     open_passive_vbus,
     open_vbus,
+    read_gateway_channel,
     read_gateway_channels,
 )
 
@@ -3289,6 +3290,11 @@ class RelayParameters:
         """Use the existing owner for the DL3 command-mode inventory."""
         with self._lock:
             return read_gateway_channels(self.host, self.password)
+
+    def gateway_channel(self, channel):
+        """Keep selected DL3 route discovery under the same transport owner."""
+        with self._lock:
+            return read_gateway_channel(self.host, self.password, channel)
 
     def transport_health(self):
         """Return an immutable snapshot without blocking the event loop."""
