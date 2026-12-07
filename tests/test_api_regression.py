@@ -3,6 +3,7 @@
 import ast
 import datetime
 import logging
+import re
 import unittest
 from collections import namedtuple
 from pathlib import Path
@@ -251,12 +252,24 @@ class HttpRpcTests(unittest.TestCase):
         api.body = [
             node
             for node in api.body
-            if isinstance(node, ast.FunctionDef) and node.name == "fetch_data_km2"
+            if isinstance(node, ast.FunctionDef)
+            and node.name in (
+                "fetch_data_km2",
+                "_km2_rpc",
+                "_km2_login",
+                "supports_gateway_discovery",
+                "_gateway_revision",
+                "gateway_discovery_pending",
+                "gateway_discovery",
+                "discover_gateway_capabilities",
+            )
         ]
         namespace = {
             "IntegrationError": RuntimeError,
             "RequestException": OSError,
             "HTTP_TIMEOUT": (5, 15),
+            "re": re,
+            "monotonic": Mock(return_value=100),
         }
         exec(  # noqa: S102
             compile(ast.Module(body=[api], type_ignores=[]), str(API_SOURCE), "exec"),
@@ -266,6 +279,14 @@ class HttpRpcTests(unittest.TestCase):
         client.host, client.port = "gateway", 80
         client.username, client.password = "user", "quote'\"\\secret"
         client._http_request = Mock()
+        client._http_lock = RLock()
+        client._http_closed = False
+        client.product = "km2"
+        client.product_details = {
+            "serial": "gateway-1", "version": "2.0.8", "build": "one"
+        }
+        client._gateway_discovery = None
+        client.test_clock = namespace["monotonic"]
         return client
 
     def test_rpc_preserves_credentials_and_auth_id_in_json(self):
@@ -305,6 +326,107 @@ class HttpRpcTests(unittest.TestCase):
         client._http_request.side_effect = [login, rejected]
         with self.assertRaisesRegex(RuntimeError, "RPC request rejected"):
             client.fetch_data_km2()
+
+
+    @staticmethod
+    def response(result):
+        reply = Mock(status_code=200)
+        reply.json.return_value = [{"result": result}]
+        return reply
+
+    def discovery_replies(self, *, serial="gateway-1", cache="123", features=None):
+        if features is None:
+            features = {
+                f"de.resol.{name}": name != "vpn"
+                for name in ("modbus", "bacnet", "logging", "vpn", "vbus2")
+            }
+        return [
+            self.response({"authId": "token"}),
+            self.response({"serial": serial, "vsf1CacheId": cache}),
+            self.response(features),
+        ]
+
+    def test_gateway_discovery_success_and_no_reprobe(self):
+        client = self.client()
+        client._http_request.side_effect = self.discovery_replies()
+        client.discover_gateway_capabilities()
+        evidence = client.gateway_discovery
+        self.assertEqual(evidence["status"], "observed")
+        self.assertIs(evidence["licensed_features"]["vpn"], False)
+        self.assertNotIn("token", repr(evidence))
+        client.test_clock.return_value = 9999
+        client.discover_gateway_capabilities()
+        self.assertEqual(client._http_request.call_count, 3)
+
+    def test_gateway_partial_recovery_uses_existing_bounded_admission(self):
+        client = self.client()
+        client._http_request.side_effect = (
+            self.discovery_replies(features={"de.resol.modbus": True})
+            + self.discovery_replies()
+        )
+        client.discover_gateway_capabilities()
+        self.assertEqual(client.gateway_discovery["status"], "partial")
+        self.assertIsNone(client.gateway_discovery["licensed_features"]["vpn"])
+        client.test_clock.return_value = 159
+        client.discover_gateway_capabilities()
+        self.assertEqual(client._http_request.call_count, 3)
+        client.test_clock.return_value = 160
+        client.discover_gateway_capabilities()
+        self.assertEqual(client.gateway_discovery["status"], "observed")
+
+    def test_gateway_failure_budget_does_not_change_live_identity(self):
+        client = self.client()
+        client._http_request.side_effect = OSError()
+        for timestamp in (100, 159, 160, 279, 280, 1000):
+            client.test_clock.return_value = timestamp
+            client.discover_gateway_capabilities()
+        self.assertEqual(client._http_request.call_count, 3)
+        self.assertEqual(client.gateway_discovery["status"], "unavailable")
+        self.assertFalse(client.gateway_discovery_pending)
+        self.assertEqual(client.product, "km2")
+
+    def test_gateway_revision_invalidates_previous_evidence(self):
+        client = self.client()
+        client._http_request.side_effect = (
+            self.discovery_replies() + self.discovery_replies()
+        )
+        client.discover_gateway_capabilities()
+        client.product_details["build"] = "two"
+        self.assertEqual(client.gateway_discovery["status"], "not_probed")
+        client.discover_gateway_capabilities()
+        self.assertEqual(client._http_request.call_count, 6)
+
+    def test_gateway_conflicting_identity_never_queries_licenses(self):
+        client = self.client()
+        client._http_request.side_effect = self.discovery_replies(serial="other")
+        client.discover_gateway_capabilities()
+        client.test_clock.return_value = 9999
+        client.discover_gateway_capabilities()
+        self.assertEqual(client._http_request.call_count, 2)
+        self.assertEqual(client.gateway_discovery["status"], "identity_unconfirmed")
+
+    def test_gateway_unknown_spec_revision_is_partial(self):
+        client = self.client()
+        client._http_request.side_effect = self.discovery_replies(cache="bad cache!")
+        client.discover_gateway_capabilities()
+        self.assertEqual(client.gateway_discovery["status"], "partial")
+
+    def test_gateway_legacy_busy_or_closed_skips_optional_requests(self):
+        client = self.client()
+        client.product = "dl3"
+        client.discover_gateway_capabilities()
+        self.assertEqual(
+            client.gateway_discovery["status"], "unsupported_or_unverified"
+        )
+        client.product = "km2"
+        client._http_closed = True
+        client.discover_gateway_capabilities()
+        client._http_closed = False
+        client._http_lock = Mock()
+        client._http_lock.acquire.return_value = False
+        client.discover_gateway_capabilities()
+        client._http_request.assert_not_called()
+        client._http_lock.release.assert_not_called()
 
 
 class SensorIdentityTests(unittest.TestCase):

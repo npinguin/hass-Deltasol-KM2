@@ -128,10 +128,38 @@ class PacketTemplate:
 
 
 @dataclass(frozen=True)
+class DeviceTemplate:
+    """A native VSF device description, never an installed device identity."""
+
+    address: int
+    address_mask: int
+    peer: int
+    peer_mask: int
+    name: str
+
+    def matches(self, address, peer):
+        return (
+            address & self.address_mask == self.address & self.address_mask
+            and peer & self.peer_mask == self.peer & self.peer_mask
+        )
+
+
+@dataclass(frozen=True)
 class PacketCatalog:
     """Static VBus 1.0 specification; no value cache or HA ownership."""
 
     templates: tuple[PacketTemplate, ...]
+    device_templates: tuple[DeviceTemplate, ...] = ()
+
+    def device_name(self, address, peer):
+        """Return label evidence only when the exact mask match is unique."""
+        matches = [
+            template for template in self.device_templates
+            if template.matches(address, peer)
+        ]
+        if len(matches) != 1:
+            return ("ambiguous" if matches else "unknown"), None
+        return "matched", matches[0].name
 
     def fields_for(self, packet):
         if not isinstance(packet, Packet):
@@ -186,12 +214,12 @@ def _parse_verified_packet_catalog(data):
             datecode,
             text_count,
             text_offset,
-            _localized_count,
-            _localized_offset,
+            localized_count,
+            localized_offset,
             unit_count,
             unit_offset,
-            _device_count,
-            _device_offset,
+            device_count,
+            device_offset,
             packet_count,
             packet_offset,
         ) = struct.unpack_from("<11i", data, offset)
@@ -207,6 +235,19 @@ def _parse_verified_packet_catalog(data):
                 raise CatalogError("Invalid VBus specification text offset")
             return data[start : data.index(b"\x00", start)].decode("utf-8")
 
+        localized = tuple(
+            table(localized_count, localized_offset, "<3i")
+        )
+        devices = []
+        for address, mask, peer, peer_mask, label in table(
+            device_count, device_offset, "<HHHHi"
+        ):
+            if not 0 <= label < len(localized):
+                raise CatalogError("Invalid VBus device label index")
+            # English is a display label; never part of a native identity.
+            devices.append(
+                DeviceTemplate(address, mask, peer, peer_mask, text(localized[label][0]))
+            )
         units = {
             unit_id: (text(code), text(symbol))
             for unit_id, _, code, symbol in table(unit_count, unit_offset, "<4i")
@@ -245,7 +286,7 @@ def _parse_verified_packet_catalog(data):
             templates.append(
                 PacketTemplate(dest, dest_mask, src, src_mask, command, tuple(fields))
             )
-        return PacketCatalog(tuple(templates))
+        return PacketCatalog(tuple(templates), tuple(devices))
     except (struct.error, UnicodeError, ValueError) as err:
         if isinstance(err, CatalogError):
             raise

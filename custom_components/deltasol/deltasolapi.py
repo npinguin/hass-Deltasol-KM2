@@ -10,6 +10,7 @@ import re
 from collections import namedtuple
 from contextlib import nullcontext
 from threading import RLock
+from time import monotonic
 
 import requests
 from homeassistant.exceptions import IntegrationError
@@ -57,6 +58,7 @@ class DeltasolApi:
         self.api_key = api_key
         self.product = None
         self.product_details = None
+        self._gateway_discovery = None
         self._http_lock = RLock()
         self._http_session = None
         self._http_closed = False
@@ -311,6 +313,7 @@ class DeltasolApi:
             return self.__parse_data(response)
         except IntegrationError:
             self.product = None
+            self._gateway_discovery = None
             raise
         except (
             RequestException,
@@ -323,6 +326,7 @@ class DeltasolApi:
             # Preserve the verified identity, but re-detect after communication
             # or malformed-response failure before accepting another snapshot.
             self.product = None
+            self._gateway_discovery = None
             raise IntegrationError("RESOL HTTP telemetry request failed") from None
 
     @property
@@ -567,60 +571,164 @@ class DeltasolApi:
                 telemetry, capability, kind, commands, reuse, passive, stop, result
             )
 
-    def fetch_data_km2(self):
-        """Use the existing KM2 batch RPC endpoints and per-poll login."""
+    def _km2_rpc(self, method, params, *, timeout=HTTP_TIMEOUT):
+        """Reuse the existing authenticated RPC envelope validation."""
         url = f"http://{self.host}:{self.port}/cgi-bin/resol-webservice"
+        payload = [
+            {"id": "1", "jsonrpc": "2.0", "method": method, "params": params}
+        ]
+        try:
+            response = self._http_request(
+                "POST", url, json=payload, timeout=timeout
+            )
+        except RequestException:
+            raise IntegrationError("RESOL HTTP request failed") from None
+        if response.status_code in (401, 403):
+            raise IntegrationError("RESOL HTTP authentication failed")
+        try:
+            response.raise_for_status()
+        except RequestException:
+            raise IntegrationError("RESOL HTTP request failed") from None
+        try:
+            rows = response.json()
+        except ValueError:
+            raise IntegrationError("RESOL HTTP response invalid") from None
+        if (
+            not isinstance(rows, list)
+            or len(rows) != 1
+            or not isinstance(rows[0], dict)
+        ):
+            raise IntegrationError("RESOL HTTP response invalid")
+        row = rows[0]
+        # Older KM2 firmware may omit optional envelope fields.
+        if ("id" in row and str(row["id"]) != "1") or (
+            "jsonrpc" in row and row["jsonrpc"] != "2.0"
+        ):
+            raise IntegrationError("RESOL HTTP response invalid")
+        if row.get("error") is not None:
+            raise IntegrationError(
+                "RESOL HTTP authentication failed"
+                if method == "login"
+                else "RESOL HTTP RPC request rejected"
+            )
+        if not isinstance(row.get("result"), dict):
+            raise IntegrationError("RESOL HTTP response invalid")
+        return row["result"]
 
-        def rpc(method, params):
-            payload = [
-                {"id": "1", "jsonrpc": "2.0", "method": method, "params": params}
-            ]
-            try:
-                response = self._http_request(
-                    "POST", url, json=payload, timeout=HTTP_TIMEOUT
-                )
-            except RequestException:
-                raise IntegrationError("RESOL HTTP request failed") from None
-            if response.status_code in (401, 403):
-                raise IntegrationError("RESOL HTTP authentication failed")
-            try:
-                response.raise_for_status()
-            except RequestException:
-                raise IntegrationError("RESOL HTTP request failed") from None
-            try:
-                rows = response.json()
-            except ValueError:
-                raise IntegrationError("RESOL HTTP response invalid") from None
-            if (
-                not isinstance(rows, list)
-                or len(rows) != 1
-                or not isinstance(rows[0], dict)
-            ):
-                raise IntegrationError("RESOL HTTP response invalid")
-            row = rows[0]
-            # Older KM2 firmware may omit optional envelope fields.
-            if ("id" in row and str(row["id"]) != "1") or (
-                "jsonrpc" in row and row["jsonrpc"] != "2.0"
-            ):
-                raise IntegrationError("RESOL HTTP response invalid")
-            if row.get("error") is not None:
-                raise IntegrationError(
-                    "RESOL HTTP authentication failed"
-                    if method == "login"
-                    else "RESOL HTTP RPC request rejected"
-                )
-            if not isinstance(row.get("result"), dict):
-                raise IntegrationError("RESOL HTTP response invalid")
-            return row["result"]
-
+    def _km2_login(self, *, timeout=HTTP_TIMEOUT):
         if not self.username or not self.password:
             raise IntegrationError("RESOL HTTP authentication failed")
-        auth_id = rpc(
-            "login", {"username": self.username, "password": self.password}
+        auth_id = self._km2_rpc(
+            "login", {"username": self.username, "password": self.password},
+            timeout=timeout,
         ).get("authId")
         if not isinstance(auth_id, str) or not auth_id:
             raise IntegrationError("RESOL HTTP authentication failed")
-        return rpc("dataGetCurrentData", {"authId": auth_id})
+        return auth_id
+
+    @property
+    def supports_gateway_discovery(self):
+        """Probe only the gateway revision corroborated by the supplied SDK."""
+        return self.product == "km2" and (
+            self.product_details or {}
+        ).get("version") == "2.0.8"
+
+    def _gateway_revision(self):
+        details = self.product_details or {}
+        return self.product, details.get("serial"), details.get("version"), details.get("build")
+
+    @property
+    def gateway_discovery_pending(self):
+        if not self.supports_gateway_discovery:
+            return False
+        observation = self._gateway_discovery
+        if observation is None or observation[0] != self._gateway_revision():
+            return True
+        _, result, attempts, retry_at = observation
+        return (
+            result["status"] in ("partial", "unavailable")
+            and attempts < 3
+            and monotonic() >= retry_at
+        )
+
+    @property
+    def gateway_discovery(self):
+        """Sanitized evidence from this verified gateway revision, never authority."""
+        observation = self._gateway_discovery
+        if self.product is None:
+            return {"status": "identity_unavailable"}
+        if not self.supports_gateway_discovery:
+            return {"status": "unsupported_or_unverified"}
+        if observation is None or observation[0] != self._gateway_revision():
+            return {"status": "not_probed"}
+        result = observation[1]
+        return {
+            "status": result["status"],
+            "product": self.product,
+            "firmware": "2.0.8",
+            "specification_revision_known": result.get("vsf_cache_id") is not None,
+            "licensed_features": dict(result.get("licensed_features", {})),
+        }
+
+    def discover_gateway_capabilities(self):
+        """One optional bootstrap read on the existing HTTP owner, no polling."""
+        # Optional discovery must never queue behind a live poll or command.
+        if not self._http_lock.acquire(blocking=False):
+            return
+        try:
+            if self._http_closed or not self.gateway_discovery_pending:
+                return
+            revision = self._gateway_revision()
+            observation = self._gateway_discovery
+            attempts = (
+                observation[2] + 1
+                if observation is not None and observation[0] == revision
+                else 1
+            )
+            result = {"status": "unavailable"}
+            try:
+                # The optional RPCs must not inherit the ordinary poll timeout.
+                timeout = (1, 2)
+                auth = {"authId": self._km2_login(timeout=timeout)}
+                state = self._km2_rpc("deviceGetState", auth, timeout=timeout)
+                serial = state.get("serial")
+                if type(serial) not in (str, int) or str(serial) != revision[1]:
+                    result["status"] = "identity_unconfirmed"
+                else:
+                    cache_id = state.get("vsf1CacheId")
+                    if (
+                        type(cache_id) in (str, int)
+                        and re.fullmatch(r"[A-Za-z0-9._-]{1,64}", str(cache_id))
+                    ):
+                        result["vsf_cache_id"] = str(cache_id)
+                    result["status"] = "partial"
+                    features = self._km2_rpc(
+                        "licensesGetFeatures", auth, timeout=timeout
+                    )
+                    result["licensed_features"] = {
+                        name: features.get(f"de.resol.{name}")
+                        if type(features.get(f"de.resol.{name}")) is bool
+                        else None
+                        for name in ("modbus", "bacnet", "logging", "vpn", "vbus2")
+                    }
+                    if result.get("vsf_cache_id") is not None and all(
+                        value is not None
+                        for value in result["licensed_features"].values()
+                    ):
+                        result["status"] = "observed"
+            except IntegrationError:
+                # Optional capability failure cannot reset identity or telemetry.
+                pass
+            self._gateway_discovery = (
+                revision, result, attempts, monotonic() + 60 * attempts
+            )
+        finally:
+            self._http_lock.release()
+
+    def fetch_data_km2(self):
+        """Use the existing KM2 batch RPC endpoints and per-poll login."""
+        auth_id = self._km2_login()
+        return self._km2_rpc("dataGetCurrentData", {"authId": auth_id})
 
     def fetch_data_dlx(self):
         _LOGGER.debug("Retrieving data from dlx")

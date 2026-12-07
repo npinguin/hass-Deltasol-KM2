@@ -39,6 +39,7 @@ from .const import DOMAIN
 from .deltasolapi import DeltasolEndpoint
 from .diagnostics import (
     ERROR_CODES,
+    controller_discovery_summary,
     http_communication_summary,
     performance_summary,
     vbus_communication_summary,
@@ -648,6 +649,16 @@ class DiscoveryStatusSensor(DiscoverySensor):
 
     def __init__(self, entry, controller):
         super().__init__(entry, controller, "status")
+        self.controller = controller
+
+    async def async_added_to_hass(self):
+        await super().async_added_to_hass()
+        self.async_on_remove(
+            self.runtime.coordinator.async_add_listener(self.async_write_ha_state)
+        )
+        relay = self.runtime.vbus_coordinator
+        if relay:
+            self.async_on_remove(relay.async_add_listener(self.async_write_ha_state))
 
     @property
     def native_value(self):
@@ -663,11 +674,16 @@ class DiscoveryStatusSensor(DiscoverySensor):
     @property
     def extra_state_attributes(self):
         capture = self.runtime.capture
+        hardware = controller_discovery_summary(self.runtime, self.controller)
         if not capture:
-            return {"checkpoint_error": self.runtime.checkpoint_error}
+            return {
+                "checkpoint_error": self.runtime.checkpoint_error,
+                "hardware_discovery": hardware,
+            }
         return {
             **capture.summary(),
             "checkpoint_error": self.runtime.checkpoint_error,
+            "hardware_discovery": hardware,
             "last_error": ERROR_CODES.get(capture.error, "parameter_error")
             if capture.error
             else None,

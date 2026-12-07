@@ -163,6 +163,35 @@ def bx_plus_telemetry_binding(key, endpoint, controller):
     return None
 
 
+def bx_plus_telemetry_route_role(binding, source_address):
+    """Classify an already verified native binding; never establish presence."""
+    address, capability = binding
+    if capability.endswith("/temperature") and address in (0x6651, 0x6652):
+        if source_address == 0x7113:
+            return "module_aggregate_temperature"
+        if source_address in (0x7E61, 0x7E62):
+            return "module_local_temperature"
+    if 0x7131 <= address <= 0x7137:
+        return "heat_meter"
+    return None
+
+
+def bx_plus_hardware_port_limits(address):
+    """Manufacturer-declared hardware limits, not installed or mapped ports."""
+    if address == 0x7112:
+        return {
+            "temperature_inputs": 8,
+            "configurable_impulse_inputs": 1,
+            "irradiance_inputs": 1,
+            "digital_sensor_ports": 2,
+            "pwm_or_0_10v_outputs": 2,
+            "extension_modules_max": 2,
+        }
+    if address in (0x6651, 0x6652):
+        return {"temperature_inputs": 6}
+    return {}
+
+
 def bx_plus_temperature_parameter_binding(
     key, endpoint, controller, catalog, inventory
 ):

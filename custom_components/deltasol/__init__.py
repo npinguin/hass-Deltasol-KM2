@@ -353,13 +353,14 @@ async def _async_setup_coordinator(hass, config_entry, coordinator):
 
         await async_setup_dashboard(hass, config_entry.entry_id)
         runtime.dashboard_registered = True
-    if runtime.vbus_coordinator:
-        runtime.checkpoint_error = "checkpoint_waiting_for_controller"
+    if runtime.vbus_coordinator or coordinator.api.supports_gateway_discovery:
         runtime.passive_catalog_task = config_entry.async_create_background_task(
             hass,
             coordinator.async_prepare_passive_observation(),
-            "deltasol_passive_catalog",
+            "deltasol_discovery_bootstrap",
         )
+    if runtime.vbus_coordinator:
+        runtime.checkpoint_error = "checkpoint_waiting_for_controller"
         runtime.parameter_start_task = config_entry.async_create_background_task(
             hass,
             _async_start_parameters(hass, config_entry, runtime),
@@ -1665,7 +1666,13 @@ def telemetry_fallback_candidates(previous, current, stale, controller):
     groups = {}
     for key, endpoint in historical.items():
         binding = profile.telemetry_binding(key, endpoint, controller)
-        if binding and 0x7131 <= binding[0] <= 0x7137:
+        route = http_field_identity(key, endpoint)
+        if (
+            binding
+            and route is not None
+            and profile.telemetry_route_role is not None
+            and profile.telemetry_route_role(binding, route[0].address) == "heat_meter"
+        ):
             groups.setdefault(binding, []).append(key)
     for binding, keys in groups.items():
         owner = find_device(fresh_inventory, binding[0])
@@ -2390,39 +2397,69 @@ class DeltasolTelemetryCoordinator(DataUpdateCoordinator):
             lambda: load_packet_catalog(path, acquire=True)
         )
 
-    def schedule_passive_connection(self):
-        """Use existing telemetry demand, never delay HTTP or a parameter grant."""
-        task = self._passive_connection_task
+    def _gateway_probe_allowed(self):
+        """Optional capability evidence must not compete with recovery/calibration."""
         if (
             not self._http_timing_allowed()
-            or (task is not None and not task.done())
-            or (not self.api.dedicated_passive_stream and task is None)
+            or not self.api.gateway_discovery_pending
+            or self.http_timing.active
+            or self.http_recovery_reason
         ):
-            return
-        performance = self._http_runtime.performance_test
-        retain = (
-            self.api.parameter_timing().get("connection_retention")
-            == "until_fault_or_unload"
-        )
-        if performance.keep_connected != retain:
-            if performance.active:
-                performance.finish("context_changed", datetime.now(UTC))
-            performance.keep_connected = retain
-            self.api.configure_parameter_timing(None)
-        self._passive_connection_task = self.hass.async_create_task(
-            run_parameter_job(self.hass, self.api.refresh_passive_connection)
+            return False
+        runtime = self._http_runtime
+        relay = runtime.vbus_coordinator
+        return not (
+            runtime.performance_test.active
+            or (relay and (relay._post_write is not None or relay._control_recovery))
         )
 
+    def schedule_passive_connection(self, *, gateway_probe=False):
+        """Reuse one existing background task, never another poller."""
+        task = self._passive_connection_task
+        if not self._http_timing_allowed() or (task is not None and not task.done()):
+            return
+        passive = self.api.dedicated_passive_stream or (
+            task is not None and self.api.supports_parameter_access
+        )
+        probe = gateway_probe and self._gateway_probe_allowed()
+        if not passive and not probe:
+            return
+        if passive:
+            performance = self._http_runtime.performance_test
+            retain = (
+                self.api.parameter_timing().get("connection_retention")
+                == "until_fault_or_unload"
+            )
+            if performance.keep_connected != retain:
+                if performance.active:
+                    performance.finish("context_changed", datetime.now(UTC))
+                performance.keep_connected = retain
+                self.api.configure_parameter_timing(None)
+
+        async def maintain():
+            if passive:
+                await run_parameter_job(self.hass, self.api.refresh_passive_connection)
+            # A pending action or calibration may have started while connecting.
+            if probe and self._gateway_probe_allowed():
+                await self.hass.async_add_executor_job(
+                    self.api.discover_gateway_capabilities
+                )
+
+        self._passive_connection_task = self.hass.async_create_task(maintain())
+
     async def async_prepare_passive_observation(self):
-        """Acquire the pinned metadata once, independently of parameter startup."""
-        self.schedule_passive_connection()
-        self.passive_observation = {"status": "loading_catalog"}
-        try:
-            self._passive_catalog = await self.async_passive_catalog()
-        except CatalogError:
-            self.passive_observation = {"status": "catalog_unavailable"}
-        else:
-            self.passive_observation = {"status": "waiting_for_broadcast"}
+        """Prepare optional discovery once without blocking native HA setup."""
+        if self.api.supports_parameter_access:
+            self.schedule_passive_connection()
+            self.passive_observation = {"status": "loading_catalog"}
+            try:
+                self._passive_catalog = await self.async_passive_catalog()
+            except CatalogError:
+                self.passive_observation = {"status": "catalog_unavailable"}
+            else:
+                self.passive_observation = {"status": "waiting_for_broadcast"}
+        # The existing successful-poll lifecycle admits optional gateway
+        # discovery after calibration/recovery; catalogue loading is independent.
 
     def compare_passive_broadcasts(self, data):
         """Compare real ingress against exact current HTTP routes without writes.
@@ -2430,21 +2467,45 @@ class DeltasolTelemetryCoordinator(DataUpdateCoordinator):
         Receipt age is not measurement age; value equality alone is not proof
         of synchronized samples. This records parity evidence, not authority.
         """
-        if self._passive_catalog is None:
+        if not self.api.supports_parameter_access:
             return
         snapshot = self.api.passive_broadcast_snapshot()
         serial = (self.api.product_details or {}).get("serial")
         if snapshot is None or not serial:
-            self.passive_observation = {"status": "stream_unavailable"}
+            if (
+                self._passive_catalog is not None
+                or "topology" in self.passive_observation
+            ):
+                self.passive_observation = {"status": "stream_unavailable"}
             return
         count, evictions, packets = snapshot
         matched = set()
         equal = set()
         different = set()
         ages = []
+        topology = []
         now = monotonic()
         for packet, received_at, _sequence in packets:
             if received_at is None:
+                continue
+            match, label = (
+                self._passive_catalog.device_name(packet.source, packet.destination)
+                if self._passive_catalog is not None
+                else ("catalog_unavailable", None)
+            )
+            # Project the existing bounded reader inventory. No second cache,
+            # identity registration or assertion of installed hardware.
+            topology.append({
+                "channel": 0,
+                "source_address": f"0x{packet.source:04X}",
+                "destination_address": f"0x{packet.destination:04X}",
+                "protocol": "0x10",
+                "command": f"0x{packet.command:04X}",
+                "device_match": match,
+                "device_label": label,
+                "receipt_age_seconds": max(0, now - received_at),
+            })
+            if self._passive_catalog is None:
                 continue
             candidates = self.passive_packet_candidates(
                 self._passive_catalog, packet, 0, serial, data=data
@@ -2478,6 +2539,8 @@ class DeltasolTelemetryCoordinator(DataUpdateCoordinator):
             "packet_count": count,
             "route_count": len(packets),
             "route_evictions": evictions,
+            "topology": topology,
+            "catalogue_available": self._passive_catalog is not None,
             "matched_field_count": len(matched),
             "relevant_http_field_count": len(relevant),
             "equal_value_count": len(equal),
@@ -2782,13 +2845,12 @@ class DeltasolTelemetryCoordinator(DataUpdateCoordinator):
             return data
         finally:
             if error is not None:
-                if self._passive_catalog is not None:
+                if self.api.supports_parameter_access:
                     self.passive_observation = {"status": "http_identity_unavailable"}
                 stats["failed_polls"] += 1
                 stats["last_error"] = error
                 stats["comparable_poll_windows"] = 0
             if error is not None or completed:
-                self.schedule_passive_connection()
                 duration = round(monotonic() - started, 3)
                 stats["last_duration_seconds"] = duration
                 stats["maximum_duration_seconds"] = max(
@@ -2803,6 +2865,8 @@ class DeltasolTelemetryCoordinator(DataUpdateCoordinator):
                 self._observe_http_timing(data)
             elif error is not None:
                 self._stop_http_timing_on_failure()
+            if error is not None or completed:
+                self.schedule_passive_connection(gateway_probe=completed)
 
     async def _async_fetch_snapshot(self):
         """Fetch data through the existing single HTTP poller."""

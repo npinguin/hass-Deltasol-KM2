@@ -6997,6 +6997,135 @@ class ParameterTests(unittest.TestCase):
             {},
         )
 
+    def test_profile_owned_route_roles_do_not_assume_bx_plus_addresses(self):
+        def endpoint(source, unit="°C", serial="gateway"):
+            return SimpleNamespace(
+                product_details={"serial": serial}, bus_src=source, unit=unit
+            )
+
+        controller = "00_0010_7771_0100__000_2_0"
+        physical = "00_7771_6661_0100__000_4_0"
+        aggregate = "00_0010_7772_0100__000_2_0"
+        local = "00_0010_7773_0100__000_2_0"
+        command = "00_6661_7771_0200__000_1_0"
+
+        def binding(key, row, owner):
+            route = parameters.http_field_identity(key, row)
+            if route is None:
+                return None
+            device, _ = route
+            if device.serial != owner.serial or device.channel != owner.channel:
+                return None
+            if key in (aggregate, local) and row.unit == "°C":
+                return 0x6661, "input/S1/temperature"
+            if key == command and row.unit == "%":
+                return 0x6661, "command/R1/1/speed"
+            return None
+
+        def role(binding, source):
+            if binding == (0x6661, "input/S1/temperature"):
+                return {
+                    0x7772: "module_aggregate_temperature",
+                    0x7773: "module_local_temperature",
+                }.get(source)
+            return None
+
+        profile = replace(
+            parameters.PROFILES[0],
+            address=0x7771,
+            telemetry_binding=binding,
+            telemetry_route_role=role,
+        )
+        base = {
+            controller: endpoint("Controller"),
+            aggregate: endpoint("Aggregate"),
+            local: endpoint("Local"),
+            command: endpoint("Controller", "%"),
+        }
+        complete = {**base, physical: endpoint("Physical", "Ω")}
+        with patch.object(parameters, "PROFILES", (profile,)):
+            groups = parameters.module_temperature_groups(complete, {})
+            self.assertEqual(groups[aggregate], (local, aggregate))
+            self.assertEqual(groups[local], (local, aggregate))
+            self.assertEqual(parameters.module_temperature_groups(base, {}), {})
+            self.assertEqual(
+                parameters.module_route_presence(base, {}),
+                {aggregate: "not_observed", command: "not_observed"},
+            )
+            self.assertEqual(
+                parameters.module_route_presence(complete, {}),
+                {aggregate: "source_observed", command: "source_observed"},
+            )
+            self.assertEqual(
+                parameters.module_route_presence(base, complete)[aggregate],
+                "previously_observed_unavailable",
+            )
+            self.assertEqual(
+                parameters.module_temperature_groups(
+                    {**base, physical: endpoint("Physical", "Ω", "other")}, {}
+                ),
+                {},
+            )
+            self.assertEqual(
+                parameters.module_temperature_groups(
+                    {
+                        **complete,
+                        "01_7771_6661_0100__000_4_0": endpoint("Physical", "Ω"),
+                    },
+                    {},
+                ),
+                {},
+            )
+
+    def test_vsf_device_metadata_distinguishes_peer_and_ambiguity(self):
+        import struct
+
+        catalogue = importlib.import_module(f"{PACKAGE}.catalog")
+        data = bytearray(120)
+        struct.pack_into("<HHIII", data, 0, 0, 0, len(data), 1, 16)
+        struct.pack_into(
+            "<11i", data, 16, 20240922, 3, 60, 1, 72, 0, 84, 1, 84, 0, 96
+        )
+        struct.pack_into("<3i", data, 60, 96, 100, 104)
+        struct.pack_into("<3i", data, 72, 0, 1, 2)
+        struct.pack_into("<HHHHi", data, 84, 0x7771, 0xFFFF, 0x0010, 0xFFFF, 0)
+        data[96:108] = b"EN1\0DE1\0FR1\0"
+        # Test fixture exercises the exact parser layout. Public acquisition
+        # still requires the pinned complete file digest.
+        parsed = catalogue._parse_verified_packet_catalog(bytes(data))
+        self.assertEqual(parsed.device_name(0x7771, 0x0010), ("matched", "EN1"))
+        self.assertEqual(parsed.device_name(0x7771, 0x0020), ("unknown", None))
+        self.assertEqual(parsed.device_name(0x7772, 0x0010), ("unknown", None))
+        duplicate = replace(
+            parsed, device_templates=parsed.device_templates * 2
+        )
+        self.assertEqual(duplicate.device_name(0x7771, 0x0010), ("ambiguous", None))
+        with self.assertRaises(catalogue.CatalogError):
+            catalogue.parse_packet_catalog(bytes(data))
+        struct.pack_into("<i", data, 92, 1)
+        with self.assertRaises(catalogue.CatalogError):
+            catalogue._parse_verified_packet_catalog(bytes(data))
+
+    def test_profile_group_requires_unique_same_gateway_channel(self):
+        profile = parameters.PROFILES[0]
+        inventory = parameters.device_inventory({**telemetry(), **module(1)})
+        _, controller = parameters.find_profile(inventory)
+        device = parameters.find_device(inventory, 0x6651)
+        group = parameters.profile_group_for_device
+        self.assertEqual(group(profile, controller, inventory, device), profile.groups[1])
+        other = replace(device, serial="other")
+        self.assertIsNone(group(profile, controller, {other: []}, other))
+        channel = replace(device, channel=1)
+        self.assertIsNone(group(profile, controller, {channel: []}, channel))
+        self.assertIsNone(group(profile, controller, {**inventory, channel: []}, device))
+        unknown = replace(device, address=0x6653)
+        self.assertIsNone(group(profile, controller, {unknown: []}, unknown))
+        self.assertIsNone(group(None, controller, inventory, device))
+        self.assertIsNone(group(profile, None, inventory, device))
+        ambiguous = replace(profile, groups=(profile.groups[1], profile.groups[1]))
+        self.assertIsNone(group(ambiguous, controller, inventory, device))
+
+
     def test_exact_controller_temperature_binding(self):
         key = "00_0010_7112_0100__000_2_0"
         endpoint = SimpleNamespace(

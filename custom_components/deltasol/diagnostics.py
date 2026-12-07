@@ -17,6 +17,7 @@ from .parameters import (
     find_profile,
     http_field_identity,
     module_source_status,
+    profile_group_for_device,
     telemetry_parameter_candidates,
     temperature_binding,
     temperature_proxy_codec_proven,
@@ -52,6 +53,143 @@ def module_presence(current, historical):
             inventory, previous, controller, address
         )
         for address in sorted(addresses)
+    }
+
+
+def native_source_inventory(telemetry):
+    """Project reported sources per gateway/channel/address, including ambiguity."""
+    serial = (telemetry.api.product_details or {}).get("serial")
+    if not serial:
+        return []
+    current = telemetry.observed_inventory if telemetry.last_update_success else {}
+    historical = device_inventory(telemetry.historical_data)
+    groups = {}
+    for inventory, live in ((historical, False), (current, True)):
+        for device, keys in inventory.items():
+            if device.serial != serial:
+                continue
+            row = groups.setdefault(
+                (device.channel, device.address), {"live": {}, "historical": {}}
+            )
+            row["live" if live else "historical"][device] = set(keys)
+    result = []
+    for (channel, address), group in sorted(groups.items()):
+        live = group["live"]
+        keys = set().union(*live.values()) if live else set()
+        eligible = keys - telemetry.stale_http_keys - telemetry.unobserved_module_keys
+        result.append({
+            "channel": f"0x{channel:02X}",
+            "address": f"0x{address:04X}",
+            "status": (
+                "ambiguous" if len(live) > 1
+                else "source_observed" if eligible
+                else "reported_not_fresh" if live
+                else "previously_observed_unavailable"
+            ),
+            "reported_fields": len(keys),
+            "eligible_current_fields": len(eligible) if len(live) == 1 else 0,
+        })
+    return result
+
+
+def controller_discovery_summary(runtime, target):
+    """Project existing native hardware evidence; do not discover or grant."""
+    telemetry = runtime.coordinator
+    inventory = telemetry.observed_inventory if telemetry.last_update_success else {}
+    profile, controller = find_profile(inventory)
+    relay = runtime.vbus_coordinator
+    snapshot = relay.data if relay else None
+    if controller != target or controller is None or profile is None:
+        return {"status": "controller_unavailable"}
+    current = bool(
+        snapshot
+        and relay.last_update_success
+        and snapshot.controller == controller
+        and snapshot.profile == profile
+    )
+    previous = device_inventory(telemetry.historical_data)
+    source_status = {
+        group.key: module_source_status(
+            inventory, previous, controller, group.address
+        )
+        for group in profile.groups
+    }
+    # Existing semantic identity map is the sole meaning of a reported I/O.
+    # A missing property is unconfirmed, not necessarily physically absent.
+    observed_io = {group.address: {} for group in profile.groups}
+    for key, identity in telemetry.capability_identities.items():
+        if key not in (telemetry.data or {}) or key in telemetry.unobserved_module_keys:
+            continue
+        for address, properties in observed_io.items():
+            prefix = controller.key_for_address(address) + "/"
+            if not identity.startswith(prefix):
+                continue
+            name = identity.removeprefix(prefix)
+            if name.startswith(("input/", "output/")):
+                quality = (
+                    "reported_cached" if key in telemetry.stale_http_keys
+                    else "reported_current"
+                )
+                if properties.get(name) != "reported_current":
+                    properties[name] = quality
+    return {
+        "status": (
+            "snapshot_observed" if current and not snapshot.incomplete
+            else "partial" if current
+            else "registration_unconfirmed"
+        ),
+        "profile": profile.name,
+        "profile_status": (
+            "verified_layout"
+            if current and snapshot.changeset == profile.configuration_changeset
+            else "not_confirmed"
+        ),
+        "channel": f"0x{controller.channel:02X}",
+        "address": f"0x{controller.address:04X}",
+        "changeset": (
+            f"{snapshot.changeset & 0xFFFFFFFF:08X}"
+            if current and snapshot.changeset is not None
+            else None
+        ),
+        "observed_at": (
+            snapshot.observed_at.isoformat()
+            if current and snapshot.observed_at is not None
+            else None
+        ),
+        "selector_coverage": snapshot.selector_coverage if current else {},
+        "groups": {
+            group.key: {
+                "address": f"0x{group.address:04X}",
+                "source_status": source_status[group.key],
+                "registration_status": (
+                    snapshot.group_status.get(group.key, "not_confirmed")
+                    if current and source_status[group.key] == "source_observed"
+                    else "not_confirmed"
+                ),
+                "relay_slots": len(group.indices),
+                "profile_port_limits": (
+                    profile.hardware_port_limits(group.address)
+                    if profile.hardware_port_limits else {}
+                ),
+                "reported_io_properties": (
+                    observed_io[group.address]
+                    if source_status[group.key] == "source_observed" else {}
+                ),
+                "registration_evidence": {
+                    name: {
+                        "status": observation.status,
+                        "index": observation.index,
+                        "value": observation.value,
+                    }
+                    for name, observation in (
+                        snapshot.module_flags.get(group.key, {}).items()
+                        if current and source_status[group.key] == "source_observed"
+                        else ()
+                    )
+                },
+            }
+            for group in profile.groups
+        },
     }
 
 
@@ -125,6 +263,8 @@ def http_communication_summary(telemetry):
         "average_duration_seconds": (
             round(stats["total_duration_seconds"] / completed, 3) if completed else None
         ),
+        "gateway_discovery": telemetry.api.gateway_discovery,
+        "native_source_inventory": native_source_inventory(telemetry),
         "reported_field_count": len(telemetry.data or {}),
         "unobserved_module_field_count": len(telemetry.unobserved_module_keys),
         "module_presence": module_presence(
@@ -922,11 +1062,7 @@ async def async_get_config_entry_diagnostics(hass, entry):
     for device, keys in sorted(
         inventory.items(), key=lambda item: (item[0].channel, item[0].address)
     ):
-        group = (
-            next((g for g in profile.groups if g.address == device.address), None)
-            if profile
-            else None
-        )
+        group = profile_group_for_device(profile, controller, inventory, device)
         devices.append(
             {
                 "channel": f"{device.channel:02X}",
@@ -1088,6 +1224,7 @@ async def async_get_config_entry_diagnostics(hass, entry):
             if api.product in ("km2", "dl2plus", "dl2", "dl3")
             else None,
             "firmware": safe_version((api.product_details or {}).get("version")),
+            "discovery": api.gateway_discovery,
         },
         "telemetry": {
             "available": telemetry.last_update_success,

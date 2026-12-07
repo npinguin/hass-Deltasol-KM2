@@ -21,8 +21,10 @@ from time import monotonic, sleep
 from .bx_plus import (
     SETTINGS,
     WEEKLY_OWNERS,
+    bx_plus_hardware_port_limits,
     bx_plus_telemetry_binding,
     bx_plus_telemetry_parameter_candidates,
+    bx_plus_telemetry_route_role,
     bx_plus_temperature_parameter_binding,
     native_menu_review_reason,
     weekly_settings_for,
@@ -100,6 +102,8 @@ class ControllerProfile:
     telemetry_binding: Callable | None = None
     temperature_parameter_binding: Callable | None = None
     telemetry_parameter_candidates: Callable | None = None
+    telemetry_route_role: Callable | None = None
+    hardware_port_limits: Callable | None = None
 
     @cached_property
     def _dependency_index(self):
@@ -225,6 +229,8 @@ PROFILES = (
         telemetry_binding=bx_plus_telemetry_binding,
         temperature_parameter_binding=bx_plus_temperature_parameter_binding,
         telemetry_parameter_candidates=bx_plus_telemetry_parameter_candidates,
+        telemetry_route_role=bx_plus_telemetry_route_role,
+        hardware_port_limits=bx_plus_hardware_port_limits,
         settings=SETTINGS,
     ),
 )
@@ -314,8 +320,9 @@ def module_route_presence(current, historical):
         route = http_field_identity(key, endpoint)
         aggregate = (
             route is not None
-            and route[0].address == 0x7113
-            and capability.endswith("/temperature")
+            and profile.telemetry_route_role is not None
+            and profile.telemetry_route_role(binding, route[0].address)
+            == "module_aggregate_temperature"
         )
         if not (capability.startswith("command/") or aggregate):
             continue
@@ -587,9 +594,10 @@ def module_temperature_groups(current, historical, *, historical_bindings=False)
     """
     inventory = device_inventory(current)
     profile, controller = find_profile(inventory)
-    if not profile or not profile.telemetry_binding:
+    if not profile or not profile.telemetry_binding or not profile.telemetry_route_role:
         return {}
     groups = {}
+    roles = {}
     # A fallback plan must also consider a historically bound route whose
     # current metadata conflicts. Live selection must use current metadata.
     routes = (
@@ -597,15 +605,18 @@ def module_temperature_groups(current, historical, *, historical_bindings=False)
     )
     for key, endpoint in routes.items():
         binding = profile.telemetry_binding(key, endpoint, controller)
-        if binding is None:
+        route = http_field_identity(key, endpoint)
+        if binding is None or route is None:
             continue
-        address, capability = binding
-        if address not in (0x6651, 0x6652) or not capability.endswith("/temperature"):
+        role = profile.telemetry_route_role(binding, route[0].address)
+        if role not in ("module_aggregate_temperature", "module_local_temperature"):
             continue
+        address, _ = binding
         device = find_device(inventory, address)
         if device is None or device.serial != controller.serial:
             continue
         groups.setdefault(binding, []).append(key)
+        roles[key] = role
     aliases = {}
     for keys in groups.values():
         # Keep a deterministic order, preferring the module-local broadcast.
@@ -613,7 +624,7 @@ def module_temperature_groups(current, historical, *, historical_bindings=False)
             sorted(
                 keys,
                 key=lambda key: (
-                    http_field_identity(key, routes[key])[0].address == 0x7113,
+                    roles[key] == "module_aggregate_temperature",
                     key,
                 ),
             )
@@ -710,6 +721,20 @@ def find_profile(inventory):
         if (device := find_device(inventory, profile.address))
     ]
     return matches[0] if len(matches) == 1 else (None, None)
+
+
+def profile_group_for_device(profile, controller, inventory, device):
+    """Match only the same unique observed controller-owned physical group."""
+    if (
+        profile is None
+        or controller is None
+        or device.serial != controller.serial
+        or device.channel != controller.channel
+        or find_device(inventory, device.address) != device
+    ):
+        return None
+    groups = [group for group in profile.groups if group.address == device.address]
+    return groups[0] if len(groups) == 1 else None
 
 
 def identity_telemetry(current, observations, capability, *, inventory=None):

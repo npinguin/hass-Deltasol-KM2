@@ -106,6 +106,86 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(snapshot.status, "running")
         self.assertIs(snapshot.catalog, capture.catalog)
 
+    def test_native_hardware_discovery_does_not_promote_historical_registration(self):
+        package = types.ModuleType("_deltasol_discovery_projection_test")
+        package.__path__ = [str(PATH.parent)]
+        sys.modules[package.__name__] = package
+        parameters = importlib.import_module(f"{package.__name__}.parameters")
+        tree = ast.parse(PATH.with_name("diagnostics.py").read_text(encoding="utf-8"))
+        tree.body = [
+            node
+            for node in tree.body
+            if isinstance(node, ast.FunctionDef)
+            and node.name in ("controller_discovery_summary", "native_source_inventory")
+        ]
+        namespace = {
+            name: getattr(parameters, name)
+            for name in ("find_profile", "device_inventory", "module_source_status")
+        }
+        exec(compile(tree, str(PATH), "exec"), namespace)  # noqa: S102
+        project = namespace["controller_discovery_summary"]
+        details = {"serial": "gateway"}
+        current = {
+            "00_0010_7112_0100__000_2_0": SimpleNamespace(
+                bus_src="Controller", product_details=details
+            ),
+            "00_7112_6651_0100__000_4_0": SimpleNamespace(
+                bus_src="Module", product_details=details
+            ),
+        }
+        inventory = parameters.device_inventory(current)
+        profile, controller = parameters.find_profile(inventory)
+        snapshot = parameters.RelayDiscovery(
+            profile,
+            {},
+            {"controller": "supported", "M1": "supported"},
+            controller=controller,
+            changeset=profile.configuration_changeset,
+        )
+        telemetry = SimpleNamespace(
+            observed_inventory=inventory,
+            historical_data=current,
+            last_update_success=True,
+            data=current,
+            capability_identities={},
+            unobserved_module_keys=set(),
+            stale_http_keys=set(),
+        )
+        relay = SimpleNamespace(data=snapshot, last_update_success=True)
+        runtime = SimpleNamespace(coordinator=telemetry, vbus_coordinator=relay)
+        telemetry.api = SimpleNamespace(product_details=details)
+        inventory_summary = namespace["native_source_inventory"]
+        self.assertEqual(len(inventory_summary(telemetry)), 2)
+        self.assertEqual(inventory_summary(telemetry)[0]["status"], "source_observed")
+        telemetry.stale_http_keys = set(current)
+        self.assertTrue(all(
+            row["status"] == "reported_not_fresh"
+            for row in inventory_summary(telemetry)
+        ))
+        telemetry.stale_http_keys.clear()
+        observed = project(runtime, controller)
+        self.assertEqual(observed["profile_status"], "verified_layout")
+        self.assertEqual(
+            observed["groups"]["controller"]["profile_port_limits"]["temperature_inputs"],
+            8,
+        )
+        self.assertEqual(observed["groups"]["M1"]["registration_status"], "supported")
+        telemetry.observed_inventory = {
+            controller: inventory[controller]
+        }
+        missing = project(runtime, controller)
+        self.assertEqual(
+            missing["groups"]["M1"]["source_status"],
+            "previously_observed_unavailable",
+        )
+        self.assertEqual(
+            missing["groups"]["M1"]["registration_status"], "not_confirmed"
+        )
+        relay.last_update_success = False
+        self.assertIsNone(project(runtime, controller)["changeset"])
+        telemetry.last_update_success = False
+        self.assertEqual(project(runtime, controller), {"status": "controller_unavailable"})
+
     def test_historical_sensor_projects_only_to_unique_visible_physical_owner(self):
         project = self.ns["canonical_dashboard_device"]
         row = SimpleNamespace(entity_id="sensor.old", unique_id="old")
