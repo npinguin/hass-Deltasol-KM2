@@ -1112,6 +1112,42 @@ class ParameterTests(unittest.TestCase):
         self.assertEqual(restarted.capabilities, snapshot.capabilities)
         self.assertEqual(self.session.read_capabilities.call_count, 2)
 
+    def test_native_output_registry_rotates_without_authorizing_controls(self):
+        self.session.read.return_value = 0x2734DABC
+        self.values.update(
+            {
+                "Relais_Virtuell_R1_AktorFunktion": (2517, 0x103),
+                "Relais_Virtuell_R2_AktorFunktion": (2531, 0),
+                "Relais_Virtuell_R3_AktorFunktion": (2544, 2),
+                "Relais_Virtuell_R4_AktorFunktion": (2559, -1),
+                "Ausgang_Regler_A1_AktorFunktion": (2602, 4),
+            }
+        )
+        first = self.api.discover(telemetry())
+        self.assertEqual(len(first.output_roles), 6)
+        self.assertEqual(first.output_cursor, 6)
+        self.assertEqual(first.output_roles["virtual/R1"][0].value, 0x103)
+        self.assertEqual(first.output_roles["virtual/R2"][0].value, 0)
+        self.assertEqual(first.output_roles["virtual/R3"][0].status, "layout_mismatch")
+        self.assertEqual(first.output_roles["virtual/R4"][0].status, "invalid_value")
+        self.assertEqual(first.output_roles["virtual/R5"][0].status, "not_resolved")
+        self.assertEqual(set(first.capabilities), {UID})
+        second = self.api.discover(telemetry(), previous=first)
+        self.assertEqual(
+            second.output_roles["virtual/R1"], first.output_roles["virtual/R1"]
+        )
+        self.assertEqual(second.output_roles["analog/A1"][0].value, 4)
+        self.assertEqual(second.output_cursor, 12)
+        latest = second
+        for _ in range(7):
+            latest = self.api.discover(telemetry(), previous=latest)
+        self.assertEqual(len(latest.output_roles), 49)
+        self.assertEqual(set(latest.capabilities), {UID})
+        self.session.read.return_value = 12345
+        other = self.api.discover(telemetry(), previous=latest)
+        self.assertFalse(other.output_roles)
+        self.session.write_verified.assert_not_called()
+
     def test_exact_native_module_registry_is_independent_of_physical_sources(self):
         self.session.read.return_value = 0x2734DABC
         self.values.update(

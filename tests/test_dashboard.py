@@ -205,6 +205,42 @@ class DashboardTests(unittest.TestCase):
                 "bulk_transactions_advertised"
             ]
         )
+        relay.data = replace(
+            snapshot,
+            output_roles={
+                "virtual/R1": (
+                    parameters.ParameterObservation(2517, 0x103, "read"),
+                    stamp,
+                ),
+                "controller/R1": (
+                    parameters.ParameterObservation(1971, 2, "read"),
+                    stamp,
+                ),
+                "analog/A1": (
+                    parameters.ParameterObservation(2602, 0, "read"),
+                    stamp,
+                ),
+            },
+        )
+        outputs = project(runtime, controller)["output_registry"]
+        self.assertEqual(len(outputs), 49)
+        self.assertEqual(outputs["virtual/R1"]["assignment_status"], "assigned_role")
+        self.assertEqual(outputs["virtual/R1"]["role"], 3)
+        self.assertEqual(outputs["virtual/R1"]["instance"], 1)
+        self.assertEqual(outputs["virtual/R1"]["observed_at"], stamp.isoformat())
+        self.assertIsNone(outputs["virtual/R1"]["physical_address"])
+        self.assertEqual(outputs["controller/R1"]["physical_address"], "0x7112")
+        self.assertEqual(outputs["controller/R1"]["physical_port"], "output/R1")
+        self.assertEqual(outputs["analog/A1"]["assignment_status"], "role_unclassified")
+        self.assertIsNone(outputs["analog/A1"]["physical_address"])
+        self.assertIsNone(outputs["M3/R1"]["physical_address"])
+        self.assertEqual(outputs["virtual/R6"]["status"], "not_confirmed")
+        relay.last_update_success = False
+        self.assertEqual(
+            project(runtime, controller)["output_registry"]["virtual/R1"]["status"],
+            "not_confirmed",
+        )
+        relay.last_update_success = True
         relay.data = snapshot
         registry = observed["module_registry"]
         self.assertEqual(set(registry), {"M1", "M2", "M3", "M4", "M5"})

@@ -22,6 +22,7 @@ from .bx_plus import (
     SETTINGS,
     WEEKLY_OWNERS,
     bx_plus_hardware_layout,
+    bx_plus_output_registry,
     bx_plus_telemetry_binding,
     bx_plus_telemetry_parameter_candidates,
     bx_plus_telemetry_route_role,
@@ -106,6 +107,7 @@ class ControllerProfile:
     telemetry_route_role: Callable | None = None
     hardware_layout: Callable | None = None
     additional_module_flags: tuple[tuple[str, tuple[tuple[str, int], ...]], ...] = ()
+    native_output_registry: Callable | None = None
 
     @property
     def module_registry(self):
@@ -241,6 +243,7 @@ PROFILES = (
         telemetry_parameter_candidates=bx_plus_telemetry_parameter_candidates,
         telemetry_route_role=bx_plus_telemetry_route_role,
         hardware_layout=bx_plus_hardware_layout,
+        native_output_registry=bx_plus_output_registry,
         additional_module_flags=(
             ("M3", (("Modul3_Aktiviert", 203), ("Modul3_Vorhanden", 205))),
             ("M4", (("Modul4_Aktiviert", 209), ("Modul4_Vorhanden", 211))),
@@ -916,6 +919,11 @@ class RelayDiscovery:
     protocol_capability: tuple[int | None, datetime] | None = None
     # Slot evidence can outlive a physical route or scoped relay read.
     module_flag_times: dict[str, datetime] = field(default_factory=dict)
+    # Runtime-only observations; never a source of command admission.
+    output_roles: dict[str, tuple[ParameterObservation, datetime]] = field(
+        default_factory=dict
+    )
+    output_cursor: int = 0
 
     def discovery_suspended(self, name):
         return self.retry_counts.get(name, 0) >= PROPERTY_RETRY_LIMIT
@@ -1671,6 +1679,44 @@ SETTINGS_PER_GRANT = 32
 OPERATING_NAMES_PER_REFRESH = 8
 ROUTINE_NAMES_PER_GRANT = 12
 FAILED_OBJECTS_PER_REFRESH = 1
+
+
+OUTPUT_ROLES_PER_REFRESH = 6
+
+
+def read_output_roles(session, profile, changeset, previous=None):
+    """Reuse the current discovery grant, without altering control eligibility."""
+    if (
+        profile.native_output_registry is None
+        or changeset != profile.configuration_changeset
+    ):
+        return {}, 0
+    roles = dict(previous.output_roles) if previous is not None else {}
+    cursor = previous.output_cursor if previous is not None else 0
+    if session is None or session.post_write_recovery:
+        return roles, cursor
+    layout = profile.native_output_registry()
+    slots = tuple(layout)
+    if not slots:
+        return {}, 0
+    cursor %= len(slots)
+    count = min(OUTPUT_ROLES_PER_REFRESH, len(slots))
+    selected = tuple(slots[(cursor + offset) % len(slots)] for offset in range(count))
+    expected = {layout[slot][0]: layout[slot][1] for slot in selected}
+    observations = session.read_parameter_observations(
+        profile.address, expected, changeset, expected=expected
+    )
+    stamp = datetime.now(UTC)
+    for slot in selected:
+        name, index, _, _ = layout[slot]
+        row = observations.get(name, ParameterObservation(None, None, "not_resolved"))
+        if row.status == "read":
+            if row.index != index:
+                row = ParameterObservation(row.index, None, "layout_mismatch")
+            elif type(row.value) is not int or not 0 <= row.value <= 0xFFFF:
+                row = ParameterObservation(index, None, "invalid_value")
+        roles[slot] = (row, stamp)
+    return roles, (cursor + count) % len(slots)
 
 
 def selector_layout(profile, contracts):
@@ -4313,12 +4359,19 @@ class RelayParameters:
             if catalog is not None and selector_total:
                 selector_hints.update(observed)
                 cached_selectors = cached_selectors.difference(observed)
+            output_roles, output_cursor = previous.output_roles, previous.output_cursor
+            if scope.rotate_inventory and resume is None and not scope.control_recovery:
+                output_roles, output_cursor = read_output_roles(
+                    session, profile, changeset, previous
+                )
             snapshot = replace(
                 previous,
                 capabilities=capabilities,
                 group_status=status,
                 module_flags=module_flags,
                 module_flag_times=flag_times,
+                output_roles=output_roles,
+                output_cursor=output_cursor,
                 configuration=configuration,
                 observation_times=times,
                 selector_hints=selector_hints,
@@ -4433,6 +4486,17 @@ class RelayParameters:
                 ),
                 "inactive",
             )
+            prior_roles = (
+                previous
+                if previous is not None
+                and previous.controller == controller
+                and previous.profile == profile
+                and previous.changeset == changeset
+                else None
+            )
+            output_roles, output_cursor = read_output_roles(
+                session, profile, changeset, prior_roles
+            )
             protocol_capability = None
             if changeset == profile.configuration_changeset:
                 if (
@@ -4465,6 +4529,8 @@ class RelayParameters:
                 cached_selectors=cached_selectors,
                 protocol_capability=protocol_capability,
                 module_flag_times=dict.fromkeys(module_flags, flag_stamp),
+                output_roles=output_roles,
+                output_cursor=output_cursor,
             )
             return snapshot, settings, effective_hints, None
 

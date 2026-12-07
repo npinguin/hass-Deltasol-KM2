@@ -1187,6 +1187,12 @@ class ResolDashboard extends HTMLElement {
         content+='<h4>'+escape(slot)+'</h4>'+fields(record,{physical_address:"Mapped physical address",source_status:"Physical source",observed_at:"Last observation"})+Object.entries(record.flags||{}).map(([name,flag])=>line(name+" / "+flag.index,this.t(String(flag.status??"not_confirmed"))+" · "+String(flag.value??this.t("not_confirmed")))).join("");
       }
     }
+    if(Object.keys(hardware.output_registry||{}).length){
+      content+='<h3>'+escape(this.t("Native output registry"))+'</h3>';
+      for(const [slot,record] of Object.entries(hardware.output_registry)){
+        content+='<h4>'+escape(slot)+'</h4>'+fields(record,{parameter:"Native parameter",index:"Reference index",status:"Observation status",raw_role:"Raw role",assignment_status:"Assignment status",role:"Role",instance:"Instance",physical_address:"Mapped physical address",physical_port:"Mapped physical port",source_status:"Physical source",observed_at:"Last observation"});
+      }
+    }
     for(const [name,group] of Object.entries(hardware.groups||{})){
       content+='<h3>'+escape(name+" / "+group.address)+'</h3>'+fields(group,{source_status:"Source presence",registration_status:"Registration status",relay_slots:"Relay slots"});
       if(Object.keys(group.profile_port_limits||{}).length)content+='<h4>'+escape(this.t("Profile port limits"))+'</h4>'+inventory(group.profile_port_limits);

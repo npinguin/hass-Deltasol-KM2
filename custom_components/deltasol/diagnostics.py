@@ -202,6 +202,47 @@ def controller_discovery_summary(runtime, target):
                 if properties.get(name) != "reported_current":
                     properties[name] = quality
 
+    output_registry = {}
+    exact_layout = current and snapshot.changeset == profile.configuration_changeset
+    if profile.native_output_registry:
+        for slot, (name, index, group_key, port) in (
+            profile.native_output_registry().items()
+        ):
+            evidence = snapshot.output_roles.get(slot) if exact_layout else None
+            row, stamp = evidence or (None, None)
+            raw = row.value if row is not None and row.status == "read" else None
+            valid = type(raw) is int and 0 <= raw <= 0xFFFF
+            assigned = valid and 2 <= raw & 0xFF <= 70
+            group = next(
+                (group for group in profile.groups if group.key == group_key), None
+            )
+            output_registry[slot] = {
+                "parameter": name,
+                "index": index,
+                "status": row.status if row is not None else "not_confirmed",
+                "raw_role": raw if valid else None,
+                "assignment_status": (
+                    "assigned_role"
+                    if assigned
+                    else "role_unclassified"
+                    if valid
+                    else "not_confirmed"
+                ),
+                "role": raw & 0xFF if assigned else None,
+                "instance": raw >> 8 if assigned else None,
+                "observed_at": stamp.isoformat() if stamp else None,
+                "physical_group": group_key,
+                "physical_port": port,
+                "physical_address": f"0x{group.address:04X}" if group else None,
+                "source_status": (
+                    source_status[group_key]
+                    if group
+                    else "virtual_slot"
+                    if slot.startswith("virtual/")
+                    else "mapping_unconfirmed"
+                ),
+            }
+
     def group_details(group):
         source = source_status[group.key]
         limits, declared = (
@@ -238,6 +279,11 @@ def controller_discovery_summary(runtime, target):
                     "speed_control": cap.speed_control,
                     "registration_source": cap.registration_source,
                 }
+        for record in output_registry.values():
+            if record["physical_group"] == group.key:
+                port = ports.get(record["physical_port"])
+                if port is not None:
+                    port["native_role"] = record
         for port in ports.values():
             port["observation_status"] = (
                 "source_unavailable"
@@ -333,6 +379,7 @@ def controller_discovery_summary(runtime, target):
         "selector_coverage": snapshot.selector_coverage if current else {},
         "protocol_capability": protocol,
         "module_registry": module_registry,
+        "output_registry": output_registry,
         "groups": {group.key: group_details(group) for group in profile.groups},
     }
 

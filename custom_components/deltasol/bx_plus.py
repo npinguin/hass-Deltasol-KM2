@@ -205,6 +205,36 @@ def bx_plus_hardware_layout(address, relay_slots):
     return limits, ports
 
 
+def bx_plus_output_registry():
+    """Exact native role slots; physical mapping is separately verified."""
+    slots = {}
+    outputs = (
+        *(("relay", n) for n in range(40, 46)),
+        *(("analog", n) for n in range(1, 5)),
+        *(("relay", n) for n in range(1, 40)),
+    )
+    for kind, number in outputs:
+        name, index = next(
+            iter(ActorReferences.output_layout((kind, number)).items())
+        )
+        group = port = None
+        if kind == "analog":
+            slot = f"analog/A{number}"
+        elif number >= 40:
+            slot = f"virtual/R{number - 39}"
+        elif number <= 14:
+            slot = f"controller/R{number}"
+            if number <= 5:
+                group, port = "controller", f"output/R{number}"
+        else:
+            module, relay = divmod(number - 15, 5)
+            slot = f"M{module + 1}/R{relay + 1}"
+            if module < 2:
+                group, port = f"M{module + 1}", f"output/R{relay + 1}"
+        slots[slot] = (name, index, group, port)
+    return slots
+
+
 def bx_plus_temperature_parameter_binding(
     key, endpoint, controller, catalog, inventory
 ):
