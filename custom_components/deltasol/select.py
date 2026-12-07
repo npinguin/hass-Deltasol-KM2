@@ -87,23 +87,18 @@ class DeltasolRelaySelect(CoordinatorEntity, SelectEntity):
 
     @property
     def capability(self):
-        if (
-            not self.coordinator.last_update_success
-            or not self.coordinator.telemetry.last_update_success
-            or not self.coordinator.data
-        ):
+        binding = self.coordinator.command_binding(self.unique_id)
+        if binding is None:
             return None
-        capability = self.coordinator.data.capabilities.get(self.unique_id)
-        inventory = self.coordinator.telemetry.observed_inventory
-        return capability if capability and capability.matches(inventory) else None
+        return self.coordinator.data.capabilities.get(self.unique_id)
 
     @property
     def available(self):
-        return self.capability is not None
+        return self.coordinator.command_binding(self.unique_id) is not None
 
     @property
     def options(self):
-        cap = self.capability
+        cap = self.coordinator.command_binding(self.unique_id)
         return list(cap.options) if cap else []
 
     @property
@@ -122,7 +117,7 @@ class DeltasolRelaySelect(CoordinatorEntity, SelectEntity):
             "last_observed_mode": OBSERVED_MODES.get(known.value) if known else None,
             "last_observed_at": stamp.isoformat() if stamp else None,
             "command_identity_current": (
-                self.coordinator.telemetry.has_action_identity(cap) if cap else False
+                self.coordinator.command_binding(self.unique_id) is not None
             ),
         }
         if snapshot:
