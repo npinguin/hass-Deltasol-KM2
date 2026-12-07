@@ -7,9 +7,8 @@ https://github.com/dm82m/hass-Deltasol-KM2"""
 import asyncio
 import hashlib
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from dataclasses import field as dataclass_field
-from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from math import ceil, isfinite
 from threading import Event
@@ -3870,9 +3869,9 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
         """One eligibility policy for commissioning, reservation and execution."""
         if self._control_recovery or self._pending_relay_recovery:
             return "transport_fault"
-        if self.has_priority_control_work() or (self.api.parameter_transport_health() or {}).get(
-            "post_write_recovery", False
-        ):
+        if self.has_priority_control_work() or (
+            self.api.parameter_transport_health() or {}
+        ).get("post_write_recovery", False):
             return "control_work_pending"
         if (
             not snapshot
