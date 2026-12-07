@@ -11,7 +11,7 @@ from dataclasses import dataclass, replace
 from dataclasses import field as dataclass_field
 from datetime import UTC, datetime, timedelta
 from math import ceil, isfinite
-from threading import Event
+from threading import Event, Lock
 from time import monotonic
 from uuid import uuid4
 
@@ -515,7 +515,7 @@ async def async_unload_entry(
     # Unload platforms and return result
     runtime = config_entry.runtime_data
     runtime.closing = True
-    runtime.coordinator.clear_passive_selection()
+    runtime.coordinator.stop_passive_publication()
     if runtime.passive_catalog_task and not runtime.passive_catalog_task.done():
         runtime.passive_catalog_task.cancel()
         await asyncio.gather(runtime.passive_catalog_task, return_exceptions=True)
@@ -2077,6 +2077,10 @@ class DeltasolTelemetryCoordinator(DataUpdateCoordinator):
         self._passive_connection_task = None
         self._passive_receipts = {}
         self._passive_expiry_handle = None
+        self._passive_notification_lock = Lock()
+        self._passive_notification_pending = False
+        self._passive_publish_handle = None
+        self._http_refresh_active = False
         self.passive_observation = {"status": "not_started"}
         # Live alternative-route authority is never restored from checkpoint.
         self.fallback_keys = set()
@@ -2463,7 +2467,13 @@ class DeltasolTelemetryCoordinator(DataUpdateCoordinator):
 
         async def maintain():
             if passive:
-                await run_parameter_job(self.hass, self.api.refresh_passive_connection)
+                await run_parameter_job(
+                    self.hass,
+                    self.api.refresh_passive_connection,
+                    self.notify_passive_activity,
+                )
+                # Buffered frames may have arrived before the socket was attached.
+                self.notify_passive_activity()
             # A pending action or calibration may have started while connecting.
             if probe and self._gateway_probe_allowed():
                 await self.hass.async_add_executor_job(
@@ -2483,8 +2493,65 @@ class DeltasolTelemetryCoordinator(DataUpdateCoordinator):
                 self.passive_observation = {"status": "catalog_unavailable"}
             else:
                 self.passive_observation = {"status": "waiting_for_broadcast"}
+                if self.api.dedicated_passive_stream:
+                    self.notify_passive_activity()
         # The existing successful-poll lifecycle admits optional gateway
         # discovery after calibration/recovery; catalogue loading is independent.
+
+    def notify_passive_activity(self):
+        """Reader-thread wakeup only; coalesce bursts before entering HA's loop."""
+        with self._passive_notification_lock:
+            if self._passive_notification_pending:
+                return
+            self._passive_notification_pending = True
+        try:
+            self.hass.loop.call_soon_threadsafe(self._schedule_passive_publication)
+        except RuntimeError:
+            # The HA loop may already be closed during transport teardown.
+            self._release_passive_notification()
+
+    def _release_passive_notification(self):
+        with self._passive_notification_lock:
+            self._passive_notification_pending = False
+
+    @callback
+    def _schedule_passive_publication(self):
+        if not self._http_timing_allowed():
+            self._release_passive_notification()
+            return
+        self._passive_publish_handle = self.hass.loop.call_later(
+            1, self._publish_passive_activity
+        )
+
+    @callback
+    def _publish_passive_activity(self):
+        """Use the same canonical selector as a completed HTTP refresh."""
+        self._passive_publish_handle = None
+        # Release before taking the snapshot: arrivals during the comparison
+        # can schedule the next turn without losing the latest reader evidence.
+        self._release_passive_notification()
+        if (
+            not self._http_timing_allowed()
+            or self._http_refresh_active
+            or not self.last_update_success
+        ):
+            return
+        previous = self.telemetry_observations
+        selected = frozenset(self.passive_keys)
+        self.compare_passive_broadcasts(self.data or {})
+        if (
+            self.telemetry_observations is not previous
+            or selected != self.passive_keys
+        ):
+            self.async_update_listeners()
+
+    def stop_passive_publication(self):
+        """Cancel local callbacks before transport shutdown."""
+        if self._passive_publish_handle is not None:
+            self._passive_publish_handle.cancel()
+            self._passive_publish_handle = None
+        self._release_passive_notification()
+        self.clear_passive_selection()
 
     @property
     def passive_keys(self):
@@ -3030,6 +3097,7 @@ class DeltasolTelemetryCoordinator(DataUpdateCoordinator):
         self._http_started = started
         error = None
         completed = False
+        self._http_refresh_active = True
         try:
             data = await self._async_fetch_snapshot()
         except TimeoutError:
@@ -3046,6 +3114,7 @@ class DeltasolTelemetryCoordinator(DataUpdateCoordinator):
             self.compare_passive_broadcasts(data or {})
             return data
         finally:
+            self._http_refresh_active = False
             if error is not None:
                 self.clear_passive_selection()
                 if self.api.supports_parameter_access:

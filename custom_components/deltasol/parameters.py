@@ -3329,8 +3329,8 @@ class RelayParameters:
         if context is not None:
             context.__exit__(None, None, None)
 
-    def refresh_passive_connection(self):
-        """Maintain the single receive-only socket on existing telemetry demand."""
+    def refresh_passive_connection(self, on_activity=None):
+        """Maintain the single receive-only socket and its ingress notification."""
         with self._passive_lock:
             if not self.fresh_grants or self._passive_suspended or self._passive_closed:
                 self._close_passive()
@@ -3341,7 +3341,9 @@ class RelayParameters:
             ):
                 return
             self._close_passive()
-            context = open_passive_vbus(self.host, self.password, broadcast=True)
+            context = open_passive_vbus(
+                self.host, self.password, broadcast=True, on_activity=on_activity
+            )
             try:
                 receive = context.__enter__()
             except (OSError, VBusError):

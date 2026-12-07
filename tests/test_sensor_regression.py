@@ -13,7 +13,7 @@ from collections import namedtuple
 from datetime import UTC, date, datetime, timedelta
 from math import isfinite
 from pathlib import Path
-from threading import RLock
+from threading import Lock, RLock
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -472,6 +472,94 @@ class TelemetryContinuityTests(unittest.TestCase):
         owner.api.passive_broadcast_snapshot.return_value = None
         compare(owner, data)
         self.assertEqual(owner.passive_observation, {"status": "stream_unavailable"})
+
+    def test_passive_activity_coalesces_and_publishes_only_canonical_changes(self):
+        _, reconcile = load_sensor_properties()
+        namespace = reconcile.__globals__
+        path = SENSOR_SOURCE.with_name("__init__.py")
+        methods = [
+            node
+            for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
+            if isinstance(node, ast.FunctionDef)
+            and node.name
+            in (
+                "notify_passive_activity",
+                "_release_passive_notification",
+                "_schedule_passive_publication",
+                "_publish_passive_activity",
+                "stop_passive_publication",
+            )
+        ]
+        exec(  # noqa: S102
+            compile(ast.Module(body=methods, type_ignores=[]), str(path), "exec"),
+            namespace,
+        )
+        loop = Mock()
+        owner = SimpleNamespace(
+            hass=SimpleNamespace(loop=loop),
+            _passive_notification_lock=Lock(),
+            _passive_notification_pending=False,
+            _passive_publish_handle=None,
+            _http_refresh_active=False,
+            _http_timing_allowed=Mock(return_value=True),
+            last_update_success=True,
+            telemetry_observations={"sensor": "old"},
+            passive_keys=set(),
+            data={"sensor": "http"},
+            compare_passive_broadcasts=Mock(),
+            async_update_listeners=Mock(),
+            clear_passive_selection=Mock(),
+        )
+        for method in methods:
+            setattr(owner, method.name, namespace[method.name].__get__(owner))
+
+        for _ in range(50):
+            owner.notify_passive_activity()
+        loop.call_soon_threadsafe.assert_called_once_with(
+            owner._schedule_passive_publication
+        )
+        owner._schedule_passive_publication()
+        loop.call_later.assert_called_once_with(1, owner._publish_passive_activity)
+        owner._publish_passive_activity()
+        owner.compare_passive_broadcasts.assert_called_once_with(owner.data)
+        owner.async_update_listeners.assert_not_called()
+        self.assertFalse(owner._passive_notification_pending)
+
+        def publish(data):
+            owner.telemetry_observations = {"sensor": "wire"}
+            owner.passive_keys.add("sensor")
+
+        owner.compare_passive_broadcasts.side_effect = publish
+        owner.notify_passive_activity()
+        owner._schedule_passive_publication()
+        owner._publish_passive_activity()
+        self.assertEqual(owner.telemetry_observations["sensor"], "wire")
+        self.assertEqual(owner.data["sensor"], "http")
+        owner.async_update_listeners.assert_called_once()
+
+        owner._http_refresh_active = True
+        owner.notify_passive_activity()
+        owner._schedule_passive_publication()
+        owner._publish_passive_activity()
+        self.assertEqual(owner.compare_passive_broadcasts.call_count, 2)
+        owner._http_refresh_active = False
+        owner.compare_passive_broadcasts.side_effect = (
+            lambda data: owner.passive_keys.clear()
+        )
+        owner.notify_passive_activity()
+        owner._schedule_passive_publication()
+        owner._publish_passive_activity()
+        self.assertFalse(owner.passive_keys)
+        self.assertEqual(owner.async_update_listeners.call_count, 2)
+        owner.notify_passive_activity()
+        owner._schedule_passive_publication()
+        owner._http_timing_allowed.return_value = False
+        owner.stop_passive_publication()
+        loop.call_later.return_value.cancel.assert_called_once()
+        owner.clear_passive_selection.assert_called_once()
+        owner._schedule_passive_publication()
+        owner._publish_passive_activity()
+        self.assertEqual(owner.compare_passive_broadcasts.call_count, 3)
 
     def test_selected_passive_receipt_uses_canonical_history_and_expires(self):
         _, reconcile = load_sensor_properties()

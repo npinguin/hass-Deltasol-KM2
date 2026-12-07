@@ -302,6 +302,7 @@ class VBusSession:
         self._frame_started_at = None
         self._origins = []
         self._reader = None
+        self._on_activity = None
         self._reader_condition = Condition()
         self._reader_stopping = False
         self._reader_error = None
@@ -359,10 +360,11 @@ class VBusSession:
         self.acquisition_stats = None
         self._acquiring = False
 
-    def start_reader(self):
-        """Start the sole socket reader after the buffered gateway handshake."""
+    def start_reader(self, on_activity=None):
+        """Start the sole reader; optional notification carries no semantic state."""
         if self._reader is not None:
             raise RuntimeError("VBus reader already started")
+        self._on_activity = on_activity
         self.connection.settimeout(READER_SOCKET_TIMEOUT)
         self._origins = [self._received_at] * len(self.buffer)
         self._reader = Thread(target=self._read_forever, name="resol-vbus-reader")
@@ -389,11 +391,16 @@ class VBusSession:
                 with condition:
                     if self._reader_stopping:
                         return
+                    previous_count = self._broadcast_count
                     frame = self._extract_live_frame()
                     while frame is not None:
                         self._dispatch_frame(frame)
                         frame = self._extract_live_frame()
+                    received = self._broadcast_count != previous_count
                     condition.notify_all()
+                # Signal outside the transport condition, once per decoded batch.
+                if received and self._on_activity is not None:
+                    self._on_activity()
                 try:
                     data = self.connection.recv(4096)
                 except TimeoutError:
@@ -412,6 +419,9 @@ class VBusSession:
             with condition:
                 self._reader_error = error
                 condition.notify_all()
+        finally:
+            if self._on_activity is not None:
+                self._on_activity()
 
     def _capture_chunk(self, direction, data, at):
         # Only binary DATA-mode traffic in an explicit admin test, never PASS.
@@ -1595,7 +1605,13 @@ def read_gateway_channel(host, password, channel):
 
 @contextmanager
 def open_vbus(
-    host, password, *, continuous=True, test_route=None, post_data_crlf=False
+    host,
+    password,
+    *,
+    continuous=True,
+    test_route=None,
+    post_data_crlf=False,
+    on_activity=None,
 ):
     """Open a fresh, local VBus session independent of HTTP sensor polling."""
     try:
@@ -1613,7 +1629,7 @@ def open_vbus(
         if test_route is not None:
             session.begin_test_trace(*test_route)
         if continuous:
-            session.start_reader()
+            session.start_reader(on_activity)
         try:
             yield session
         finally:
@@ -1621,7 +1637,9 @@ def open_vbus(
 
 
 @contextmanager
-def open_passive_vbus(host, password, *, trace=False, test_route=None, broadcast=False):
+def open_passive_vbus(
+    host, password, *, trace=False, test_route=None, broadcast=False, on_activity=None
+):
     """Expose receive-only access to the existing decoder, never a VBus writer.
 
     A continuous production reader exposes the existing bounded route snapshot.
@@ -1629,7 +1647,11 @@ def open_passive_vbus(host, password, *, trace=False, test_route=None, broadcast
     packet consumer remains available. Each socket has exactly one reader.
     """
     with open_vbus(
-        host, password, continuous=trace or broadcast, test_route=test_route
+        host,
+        password,
+        continuous=trace or broadcast,
+        test_route=test_route,
+        on_activity=on_activity if broadcast and not trace else None,
     ) as session:
         if trace:
             yield lambda: session.wire_diagnostics(include_test=True)

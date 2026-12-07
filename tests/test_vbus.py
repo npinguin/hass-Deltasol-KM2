@@ -6,6 +6,7 @@ import sys
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from threading import Event
 from time import monotonic
 from unittest.mock import MagicMock, Mock, patch
 
@@ -540,6 +541,35 @@ class VBusTests(unittest.TestCase):
                     future.result(timeout=3)
                 self.assertEqual(session.acquisition_stats["stale_offers"], 1)
                 self.assertEqual(session.acquisition_stats["accepted_offers"], 1)
+            finally:
+                session.stop_reader()
+
+    def test_reader_activity_signals_snapshot_and_stream_loss_without_writes(self):
+        active, peer = socket.socketpair()
+        session = vbus.VBusSession(active)
+        signal = Event()
+        snapshots = []
+
+        def observe():
+            # A consumer can obtain evidence from the existing snapshot API.
+            snapshots.append(session.broadcast_snapshot())
+            signal.set()
+
+        with active, peer:
+            session.start_reader(observe)
+            try:
+                packet = vbus.Packet(0x10, ADDRESS, 0x100, b"\x01\x02\x03\x04")
+                peer.sendall(packet.encode())
+                self.assertTrue(signal.wait(2))
+                self.assertEqual(snapshots[-1][2][0][0], packet)
+                signal.clear()
+                peer.shutdown(socket.SHUT_WR)
+                self.assertTrue(signal.wait(2))
+                self.assertIsNone(snapshots[-1])
+                self.assertEqual(session.mutation_requests, 0)
+                peer.settimeout(0.1)
+                with self.assertRaises(TimeoutError):
+                    peer.recv(1)
             finally:
                 session.stop_reader()
 

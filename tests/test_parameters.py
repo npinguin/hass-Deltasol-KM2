@@ -9034,7 +9034,9 @@ class ParameterTests(unittest.TestCase):
             try:
                 self.api.refresh_passive_connection()
                 self.api.refresh_passive_connection()
-                passive.assert_called_once_with("gateway", "secret", broadcast=True)
+                passive.assert_called_once_with(
+                    "gateway", "secret", broadcast=True, on_activity=None
+                )
                 for _ in range(2):
                     self.assertEqual(
                         self.api._read_only_session(0x7112, lambda session: 42),

@@ -340,9 +340,9 @@ class DeltasolApi:
         """The verified gateway transport policy, not measurement authority."""
         return self._parameters is not None and self._parameters.fresh_grants
 
-    def refresh_passive_connection(self):
+    def refresh_passive_connection(self, on_activity=None):
         if self._parameters:
-            self._parameters.refresh_passive_connection()
+            self._parameters.refresh_passive_connection(on_activity)
 
     def close_passive_connection(self):
         if self._parameters:
