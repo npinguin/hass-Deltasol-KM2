@@ -1105,6 +1105,43 @@ class VBusTests(unittest.TestCase):
                 self.assertEqual(sent, [0x0300, 0x0600])
                 self.assertEqual(session.release_attempts, 1)
 
+    def test_post_write_recovery_waits_for_fresh_offer_and_full_release(self):
+        for recovery in (False, True):
+            with self.subTest(recovery=recovery):
+                conn = Mock()
+                conn.recv.side_effect = [
+                    response(0x0500),
+                    response(0x0100, 0, 12345),
+                    live_packet()[:5],
+                    live_packet()[5:],
+                ]
+                session = vbus.VBusSession(conn)
+                session.single_release = True
+                session.post_write_recovery = recovery
+                with (
+                    patch.object(
+                        session, "receive_matching", wraps=session.receive_matching
+                    ) as receive,
+                    patch.object(
+                        session, "_next_live_frame", wraps=session._next_live_frame
+                    ) as next_frame,
+                    session.bus(ADDRESS),
+                ):
+                    pass
+                self.assertEqual(receive.call_args.args[1], 60 if recovery else 20)
+                # The last frame deadline belongs to the single release waiter.
+                remaining = next_frame.call_args.args[0] - monotonic()
+                self.assertGreater(remaining, 29 if recovery else 9)
+                self.assertEqual(session.release_confirmation, "controller_live_packet")
+                self.assertEqual(session.release_attempts, 1)
+                self.assertEqual(
+                    [
+                        vbus.Datagram.decode(call.args[0]).command
+                        for call in conn.sendall.call_args_list
+                    ],
+                    [0x0300, 0x0600],
+                )
+
     def test_release_retries_only_release_on_silence(self):
         conn = Mock()
         conn.recv.side_effect = [
