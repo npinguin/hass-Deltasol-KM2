@@ -272,6 +272,19 @@ def controller_discovery_summary(runtime, target):
                 if properties.get(name) != "reported_current":
                     properties[name] = quality
 
+    def read_evidence(row, index, lower, upper):
+        if row is None:
+            return "not_confirmed", None
+        if row.index is not None and row.index != index:
+            return "layout_mismatch", None
+        if row.status != "read":
+            return row.status, None
+        if row.index != index:
+            return "layout_mismatch", None
+        if type(row.value) is not int or not lower <= row.value <= upper:
+            return "invalid_value", None
+        return "read", row.value
+
     output_registry = {}
     exact_layout = current and snapshot.changeset == profile.configuration_changeset
     if profile.native_output_registry:
@@ -283,12 +296,8 @@ def controller_discovery_summary(runtime, target):
         ) in profile.native_output_registry().items():
             evidence = snapshot.output_roles.get(slot) if exact_layout else None
             row, stamp = evidence or (None, None)
-            raw = (
-                row.value
-                if row is not None and row.status == "read" and row.index == index
-                else None
-            )
-            valid = type(raw) is int and 0 <= raw <= 0xFFFF
+            status, raw = read_evidence(row, index, 0, 0xFFFF)
+            valid = raw is not None
             assigned = ActorReferences.assigned_role(raw)
             group = next(
                 (group for group in profile.groups if group.key == group_key), None
@@ -296,8 +305,8 @@ def controller_discovery_summary(runtime, target):
             output_registry[slot] = {
                 "parameter": name,
                 "index": index,
-                "status": row.status if row is not None else "not_confirmed",
-                "raw_role": raw if valid else None,
+                "status": status,
+                "raw_role": raw,
                 "assignment_status": (
                     "assigned_role"
                     if assigned
@@ -351,21 +360,18 @@ def controller_discovery_summary(runtime, target):
                 entry["source_status"] = source_status[physical]
             evidence = snapshot.input_roles.get(name)
             row, stamp = evidence or (None, None)
-            raw = (
-                row.value
-                if row is not None and row.status == "read" and row.index == index
-                else None
+            lower, upper = (
+                (0, 1) if name.endswith("_Moeglich") else (-(2**31), 2**31 - 1)
             )
+            status, raw = read_evidence(row, index, lower, upper)
             decoded = options.get(raw) if options is not None else None
             entry["definitions"][name] = {
                 "index": index,
                 "type": kind,
                 "status": (
-                    row.status
-                    if row is not None
-                    else "not_confirmed"
-                    if options is not None
-                    else "catalog_declared"
+                    "catalog_declared"
+                    if options is None and row is None
+                    else status
                 ),
                 "raw_value": raw,
                 "decoded_value": decoded,
@@ -483,23 +489,86 @@ def controller_discovery_summary(runtime, target):
         group = next((group for group in profile.groups if group.key == slot), None)
         observed = snapshot.module_flags.get(slot, {}) if exact_layout else {}
         stamp = snapshot.module_flag_times.get(slot) if exact_layout else None
+        flags = {}
+        for name, index in expected_flags:
+            status, value = read_evidence(observed.get(name), index, 0, 1)
+            flags[name] = {"index": index, "status": status, "value": value}
         module_registry[slot] = {
             "physical_address": f"0x{group.address:04X}" if group else None,
             "source_status": source_status[group.key]
             if group
             else "mapping_unconfirmed",
             "observed_at": stamp.isoformat() if stamp else None,
-            "flags": {
-                name: {
-                    "index": index,
-                    "status": observed[name].status
-                    if name in observed
-                    else "not_confirmed",
-                    "value": observed[name].value if name in observed else None,
-                }
-                for name, index in expected_flags
-            },
+            "flags": flags,
         }
+
+    def coverage(expected, records):
+        """Count actual dated attempts, never declarations or retained authority."""
+        attempted = [
+            status
+            for status, stamp in records
+            if stamp is not None and status not in ("not_confirmed", "catalog_declared")
+        ]
+        read = attempted.count("read")
+        return {
+            "expected": expected,
+            "attempted": len(attempted),
+            "read": read,
+            "unresolved": len(attempted) - read,
+            "pending": (
+                max(0, expected - len(attempted)) if expected is not None else None
+            ),
+        }
+
+    module_coverage = coverage(
+        sum(len(flags) for flags in profile.module_registry.values()),
+        (
+            (flag["status"], record["observed_at"])
+            for record in module_registry.values()
+            for flag in record["flags"].values()
+        ),
+    )
+    output_coverage = coverage(
+        len(output_registry),
+        (
+            (record["status"], record["observed_at"])
+            for record in output_registry.values()
+        ),
+    )
+    verified_input = exact_layout and input_catalog_status == "catalog_verified"
+    input_layout = snapshot.input_layout if verified_input else {}
+    input_coverage = coverage(
+        profile.native_input_read_count,
+        (
+            (definition["status"], definition["observed_at"])
+            for entry in input_registry.values()
+            for name, definition in entry["definitions"].items()
+            if name in input_layout and input_layout[name][4] is not None
+        ),
+    )
+    input_coverage.update(
+        definitions_expected=profile.native_input_definition_count,
+        definitions_verified=len(input_layout),
+        read_candidates_verified=sum(
+            row[4] is not None for row in input_layout.values()
+        ),
+    )
+    registries = (module_coverage, output_coverage, input_coverage)
+    registry_status = (
+        "not_confirmed"
+        if not exact_layout or input_coverage["expected"] is None
+        else "partial"
+        if (
+            not verified_input
+            or input_coverage["definitions_expected"]
+            != input_coverage["definitions_verified"]
+            or input_coverage["expected"] != input_coverage["read_candidates_verified"]
+            or any(row["expected"] != row["attempted"] for row in registries)
+        )
+        else "unresolved"
+        if any(row["unresolved"] for row in registries)
+        else "observed"
+    )
 
     return {
         "status": (
@@ -528,6 +597,12 @@ def controller_discovery_summary(runtime, target):
             else None
         ),
         "selector_coverage": snapshot.selector_coverage if current else {},
+        "hardware_coverage": {
+            "status": registry_status,
+            "modules": module_coverage,
+            "outputs": output_coverage,
+            "inputs": input_coverage,
+        },
         "protocol_capability": protocol,
         "module_registry": module_registry,
         "output_registry": output_registry,
