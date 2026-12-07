@@ -660,7 +660,7 @@ class VBusSession:
         if not line.startswith(b"+"):
             raise VBusError("VBus gateway rejected connection or credentials")
 
-    def authenticate(self, password):
+    def authenticate(self, password, *, post_data_crlf=False):
         """Authenticate with the local VBus gateway and enter data mode."""
         if not password or "\r" in password or "\n" in password:
             raise VBusError("Invalid VBus password")
@@ -670,6 +670,9 @@ class VBusSession:
         self._line(deadline)
         self.connection.sendall(b"DATA\r\n")
         self._line(deadline)
+        if post_data_crlf:
+            # RPT 2.02 Dl2VBusConnection sends an empty line after +DATA.
+            self.connection.sendall(b"\r\n")
 
     def _datagram_matches(self, predicate, frame):
         if isinstance(frame, Datagram):
@@ -1427,7 +1430,9 @@ class VBusSession:
 
 
 @contextmanager
-def open_vbus(host, password, *, continuous=True, test_route=None):
+def open_vbus(
+    host, password, *, continuous=True, test_route=None, post_data_crlf=False
+):
     """Open a fresh, local VBus session independent of HTTP sensor polling."""
     try:
         connection = socket.create_connection((host, VBUS_PORT), timeout=5)
@@ -1436,7 +1441,7 @@ def open_vbus(host, password, *, continuous=True, test_route=None):
     with connection:
         session = VBusSession(connection)
         try:
-            session.authenticate(password)
+            session.authenticate(password, post_data_crlf=post_data_crlf)
         except (OSError, VBusTransientError) as error:
             raise VBusTransientError(
                 "VBus gateway handshake failed", "handshake"
