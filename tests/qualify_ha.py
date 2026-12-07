@@ -9803,29 +9803,16 @@ async def native_failed_action_recovery(
             assert peer_mode() == 4 and Peer.writes == before[0] + 3
             if feedback is not None:
                 await feedback("On")
+            # The independent peer holds old HTTP packets, not VBus readback.
+            # A stable native identity must still permit the actual Auto
+            # command; do not make a new packet a test-side prerequisite.
             await relay.async_refresh()
             Peer.snapshot_timestamp += 55
             await telemetry.async_refresh()
-            assert telemetry.last_update_success and telemetry.stale_http_keys
             assert hass.states.get(entity_id).state == "On"
-            assert not hass.states.get(entity_id).attributes["command_identity_current"]
-            revision = telemetry.http_revision
-            action = asyncio.create_task(set_mode(entity_id, "Auto"))
-            try:
-                async with asyncio.timeout(30):
-                    while telemetry.http_revision <= revision:
-                        assert not action.done()
-                        await asyncio.sleep(0.01)
-                assert peer_mode() == 4 and Peer.writes == before[0] + 3
-                assert not action.done()
-                # Supply a new physical packet through the real HTTP peer.
-                Peer.packet_timestamp = Peer.snapshot_timestamp + 1
-                Peer.snapshot_timestamp = Peer.packet_timestamp
-                await asyncio.wait_for(action, timeout=30)
-            finally:
-                if not action.done():
-                    action.cancel()
-                    await asyncio.gather(action, return_exceptions=True)
+            packet_before = Peer.packet_timestamp
+            await asyncio.wait_for(set_mode(entity_id, "Auto"), timeout=30)
+            assert Peer.packet_timestamp == packet_before
             assert peer_mode() == 2
             assert Peer.post_write_renewal["renewed"] == 0
             assert (Peer.writes, Peer.saves, Peer.bulk_saves) == (
@@ -9834,7 +9821,10 @@ async def native_failed_action_recovery(
                 before[2],
             )
             assert hass.states.get(entity_id).state == "Auto"
-            assert not telemetry.stale_http_keys
+            # Only the external peer renews the HTTP source; a successful
+            # VBus write may not synthesize a fresh HTTP packet.
+            Peer.packet_timestamp = Peer.snapshot_timestamp + 1
+            Peer.snapshot_timestamp = Peer.packet_timestamp
             Peer.post_write_renewal["hold"] = False
             await telemetry.async_refresh()
             await telemetry.async_refresh()

@@ -1448,6 +1448,30 @@ class TelemetryContinuityTests(unittest.TestCase):
         )
         self.assertFalse(stale(prior, {"a": advanced}, received))
         self.assertFalse(stale(prior, {"a": first._replace(packet_at=None)}, received))
+        # A newly observed packet within a verified 17-second source window
+        # is not stale simply because it exceeds the startup fallback.
+        self.assertFalse(
+            stale({}, {"a": delayed}, UPDATE_TIME, verified_interval=17)
+        )
+        self.assertEqual(
+            stale(
+                {},
+                {"a": first._replace(snapshot_at=INITIAL_TIME + timedelta(seconds=18))},
+                UPDATE_TIME,
+                verified_interval=17,
+            ),
+            {"a"},
+        )
+        # Repeated packets still retain their original receipt and expire.
+        self.assertEqual(
+            stale(
+                prior,
+                {"a": first},
+                UPDATE_TIME + timedelta(seconds=18),
+                verified_interval=17,
+            ),
+            {"a"},
+        )
 
     def test_lower_packet_epoch_recovers_only_after_consecutive_progress(self):
         _, reconcile = load_sensor_properties()
