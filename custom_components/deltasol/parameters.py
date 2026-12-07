@@ -4826,6 +4826,7 @@ class RelayParameters:
             )
 
         with self._lock:
+            verified_indices = {}
             attempted = False
             try:
                 rejection = None
@@ -4833,7 +4834,7 @@ class RelayParameters:
                     profile.address, reuse=True, mutation=True
                 ) as session:
                     try:
-                        with session.read_only_lookup_cache():
+                        with session.read_only_lookup_cache(verified_indices):
                             current = current_contract(session, wanted)
                     except ConfigurationConstraintRejected as error:
                         # A rejected request has not written anything. Let the
@@ -4887,7 +4888,14 @@ class RelayParameters:
                         and setting.weekly_slot is None
                     ),
                 ) as session:
-                    verified = current_contract(session)
+                    # Persistent Save and packed readback retain independent
+                    # mapping proof. A volatile action reuses only exact indices.
+                    with session.read_only_lookup_cache(
+                        verified_indices
+                        if not setting.save and setting.weekly_slot is None
+                        else None
+                    ):
+                        verified = current_contract(session)
                     if not same_context(verified) or verified.raw != wanted:
                         raise VBusError("Configuration reconnect readback differs")
             except (OSError, VBusError) as error:
@@ -4968,8 +4976,12 @@ class RelayParameters:
         # The existing lock spans both grants; no background reader or other
         # command may overtake the explicit readback.
         with self._lock:
+            verified_indices = {}
             with self._session(profile.address, reuse=True, mutation=True) as session:
-                current = self._verified_relay(session, profile, controller, capability)
+                with session.read_only_lookup_cache(verified_indices):
+                    current = self._verified_relay(
+                        session, profile, controller, capability
+                    )
                 if not self.fresh_grants:
                     return self._write_relay(session, profile, current, option)
                 wanted = MODE_VALUES[option]
@@ -4979,7 +4991,10 @@ class RelayParameters:
             # End the SET grant before GET; retain the healthy authenticated
             # reader, not bus ownership. A failed ACK/RELEASE never replays SET.
             with self._session(profile.address, reuse=True) as session:
-                verified = self._verified_relay(session, profile, controller, current)
+                with session.read_only_lookup_cache(verified_indices):
+                    verified = self._verified_relay(
+                        session, profile, controller, current
+                    )
                 if verified.value != wanted:
                     raise VBusError("VBus write readback differs")
         return verified
