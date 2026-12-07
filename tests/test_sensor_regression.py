@@ -593,13 +593,18 @@ class TelemetryContinuityTests(unittest.TestCase):
             fallback_keys={key},
             unobserved_module_keys=set(),
         )
-        profile = SimpleNamespace(telemetry_binding=Mock(return_value=(0x7112, "input/S1/temperature")))
+        profile = SimpleNamespace(
+            telemetry_binding=Mock(return_value=(0x7112, "input/S1/temperature"))
+        )
         namespace.update(
             datetime=datetime,
             UTC=UTC,
             find_profile=lambda inventory: (profile, "controller"),
             device_inventory=lambda data: data,
-            http_field_identity=lambda key, endpoint: (key, endpoint.product_details["serial"]),
+            http_field_identity=lambda key, endpoint: (
+                key,
+                endpoint.product_details["serial"],
+            ),
             monotonic=lambda: 105.0,
         )
         select = namespace["select_passive_observations"]

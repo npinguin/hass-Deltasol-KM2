@@ -292,7 +292,13 @@ def bx_plus_input_registry(catalog):
             # None = catalogue-only; an empty dict = exact raw read, with
             # no proven enum interpretation. Boolean is a known wire type.
             specs = [
-                ("Moeglich", 2, "volatile", "Boolean", {0: "not_possible", 1: "possible"}),
+                (
+                    "Moeglich",
+                    2,
+                    "volatile",
+                    "Boolean",
+                    {0: "not_possible", 1: "possible"},
+                ),
                 ("Wert_C", 5, "volatile", "TemperatureCelsiusSensor", None),
                 ("Wert_F", 6, "volatile", "TemperatureFahrenheitSensor", None),
             ]

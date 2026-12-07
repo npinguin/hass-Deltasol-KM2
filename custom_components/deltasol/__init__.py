@@ -1874,7 +1874,8 @@ def current_telemetry(previous, current, *, clock_candidates=None, rebased=None)
                         "broadcast/"
                     )
                     if not passive and (
-                        mapping or measurement_value(endpoint, prior.unit) != prior.value
+                        mapping
+                        or measurement_value(endpoint, prior.unit) != prior.value
                     ):
                         continue
         valid[key] = endpoint
@@ -2569,7 +2570,9 @@ class DeltasolTelemetryCoordinator(DataUpdateCoordinator):
             self._passive_expiry_handle = None
         self._passive_receipts.clear()
         if "selected_sensor_fields" in self.passive_observation:
-            self.passive_observation.update(selected_sensor_fields=0, live_authority=False)
+            self.passive_observation.update(
+                selected_sensor_fields=0, live_authority=False
+            )
 
     def _schedule_passive_expiry(self):
         if self._passive_expiry_handle is not None:

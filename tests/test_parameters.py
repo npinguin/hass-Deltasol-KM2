@@ -1191,8 +1191,12 @@ class ParameterTests(unittest.TestCase):
             ),
             definition("Sensor_Virtuell_Hk1_Moeglich", 1697, "volatile", "Boolean"),
             definition("Sensor_Virtuell_Hk1_Status", 1698, "volatile", "WfX_Status"),
-            definition("Sensor_Virtuell_S1_Type", 1500, "preferences", "Sensor_Vt{0}_Type"),
-            definition("Sensor_Modul3_S1_Type", 1125, "preferences", "Sensor_Vt{0}_Type"),
+            definition(
+                "Sensor_Virtuell_S1_Type", 1500, "preferences", "Sensor_Vt{0}_Type"
+            ),
+            definition(
+                "Sensor_Modul3_S1_Type", 1125, "preferences", "Sensor_Vt{0}_Type"
+            ),
         )
         catalog = catalogue.Catalog(source.digest, definitions, source)
         self.session.read.return_value = profile.configuration_changeset

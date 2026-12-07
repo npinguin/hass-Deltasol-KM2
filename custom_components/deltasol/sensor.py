@@ -862,10 +862,10 @@ class DeltasolSensor(CoordinatorEntity, SensorEntity):
         ):
             return None
         if self.data_key in getattr(
-                self.coordinator,
-                "alternative_keys",
-                getattr(self.coordinator, "fallback_keys", ()),
-            ):
+            self.coordinator,
+            "alternative_keys",
+            getattr(self.coordinator, "fallback_keys", ()),
+        ):
             return self.data_key
         if not self.coordinator.last_update_success:
             return None
@@ -877,10 +877,10 @@ class DeltasolSensor(CoordinatorEntity, SensorEntity):
     def _live_endpoint(self):
         key = self._live_key
         if key in getattr(
-                self.coordinator,
-                "alternative_keys",
-                getattr(self.coordinator, "fallback_keys", ()),
-            ):
+            self.coordinator,
+            "alternative_keys",
+            getattr(self.coordinator, "fallback_keys", ()),
+        ):
             return self.coordinator.telemetry_observations.get(key, (None, None))[0]
         return (self.coordinator.data or {}).get(key) if key else None
 
@@ -890,11 +890,12 @@ class DeltasolSensor(CoordinatorEntity, SensorEntity):
         return (
             (
                 self.coordinator.last_update_success
-                or self._live_key in getattr(
-                self.coordinator,
-                "alternative_keys",
-                getattr(self.coordinator, "fallback_keys", ()),
-            )
+                or self._live_key
+                in getattr(
+                    self.coordinator,
+                    "alternative_keys",
+                    getattr(self.coordinator, "fallback_keys", ()),
+                )
             )
             and (endpoint := self._live_endpoint) is not None
             and endpoint.product_details["serial"]
@@ -1068,7 +1069,9 @@ class DeltasolSensor(CoordinatorEntity, SensorEntity):
                 "cached"
                 if cached
                 else "recent_wire_receipt"
-                if available and isinstance(mapping, str) and mapping.startswith("broadcast/")
+                if available
+                and isinstance(mapping, str)
+                and mapping.startswith("broadcast/")
                 else "unknown"
                 if available
                 else "stale_last_known"

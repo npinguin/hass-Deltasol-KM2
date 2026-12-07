@@ -361,7 +361,9 @@ class DashboardTests(unittest.TestCase):
         virtual = inputs["input_registry"]["virtual/Hk1"]
         self.assertIsNone(virtual["physical_port"])
         self.assertEqual(
-            virtual["definitions"]["Sensor_Virtuell_Hk1_Moeglich"]["availability_status"],
+            virtual["definitions"]["Sensor_Virtuell_Hk1_Moeglich"][
+                "availability_status"
+            ],
             "possible",
         )
         self.assertEqual(
