@@ -904,6 +904,7 @@ def snapshot_telemetry(telemetry):
         last_update_success=telemetry.last_update_success,
         telemetry_observations=dict(telemetry.telemetry_observations),
         fallback_keys=frozenset(telemetry.fallback_keys),
+        passive_keys=frozenset(getattr(telemetry, "passive_keys", ())),
         stale_http_keys=frozenset(telemetry.stale_http_keys),
         http_packet_times=dict(telemetry.http_packet_times),
         equivalent_sensor_routes=dict(telemetry.equivalent_sensor_routes),
@@ -976,8 +977,9 @@ def telemetry_field_inventory(telemetry, discovery, capture, catalogue_identity)
             )
             continue
         fallback = key in telemetry.fallback_keys and previous is not None
+        passive = key in getattr(telemetry, "passive_keys", ()) and previous is not None
         stale = key in telemetry.stale_http_keys
-        observed = previous if fallback else endpoint
+        observed = previous if fallback or passive else endpoint
         value = observed.value
         unit = observed.unit
         if isinstance(unit, str) and unit.casefold() in ("ω", "ohm", "ohms"):
@@ -1038,6 +1040,8 @@ def telemetry_field_inventory(telemetry, discovery, capture, catalogue_identity)
                 else "module_not_observed"
                 if presence == "not_observed"
                 or key in getattr(telemetry, "unobserved_module_keys", ())
+                else "vbus_passive"
+                if passive
                 else "vbus_fallback"
                 if fallback
                 else "http_stale"
@@ -1590,6 +1594,7 @@ async def async_get_config_entry_diagnostics(hass, entry):
             if telemetry.last_update_success
             else 0,
             "fallback_field_count": len(telemetry.fallback_keys),
+            "passive_field_count": len(getattr(telemetry, "passive_keys", ())),
             "missing_sensor_count": len(
                 telemetry.telemetry_observations.keys() - (telemetry.data or {}).keys()
             )

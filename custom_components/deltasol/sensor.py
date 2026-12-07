@@ -861,7 +861,11 @@ class DeltasolSensor(CoordinatorEntity, SensorEntity):
             self.coordinator, "equivalent_sensor_identity_groups", {}
         ):
             return None
-        if self.data_key in getattr(self.coordinator, "fallback_keys", ()):
+        if self.data_key in getattr(
+                self.coordinator,
+                "alternative_keys",
+                getattr(self.coordinator, "fallback_keys", ()),
+            ):
             return self.data_key
         if not self.coordinator.last_update_success:
             return None
@@ -872,7 +876,11 @@ class DeltasolSensor(CoordinatorEntity, SensorEntity):
     @property
     def _live_endpoint(self):
         key = self._live_key
-        if key in getattr(self.coordinator, "fallback_keys", ()):
+        if key in getattr(
+                self.coordinator,
+                "alternative_keys",
+                getattr(self.coordinator, "fallback_keys", ()),
+            ):
             return self.coordinator.telemetry_observations.get(key, (None, None))[0]
         return (self.coordinator.data or {}).get(key) if key else None
 
@@ -882,7 +890,11 @@ class DeltasolSensor(CoordinatorEntity, SensorEntity):
         return (
             (
                 self.coordinator.last_update_success
-                or self._live_key in getattr(self.coordinator, "fallback_keys", ())
+                or self._live_key in getattr(
+                self.coordinator,
+                "alternative_keys",
+                getattr(self.coordinator, "fallback_keys", ()),
+            )
             )
             and (endpoint := self._live_endpoint) is not None
             and endpoint.product_details["serial"]
@@ -1031,7 +1043,13 @@ class DeltasolSensor(CoordinatorEntity, SensorEntity):
         packet = getattr(endpoint, "packet_at", None)
         snapshot = getattr(endpoint, "snapshot_at", None)
         attr = {
-            "source": "vbus" if mapping else "http",
+            "source": (
+                "vbus_passive"
+                if isinstance(mapping, str) and mapping.startswith("broadcast/")
+                else "vbus"
+                if mapping
+                else "http"
+            ),
             "source_mapping": mapping
             or getattr(self.coordinator, "source_routes", {}).get(key, key),
             "property_identity": http_property_identity(self.data_key, self._endpoint),
@@ -1049,6 +1067,8 @@ class DeltasolSensor(CoordinatorEntity, SensorEntity):
             "freshness": (
                 "cached"
                 if cached
+                else "recent_wire_receipt"
+                if available and isinstance(mapping, str) and mapping.startswith("broadcast/")
                 else "unknown"
                 if available
                 else "stale_last_known"
@@ -1070,7 +1090,11 @@ class DeltasolSensor(CoordinatorEntity, SensorEntity):
             attr.update(
                 last_observed_value=self._value_from_endpoint(observed),
                 last_observed_at=observed_stamp.isoformat(),
-                last_observed_source="vbus",
+                last_observed_source=(
+                    "vbus_passive"
+                    if retained_mapping.startswith("broadcast/")
+                    else "vbus"
+                ),
                 last_observed_source_mapping=retained_mapping,
             )
         if not available:

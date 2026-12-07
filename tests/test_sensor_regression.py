@@ -422,6 +422,8 @@ class TelemetryContinuityTests(unittest.TestCase):
             passive_packet_candidates=Mock(
                 return_value={"a": endpoint(20, "W"), "b": endpoint(35, "W")}
             ),
+            select_passive_observations=Mock(return_value=0),
+            clear_passive_selection=Mock(),
             unobserved_module_keys=set(),
             telemetry_observations={"old": "retained"},
             fallback_keys={"old"},
@@ -470,6 +472,68 @@ class TelemetryContinuityTests(unittest.TestCase):
         owner.api.passive_broadcast_snapshot.return_value = None
         compare(owner, data)
         self.assertEqual(owner.passive_observation, {"status": "stream_unavailable"})
+
+    def test_selected_passive_receipt_uses_canonical_history_and_expires(self):
+        _, reconcile = load_sensor_properties()
+        namespace = reconcile.__globals__
+        path = SENSOR_SOURCE.with_name("__init__.py")
+        methods = [
+            node
+            for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
+            if isinstance(node, ast.FunctionDef)
+            and node.name in ("select_passive_observations", "expire_passive_selection")
+        ]
+        exec(  # noqa: S102
+            compile(ast.Module(body=methods, type_ignores=[]), str(path), "exec"),
+            namespace,
+        )
+        key = "00_0010_7112_0100__000_2_0"
+        endpoint = namedtuple(
+            "Endpoint", "value unit parameter_mapping product_details bus_src bus_dest"
+        )(20, "°C", None, {"serial": "gateway"}, "BX Plus", "Datalogger")
+        data = {key: endpoint}
+        owner = SimpleNamespace(
+            api=SimpleNamespace(dedicated_passive_stream=True),
+            _http_timing_allowed=Mock(return_value=True),
+            clear_passive_selection=Mock(),
+            _schedule_passive_expiry=Mock(),
+            async_update_listeners=Mock(),
+            _passive_receipts={},
+            _passive_expiry_handle=None,
+            passive_observation={},
+            telemetry_observations={key: (endpoint, INITIAL_TIME)},
+            fallback_keys={key},
+            unobserved_module_keys=set(),
+        )
+        profile = SimpleNamespace(telemetry_binding=Mock(return_value=(0x7112, "input/S1/temperature")))
+        namespace.update(
+            datetime=datetime,
+            UTC=UTC,
+            find_profile=lambda inventory: (profile, "controller"),
+            device_inventory=lambda data: data,
+            http_field_identity=lambda key, endpoint: (key, endpoint.product_details["serial"]),
+            monotonic=lambda: 105.0,
+        )
+        select = namespace["select_passive_observations"]
+        candidate = endpoint._replace(value=22)
+        self.assertEqual(select(owner, data, {key: (candidate, 95.0)}, 100.0), 1)
+        selected = owner.telemetry_observations[key]
+        self.assertEqual(selected[0].value, 22)
+        self.assertEqual(selected[0].parameter_mapping, "broadcast/" + key)
+        self.assertFalse(owner.fallback_keys)
+        self.assertEqual(data[key].value, 20)
+        self.assertEqual(select(owner, data, {key: (candidate, 95.0)}, 101.0), 1)
+        self.assertEqual(owner.telemetry_observations[key], selected)
+        namespace["expire_passive_selection"](owner)
+        self.assertFalse(owner._passive_receipts)
+        self.assertEqual(owner.telemetry_observations[key], selected)
+        owner.async_update_listeners.assert_called_once()
+        self.assertEqual(select(owner, data, {key: (candidate, 95.0)}, 105.0), 0)
+        self.assertEqual(select(owner, data, {key: (candidate, 106.0)}, 105.0), 0)
+        self.assertEqual(select(owner, data, {key: (candidate, 105.0)}, 106.0), 1)
+        owner.api.dedicated_passive_stream = False
+        self.assertEqual(select(owner, data, {key: (candidate, 106.0)}, 107.0), 0)
+        owner.clear_passive_selection.assert_called_once()
 
     def test_unresolved_measurement_retry_is_bounded_and_exact(self):
         _, reconcile = load_sensor_properties()
