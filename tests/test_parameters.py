@@ -6659,6 +6659,71 @@ class ParameterTests(unittest.TestCase):
         )
         self.session.write_verified.assert_not_called()
 
+    def test_later_relay_observation_reconciles_exact_pending_action(self):
+        path = (
+            Path(__file__).resolve().parents[1]
+            / "custom_components/deltasol/__init__.py"
+        )
+        method = next(
+            node
+            for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
+            if isinstance(node, ast.FunctionDef)
+            and node.name == "_reconcile_relay_actions"
+        )
+        namespace = {"replace": replace, "datetime": datetime}
+        exec(  # noqa: S102
+            compile(ast.Module(body=[method], type_ignores=[]), str(path), "exec"),
+            namespace,
+        )
+        reconcile = namespace["_reconcile_relay_actions"]
+        initial = self.api.discover(telemetry())
+        prior = initial.capabilities[UID]
+        stamp = datetime.now(UTC)
+        action = {
+            "outcome": "dispatched_outcome_unconfirmed",
+            "requested_mode": "Auto",
+            "completed_at": stamp.isoformat(),
+        }
+        for scenario in ("stale", "changed_identity", "matching", "different"):
+            with self.subTest(scenario=scenario):
+                owner = SimpleNamespace(
+                    _pending_relay_actions={UID: (prior, action)},
+                    recent_relay_actions=(action,),
+                    last_relay_action=action,
+                )
+                current = replace(prior, value=0 if scenario == "different" else 2)
+                if scenario == "changed_identity":
+                    current = replace(current, index=current.index + 1)
+                snapshot = replace(
+                    initial,
+                    capabilities={UID: current},
+                    observation_times={
+                        UID: stamp
+                        if scenario == "stale"
+                        else stamp + timedelta(seconds=1)
+                    },
+                )
+                reconcile(owner, snapshot)
+                if scenario in ("matching", "different"):
+                    self.assertIsNot(owner.last_relay_action, action)
+                    self.assertEqual(
+                        owner.last_relay_action["initial_outcome"], action["outcome"]
+                    )
+                    expected = (
+                        "requested_mode_observed_after_recovery"
+                        if scenario == "matching"
+                        else "different_mode_observed_after_recovery"
+                    )
+                    self.assertEqual(owner.last_relay_action["outcome"], expected)
+                    self.assertEqual(
+                        owner.recent_relay_actions, (owner.last_relay_action,)
+                    )
+                else:
+                    self.assertIs(owner.last_relay_action, action)
+                self.assertEqual(
+                    bool(owner._pending_relay_actions), scenario == "stale"
+                )
+
     def test_local_relay_recovery_preserves_independent_observations(self):
         setting = parameters_configuration.Setting("Test_A", 100, "A", "switch", True)
         profile = replace(parameters.PROFILES[0], settings=(setting,))
@@ -8622,6 +8687,22 @@ class ParameterTests(unittest.TestCase):
         self.assertFalse(self.api.transport_health()["post_write_recovery"])
         self.assertEqual(self.connect.call_count, 2)
 
+        with self.api._session(0x7112, reuse=True):
+            self.assertFalse(self.session.post_write_recovery)
+
+    def test_native_read_only_recovery_clears_flag_after_positive_release(self):
+        self.api.fresh_grants = True
+        self.api._post_write_recovery = True
+        self.session.release_failed = False
+        self.session.release_confirmation = "controller_live_packet"
+        self.session.mutation_requests = 0
+
+        def observe(session):
+            self.assertTrue(session.post_write_recovery)
+            return 42
+
+        self.assertEqual(self.api._read_only_session(0x7112, observe), 42)
+        self.assertFalse(self.api.transport_health()["post_write_recovery"])
         with self.api._session(0x7112, reuse=True):
             self.assertFalse(self.session.post_write_recovery)
 

@@ -17,6 +17,7 @@ VBUS_PORT = 7053
 CONTROLLER_INACTIVITY_SECONDS = 10
 POST_WRITE_OFFER_SECONDS = 60
 POST_WRITE_RELEASE_SECONDS = 30
+POST_WRITE_READ_RESPONSE_SECONDS = 3.0
 OFFER_WINDOW_SECONDS = 0.4
 MASTER_CONTACT_SECONDS = 8
 READER_SOCKET_TIMEOUT = 0.5
@@ -779,7 +780,9 @@ class VBusSession:
         # The offer window is not a reusable grant. The initial changeset
         # request is sent once; a missed response requires passive recovery.
         timeouts = (
-            (0.5,)
+            (POST_WRITE_READ_RESPONSE_SECONDS,)
+            if self.post_write_recovery and read_only
+            else (0.5,)
             if acquisition or master_contact
             else (0.5, 1.0, 1.5)
             if read_only

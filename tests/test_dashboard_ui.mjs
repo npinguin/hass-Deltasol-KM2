@@ -105,6 +105,61 @@ test("valid measurement updates do not cause repeated full dashboard rebuilds",(
   assert.ok(replacements<=initialReplacements+1);
 });
 
+test("live updates preserve navigation while a relay action is pending",async()=>{
+  const p=model(true,true);p.loaded=true;p.object="";
+  const row=p.row("select.heating");
+  row.role="relay_mode";row.availability="available";row.last_observed_at="2026-12-07T09:00:00Z";
+  p._hass.states[row.entity_id].attributes.options=["Auto","Off","On"];
+  let full=0,bodyChanges=0,mounted=false,reject;
+  const body={set innerHTML(_markup){bodyChanges++;}};
+  p.shadowRoot={querySelectorAll:()=>[],querySelector:selector=>selector==="[data-dashboard-body]"&&mounted?body:null,set innerHTML(_markup){full++;mounted=true;}};
+  p._hass.callWS=()=>new Promise((_resolve,fail)=>{reject=fail;});
+  p.render();
+  const action=p.action(row,"On");
+  assert.equal(p.pending,true);
+  assert.equal(full,1);
+  assert.ok(bodyChanges>0);
+  assert.ok(p.feedback().includes(p.t("working")));
+  assert.equal(p.allowed(row),false);
+  p.selectTab("heating");
+  assert.equal(p.tab,"heating");
+  assert.equal(p.pending,true);
+  const navigated=full;
+  p._hass.states["sensor.temperature"].state="44";
+  p.render();
+  assert.equal(full,navigated);
+  reject({code:"action_uncertain"});
+  await action;
+  assert.equal(p.pending,false);
+  assert.ok(p.feedback().includes(p.t("action_uncertain")));
+  p._hass.states[row.entity_id].state="On";
+  assert.ok(p.feedback().includes(p.t("action_uncertain")));
+  row.last_observed_at="2026-12-07T09:02:00Z";
+  assert.ok(p.feedback().includes(p.t("mode_observed_after_recovery")));
+  row.availability="parameter_unavailable";
+  assert.ok(p.feedback().includes(p.t("action_uncertain")));
+});
+
+test("live render scheduling coalesces updates without delaying explicit navigation",()=>{
+  const p=model();p.isConnected=true;
+  const callbacks=[];let renders=0;
+  scope.requestAnimationFrame=callback=>callbacks.push(callback);
+  p.render=()=>{p.renderQueued=false;renders++;};
+  try{
+    p.scheduleRender();p.scheduleRender();p.scheduleRender();
+    assert.equal(callbacks.length,1);
+    assert.equal(renders,0);
+    callbacks.shift()();
+    assert.equal(renders,1);
+    p.scheduleRender();
+    p.selectTab("heating");
+    assert.equal(p.tab,"heating");
+    assert.equal(renders,2);
+    callbacks.shift()();
+    assert.equal(renders,2);
+  }finally{delete scope.requestAnimationFrame;}
+});
+
 test("structural replacement restores exact disclosures and unambiguous action focus",()=>{
   const p=model(true,true);
   const oldDetail={dataset:{disclosure:"controller-source"},open:true};

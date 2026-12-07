@@ -7,7 +7,7 @@ https://github.com/dm82m/hass-Deltasol-KM2"""
 import asyncio
 import hashlib
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from dataclasses import field as dataclass_field
 from datetime import UTC, datetime, timedelta
 from math import ceil, isfinite
@@ -2969,6 +2969,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
         self._commissioning = False
         self.last_relay_action = None
         self.recent_relay_actions = ()
+        self._pending_relay_actions = {}
         super().__init__(
             hass,
             _LOGGER,
@@ -3868,7 +3869,9 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
         """One eligibility policy for commissioning, reservation and execution."""
         if self._control_recovery or self._pending_relay_recovery:
             return "transport_fault"
-        if self.has_priority_control_work():
+        if self.has_priority_control_work() or (
+            self.api.parameter_transport_health() or {}
+        ).get("post_write_recovery", False):
             return "control_work_pending"
         if (
             not snapshot
@@ -4801,6 +4804,8 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                     and inventory_revision == self._inventory_revision
                 ):
                     self._last_full_attempt = monotonic()
+                if getattr(self, "_pending_relay_actions", None):
+                    self._reconcile_relay_actions(result)
                 if scope and scope.recovery_relays:
                     # Do not consume an uncertain relay demand on an empty
                     # or partially successful read. Positive removal is final.
@@ -5432,6 +5437,55 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                 *self.recent_relay_actions[-15:],
                 self.last_relay_action,
             )
+            if capability is not None and "dispatched" in timing:
+                self._pending_relay_actions.pop(unique_id, None)
+                if (
+                    self.last_relay_action["outcome"]
+                    == "dispatched_outcome_unconfirmed"
+                    and unique_id in self._pending_relay_recovery
+                ):
+                    self._pending_relay_actions[unique_id] = (
+                        capability,
+                        self.last_relay_action,
+                    )
+
+    def _reconcile_relay_actions(self, snapshot):
+        """Record later exact read evidence without claiming causal certainty."""
+        for uid, (prior, action) in tuple(self._pending_relay_actions.items()):
+            if (
+                snapshot.controller != prior.controller
+                or snapshot.changeset != prior.changeset
+                or snapshot.group_status.get(prior.group.key)
+                == "not_registered_or_present"
+            ):
+                self._pending_relay_actions.pop(uid)
+                continue
+            current = snapshot.capabilities.get(uid)
+            if current is None:
+                continue
+            if replace(current, value=prior.value) != prior:
+                self._pending_relay_actions.pop(uid)
+                continue
+            stamp = snapshot.observation_times.get(uid, snapshot.observed_at)
+            if not stamp or stamp <= datetime.fromisoformat(action["completed_at"]):
+                continue
+            recovered = {
+                **action,
+                "initial_outcome": action["outcome"],
+                "outcome": (
+                    "requested_mode_observed_after_recovery"
+                    if current.current_option == action["requested_mode"]
+                    else "different_mode_observed_after_recovery"
+                ),
+                "recovery_mode": current.current_option,
+                "recovery_observed_at": stamp.isoformat(),
+            }
+            self.recent_relay_actions = tuple(
+                recovered if row is action else row for row in self.recent_relay_actions
+            )
+            if self.last_relay_action is action:
+                self.last_relay_action = recovered
+            self._pending_relay_actions.pop(uid)
 
     def _invalidate_uncertain_control(self, unique_id, capability, error):
         """Withdraw only the affected control while the shared owner is live."""

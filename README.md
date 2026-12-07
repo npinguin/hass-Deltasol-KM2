@@ -109,6 +109,10 @@ Physical raw diagnostics: three consecutive read-only grants on one socket pass 
 
 Candidate scope: retain one active writer, fresh correlated offer and readback, explicit single release, no mutation replay. For KM2 post-write recovery only, permit a bounded 60 s offer wait and 30 s release confirmation; maintain ordinary 20/10 s windows otherwise. Carry recovery evidence across a socket fault or explicit fresh connection in the existing serialized owner; clear after a positively released read-only grant. These are experimental bounds, not vendor timing guarantees or root-cause proof. Do not equate release with readiness. Preserve permissions, identity, live readback and independent persistent Save verification. Basic source/package gates and physical SET/Auto acceptance remain separate.
 
+## BASIC TEST continuation — 1.3.17 (7 December 2026)
+
+1.3.16 field result: EM1 R1 Auto → On → Auto eventually observed, but both native actions reported parameter_response/uncertain; first and second releases succeeded with 60/30 s post-write bounds. Recovery replies exceeded the normal 0.5 s first read timeout. HTTP packet renewal and dashboard responsiveness degraded for minutes. Preserve the proven bounds, strict identity/readback and one serialized owner. Scope: one-send longer response window for recovery reads, no mutation replay; reconcile later exact observation against the original uncertain action; retain mounted navigation and coalesce live dashboard renders during pending operations; verify actual HA/browser responsiveness separately (no demonstrated event-loop lock root cause); keep true freshness and native permissions. Calibration and optional workload must respect control priority and recovery. No new writer, scheduler, UI-owned device state or speculative 0x0900 handshake. Field acceptance remains separate; no claim of solved controller firmware root cause.
+
 ## Features
 
 <details>

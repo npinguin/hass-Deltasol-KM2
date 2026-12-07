@@ -3507,14 +3507,16 @@ class RelayParameters:
                 if acquire or test_trace is None:
                     self._failure_streak = 0
             finally:
-                if session is not None and acquire and (self.fresh_grants or raw_test):
+                if session is not None and (self.fresh_grants or raw_test):
                     # A dispatched mutation may slow the next grant even on a
                     # fresh socket. Never clear this evidence on transport error.
                     if mutation and session.mutation_requests:
                         self._post_write_recovery = True
-                    elif failure is None and session.release_confirmation in (
-                        "controller_offer",
-                        "controller_live_packet",
+                    elif (
+                        failure is None
+                        and session.release_failed is False
+                        and session.release_confirmation
+                        in ("controller_offer", "controller_live_packet")
                     ):
                         self._post_write_recovery = False
                 if test_trace is not None and session is not None:

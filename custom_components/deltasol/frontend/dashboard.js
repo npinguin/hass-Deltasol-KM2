@@ -669,7 +669,7 @@ const CALIBRATION_COPY={
     "Last verified profile": "Laatst geverifieerd profiel",
     "Next recalibration": "Volgende herkalibratie",
     "Previous verified polling": "Vorig geverifieerd pollinginterval",
-    "Calibration result": "Herkalibratieresultaat",
+    "Last calibration result": "Laatste herkalibratieresultaat",
     "Effective cooldown": "Effectieve cooldown",
     "Effective background gap": "Effectieve achtergrondpauze",
     "TCP idle timeout": "TCP-idletimeout",
@@ -709,7 +709,7 @@ const CALIBRATION_COPY={
     "Last verified profile": "Dernier profil vérifié",
     "Next recalibration": "Prochain étalonnage",
     "Previous verified polling": "Intervalle précédent vérifié",
-    "Calibration result": "Résultat de l’étalonnage",
+    "Last calibration result": "Dernier résultat de l’étalonnage",
     "Effective cooldown": "Pause effective",
     "Effective background gap": "Pause de fond effective",
     "TCP idle timeout": "Délai TCP inactif",
@@ -749,7 +749,7 @@ const CALIBRATION_COPY={
     "Last verified profile": "Letztes geprüftes Profil",
     "Next recalibration": "Nächste Kalibrierung",
     "Previous verified polling": "Vorheriges geprüftes Abfrageintervall",
-    "Calibration result": "Kalibrierungsergebnis",
+    "Last calibration result": "Letztes Kalibrierungsergebnis",
     "Effective cooldown": "Effektive Wartezeit",
     "Effective background gap": "Effektive Hintergrundpause",
     "TCP idle timeout": "TCP-Leerlaufzeit",
@@ -789,7 +789,7 @@ const CALIBRATION_COPY={
     "Last verified profile": "Ultimo profilo verificato",
     "Next recalibration": "Prossima calibrazione",
     "Previous verified polling": "Intervallo precedente verificato",
-    "Calibration result": "Risultato della calibrazione",
+    "Last calibration result": "Ultimo risultato della calibrazione",
     "Effective cooldown": "Pausa effettiva",
     "Effective background gap": "Pausa in background effettiva",
     "TCP idle timeout": "Timeout TCP inattivo",
@@ -851,7 +851,8 @@ const BACKUP_COPY = {
     "backup_error": "File SET non valido o acquisizione non disponibile."
   }
 };
-const TEXT_SOURCES=[BACKUP_COPY,MENU_COPY,CALIBRATION_COPY,DIAGNOSTIC_COPY,CHANGE_COPY,OUTPUT_COPY,OBSERVATION_COPY,CONTRACT_COPY,EVIDENCE_COPY,TASK_COPY,RELATION_COPY,LIVE_COPY,OBJECT_COPY,WEEK_COPY,ENGINEERING_COPY,STATUS_COPY,COPY,UX_COPY,PUBLIC_COPY];
+const RECOVERY_COPY={en:{mode_observed_after_recovery:"Requested mode now observed"},nl:{mode_observed_after_recovery:"Gevraagde modus nu waargenomen"},fr:{mode_observed_after_recovery:"Mode demandé maintenant observé"},de:{mode_observed_after_recovery:"Angeforderter Modus jetzt beobachtet"},it:{mode_observed_after_recovery:"Modalità richiesta ora osservata"}};
+const TEXT_SOURCES=[RECOVERY_COPY,BACKUP_COPY,MENU_COPY,CALIBRATION_COPY,DIAGNOSTIC_COPY,CHANGE_COPY,OUTPUT_COPY,OBSERVATION_COPY,CONTRACT_COPY,EVIDENCE_COPY,TASK_COPY,RELATION_COPY,LIVE_COPY,OBJECT_COPY,WEEK_COPY,ENGINEERING_COPY,STATUS_COPY,COPY,UX_COPY,PUBLIC_COPY];
 const TEXT=Object.fromEntries(["en","nl","fr","de","it"].map(lang=>[lang,Object.assign({},...TEXT_SOURCES.map(source=>source[lang]))]));
 const LABELS={
   en:{"anlage wf# activity":"Arrangement function # · Activity","anlage wf# weekly timer enabled":"Arrangement function # · Weekly timer enabled","anlauf mode":"Startup mode","drainback befuellzeit":"Drainback filling time","drainback drainimpuls_dauer":"Drainback drain pulse duration","drainback drainimpuls_verzoegerung":"Drainback drain pulse delay","drainback erholungszeit":"Drainback recovery time","drainback initialisierungszeit":"Drainback initialization time","feststoffkessel modulation rise":"Solid-fuel boiler modulation rise","feststoffkessel sink maximum temperature":"Solid-fuel boiler sink maximum temperature","feststoffkessel source minimum temperature":"Solid-fuel boiler source minimum temperature","feststoffkessel switch-off differential":"Solid-fuel boiler switch-off differential","feststoffkessel switch-on differential":"Solid-fuel boiler switch-on differential","feststoffkessel target differential":"Solid-fuel boiler target differential","feststoffkessel target temperature":"Solid-fuel boiler target temperature","funktionsblock switch-off differential":"Function block switch-off differential","funktionsblock switch-on differential":"Function block switch-on differential","funktionsblock target differential":"Function block target differential","heating pumpe # manual mode":"Heating pump # · Manual mode","heating ventil # manual mode":"Heating valve # · Manual mode","heizung heizkreis# activity":"Heating circuit # · Activity","heizung heizkreis# nachheizung activity":"Heating circuit # · Supplementary heating activity","heizung heizkreis# raumthermostat# temporary activation":"Heating circuit # · Room thermostat # · Temporary activation","heizung heizkreis# raumthermostat# weekly timer enabled":"Heating circuit # · Room thermostat # · Weekly timer enabled","heizung heizkreis# weekly timer enabled":"Heating circuit # · Weekly timer enabled","heizung wf# activity":"Heating function # · Activity","heizung wf# weekly timer enabled":"Heating function # · Weekly timer enabled","nachlauf mode":"Run-on mode","ruecklaufanhebung switch-off differential":"Return temperature boost switch-off differential","ruecklaufanhebung switch-on differential":"Return temperature boost switch-on differential","solar sp# activity":"Solar store # · Activity","solar wf# activity":"Solar function # · Activity","solar wf# bereitschaft activity":"Solar function # · Standby activity","solar wf# bypass activity":"Solar function # · Bypass activity","solar wf# csbypass activity":"Solar function # · CS bypass activity","solar wf# drainback activity":"Solar function # · Drainback activity","solar wf# roehrenkollektor activity":"Solar function # · Tube collector activity","solar wf# zieltemperatur activity":"Solar function # · Target temperature activity","waermeaustausch modulation rise":"Heat exchange modulation rise","waermeaustausch sink maximum temperature":"Heat exchange sink maximum temperature","waermeaustausch source minimum temperature":"Heat exchange source minimum temperature","waermeaustausch switch-off differential":"Heat exchange switch-off differential","waermeaustausch switch-on differential":"Heat exchange switch-on differential","waermeaustausch target differential":"Heat exchange target differential","wmz# activity":"Heat meter # · Activity"},
@@ -947,8 +948,9 @@ class ResolDashboard extends HTMLElement {
     // Compatibility fallback for a connection without native subscriptions.
     if(!this.projectionSubscription&&this.installations.some(installation=>installation.objects.some(asset=>asset.capabilities.some(row=>previous?.states?.[row.entity_id]!==hass.states?.[row.entity_id])))){this.load();return;}
     if(this.editor||this.shadowRoot.activeElement?.matches("input,select,textarea")){this.updateObservationLabels();return;}
-    if(previous?.language!==hass.language||rows.some(row=>previous?.states?.[row.entity_id]!==hass.states?.[row.entity_id])){
-      this.render();
+    if(previous?.language!==hass.language){this.render();return;}
+    if(rows.some(row=>previous?.states?.[row.entity_id]!==hass.states?.[row.entity_id])){
+      this.scheduleRender();
     }
   }
   async loadBrand(){
@@ -991,6 +993,11 @@ class ResolDashboard extends HTMLElement {
     const action=this.actions?.get(this.context);
     if(!action||!this.row(action.id))return this.notice||"";
     if(action.pending)return action.label+": "+this.t("working")+(action.requested?" · "+action.requested:"");
+    const row=this.row(action.id);
+    // This is a new native observation, not an optimistic write outcome.
+    if(action.uncertain&&row?.role==="relay_mode"&&this.valid(row)&&this.state(row)?.state===action.value&&Date.parse(row.last_observed_at)>Date.parse(action.priorObserved)){
+      return action.label+": "+this.t("mode_observed_after_recovery")+" · "+this.optionLabel(action.value);
+    }
     if(this.notice&&this.notice!==action.message)return this.notice;
     return action.message?action.label+": "+action.message:"";
   }
@@ -998,7 +1005,7 @@ class ResolDashboard extends HTMLElement {
     if(!this.allowed(row))return null;
     const context=this.context;
     const requested=value==null?"":typeof value==="boolean"?this.optionLabel(value?"On":"Off"):typeof value==="number"?this.formatNumber(value):this.optionLabel(value);
-    const action={context,id:row.entity_id,label:this.capabilityLabel(row),requested,pending:true,message:""};
+    const action={context,id:row.entity_id,label:this.capabilityLabel(row),requested,value,priorObserved:row.last_observed_at,pending:true,message:""};
     this.actions.set(context,action);this.notice="";this.render();
     return action;
   }
@@ -1041,7 +1048,8 @@ class ResolDashboard extends HTMLElement {
       }
     }
     this.loaded=true;
-    if(scopeChanged||reviewChanged||!this.editor&&!this.shadowRoot?.activeElement?.matches("input,select,textarea"))this.render();
+    if(scopeChanged||reviewChanged)this.render();
+    else if(!this.editor&&!this.shadowRoot?.activeElement?.matches("input,select,textarea"))this.scheduleRender();
     else this.updateObservationLabels();
     if(this.tab==="engineering"&&current?.engineering&&!this.report&&!this.engineeringRequest)this.engineering();
     if(this.tab==="diagnostics"&&current?.engineering&&!this.protocolState().checked&&!this.protocolState().checking)this.protocolRefresh(true);
@@ -1511,7 +1519,7 @@ class ResolDashboard extends HTMLElement {
       let body=line(this.t("status"),state?.state);
       if(row.role==="http_communication"){
         body+=rates(a)+metric(a,"Effective polling","effective_poll_interval_seconds"," s")+metric(a,"Average response","average_duration_seconds"," s");
-        const calibration=metric(a,"Calibration","timing_status")+metric(a,"Calibration result","last_recalibration_result")+dateLine("Last recalibration",a.last_recalibration_at)+dateLine("Last verified profile",a.last_verified_at)+dateLine("Next recalibration",a.next_recalibration_at);
+        const calibration=metric(a,"Calibration","timing_status")+metric(a,"Last calibration result","last_recalibration_result")+dateLine("Last recalibration",a.last_recalibration_at)+dateLine("Last verified profile",a.last_verified_at)+dateLine("Next recalibration",a.next_recalibration_at);
         let technical=metric(a,"Previous verified polling","previous_verified_interval_seconds"," s")+[["Minimum polling (0 = automatic)","desired_poll_interval_seconds"," s"],["Actual request spacing","last_spacing_seconds"," s"],["Last response","last_duration_seconds"," s"],["Maximum response","maximum_duration_seconds"," s"],["Successful polls","successful_polls"],["Failed polls","failed_polls"],["Last successful poll","last_success_at"],["Last error","last_error"],["Recovery reason","recovery_reason"],["Reported fields","reported_field_count"],["Relevant fields","relevant_field_count"],["Unobserved module fields","unobserved_module_field_count"],["Cached relevant fields","cached_relevant_field_count"],["Maximum reported packet age","maximum_reported_packet_age_seconds"," s"],["Recommended polling","recommended_poll_interval_seconds"," s"],["Recommendation evidence","recommendation_status"],["Comparable normal polling windows","comparable_poll_windows"]].map(([label,key,unit])=>metric(a,label,key,unit)).join("");
         if(a.renewal_evidence)technical+=line("Sampled packets",a.renewal_evidence.compared_packets)+line("Renewed packets",a.renewal_evidence.renewed_packets)+line("Minimum sampled timestamp advance",a.renewal_evidence.minimum_advance_seconds," s")+line("Maximum sampled timestamp advance",a.renewal_evidence.maximum_advance_seconds," s");
         if(Object.keys(a.module_presence||{}).length)technical+='<h3>'+escape(this.t("Module presence"))+'</h3>'+Object.entries(a.module_presence).map(([address,status])=>line(address,status)).join("");
@@ -1537,7 +1545,7 @@ class ResolDashboard extends HTMLElement {
         technical+=metric(timing,"Effective cooldown","cooldown_seconds"," s")+metric(timing,"Effective background gap","effective_background_gap_seconds"," s")+(timing.connection_retention==="per_grant"?"":metric(timing,"TCP idle timeout","idle_seconds"," s"))+metric(a,"Effective batch limit","capture_batch_limit");
         body+=details(row,rateDetails(a)+metric(a,"Batch limit source","capture_batch_source")+technical);
       }else if(row.role==="vbus_performance"){
-        body+=metric(a,"Calibration result","last_recalibration_result")+dateLine("Last verified profile",a.last_verified_at);
+        body+=metric(a,"Last calibration result","last_recalibration_result")+dateLine("Last verified profile",a.last_verified_at);
         const technical=metric(a,"Calibration","commissioning_status")+dateLine("Last recalibration",a.last_recalibration_at)+dateLine("Next recalibration",a.next_due)+metric(a,"Latest attempt applied","last_recalibration_applied")+dateLine("Rejected profile",a.rejected_timing_at)+[["Periodic","periodic"],["Wait reason","wait_reason"],["Active samples","active_sample_count"],["Comparable context","comparable"],["Comparison evidence","comparison_status"]].map(([label,key])=>metric(a,label,key)).join("");
         body+=details(row,technical+'<h3>'+escape(this.t("Latest benchmark"))+'</h3>'+stageTable(a.latest)+'<h3>'+escape(this.t("Previous benchmark"))+'</h3>'+stageTable(a.previous),"Calibration");
         const button=rows.find(item=>item.role==="vbus_performance_test"&&item.kind==="button");
@@ -1629,7 +1637,20 @@ class ResolDashboard extends HTMLElement {
     const matches=Array.from(root.querySelectorAll("button,input,select,textarea,summary")).filter(node=>this.interactionKey(node)===snapshot.focus&&!node.disabled);
     if(matches.length===1)matches[0].focus({preventScroll:true});
   }
+  scheduleRender(){
+    // Native measurement text stays immediate, even in a hidden/throttled tab.
+    this.updateObservationLabels();
+    if(this.renderQueued)return;
+    if(!globalThis.requestAnimationFrame){this.render();return;}
+    this.renderQueued=true;
+    globalThis.requestAnimationFrame(()=>{
+      if(!this.renderQueued)return;
+      this.renderQueued=false;
+      if(this.isConnected)this.render();
+    });
+  }
   render(){
+    this.renderQueued=false;
     if(!this.shadowRoot)return;
     const view=JSON.stringify([this.context,this.tab,this.object]);
     const sameView=this.renderedView===view;
@@ -1649,7 +1670,15 @@ class ResolDashboard extends HTMLElement {
     const oldInventory=this.tab==="engineering"?this.shadowRoot.querySelector("#inventory"):null;
     const retainInventory=oldInventory&&this.inventoryReport===this.report&&this.inventoryRenderContext===this.inventoryContext();
     const interaction=this.captureInteraction(this.shadowRoot,sameView);
-    this.shadowRoot.innerHTML=markup;
+    // Keep navigation and the gateway selector mounted while live state
+    // changes. Replacing a pressed navigation button can swallow its click.
+    const bodyStart=markup.indexOf('<div role="status" aria-live="polite" class="notice">');
+    const shell=markup.slice(0,bodyStart);
+    const body=markup.slice(bodyStart,-7);
+    const mountedBody=this.shadowRoot.querySelector("[data-dashboard-body]");
+    if(mountedBody&&this.renderedShell===shell){mountedBody.innerHTML=body;}
+    else{this.shadowRoot.innerHTML=shell+'<div data-dashboard-body>'+body+'</div></main>';}
+    this.renderedShell=shell;
     this.renderedMarkup=structure;
     this.renderedView=view;
     if(retainInventory)this.shadowRoot.querySelector("#inventory")?.replaceWith(oldInventory);
@@ -1819,7 +1848,8 @@ class ResolDashboard extends HTMLElement {
         if(sameEditor&&editor?.id===row.entity_id)this.editor=null;
       }
     }catch(error){
-      message=this.t(["action_rejected","action_confirmed_incomplete"].includes(error?.code)?error.code:"action_uncertain");
+      pending.uncertain=!["action_rejected","action_confirmed_incomplete"].includes(error?.code);
+      message=this.t(pending.uncertain?"action_uncertain":error.code);
       if(this.context===pending.context&&this.editor===editor&&editor)editor.review=null;
     }
     finally{this.finishAction(pending,message);}
