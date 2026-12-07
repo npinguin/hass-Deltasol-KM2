@@ -44,6 +44,8 @@ from .configuration import (
 )
 from .const import VBUS_LOAD_LIMITS
 from .vbus import (
+    BUS_OFFER_SECONDS,
+    CONTROLLER_INACTIVITY_SECONDS,
     ERROR_CODES,
     SELF_ADDRESS,
     Datagram,
@@ -3571,11 +3573,18 @@ class RelayParameters:
                     if mutation and session.mutation_requests:
                         self._post_write_recovery = True
                     elif (
-                        failure is None
+                        self._post_write_recovery
+                        and failure is None
                         and session.release_failed is False
                         and session.release_confirmation
                         in ("controller_offer", "controller_live_packet")
+                        and isinstance(session.phase_seconds, dict)
+                        and session.phase_seconds.get("acquire", float("inf"))
+                        <= BUS_OFFER_SECONDS
+                        and session.phase_seconds.get("release", float("inf"))
+                        <= CONTROLLER_INACTIVITY_SECONDS
                     ):
+                        # A slow but valid readback is not normal bus cadence.
                         self._post_write_recovery = False
                 if test_trace is not None and session is not None:
                     test_trace["active"] = session.end_test_trace(
