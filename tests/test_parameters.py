@@ -6715,10 +6715,14 @@ class ParameterTests(unittest.TestCase):
                         else "different_mode_observed_after_recovery"
                     )
                     self.assertEqual(owner.last_relay_action["outcome"], expected)
-                    self.assertEqual(owner.recent_relay_actions, (owner.last_relay_action,))
+                    self.assertEqual(
+                        owner.recent_relay_actions, (owner.last_relay_action,)
+                    )
                 else:
                     self.assertIs(owner.last_relay_action, action)
-                self.assertEqual(bool(owner._pending_relay_actions), scenario == "stale")
+                self.assertEqual(
+                    bool(owner._pending_relay_actions), scenario == "stale"
+                )
 
     def test_local_relay_recovery_preserves_independent_observations(self):
         setting = parameters_configuration.Setting("Test_A", 100, "A", "switch", True)
