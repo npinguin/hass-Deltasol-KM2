@@ -9,7 +9,15 @@ import test from "node:test";
 function journey(){
   const panel=document.querySelector("deltasol-dashboard"), calls=[];
   const check=(value,message)=>{if(!value)throw new Error(message);};
+  // Wait on a public DOM observation, not a component's render cycle.
   const tick=async()=>{for(let i=0;i<6;i++)await Promise.resolve();};
+  const until=async(predicate,message)=>{
+    for(let i=0;i<60;i++){
+      if(predicate())return;
+      await new Promise(resolve=>setTimeout(resolve,10));
+    }
+    throw new Error(message);
+  };
   const state=(state,attributes={})=>({state,attributes});
   const rows=[
     {entity_id:"sensor.temp",name:"Buffer temperature",section:"overview",depth:"status",kind:"sensor"},
@@ -21,10 +29,11 @@ function journey(){
     {entity_id:"sensor.yield",name:"Heat yield",section:"energy",depth:"status",kind:"sensor",role:"energy"}
   ];
   let admin=true,engineering=true,delayedAction=null;
-  const hass={language:"en",themes:{darkMode:getComputedStyle(document.body).getPropertyValue("--primary-text-color").trim()==="white"},states:{"sensor.temp":state("42",{unit_of_measurement:"°C"}),"select.mode":state("Auto",{options:["Auto","Off"]}),"text.week":state("08:00-10:00"),"button.discovery":state("unknown"),"number.solar":state("60",{min:30,max:85,step:1,unit_of_measurement:"°C"}),"number.dhw":state("45",{min:10,max:80,step:1,unit_of_measurement:"°C"}),"sensor.yield":state("1200",{unit_of_measurement:"Wh"})},callWS:async request=>{
+  let coverage={total:16,attempted:16,observed:12,unresolved:3,refused:1,layout_mismatch:0,pending:0};
+  let hass={language:"en",themes:{darkMode:getComputedStyle(document.body).getPropertyValue("--primary-text-color").trim()==="white"},states:{"sensor.temp":state("42",{unit_of_measurement:"°C"}),"select.mode":state("Auto",{options:["Auto","Off"]}),"text.week":state("08:00-10:00"),"button.discovery":state("unknown"),"number.solar":state("60",{min:30,max:85,step:1,unit_of_measurement:"°C"}),"number.dhw":state("45",{min:10,max:80,step:1,unit_of_measurement:"°C"}),"sensor.yield":state("1200",{unit_of_measurement:"Wh"})},callWS:async request=>{
     calls.push(request);
     if(request.type==="brands/access_token")return {token:"test-brand"};
-    if(request.type.endsWith("/list"))return [{id:"one",name:"System 1",settings:admin,engineering:admin&&engineering,health:{telemetry:true,parameter_access:true,catalogue:true,selector_coverage:{total:16,attempted:16,observed:12,unresolved:3,refused:1,layout_mismatch:0,pending:0},checkpoint:"checkpoint_incompatible"},objects:[{id:"native",name:"RESOL Arrangement function 1",object_kind:"solid_fuel",object_number:1,capabilities:rows.filter(row=>admin||row.depth!=="engineering"&&row.depth!=="settings")}]},{id:"two",name:"System 2",settings:admin,engineering:false,objects:[]}];
+    if(request.type.endsWith("/list"))return structuredClone([{id:"one",name:"System 1",settings:admin,engineering:admin&&engineering,health:{telemetry:true,parameter_access:true,catalogue:true,selector_coverage:coverage,checkpoint:"checkpoint_incompatible"},objects:[{id:"native",name:"RESOL Arrangement function 1",object_kind:"solid_fuel",object_number:1,capabilities:rows.filter(row=>admin||row.depth!=="engineering"&&row.depth!=="settings")}]},{id:"two",name:"System 2",settings:admin,engineering:false,objects:[]}]);
     if(request.type.endsWith("/engineering"))return {configuration_discovery:{parameters:{Schema:{status:"read"}}}};
     if(request.type.endsWith("/action")&&request.entity_id==="select.mode"&&delayedAction)return new Promise(resolve=>{delayedAction.resolve=resolve;});
     if(request.type.endsWith("/action"))return request.preview?{value:request.value,expected:"08:00-10:00",references:["Heating"],reference_token:"known-links"}:{outcome:"observed",value:request.value};
@@ -40,13 +49,21 @@ function journey(){
     }
     return nativeFetch(url,...args);
   };
-  const click=selector=>{const element=root.querySelector(selector);check(element,"Missing "+selector);element.click();};
+  const query=selector=>root.querySelector(selector);
+  const visible=text=>root.textContent.includes(text);
+  const active=tab=>Boolean(query('[data-tab="'+tab+'"][aria-current="page"]'));
+  const selectedInstallation=()=>query("#installation")?.value;
+  const publish=(id,value)=>{
+    hass={...hass,states:{...hass.states,[id]:value}};
+    panel.hass=hass;
+  };
+  const click=selector=>{const element=query(selector);check(element,"Missing "+selector);element.click();};
   const choose=(selector,value)=>{const element=root.querySelector(selector);element.value=value;element.dispatchEvent(new Event("change",{bubbles:true}));};
   async function run(){
-    panel.hass=hass;await tick();
-    for(let i=0;i<50&&!panel.brandUrl;i++)await new Promise(resolve=>setTimeout(resolve,0));
+    panel.hass=hass;
+    await until(()=>active("overview")&&query("header .brand"),"Initial dashboard or native brand missing");
     check(brandRequest?.startsWith("/api/brands/integration/deltasol/"),"HA brand source not used");
-    check(panel.brandUrl,"Native brand not available");
+    check(query("header .brand")?.getAttribute("src"),"Native brand not available");
     const logo=root.querySelector("header .brand");
     check(logo.getBoundingClientRect().width>=60&&logo.getBoundingClientRect().height>=60,"Brand still too small");
     const menu=root.querySelector("header [data-ha-menu]");
@@ -54,19 +71,27 @@ function journey(){
     let menuEvents=0;
     document.addEventListener("hass-toggle-menu",event=>{check(event.bubbles&&event.composed,"HA navigation event must cross the panel boundary");menuEvents++;});
     click("[data-ha-menu]");
-    check(menuEvents===1&&panel.tab==="overview","Menu did not delegate to HA");
-    check(panel.current().objects.some(asset=>asset.object_kind==="solid_fuel"),"No native function object");
-    check(root.textContent.includes(panel.t("telemetry_ok")),"Missing understandable connection status");
-    check(!root.textContent.includes(panel.t("checkpoint")),"Technical checkpoint leaked into overview");
+    check(menuEvents===1&&active("overview"),"Menu did not delegate to HA");
+    check(visible("Solid-fuel heating 1"),"No native function object");
+    check(root.textContent.includes("Gateway connected"),"Missing understandable connection status");
+    check(!root.textContent.includes("Historical discovery needs attention; live capabilities are checked separately."),"Technical checkpoint leaked into overview");
     check(!root.textContent.includes("16 / 16"),"Technical discovery counts leaked into overview");
-    check(root.textContent.includes(panel.t("routine_controls")),"Missing resident daily controls");
+    check(root.textContent.includes("Daily controls"),"Missing resident daily controls");
     check(root.querySelector('[data-input="select.mode"]'),"Daily mode control not reachable");
-    check(root.textContent.includes(panel.t("all_clear")),"Missing operational attention summary");
-    hass.states["sensor.temp"]=state("unavailable");
-    panel.hass=hass;panel.render();
-    check(root.textContent.includes(panel.t("unknown_action")),"Missing actionable unavailable state");
-    hass.states["sensor.temp"]=state("42",{unit_of_measurement:"°C"});
-    panel.hass=hass;panel.render();
+    check(root.textContent.includes("No current attention items among the visible operational capabilities."),"Missing operational attention summary");
+    // The host can deliver state and dashboard projection in either order.
+    rows[0].availability="telemetry_unavailable";
+    click("[data-refresh]");
+    await until(()=>query('[data-live-value="sensor.temp"]')?.textContent.includes("42 °C"),"Old projection hid a valid native measurement");
+    publish("sensor.temp",state("unavailable",{ "Measurement status":"field_missing" }));
+    await until(()=>visible("Unavailable")&&!query('[data-live-value="sensor.temp"]'),"Native outage not displayed");
+    publish("sensor.temp",state("42",{unit_of_measurement:"°C"}));
+    await until(()=>query('[data-live-value="sensor.temp"]')?.textContent.includes("42 °C"),"Native recovery still hidden by stale projection");
+    delete rows[0].availability;
+    publish("sensor.temp",state("unavailable"));
+    await until(()=>visible("Check the native source device."),"Missing actionable unavailable state");
+    publish("sensor.temp",state("42",{unit_of_measurement:"°C"}));
+    await until(()=>query('[data-live-value="sensor.temp"]')?.textContent.includes("42 °C"),"Native temperature did not recover");
     click('[data-tab="solar"]');
     check(root.textContent.includes("Solar store 1"),"Solar preference missing");
     click('[data-object-settings="native"]');
@@ -76,8 +101,8 @@ function journey(){
     check(!root.querySelector('[data-input="number.solar"]'),"Solar setting leaked into hot water");
     choose("#object","");
     click('[data-tab="energy"]');
-    check(root.textContent.includes(panel.t("energy_measurements")),"Heat yield group missing");
-    check(root.querySelector('[data-inspect="sensor.yield"]')&&root.textContent.includes(panel.value(panel.row("sensor.yield"))),"Observed heat yield missing");
+    check(root.textContent.includes("Energy and power"),"Heat yield group missing");
+    check(root.querySelector('[data-inspect="sensor.yield"]')&&visible("1200 Wh"),"Observed heat yield missing");
     check(!root.querySelector('[data-inspect="sensor.temp"]'),"Non-energy measurement leaked into energy");
     check(!root.querySelector('[data-input="select.mode"]'),"Unrelated heating control in energy view");
     click('[data-all-sources]');
@@ -94,30 +119,33 @@ function journey(){
     check(!root.querySelector("[data-history],svg[role=img]"),"Duplicate history UI remains");
     check(root.textContent.includes("Buffer temperature"),"Native temperature missing from source overview");
     click('[data-tab="heating"]');
-    const nav=root.querySelector('[data-tab="heating"]');nav.focus();panel.render();
-    check(root.activeElement?.dataset.tab==="heating","Lost keyboard focus on rerender");
+    const nav=query('[data-tab="heating"]');nav.focus();
+    publish("select.mode",state("Off",{options:["Auto","Off"]}));
+    await until(()=>query('[data-input="select.mode"]')?.value==="Off","External mode did not update");
+    check(root.activeElement?.dataset.tab==="heating","Lost keyboard focus on live update");
+    publish("select.mode",state("Auto",{options:["Auto","Off"]}));
+    await until(()=>query('[data-input="select.mode"]')?.value==="Auto","External mode did not restore");
     check(root.textContent.includes("Heating mode"),"Missing routine control");
     delayedAction={};
     choose('[data-input="select.mode"]',"Off");
     click('[data-apply="select.mode"]');await tick();
-    check(delayedAction.resolve&&panel.pending,"Missing pending action");
-    check(panel.state(panel.row("select.mode")).state==="Auto","Unconfirmed state changed");
+    await until(()=>delayedAction.resolve&&visible("Working…"),"Missing pending action");
+    check(query('[data-input="select.mode"]')?.value==="Auto","Unconfirmed state changed");
+    check(query('[data-apply="select.mode"]')?.disabled,"Duplicate command not disabled");
     const count=calls.filter(x=>x.entity_id==="select.mode").length;
     click('[data-apply="select.mode"]');await tick();
     check(calls.filter(x=>x.entity_id==="select.mode").length===count,"Duplicate action");
     click('[data-tab="overview"]');
-    check(panel.tab==="overview","Pending action blocked navigation");
+    check(active("overview"),"Pending action blocked navigation");
     let during;
     panel.addEventListener("hass-more-info",event=>{during=event.detail.entityId;},{once:true});
     click('[data-inspect="sensor.temp"]');
     check(during==="sensor.temp","Pending action blocked native inspection");
-    const nextHass={...hass,states:{...hass.states,"sensor.temp":state("43",{unit_of_measurement:"°C"})}};
-    panel.hass=nextHass;await tick();
-    hass.states=nextHass.states;
-    check(root.querySelector('[data-live-value="sensor.temp"]')?.textContent.includes("43"),"Pending action blocked telemetry");
-    choose("#installation","two");check(panel.context==="two","Pending action blocked installation navigation");
+    publish("sensor.temp",state("43",{unit_of_measurement:"°C"}));
+    await until(()=>query('[data-live-value="sensor.temp"]')?.textContent.includes("43"),"Pending action blocked telemetry");
+    choose("#installation","two");check(selectedInstallation()==="two","Pending action blocked installation navigation");
     delayedAction.resolve({outcome:"observed",value:"Off"});await tick();delayedAction=null;
-    check(panel.context==="two","Late action changed installation");
+    check(selectedInstallation()==="two","Late action changed installation");
     choose("#installation","one");
     check(calls.some(x=>x.entity_id==="select.mode"&&x.value==="Off"),"Missing native action");
     click('[data-tab="settings"]');click('[data-edit="text.week"]');
@@ -127,29 +155,31 @@ function journey(){
     check(calls.some(x=>x.entity_id==="text.week"&&!x.preview&&x.expected==="08:00-10:00"&&x.reference_token==="known-links"),"Missing reviewed schedule save");
     click('[data-tab="engineering"]');await tick();
     click("[data-ha-menu]");
-    check(menuEvents===2&&panel.tab==="engineering","Menu missing in Engineering");
+    check(menuEvents===2&&active("engineering"),"Menu missing in Engineering");
     check(root.textContent.includes("Schema"),"Missing native parameter inventory");
     const transport=root.querySelector('details[data-disclosure="transport"]');
     check(transport,"Missing Engineering transport disclosure");
     transport.open=true;transport.querySelector("summary").focus();
     check(root.activeElement===transport.querySelector("summary"),"Transport summary did not acquire initial focus");
-    panel.notice="Structural refresh";panel.render();
-    const replaced=root.querySelector('details[data-disclosure="transport"]');
+    coverage={...coverage,observed:13,unresolved:2};
+    publish("sensor.temp",state("44",{unit_of_measurement:"°C"}));
+    await until(()=>visible("Live confirmed: 13"),"Updated native discovery evidence not presented");
+    const replaced=query('details[data-disclosure="transport"]');
     check(replaced?.open,"Open transport disclosure lost on update");
     check(root.activeElement===replaced.querySelector("summary"),"Transport summary lost focus on update");
-    panel.notice="";panel.render();
     choose("#object","native");
     check(root.textContent.includes("Buffer temperature"),"Engineering cannot trace a readable measurement");
     choose("#object","");
-    check(root.textContent.includes(panel.t("checkpoint")),"Missing engineering checkpoint warning");
-    const coverage=panel.current().health.selector_coverage;
-    check(root.textContent.includes(String(coverage.attempted))&&root.textContent.includes(panel.t("selectors_read"))&&root.textContent.includes(String(coverage.observed)),"Missing discovery evidence");
-    check(root.textContent.includes(panel.t("selectors_pending")),"Missing pending discovery evidence");
+    check(root.textContent.includes("Historical discovery needs attention; live capabilities are checked separately."),"Missing engineering checkpoint warning");
+    check(visible("Checked: 16 / 16")&&visible("Live confirmed: 13"),"Missing discovery evidence");
+    check(visible("Pending: 0"),"Missing pending discovery evidence");
     choose("#installation","two");
     check(!root.querySelector('[data-tab="engineering"]'),"Engineering not scoped");
     admin=false;engineering=false;
-    root.activeElement?.blur();await panel.load();choose("#installation","one");
-    check(!root.querySelector('[data-tab="settings"]')&&!root.querySelector('[data-tab="engineering"]'),"Role tabs leaked");
+    root.activeElement?.blur();click("[data-refresh]");
+    await until(()=>!query('[data-tab="settings"]'),"Updated permissions not reflected");
+    choose("#installation","one");
+    check(!query('[data-tab="settings"]')&&!query('[data-tab="engineering"]'),"Role tabs leaked");
     check(root.querySelector("main").scrollWidth<=innerWidth+1,"Horizontal overflow");
     document.body.dataset.result="PASS";
   }
