@@ -5481,8 +5481,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                 "recovery_observed_at": stamp.isoformat(),
             }
             self.recent_relay_actions = tuple(
-                recovered if row is action else row
-                for row in self.recent_relay_actions
+                recovered if row is action else row for row in self.recent_relay_actions
             )
             if self.last_relay_action is action:
                 self.last_relay_action = recovered
