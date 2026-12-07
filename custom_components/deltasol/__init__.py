@@ -2301,7 +2301,14 @@ class DeltasolTelemetryCoordinator(DataUpdateCoordinator):
 
     def action_binding(self, capability):
         """Stable identity for the existing live VBus contract check."""
-        return identity_telemetry(self.data, self.historical_data, capability)
+        if not self.last_update_success:
+            return None
+        return identity_telemetry(
+            self.data,
+            self.telemetry_observations,
+            capability,
+            inventory=self.observed_inventory,
+        )
 
     def has_action_identity(self, capability, data=None):
         """Identity admission is separate from fresh packet renewal evidence."""
@@ -2982,6 +2989,13 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                 )
             )
         )
+
+    def command_binding(self, unique_id):
+        """One native admission projection, independent of value availability."""
+        if self.closing or not self.last_update_success or self.data is None:
+            return None
+        cap = self.data.command_binding(unique_id)
+        return cap if cap and self.telemetry.has_action_identity(cap) else None
 
     def _check_open(self):
         if self.closing:
