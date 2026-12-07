@@ -10771,7 +10771,21 @@ async def native_priority_control_recovery(hass, entry, registry, uid):
                 await telemetry.async_refresh()
                 await telemetry.async_refresh()
                 await relay.async_refresh()
-                assert relay.post_write_status["status"] == "renewed"
+                assert relay.post_write_status["status"] == "renewed", {
+                    "uid": uid,
+                    "post_write_status": relay.post_write_status,
+                    "peer_renewal": Peer.post_write_renewal,
+                    "peer_packet_before": packet_before,
+                    "peer_packet_after": Peer.packet_timestamp,
+                    "peer_snapshot": Peer.snapshot_timestamp,
+                    "peer_bus_owned": Peer.owner.locked(),
+                    "http_poll": telemetry.http_poll_evidence,
+                    "http_renewal": telemetry.http_statistics["renewal_evidence"],
+                    "stale_field_count": len(telemetry.stale_http_keys),
+                    "unobserved_module_field_count": len(
+                        telemetry.unobserved_module_keys
+                    ),
+                }
                 assert Peer.writes == mutations[0] + 1
                 assert not telemetry.stale_http_keys
                 assert telemetry.update_interval == original_interval
