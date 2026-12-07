@@ -4097,7 +4097,8 @@ class RelayParameters:
                 capabilities, status, observed_flags = read_relays(
                     session,
                     changeset,
-                    include_registry=scope.rotate_inventory and not scope.control_recovery,
+                    include_registry=scope.rotate_inventory
+                    and not scope.control_recovery,
                 )
                 relay_stamp = datetime.now(UTC)
                 module_flags = {**module_flags, **observed_flags}

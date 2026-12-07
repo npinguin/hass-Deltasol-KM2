@@ -288,12 +288,16 @@ def controller_discovery_summary(runtime, target):
         stamp = snapshot.module_flag_times.get(slot) if exact_layout else None
         module_registry[slot] = {
             "physical_address": f"0x{group.address:04X}" if group else None,
-            "source_status": source_status[group.key] if group else "mapping_unconfirmed",
+            "source_status": source_status[group.key]
+            if group
+            else "mapping_unconfirmed",
             "observed_at": stamp.isoformat() if stamp else None,
             "flags": {
                 name: {
                     "index": index,
-                    "status": observed[name].status if name in observed else "not_confirmed",
+                    "status": observed[name].status
+                    if name in observed
+                    else "not_confirmed",
                     "value": observed[name].value if name in observed else None,
                 }
                 for name, index in expected_flags
