@@ -1138,7 +1138,9 @@ class VBusSession:
                 windows = (
                     (POST_WRITE_RELEASE_SECONDS,)
                     if self.post_write_recovery
-                    else (CONTROLLER_INACTIVITY_SECONDS,) if single else (1.5, 1.5)
+                    else (CONTROLLER_INACTIVITY_SECONDS,)
+                    if single
+                    else (1.5, 1.5)
                 )
                 for attempt, timeout in enumerate(windows):
                     with self._reader_condition:
