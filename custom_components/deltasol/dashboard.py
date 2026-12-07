@@ -171,10 +171,7 @@ def capability_role(setting, state, depth):
 def capability_availability(state, setting, cap, telemetry_current, parameter_current):
     """Project native observation quality, independently of command admission."""
     attributes = getattr(state, "attributes", {})
-    if (
-        attributes.get("source") == "vbus"
-        and "command_identity_current" in attributes
-    ):
+    if attributes.get("source") == "vbus" and "command_identity_current" in attributes:
         if state.state not in ("unknown", "unavailable"):
             return "available"
         if state.state == "unknown":
