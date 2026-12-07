@@ -1638,6 +1638,8 @@ class ResolDashboard extends HTMLElement {
     if(matches.length===1)matches[0].focus({preventScroll:true});
   }
   scheduleRender(){
+    // Native measurement text stays immediate, even in a hidden/throttled tab.
+    this.updateObservationLabels();
     if(this.renderQueued)return;
     if(!globalThis.requestAnimationFrame){this.render();return;}
     this.renderQueued=true;
