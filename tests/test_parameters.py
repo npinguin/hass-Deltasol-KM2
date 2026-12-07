@@ -8311,16 +8311,21 @@ class ParameterTests(unittest.TestCase):
         device = parameters.DeviceIdentity(0, group.address, "EM1", "gateway")
         minimum, maximum = bx_plus.BX_PLUS_PUMP_SETTINGS[10:12]
         prior = parameters.RelayCapability(
-            group, 1, group.indices[0], profile.configuration_changeset,
-            identity, device, True, 2,
+            group,
+            1,
+            group.indices[0],
+            profile.configuration_changeset,
+            identity,
+            device,
+            True,
+            2,
         )
-        settings = {
-            cap.unique_id: cap
-            for setting, raw in ((minimum, 30), (maximum, 80))
-            if (cap := parameters.ConfigurationCapability(
+        settings = {}
+        for setting, raw in ((minimum, 30), (maximum, 80)):
+            cap = parameters.ConfigurationCapability(
                 setting, identity, device, prior.changeset, raw
-            ))
-        }
+            )
+            settings[cap.unique_id] = cap
         snapshot = parameters.RelayDiscovery(
             profile,
             {prior.unique_id: prior},
@@ -8357,9 +8362,27 @@ class ParameterTests(unittest.TestCase):
         # a read demand; absent evidence is not a negative observation.
         alternative = replace(minimum, dependencies=())
         ambiguous = replace(
-            snapshot, profile=replace(profile, settings=(*profile.settings, alternative))
+            snapshot,
+            profile=replace(profile, settings=(*profile.settings, alternative)),
         )
         result = ambiguous.after_action(replace(prior, speed_control=False), names)
+        self.assertNotIn(minimum.name, result.property_reasons)
+        self.assertEqual(result.property_reasons[maximum.name], "inactive")
+        # A same-name dependency at a different index is not evidence.
+        mismatched = replace(
+            minimum,
+            dependencies=tuple(
+                replace(dep, index=dep.index + 1)
+                if dep.name in (prior.name, group.parameter(1, "ODrehzahl"))
+                else dep
+                for dep in minimum.dependencies
+            ),
+        )
+        uncertain = replace(
+            snapshot,
+            profile=replace(profile, settings=(*profile.settings, mismatched)),
+        )
+        result = uncertain.after_action(replace(prior, speed_control=False), names)
         self.assertNotIn(minimum.name, result.property_reasons)
         self.assertEqual(result.property_reasons[maximum.name], "inactive")
 

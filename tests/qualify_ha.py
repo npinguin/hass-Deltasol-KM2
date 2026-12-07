@@ -9622,9 +9622,10 @@ async def native_fixed_module_relay(
     await await_native_control_recovery(relay, expected)
     assert registry.async_get_entity_id("select", "deltasol", EM_UID) == em
     assert hass.states.get(em).attributes["options"] == ["Auto", "Off", "Min", "Max"]
-    assert {
-        float(hass.states.get(entity).state) for entity in speed_entities
-    } == {Peer.settings[2170], Peer.settings[2171]}
+    assert [float(hass.states.get(entity).state) for entity in speed_entities] == [
+        Peer.settings[2170],
+        Peer.settings[2171],
+    ]
     print("NATIVE_CONTRACT fixed EM1 R1 mode and independent output PASS", flush=True)
 
 
