@@ -59,6 +59,22 @@ test("live unsupported relay mode offers Auto only, never on unavailable evidenc
   row.return_auto_only=false;
   assert.equal(p.allowed(row),false);
 });
+test("retained verified binding permits explicit relay choice without fabricating a mode",()=>{
+  const p=model(true,true),row=p.row("select.heating"),sensor=p.row("sensor.temperature");
+  Object.assign(row,{role:"relay_mode",availability:"unknown",last_observed_value:"On",last_observed_at:"2026-12-07T10:00:00Z"});
+  p._hass.states[row.entity_id]={state:"unknown",attributes:{command_identity_current:true,options:["Auto","Off","On"]}};
+  assert.equal(p.valid(row),false);
+  assert.equal(p.allowed(row),true);
+  assert.ok(p.control(row).includes('value="" selected disabled'));
+  assert.ok(p.control(row).includes('data-value="&quot;Auto&quot;"'));
+  assert.ok(p.detail(row,true).includes(p.t("last_known")));
+  Object.assign(sensor,{availability:"packet_stale",last_observed_at:"2026-12-07T10:00:00Z",last_observed_value:42});
+  p._hass.states[sensor.entity_id].state="unavailable";
+  assert.equal(p.attentionItems().filter(item=>item.reason==="refresh_incomplete").length,1);
+  p._hass.states[row.entity_id].attributes.command_identity_current=false;
+  assert.equal(p.allowed(row),false);
+});
+
 test("administrator Settings and optional Engineering share same object",()=>{
   const p=model(true,true);
   assert.ok(p.tabs().includes("settings"));

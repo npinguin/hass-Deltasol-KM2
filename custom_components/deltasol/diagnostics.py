@@ -14,7 +14,6 @@ from .parameters import (
     OBSERVED_MODES,
     RelayDiscovery,
     device_inventory,
-    find_device,
     find_profile,
     http_field_identity,
     module_source_status,
@@ -892,8 +891,6 @@ async def async_get_config_entry_diagnostics(hass, entry):
     inventory = device_inventory(telemetry.data)
     profile, controller = find_profile(inventory)
     discovery = relay.data if relay else None
-    action_inventory = device_inventory(telemetry.action_telemetry)
-    action_controller = find_profile(action_inventory)[1]
     current = bool(
         relay
         and relay.last_update_success
@@ -972,7 +969,10 @@ async def async_get_config_entry_diagnostics(hass, entry):
                     else f"{group.key}_R{number}"
                 )
                 cap, stamp, live = cached.get(key, (None, None, False))
-                valid = bool(current and live and cap and cap.matches(inventory))
+                binding = (
+                    relay.command_binding(cap.unique_id) if relay and cap else None
+                )
+                valid = bool(current and live and binding)
                 relays[key] = {
                     "parameter": group.parameter(number, "Handbetrieb"),
                     "device_address": f"0x{group.address:04X}",
@@ -990,12 +990,8 @@ async def async_get_config_entry_diagnostics(hass, entry):
                         if current
                         else "not_confirmed"
                     ),
-                    "writable_options": list(cap.options) if valid else [],
-                    "command_identity_current": bool(
-                        valid
-                        and action_controller == cap.controller
-                        and cap.matches(action_inventory)
-                    ),
+                    "writable_options": list(binding.options) if binding else [],
+                    "command_identity_current": binding is not None,
                     "mode": OBSERVED_MODES.get(cap.value) if valid else None,
                     "last_observed_mode": OBSERVED_MODES.get(cap.value)
                     if cap
@@ -1050,13 +1046,8 @@ async def async_get_config_entry_diagnostics(hass, entry):
             },
         }
         for capability, stamp, live in observations.values():
-            valid = (
-                current
-                and live
-                and capability.controller == controller
-                and find_device(inventory, capability.device.address)
-                == capability.device
-            )
+            binding = relay.command_binding(capability.unique_id) if relay else None
+            valid = bool(current and live and binding)
             settings[capability.setting.name] = {
                 "status": "supported" if valid else "stale",
                 "observation_quality": (
@@ -1071,12 +1062,7 @@ async def async_get_config_entry_diagnostics(hass, entry):
                 "device_address": f"0x{capability.device.address:04X}",
                 "kind": capability.setting.kind,
                 "write_access": "profile_verified" if valid else "not_confirmed",
-                "command_identity_current": bool(
-                    valid
-                    and action_controller == capability.controller
-                    and find_device(action_inventory, capability.device.address)
-                    == capability.device
-                ),
+                "command_identity_current": binding is not None,
                 "storage_action": "save" if capability.setting.save else "volatile",
                 "value": capability.value if valid else None,
                 "last_observed_value": capability.value,

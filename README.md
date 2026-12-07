@@ -34,12 +34,13 @@ permissions; it is not required for automations or ordinary control.
   Only values actually reported by the controller are shown; no inferred totals.
 - **Weekly programs:** edit existing native day entities, or use the optional
   schedule editor to review shared references before saving each day.
-- **Connection loss:** unavailable means there is no current verified value or
-  control authority. Historical values are evidence, not live measurements.
-  Previously observed entities and settings remain registered. Allow the normal
-  refresh to recover; never repeat an uncertain command without checking its
-  live outcome. Offline restart requires a previously saved gateway identity
-  at the same configured endpoint.
+- **Connection loss:** identity, current value and communication health are
+  separate. A verified retained binding can admit a new live VBus contract
+  check; it never substitutes a historical value for a fresh read or bypasses
+  registration, schema, constraints or permissions. Unknown values retain their
+  original timestamps. A gateway outage or conflicting identity still blocks
+  command admission. Never replay an uncertain write. Offline restart requires
+  a previously saved gateway identity at the same configured endpoint.
 - **Engineering:** enable it only for diagnosis. It is administrator-only.
   Manual relay modes are not normal heating controls and must not be tested on
   a hot solid-fuel installation.
@@ -112,6 +113,10 @@ Candidate scope: retain one active writer, fresh correlated offer and readback, 
 ## BASIC TEST continuation — 1.3.17 (7 December 2026)
 
 1.3.16 field result: EM1 R1 Auto → On → Auto eventually observed, but both native actions reported parameter_response/uncertain; first and second releases succeeded with 60/30 s post-write bounds. Recovery replies exceeded the normal 0.5 s first read timeout. HTTP packet renewal and dashboard responsiveness degraded for minutes. Preserve the proven bounds, strict identity/readback and one serialized owner. Scope: one-send longer response window for recovery reads, no mutation replay; reconcile later exact observation against the original uncertain action; retain mounted navigation and coalesce live dashboard renders during pending operations; verify actual HA/browser responsiveness separately (no demonstrated event-loop lock root cause); keep true freshness and native permissions. Calibration and optional workload must respect control priority and recovery. No new writer, scheduler, UI-owned device state or speculative 0x0900 handshake. Field acceptance remains separate; no claim of solved controller firmware root cause.
+
+## 1.3.18 structural corrective batch (#5, #19, #10)
+
+Owner direction: distinguish verified stable identity and mapping from value freshness and transport health. Temporary HTTP delay must not discard a positively established binding or reject a subsequently confirmed VBus readback. Reuse existing retained observations only within matching gateway/controller/module identity and exact live VBus contract; contradictory hardware, registration, schema or changeset evidence invalidates authority. No historical value may be published as a new measurement or authorize a dynamic constraint. All native actions, including relay and configuration, retain live correlated grant, registration/contract, independent readback, permissions, packed/persistent Save and no-replay checks. Dashboard and diagnostics consume native decisions, present retained value and age, and consolidate warnings. Review recovery, optional workload and cache invalidation; preserve legacy gateways and native entities. Physical 1.3.17 On confirmed 57.4 s, Auto not dispatched due to HTTP identity; recovery and dashboard performance remain open. No speculative new state store, scheduler or writer. Scope and findings in #19. Reuse positively resolved exact index mappings only within the same serialized volatile action and independent readback; retain live Schema/Changeset, registration and value checks. No mapping cache shared across separate actions or persistent Save/packed verification. Recovery clears only after positive release within ordinary offer/release bounds; optional inventory rotation waits while recovery is active. HTTP renewal no longer invalidates a verified VBus result. Missing current controller or complete gateway outage still rejects admission; no fabricated freshness or unsupported offline command authority.
 
 ## Features
 

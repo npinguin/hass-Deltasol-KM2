@@ -44,6 +44,8 @@ from .configuration import (
 )
 from .const import VBUS_LOAD_LIMITS
 from .vbus import (
+    BUS_OFFER_SECONDS,
+    CONTROLLER_INACTIVITY_SECONDS,
     ERROR_CODES,
     SELF_ADDRESS,
     Datagram,
@@ -710,6 +712,37 @@ def find_profile(inventory):
     return matches[0] if len(matches) == 1 else (None, None)
 
 
+def identity_telemetry(current, observations, capability, *, inventory=None):
+    """Reuse established target binding, not its historical measurement values.
+
+    A current exact controller is required. A missing module packet alone does
+    not invalidate its established identity. Any conflicting identity wins over
+    history. The caller must still check the live VBus changeset, registration,
+    parameter contract and value before writing.
+    """
+    current = current or {}
+    if inventory is None:
+        inventory = device_inventory(current)
+    if find_profile(inventory)[1] != capability.controller:
+        return None
+    target = capability.device
+    candidates = {device for device in inventory if device.address == target.address}
+    if candidates:
+        return current if find_device(inventory, target.address) == target else None
+    retained = {key: endpoint for key, (endpoint, _) in observations.items()}
+    historical = device_inventory(retained)
+    if (
+        target.serial != capability.controller.serial
+        or target.channel != capability.controller.channel
+        or find_device(historical, target.address) != target
+    ):
+        return None
+    return {
+        **current,
+        **{key: retained[key] for key in historical[target] if key not in current},
+    }
+
+
 @dataclass(frozen=True)
 class RelayCapability:
     """One positively discovered output with its current permitted modes."""
@@ -868,6 +901,33 @@ class RelayDiscovery:
             **{uid: cap for uid, (cap, _) in self.retained_settings.items()},
             **self.configuration,
         }
+
+    def command_binding(self, uid):
+        """Known mapping for live verification; never a cached value authority."""
+        cap = (
+            self.capabilities.get(uid)
+            or self.configuration.get(uid)
+            or self.retained_relays.get(uid, (None, None))[0]
+            or self.retained_settings.get(uid, (None, None))[0]
+        )
+        if (
+            cap is None
+            or cap.controller != self.controller
+            or cap.changeset != self.changeset
+        ):
+            return None
+        if isinstance(cap, RelayCapability):
+            if self.group_status.get(cap.group.key) == "not_registered_or_present":
+                return None
+        elif self.property_reasons.get(cap.setting.name) in (
+            "inactive",
+            "layout_mismatch",
+            "not_resolved",
+            "read_refused",
+            "monitoring_disabled",
+        ):
+            return None
+        return cap
 
     def recovery_relay_batch(self, requested, inventory):
         """Keep exact manual priority; bound other recovery to one live device."""
@@ -3513,11 +3573,18 @@ class RelayParameters:
                     if mutation and session.mutation_requests:
                         self._post_write_recovery = True
                     elif (
-                        failure is None
+                        self._post_write_recovery
+                        and failure is None
                         and session.release_failed is False
                         and session.release_confirmation
                         in ("controller_offer", "controller_live_packet")
+                        and isinstance(session.phase_seconds, dict)
+                        and session.phase_seconds.get("acquire", float("inf"))
+                        <= BUS_OFFER_SECONDS
+                        and session.phase_seconds.get("release", float("inf"))
+                        <= CONTROLLER_INACTIVITY_SECONDS
                     ):
+                        # A slow but valid readback is not normal bus cadence.
                         self._post_write_recovery = False
                 if test_trace is not None and session is not None:
                     test_trace["active"] = session.end_test_trace(
@@ -4759,6 +4826,7 @@ class RelayParameters:
             )
 
         with self._lock:
+            verified_indices = {}
             attempted = False
             try:
                 rejection = None
@@ -4766,7 +4834,7 @@ class RelayParameters:
                     profile.address, reuse=True, mutation=True
                 ) as session:
                     try:
-                        with session.read_only_lookup_cache():
+                        with session.read_only_lookup_cache(verified_indices):
                             current = current_contract(session, wanted)
                     except ConfigurationConstraintRejected as error:
                         # A rejected request has not written anything. Let the
@@ -4820,7 +4888,14 @@ class RelayParameters:
                         and setting.weekly_slot is None
                     ),
                 ) as session:
-                    verified = current_contract(session)
+                    # Persistent Save and packed readback retain independent
+                    # mapping proof. A volatile action reuses only exact indices.
+                    with session.read_only_lookup_cache(
+                        verified_indices
+                        if not setting.save and setting.weekly_slot is None
+                        else None
+                    ):
+                        verified = current_contract(session)
                     if not same_context(verified) or verified.raw != wanted:
                         raise VBusError("Configuration reconnect readback differs")
             except (OSError, VBusError) as error:
@@ -4901,8 +4976,12 @@ class RelayParameters:
         # The existing lock spans both grants; no background reader or other
         # command may overtake the explicit readback.
         with self._lock:
+            verified_indices = {}
             with self._session(profile.address, reuse=True, mutation=True) as session:
-                current = self._verified_relay(session, profile, controller, capability)
+                with session.read_only_lookup_cache(verified_indices):
+                    current = self._verified_relay(
+                        session, profile, controller, capability
+                    )
                 if not self.fresh_grants:
                     return self._write_relay(session, profile, current, option)
                 wanted = MODE_VALUES[option]
@@ -4912,7 +4991,10 @@ class RelayParameters:
             # End the SET grant before GET; retain the healthy authenticated
             # reader, not bus ownership. A failed ACK/RELEASE never replays SET.
             with self._session(profile.address, reuse=True) as session:
-                verified = self._verified_relay(session, profile, controller, current)
+                with session.read_only_lookup_cache(verified_indices):
+                    verified = self._verified_relay(
+                        session, profile, controller, current
+                    )
                 if verified.value != wanted:
                     raise VBusError("VBus write readback differs")
         return verified

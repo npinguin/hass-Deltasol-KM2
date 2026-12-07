@@ -1139,7 +1139,7 @@ class ResolDashboard extends HTMLElement {
     return (row.kind==="select"||row.kind==="switch"?this.optionLabel(row.kind==="switch"?(state.state==="on"?"On":"Off"):state.state):numeric?this.formatNumber(Number(state.state)):state.state)+(unit?" "+unit:"");
   }
   valid(row){const state=this.state(row);return Boolean(state&&state.state!=="unknown"&&state.state!=="unavailable"&&(!row.availability||row.availability==="available"));}
-  canControl(row){const state=this.state(row);return Boolean(row?.control&&(this.valid(row)||state?.state==="unknown"&&(row.kind==="button"||row.return_auto_only&&state.attributes?.options?.includes("Auto"))));}
+  canControl(row){const state=this.state(row);return Boolean(row?.control&&(this.valid(row)||state?.state==="unknown"&&(row.kind==="button"||row.return_auto_only&&state.attributes?.options?.includes("Auto")||!row.schedule&&state.attributes?.command_identity_current===true)));}
   allowed(row){return this.canControl(row)&&!this.pending;}
   actionHint(row){
     const action=this.actions?.get(this.context);
@@ -1150,13 +1150,13 @@ class ResolDashboard extends HTMLElement {
     if(!row.control)return "";
     if(row.return_auto_only)return '<button data-action="'+id+'" data-value="&quot;Auto&quot;" '+disabled+'>'+escape(this.t("return_auto"))+'</button>';
     if(row.schedule)return '<button data-edit="'+id+'" '+disabled+'>'+escape(this.t("preview"))+'</button>';
-    if(row.kind==="switch")return '<button data-action="'+id+'" data-value="'+(state?.state!=="on")+'" '+disabled+'>'+escape(this.t(state?.state==="on"?"off":"on"))+'</button>';
+    if(row.kind==="switch"){const values=this.valid(row)?[state.state!=="on"]:[true,false];return values.map(value=>'<button data-action="'+id+'" data-value="'+value+'" '+disabled+'>'+escape(this.t(value?"on":"off"))+'</button>').join("");}
     if(row.kind==="button")return '<button data-action="'+id+'" data-value="null" '+disabled+'>'+escape(this.t(buttonLabel))+'</button>';
-    if(row.kind==="select")return '<select aria-label="'+escape(this.capabilityLabel(row))+'" data-input="'+id+'" '+disabled+'>'+ (attrs.options||[]).map(v=>'<option value="'+escape(v)+'" '+(state?.state===v?"selected":"")+'>'+escape(this.optionLabel(v))+'</option>').join("")+'</select><button data-apply="'+id+'" '+disabled+'>'+escape(this.t("apply"))+'</button>'+(row.role==="relay_mode"&&state?.state!=="Auto"&&attrs.options?.includes("Auto")?'<button data-action="'+id+'" data-value="&quot;Auto&quot;" '+disabled+'>'+escape(this.t("return_auto"))+'</button>':"");
+    if(row.kind==="select")return '<select aria-label="'+escape(this.capabilityLabel(row))+'" data-input="'+id+'" '+disabled+'>'+ (!this.valid(row)?'<option value="" selected disabled>'+escape(this.t("not_confirmed"))+'</option>':"")+(attrs.options||[]).map(v=>'<option value="'+escape(v)+'" '+(state?.state===v?"selected":"")+'>'+escape(this.optionLabel(v))+'</option>').join("")+'</select><button data-apply="'+id+'" '+disabled+'>'+escape(this.t("apply"))+'</button>'+(row.role==="relay_mode"&&state?.state!=="Auto"&&attrs.options?.includes("Auto")?'<button data-action="'+id+'" data-value="&quot;Auto&quot;" '+disabled+'>'+escape(this.t("return_auto"))+'</button>':"");
     if(row.kind==="number"||row.kind==="text"){
       const type=row.kind==="number"?"number":"text";
       const limits=type==="number"?["min","max","step"].map(k=>attrs[k]===undefined?"":" "+k+'="'+escape(attrs[k])+'"').join(""):"";
-      return '<input aria-label="'+escape(this.capabilityLabel(row))+'" data-input="'+id+'" type="'+type+'" value="'+escape(state?.state||"")+'" '+limits+' '+disabled+'><button data-apply="'+id+'" '+disabled+'>'+escape(this.t("apply"))+'</button>';
+      return '<input aria-label="'+escape(this.capabilityLabel(row))+'" data-input="'+id+'" type="'+type+'" value="'+escape(this.valid(row)?state?.state||"":"")+'" '+limits+' '+disabled+'><button data-apply="'+id+'" '+disabled+'>'+escape(this.t("apply"))+'</button>';
     }
     return "";
   }
@@ -1167,13 +1167,14 @@ class ResolDashboard extends HTMLElement {
     const state=this.state(row);
     const historical=!this.valid(row)&&row.last_observed_at&&row.last_observed_value!=null&&!(row.return_auto_only&&state?.state==="unknown");
     const previous=historical?(typeof row.last_observed_value==="number"?this.formatNumber(row.last_observed_value):row.kind==="switch"?this.optionLabel(row.last_observed_value?"On":"Off"):this.optionLabel(row.last_observed_value))+(row.last_observed_unit?" "+row.last_observed_unit:""):"";
-    const reason=row.availability&&!(["available","inactive","unavailable","unknown","module_not_observed","input_unconfirmed","previously_observed_unavailable"].includes(row.availability))?this.t(row.availability):"";
+    const retained=historical&&["unknown","unavailable","telemetry_unavailable","parameter_unavailable","packet_stale","field_missing","previously_observed_unavailable"].includes(row.availability);
+    const reason=!retained&&row.availability&&!(["available","inactive","unavailable","unknown","module_not_observed","input_unconfirmed","previously_observed_unavailable"].includes(row.availability))?this.t(row.availability):"";
     const attrs=state?.attributes||{};
     const limits=control&&row.kind==="number"&&Number.isFinite(attrs.min)&&Number.isFinite(attrs.max)?'<small style="display:block">'+escape(this.t("range_limits")+": "+attrs.min+" – "+attrs.max+(attrs.unit_of_measurement?" "+attrs.unit_of_measurement:"")+(Number.isFinite(attrs.step)?" · "+this.t("increment")+" "+attrs.step:""))+'</small>':"";
     const access=control&&["number","select","switch","text"].includes(row.kind)&&!row.control&&this.valid(row)?'<small>'+escape(this.t("not_writable"))+'</small>':"";
     const liveValue=row.kind==="sensor"&&row.depth==="status"&&this.valid(row)?' data-live-value="'+escape(row.entity_id)+'"':"";
     const evidence=this.tab==="engineering"?'<details data-disclosure="'+escape(JSON.stringify(["source",row.entity_id]))+'"><summary>'+escape(this.t("source"))+'</summary><pre>'+escape(JSON.stringify({entity_id:row.entity_id,parameter:row.parameter,index:row.reference_index,source_address:row.source_address,controller_address:row.controller_address,references:row.live_reference_context,telemetry_packet:row.telemetry_packet,telemetry_field:row.telemetry_field,telemetry_source:row.telemetry_source,telemetry_parameter_mapping:row.telemetry_parameter_mapping,availability:row.availability},null,2))+'</pre></details>':"";
-    return '<div class="line"><div class="grow">'+this.entityLink(row,'<span class="value'+(this.valid(row)||["inactive","module_not_observed","input_unconfirmed"].includes(row.availability)?"":" warning")+'"'+liveValue+'>'+escape(this.value(row))+'</span>')+(reason?'<small class="'+(["module_not_observed","input_unconfirmed"].includes(row.availability)?"muted":"warning")+'">'+escape(reason)+'</small>':"")+(historical?'<div class="muted">'+escape(this.t("last_known")+": "+previous)+'</div>':"")+(historical?'<small style="display:block">'+escape(this.t("last_observed"))+': '+escape(new Date(row.last_observed_at).toLocaleString(this._hass?.language))+'</small>':'<small data-observed="'+escape(row.entity_id)+'" hidden></small>')+limits+access+this.actionHint(row)+evidence+'</div><div class="actions">'+(control?this.control(row):"")+'</div></div>';
+    return '<div class="line"><div class="grow">'+this.entityLink(row,'<span class="value'+(retained?" muted":this.valid(row)||["inactive","module_not_observed","input_unconfirmed"].includes(row.availability)?"":" warning")+'"'+liveValue+'>'+escape(retained?this.t("last_known")+": "+previous:this.value(row))+'</span>')+(reason?'<small class="'+(["module_not_observed","input_unconfirmed"].includes(row.availability)?"muted":"warning")+'">'+escape(reason)+'</small>':"")+(historical&&!retained?'<div class="muted">'+escape(this.t("last_known")+": "+previous)+'</div>':"")+(historical?'<small style="display:block">'+escape(this.t("last_observed"))+': '+escape(new Date(row.last_observed_at).toLocaleString(this._hass?.language))+'</small>':'<small data-observed="'+escape(row.entity_id)+'" hidden></small>')+limits+access+this.actionHint(row)+evidence+'</div><div class="actions">'+(control?this.control(row):"")+'</div></div>';
   }
   visibleRows(asset,tab=this.tab){
     // Keep unconfirmed, unnamed inputs in object details and Engineering.
@@ -1201,6 +1202,7 @@ class ResolDashboard extends HTMLElement {
     if(h?.telemetry===false)return [{reason:"telemetry_unavailable",action:"connection_action",asset:null,rows:[]}];
     if(h?.parameter_access&&h.parameter_current===false)items.push({reason:"parameter_unavailable",action:"parameter_action",asset:null,rows:[]});
     else if(h?.refresh_failed)items.push({reason:"refresh_incomplete",action:"parameter_action",asset:null,rows:[]});
+    const delayed=[];
     for(const asset of current.objects){
       if(this.object&&asset.id!==this.object)continue;
       const groups=new Map();
@@ -1212,7 +1214,10 @@ class ResolDashboard extends HTMLElement {
         else if(row.role==="attention"&&this.valid(row)&&this.state(row)?.state==="on")reason="alarm_action";
         else if(!this.valid(row))reason=row.availability&&row.availability!=="available"?row.availability:"unknown";
         else continue;
-        if(reason==="inactive"||reason==="module_not_observed"||reason==="input_unconfirmed"&&!row.renamed||reason==="parameter_unavailable"&&h?.parameter_current===false)continue;
+        if(reason==="inactive"||reason==="module_not_observed"||reason==="input_unconfirmed"&&!row.renamed)continue;
+        if(["parameter_unavailable","telemetry_unavailable","packet_stale","field_missing","previously_observed_unavailable"].includes(reason)||(reason==="unknown"&&row.last_observed_at)){
+          delayed.push(row);continue;
+        }
         if(!groups.has(reason))groups.set(reason,[]);
         groups.get(reason).push(row);
       }
@@ -1221,6 +1226,7 @@ class ResolDashboard extends HTMLElement {
         items.push({reason,action,asset,rows});
       }
     }
+    if(delayed.length&&!items.some(item=>!item.asset&&["parameter_unavailable","refresh_incomplete","telemetry_unavailable"].includes(item.reason)))items.unshift({reason:"refresh_incomplete",action:"parameter_action",asset:null,rows:delayed});
     return items;
   }
   attentionView(){

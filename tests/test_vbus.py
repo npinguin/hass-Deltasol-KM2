@@ -620,6 +620,35 @@ class VBusTests(unittest.TestCase):
         self.assertEqual(observe().value, 8)
         self.assertEqual(session.resolve.call_count, 3)
 
+    def test_volatile_action_reuses_mapping_but_reads_value_and_changeset_again(self):
+        session = vbus.VBusSession(Mock())
+        session.resolve = Mock(return_value=10)
+        value, changeset = 7, 123
+        session.read = Mock(
+            side_effect=lambda _, index: changeset if index == 0 else value
+        )
+        verified = {}
+        names = {"Value": 10}
+
+        def observe():
+            return session.read_parameter_observations(
+                ADDRESS, names, 123, expected=names
+            )["Value"]
+
+        with session.read_only_lookup_cache(verified):
+            self.assertEqual(observe().value, 7)
+        value = 8
+        with session.read_only_lookup_cache(verified):
+            self.assertEqual(observe().value, 8)
+            self.assertEqual(session.resolve.call_count, 1)
+            changeset = 124
+            with self.assertRaises(vbus.VBusError):
+                observe()
+        changeset = 123
+        with session.read_only_lookup_cache():
+            self.assertEqual(observe().value, 8)
+        self.assertEqual(session.resolve.call_count, 2)
+
     def test_read_only_lookup_reuse_reduces_wire_exchanges(self):
         connection = Mock()
         connection.recv.return_value = b"".join(

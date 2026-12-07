@@ -109,6 +109,7 @@ from .parameters import (
     find_profile,
     http_field_identity,
     http_route_alias,
+    identity_telemetry,
     module_route_presence,
     module_temperature_groups,
     parameter_read_slot,
@@ -2298,13 +2299,22 @@ class DeltasolTelemetryCoordinator(DataUpdateCoordinator):
             if key not in stale and key not in self.unobserved_module_keys
         }
 
-    def has_action_identity(self, capability, data=None):
-        """Current identity evidence, not permission to skip VBus verification."""
-        inventory = device_inventory(self.action_telemetry if data is None else data)
-        return (
-            find_profile(inventory)[1] == capability.controller
-            and find_device(inventory, capability.device.address) == capability.device
+    def action_binding(self, capability):
+        """Stable identity for the existing live VBus contract check."""
+        if not self.last_update_success:
+            return None
+        return identity_telemetry(
+            self.data,
+            self.telemetry_observations,
+            capability,
+            inventory=self.observed_inventory,
         )
+
+    def has_action_identity(self, capability, data=None):
+        """Identity admission is separate from fresh packet renewal evidence."""
+        if data is None:
+            return self.action_binding(capability) is not None
+        return identity_telemetry(data, {}, capability) is not None
 
     def post_write_packet_baseline(self, capability):
         """Keep only timed packets belonging to the actual mutation owner."""
@@ -2348,32 +2358,13 @@ class DeltasolTelemetryCoordinator(DataUpdateCoordinator):
         )
 
     async def async_action_telemetry(self, capability, *, refresh=False):
-        """Renew exact HTTP identity while the existing VBus owner is idle."""
-        live = self.action_telemetry
-        if not refresh and self.has_action_identity(capability, live):
-            return live
-        await self.async_refresh()
-        # One protocol inactivity cycle, not an arbitrary additional write
-        # retry. Holding the VBus owner permits normal master broadcasts.
-        windows = CONTROLLER_INACTIVITY_SECONDS // MIN_SCAN_INTERVAL
-        for window in range(windows + 1):
-            live = self.action_telemetry
-            if self.has_action_identity(capability, live):
-                return live
-            if not self.last_update_success:
-                break
-            observed = find_profile(self.observed_inventory)[1]
-            device = find_device(self.observed_inventory, capability.device.address)
-            if observed not in (None, capability.controller) or device not in (
-                None,
-                capability.device,
-            ):
-                break
-            if window == windows:
-                break
-            await asyncio.sleep(MIN_SCAN_INTERVAL)
+        """Use established binding; never wait for an unrelated fresh packet."""
+        if refresh:
             await self.async_refresh()
-        raise HomeAssistantError("Controller telemetry is unavailable")
+        binding = self.action_binding(capability)
+        if binding is None:
+            raise HomeAssistantError("Controller telemetry is unavailable")
+        return binding
 
     async def async_passive_catalog(self):
         """Acquire the pinned packet specification off the HA event loop."""
@@ -2999,6 +2990,13 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             )
         )
 
+    def command_binding(self, unique_id):
+        """One native admission projection, independent of value availability."""
+        if self.closing or not self.last_update_success or self.data is None:
+            return None
+        cap = self.data.command_binding(unique_id)
+        return cap if cap and self.telemetry.has_action_identity(cap) else None
+
     def _check_open(self):
         if self.closing:
             raise VBusError("Parameter owner is unloading")
@@ -3234,12 +3232,11 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             self.closing
             or self.runtime.closing
             or not self.last_update_success
-            or not self.telemetry.last_update_success
             or self.data is None
             or verified.unique_id != unique_id
             or verified.controller != self.data.controller
             or verified.changeset != self.data.changeset
-            or not self.telemetry.has_action_identity(verified, self.telemetry.data)
+            or not self.telemetry.has_action_identity(verified)
         ):
             error = uncertain or VBusError("Readback confirmed")
             if (
@@ -3362,7 +3359,9 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             and not renewed
             and capability.device != capability.controller
             and now - released_at >= timedelta(seconds=CONTROLLER_INACTIVITY_SECONDS)
-            and not self.telemetry.has_action_identity(capability)
+            and not self.telemetry.has_action_identity(
+                capability, self.telemetry.action_telemetry
+            )
             and self.telemetry.post_write_renewed(
                 capability, baseline, released_at, controller_only=True
             )
@@ -3383,12 +3382,8 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             ),
             "finished_at": now.isoformat(),
         }
-        if target_unavailable and self.data:
-            self._invalidate_uncertain_control(
-                capability.unique_id,
-                capability,
-                VBusError("Readback confirmed; target telemetry unavailable"),
-            )
+        # HTTP renewal describes monitoring only. It cannot revoke an
+        # independently verified VBus value or an established command binding.
         return True
 
     async def _async_confirm_action_dependencies(
@@ -4463,7 +4458,14 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                                 http_failed=False,
                             )[1]
                         )
-                    rotate = full_due and not reserve and not self._capture_waiting
+                    rotate = (
+                        full_due
+                        and not reserve
+                        and not self._capture_waiting
+                        and not (self.api.parameter_transport_health() or {}).get(
+                            "post_write_recovery", False
+                        )
+                    )
                     disabled = disabled_static_setting_names(
                         previous,
                         er.async_entries_for_config_entry(
@@ -4729,7 +4731,11 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                                 "Controller parameter access is unavailable",
                                 "availability",
                             )
-                        if self.has_priority_control_work() or self._capture_waiting:
+                        if (
+                            self.has_priority_control_work()
+                            or self._capture_waiting
+                            or health.get("post_write_recovery", False)
+                        ):
                             optional_scope = None
                     if optional_scope:
                         scope = optional_scope
@@ -5161,16 +5167,10 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
         if getattr(self, "_protocol_test_stop", None) is not None:
             raise HomeAssistantError("Protocol test running; retry after completion")
         async with self._lock:
-            if (
-                self.closing
-                or not self.last_update_success
-                or not self.telemetry.last_update_success
-                or not self.data
-                or unique_id not in self.data.configuration
-            ):
+            if self.closing or not self.last_update_success or not self.data:
                 raise HomeAssistantError("Configuration capability is unavailable")
-            capability = self.data.configuration.get(unique_id)
-            if capability is None:
+            capability = self.data.command_binding(unique_id)
+            if capability is None or unique_id not in self.data.known_settings:
                 raise HomeAssistantError("Configuration capability is unavailable")
             if review is not None:
                 try:
@@ -5933,18 +5933,12 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
         if getattr(self, "_protocol_test_stop", None) is not None:
             raise HomeAssistantError("Protocol test running; retry after completion")
         async with self._lock:
-            if (
-                self.closing
-                or not self.last_update_success
-                or not self.telemetry.last_update_success
-                or not self.data
-                or unique_id not in self.data.capabilities
-            ):
+            if self.closing or not self.last_update_success or not self.data:
                 raise HomeAssistantError("Relay capability is unavailable")
             if timing is not None:
                 timing["admitted"] = monotonic()
-            prior = capability = self.data.capabilities.get(unique_id)
-            if capability is None:
+            prior = capability = self.data.command_binding(unique_id)
+            if capability is None or unique_id not in self.data.known_relays:
                 raise HomeAssistantError("Relay capability is unavailable")
             # Recheck the target's own identity, never wait on a previous
             # mutation's unrelated HTTP renewal or bypass live authority.
