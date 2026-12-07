@@ -2250,7 +2250,9 @@ class StartupCommissioningTests(unittest.IsolatedAsyncioTestCase):
                     _configuration_catalog=MagicMock(return_value=None),
                     api=SimpleNamespace(
                         parameter_transport_health=MagicMock(
-                            return_value={"post_write_recovery": condition == "recovery"}
+                            return_value={
+                                "post_write_recovery": condition == "recovery"
+                            }
                         ),
                         parameter_timing=MagicMock(
                             return_value=(
