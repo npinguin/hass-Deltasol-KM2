@@ -1570,6 +1570,9 @@ class ResolDashboard extends HTMLElement {
           technical+=metric(gateway,"Product","product")+metric(gateway,"Firmware","firmware");
           technical+=metric(gateway,"Specification revision known","specification_revision_known");
           technical+=Object.entries(gateway.licensed_features||{}).map(([name,licensed])=>line(name,licensed==null?null:licensed?"licensed":"not_licensed")).join("");
+          if(Array.isArray(gateway.channels)){
+            technical+=line("Reported channels",gateway.channels.length?gateway.channels.join(", "):"none_reported")+metric(gateway,"Channel evidence","channel_evidence")+dateLine("Observed at",gateway.observed_at);
+          }
         }
         if(Array.isArray(a.native_source_inventory)&&a.native_source_inventory.length){
           technical+='<h3>'+escape(this.t("Native source inventory"))+'</h3>'+a.native_source_inventory.map(source=>line(source.channel+" / "+source.address,source.status)+line("Reported fields",source.reported_fields)+line("Eligible current fields",source.eligible_current_fields)+(source.routes||[]).map(route=>line([route.destination_address,route.protocol,route.command].join(" / "),route.status)+line("Eligible current fields",route.eligible_current_fields)).join("")).join("");

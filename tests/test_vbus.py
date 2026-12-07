@@ -1738,6 +1738,48 @@ class VBusTests(unittest.TestCase):
                     [call.args[0] for call in conn.sendall.call_args_list], expected
                 )
 
+    def test_dl3_channel_list_is_fragmented_read_only_and_sanitized(self):
+        conn = Mock()
+        conn.recv.side_effect = [
+            b"+HELLO\r\n",
+            b"+OK\r\n",
+            b"*3:private ",
+            b"label\r\n*1:other\r\n+OK\r\n",
+        ]
+        self.assertEqual(vbus.VBusSession(conn).discover_channels("test"), (1, 3))
+        self.assertEqual(
+            [call.args[0] for call in conn.sendall.call_args_list],
+            [b"PASS test\r\n", b"CHANNELLIST\r\n"],
+        )
+
+    def test_dl3_channel_list_empty_rejected_or_malformed(self):
+        for reply, accepted in (
+            (b"+OK\r\n", True),
+            (b"-DENIED\r\n", False),
+            (b"*1:a\r\n*1:b\r\n+OK\r\n", False),
+            (b"*256:a\r\n+OK\r\n", False),
+            (b"*x:a\r\n+OK\r\n", False),
+            (b"*1\r\n+OK\r\n", False),
+            (b"".join(f"*{n}:a\r\n".encode() for n in range(7)), False),
+        ):
+            with self.subTest(reply=reply):
+                conn = Mock()
+                conn.recv.side_effect = [b"+HELLO\r\n", b"+OK\r\n", reply]
+                session = vbus.VBusSession(conn)
+                if accepted:
+                    self.assertEqual(session.discover_channels("test"), ())
+                else:
+                    with self.assertRaises(vbus.VBusError):
+                        session.discover_channels("test")
+                self.assertEqual(conn.sendall.call_count, 2)
+
+    def test_dl3_channel_list_never_queries_after_denied_password(self):
+        conn = Mock()
+        conn.recv.side_effect = [b"+HELLO\r\n", b"-DENIED\r\n"]
+        with self.assertRaises(vbus.VBusError):
+            vbus.VBusSession(conn).discover_channels("test")
+        conn.sendall.assert_called_once_with(b"PASS test\r\n")
+
     def test_authentication_rejection(self):
         conn = Mock()
         conn.recv.side_effect = [b"+HELLO\r\n", b"-DENIED\r\n"]

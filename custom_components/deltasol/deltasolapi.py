@@ -625,11 +625,11 @@ class DeltasolApi:
 
     @property
     def supports_gateway_discovery(self):
-        """Probe only the gateway revision corroborated by the supplied SDK."""
+        """Probe only documented gateway-specific discovery contracts."""
         return (
             self.product == "km2"
             and (self.product_details or {}).get("version") == "2.0.8"
-        )
+        ) or (self.product == "dl3" and self._parameters is not None)
 
     def _gateway_revision(self):
         details = self.product_details or {}
@@ -665,6 +665,17 @@ class DeltasolApi:
         if observation is None or observation[0] != self._gateway_revision():
             return {"status": "not_probed"}
         result = observation[1]
+        if self.product == "dl3":
+            return {
+                "status": result["status"],
+                "product": self.product,
+                "firmware": (self.product_details or {}).get("version"),
+                "channels": result.get("channels"),
+                "channel_evidence": (
+                    "dl3_command_list" if "channels" in result else None
+                ),
+                "observed_at": result.get("observed_at"),
+            }
         return {
             "status": result["status"],
             "product": self.product,
@@ -689,6 +700,26 @@ class DeltasolApi:
                 else 1
             )
             result = {"status": "unavailable"}
+            if self.product == "dl3":
+                try:
+                    channels = self._parameters.gateway_channels()
+                except OSError:
+                    pass
+                except VBusError:
+                    result["status"] = "rejected_or_invalid"
+                else:
+                    result = {
+                        "status": "observed",
+                        "channels": list(channels),
+                        "observed_at": datetime.datetime.now(datetime.UTC).isoformat(),
+                    }
+                self._gateway_discovery = (
+                    revision,
+                    result,
+                    attempts,
+                    monotonic() + 60 * attempts,
+                )
+                return
             try:
                 # The optional RPCs must not inherit the ordinary poll timeout.
                 timeout = (1, 2)

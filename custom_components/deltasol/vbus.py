@@ -681,7 +681,7 @@ class VBusSession:
             self.acquisition_stats["received_bytes"] += len(data)
         return data
 
-    def _line(self, deadline):
+    def _command_line(self, deadline):
         while b"\n" not in self.buffer:
             self.buffer.extend(self._receive(deadline))
             if len(self.buffer) > 4096:
@@ -689,17 +689,47 @@ class VBusSession:
         end = self.buffer.index(10) + 1
         line = bytes(self.buffer[:end])
         del self.buffer[:end]
-        if not line.startswith(b"+"):
+        return line
+
+    def _line(self, deadline):
+        if not self._command_line(deadline).startswith(b"+"):
             raise VBusError("VBus gateway rejected connection or credentials")
 
-    def authenticate(self, password, *, post_data_crlf=False):
-        """Authenticate with the local VBus gateway and enter data mode."""
+    def _authenticate_command(self, password, deadline):
         if not password or "\r" in password or "\n" in password:
             raise VBusError("Invalid VBus password")
-        deadline = monotonic() + 5
         self._line(deadline)
         self.connection.sendall(b"PASS " + password.encode("utf-8") + b"\r\n")
         self._line(deadline)
+
+    def discover_channels(self, password):
+        """Read DL3 command-mode inventory without entering DATA or a grant."""
+        deadline = monotonic() + 3
+        self._authenticate_command(password, deadline)
+        self.connection.sendall(b"CHANNELLIST\r\n")
+        channels = set()
+        while True:
+            line = self._command_line(deadline)
+            if line.startswith(b"+"):
+                return tuple(sorted(channels))
+            number, separator, _label = line[1:].partition(b":")
+            if (
+                not line.startswith(b"*")
+                or not separator
+                or not 1 <= len(number) <= 3
+                or not number.isdigit()
+                or not 0 <= int(number) <= 255
+                or int(number) in channels
+                or len(channels) >= 6
+            ):
+                raise VBusError("Invalid or rejected DL3 channel list")
+            # The native label can contain user text; retain only the channel ID.
+            channels.add(int(number))
+
+    def authenticate(self, password, *, post_data_crlf=False):
+        """Authenticate with the local VBus gateway and enter data mode."""
+        deadline = monotonic() + 5
+        self._authenticate_command(password, deadline)
         self.connection.sendall(b"DATA\r\n")
         self._line(deadline)
         if post_data_crlf:
@@ -1504,6 +1534,12 @@ class VBusSession:
         if read_words() != wanted:
             raise VBusError("VBus write readback differs")
         return dict(wanted)
+
+
+def read_gateway_channels(host, password):
+    """One bounded DL3 command connection; never send binary VBus traffic."""
+    with socket.create_connection((host, VBUS_PORT), timeout=2) as connection:
+        return VBusSession(connection).discover_channels(password)
 
 
 @contextmanager

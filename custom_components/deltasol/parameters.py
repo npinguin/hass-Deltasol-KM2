@@ -56,6 +56,7 @@ from .vbus import (
     VBusTransientError,
     open_passive_vbus,
     open_vbus,
+    read_gateway_channels,
 )
 
 # Initial conservative reconnect guard; tune against physical KM2 evidence.
@@ -3170,6 +3171,11 @@ class RelayParameters:
             "last_session_started_at": None,
             "last_session_finished_at": None,
         }
+
+    def gateway_channels(self):
+        """Use the existing owner for the DL3 command-mode inventory."""
+        with self._lock:
+            return read_gateway_channels(self.host, self.password)
 
     def transport_health(self):
         """Return an immutable snapshot without blocking the event loop."""

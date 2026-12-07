@@ -270,6 +270,8 @@ class HttpRpcTests(unittest.TestCase):
             "RequestException": OSError,
             "HTTP_TIMEOUT": (5, 15),
             "re": re,
+            "datetime": datetime,
+            "VBusError": ValueError,
             "monotonic": Mock(return_value=100),
         }
         exec(  # noqa: S102
@@ -289,6 +291,7 @@ class HttpRpcTests(unittest.TestCase):
             "build": "one",
         }
         client._gateway_discovery = None
+        client._parameters = None
         client.test_clock = namespace["monotonic"]
         return client
 
@@ -412,6 +415,47 @@ class HttpRpcTests(unittest.TestCase):
         client._http_request.side_effect = self.discovery_replies(cache="bad cache!")
         client.discover_gateway_capabilities()
         self.assertEqual(client.gateway_discovery["status"], "partial")
+
+    def test_dl3_channels_use_only_configured_vbus_owner_and_revision(self):
+        client = self.client()
+        client.product = "dl3"
+        client._parameters = Mock()
+        client._parameters.gateway_channels.return_value = (1, 3)
+        client.discover_gateway_capabilities()
+        evidence = client.gateway_discovery
+        self.assertEqual(evidence["channels"], [1, 3])
+        self.assertEqual(evidence["channel_evidence"], "dl3_command_list")
+        self.assertEqual(evidence["status"], "observed")
+        self.assertTrue(evidence["observed_at"])
+        client.test_clock.return_value = 9999
+        client.discover_gateway_capabilities()
+        client._parameters.gateway_channels.assert_called_once()
+        client._http_request.assert_not_called()
+        client.product_details["build"] = "other"
+        self.assertEqual(client.gateway_discovery["status"], "not_probed")
+        client._parameters.gateway_channels.return_value = ()
+        client.discover_gateway_capabilities()
+        self.assertEqual(client.gateway_discovery["channels"], [])
+
+    def test_dl3_channel_timeout_and_rejection_are_not_empty_success(self):
+        client = self.client()
+        client.product = "dl3"
+        client._parameters = Mock()
+        client._parameters.gateway_channels.side_effect = [TimeoutError(), ValueError()]
+        client.discover_gateway_capabilities()
+        self.assertEqual(client.gateway_discovery["status"], "unavailable")
+        self.assertIsNone(client.gateway_discovery["channels"])
+        client.test_clock.return_value = 159
+        client.discover_gateway_capabilities()
+        self.assertEqual(client._parameters.gateway_channels.call_count, 1)
+        client.test_clock.return_value = 160
+        client.discover_gateway_capabilities()
+        self.assertEqual(client.gateway_discovery["status"], "rejected_or_invalid")
+        self.assertIsNone(client.gateway_discovery["channels"])
+        client.test_clock.return_value = 9999
+        client.discover_gateway_capabilities()
+        self.assertEqual(client._parameters.gateway_channels.call_count, 2)
+        client._http_request.assert_not_called()
 
     def test_gateway_legacy_busy_or_closed_skips_optional_requests(self):
         client = self.client()
