@@ -187,58 +187,91 @@ function journey(){
   }
   run().catch(error=>{document.body.dataset.result="FAIL";document.body.append(Object.assign(document.createElement("pre"),{textContent:error.stack}));});
 }
-// Use a normal running browser; virtual-time DOM dumps can starve real
-// animation frames and tempt tests to call private render methods.
+// Own a disposable browser and a specific CDP page. Discovering a page by
+// the URL supplied at process startup races Chrome's initial navigation.
 async function runBrowser(file,dir,width){
-  const profile=join(dir,"profile");
+  const profile=join(dir,"profile"),url=pathToFileURL(file).href;
   const browser=spawn(process.env.RESOL_BROWSER||"google-chrome",[
     "--headless","--no-sandbox","--disable-dev-shm-usage","--disable-background-networking",
-    "--no-first-run","--window-size="+width+",900","--remote-debugging-port=0",
-    "--user-data-dir="+profile,pathToFileURL(file).href
-  ],{stdio:"ignore"});
-  const exited=once(browser,"exit");
-  let socket;
+    "--no-first-run","--window-size="+width+",900","--remote-debugging-address=127.0.0.1",
+    "--remote-debugging-port=0","--user-data-dir="+profile,"about:blank"
+  ],{stdio:["ignore","ignore","pipe"]});
+  let chromeLog="",socket,spawnError;
+  browser.stderr.on("data",chunk=>{chromeLog=(chromeLog+chunk.toString()).slice(-4000);});
+  browser.on("error",error=>{spawnError=error;});
+  const exited=once(browser,"close").catch(()=>{});
   try{
-    let page;
-    const deadline=Date.now()+10000;
-    while(!page&&Date.now()<deadline){
-      if(browser.exitCode!==null)throw new Error("Browser exited before loading fixture");
+    let origin,lastError;
+    const startup=Date.now()+10000;
+    while(!origin&&Date.now()<startup){
+      if(spawnError)throw spawnError;
+      if(browser.exitCode!==null)throw new Error("Chrome exited: "+browser.exitCode);
       try{
         const port=readFileSync(join(profile,"DevToolsActivePort"),"utf8").split("\n")[0];
-        const targets=await (await fetch("http://127.0.0.1:"+port+"/json/list",{signal:AbortSignal.timeout(1000)})).json();
-        page=targets.find(target=>target.type==="page"&&target.url===pathToFileURL(file).href);
-      }catch(error){
-        if(Date.now()>=deadline)throw error;
-      }
-      if(!page)await delay(50);
+        const candidate="http://127.0.0.1:"+port;
+        const response=await fetch(candidate+"/json/version",{signal:AbortSignal.timeout(1000)});
+        if(!response.ok)throw new Error("CDP version HTTP "+response.status);
+        if(!(await response.json()).webSocketDebuggerUrl)throw new Error("CDP not ready");
+        origin=candidate;
+      }catch(error){lastError=String(error);}
+      if(!origin)await delay(50);
     }
-    assert.ok(page,"Browser did not load the fixture");
+    assert.ok(origin,"Chrome CDP startup failed: "+lastError);
+    const response=await fetch(origin+"/json/new?about:blank",{method:"PUT",signal:AbortSignal.timeout(5000)});
+    assert.ok(response.ok,"CDP page creation HTTP "+response.status);
+    const page=await response.json();
+    assert.ok(page.id&&page.webSocketDebuggerUrl,"CDP page has no identity");
     socket=new WebSocket(page.webSocketDebuggerUrl);
-    const result=await new Promise((resolve,reject)=>{
-      const timer=setTimeout(()=>reject(new Error("Browser journey did not complete")),15000);
-      const finish=(callback,value)=>{clearTimeout(timer);callback(value);};
-      socket.addEventListener("error",()=>finish(reject,new Error("Browser connection failed")),{once:true});
-      socket.addEventListener("open",()=>{
-        socket.send(JSON.stringify({id:1,method:"Runtime.evaluate",params:{
-          expression:`new Promise(resolve=>{
-            const poll=()=>{
-              const status=document.body?.dataset.result;
-              if(status==="PASS"||status==="FAIL")resolve({status,error:document.querySelector("body > pre")?.textContent});
-              else setTimeout(poll,20);
-            };
-            poll();
-          })`,
-          awaitPromise:true,returnByValue:true
-        }}));
-      },{once:true});
-      socket.addEventListener("message",event=>{
-        const reply=JSON.parse(event.data);
-        if(reply.id!==1)return;
-        if(reply.error||reply.result?.exceptionDetails)finish(reject,new Error(JSON.stringify(reply)));
-        else finish(resolve,reply.result?.result?.value);
-      });
+    await new Promise((resolve,reject)=>{
+      const timer=setTimeout(()=>reject(new Error("CDP page connection timed out")),5000);
+      socket.addEventListener("open",()=>{clearTimeout(timer);resolve();},{once:true});
+      socket.addEventListener("error",()=>{clearTimeout(timer);reject(new Error("CDP page connection failed"));},{once:true});
     });
-    assert.equal(result?.status,"PASS",result?.error||"Browser journey incomplete");
+    let sequence=0;
+    async function cdp(method,params,timeout){
+      const id=++sequence;
+      return new Promise((resolve,reject)=>{
+        const cleanup=()=>{clearTimeout(timer);socket.removeEventListener("message",receive);socket.removeEventListener("close",closed);};
+        const receive=event=>{
+          const reply=JSON.parse(event.data);
+          if(reply.id!==id)return;
+          cleanup();
+          if(reply.error)reject(new Error(method+": "+JSON.stringify(reply.error)));
+          else resolve(reply.result);
+        };
+        const closed=()=>{cleanup();reject(new Error("CDP page closed during "+method));};
+        const timer=setTimeout(()=>{cleanup();reject(new Error("CDP timed out: "+method));},timeout);
+        socket.addEventListener("message",receive);
+        socket.addEventListener("close",closed,{once:true});
+        socket.send(JSON.stringify({id,method,params}));
+      });
+    }
+    const deadline=Date.now()+15000;
+    const remaining=()=>Math.max(1,deadline-Date.now());
+    const navigation=await cdp("Page.navigate",{url},remaining());
+    assert.ok(!navigation.errorText,"Fixture navigation failed: "+navigation.errorText);
+    let result,lastDocument;
+    while(Date.now()<deadline){
+      let reply;
+      try{
+        reply=await cdp("Runtime.evaluate",{
+          expression:`({url:location.href,ready:document.readyState,status:document.body?.dataset.result,error:document.querySelector("body > pre")?.textContent})`,
+          returnByValue:true
+        },remaining());
+      }catch(error){
+        // A navigation can destroy the about:blank execution context once.
+        if(!/Execution context was destroyed|Cannot find context|Inspected target navigated/.test(String(error)))throw error;
+        await delay(20);continue;
+      }
+      assert.ok(!reply.exceptionDetails,"Fixture evaluation failed: "+JSON.stringify(reply.exceptionDetails));
+      lastDocument=reply.result?.value;
+      if(lastDocument?.url===url&&["PASS","FAIL"].includes(lastDocument.status)){result=lastDocument;break;}
+      await delay(20);
+    }
+    assert.ok(result,"Browser journey incomplete: "+JSON.stringify(lastDocument));
+    assert.equal(result.status,"PASS",result.error||"Browser assertion failed");
+  }catch(error){
+    throw new Error(error.message+"\nChrome diagnostics:\n"+chromeLog,{cause:error});
   }finally{
     socket?.close();
     browser.kill();

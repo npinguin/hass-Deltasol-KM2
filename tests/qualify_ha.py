@@ -2069,10 +2069,10 @@ async def qualify_native_browser(
             async def panel(expression):
                 return await evaluate("(()=>{" + find_panel + expression + "})()")
 
-            async def ready(expression):
+            async def ready(expression, *, timeout=90):
                 last_error = None
                 try:
-                    async with asyncio.timeout(90):
+                    async with asyncio.timeout(timeout):
                         while True:
                             try:
                                 if await panel(expression):
@@ -2377,8 +2377,6 @@ async def qualify_native_browser(
                             entry = hass.config_entries.async_get_entry(entry_id)
                             relay = vbus_owner(entry.runtime_data)
                             telemetry = relay.telemetry
-                            api = relay.api
-                            set_relay_mode = api.set_relay_mode
                             original_packets = (
                                 Peer.packet_timestamp,
                                 Peer.snapshot_timestamp,
@@ -2392,12 +2390,17 @@ async def qualify_native_browser(
                             assert hass.states.get(relay_output).state == "Auto"
                             assert getattr(Peer, peer_attribute) == 2
 
-                            def hold_browser_command(*args, **kwargs):
-                                Peer.hold_next_offer = True
-                                return set_relay_mode(*args, **kwargs)
-
                             apply = json.dumps(f'[data-apply="{relay_output}"]')
                             restore = json.dumps(f'[data-action="{relay_output}"]')
+                            busy = (
+                                "p?.shadowRoot?.querySelector('.notice')"
+                                "?.textContent.includes('Working…')"
+                            )
+                            report_expression = (
+                                "const node=p?.shadowRoot?.querySelector("
+                                "'[data-disclosure=transport] pre');"
+                                "return node?JSON.parse(node.textContent):null;"
+                            )
                             try:
                                 Peer.all_packet_timestamps = True
                                 Peer.packet_timestamp = int(time.time())
@@ -2411,62 +2414,63 @@ async def qualify_native_browser(
                                 }
                                 await telemetry.async_refresh()
                                 await ready(
-                                    f"return !!p?.shadowRoot.querySelector({selector})"
-                                    " && !p.pending;"
+                                    f"const input=p?.shadowRoot.querySelector({selector});"
+                                    "return !!input&&!input.disabled&&input.value==='Auto';"
                                 )
                                 Peer.offer_waiting.clear()
                                 Peer.offer_release.clear()
-                                with (
-                                    patch.object(
-                                        api, "set_relay_mode", new=hold_browser_command
-                                    ),
-                                    patch(
-                                        "custom_components.deltasol.parameters."
-                                        "SESSION_GAP_SECONDS",
-                                        1.5,
-                                    ),
-                                ):
-                                    try:
-                                        assert await panel(
-                                            f"const input=p.shadowRoot.querySelector({selector});"
-                                            "input.value='On';"
-                                            f"p.shadowRoot.querySelector({apply}).click();"
-                                            "return true;"
-                                        )
-                                        assert await asyncio.to_thread(
-                                            Peer.offer_waiting.wait, 10
-                                        )
-                                        assert await panel("return p.pending;")
-                                        Peer.snapshot_timestamp += 55
-                                        await asyncio.wait_for(
-                                            telemetry.async_refresh(), timeout=3
-                                        )
-                                        assert telemetry.last_update_success
-                                        assert telemetry.stale_http_keys
-                                        await panel(
-                                            "p.shadowRoot.querySelector("
-                                            "'[data-tab=engineering]').click();"
-                                            "return true;"
-                                        )
-                                        async with asyncio.timeout(7):
-                                            await ready(
-                                                "return p.pending && !!p.report && "
-                                                "p.tab==='engineering' && "
-                                                f"p.report.parameter_access.relays[{json.dumps(relay_key)}]"
-                                                ".command_identity_current===false;"
-                                            )
-                                        assert getattr(Peer, peer_attribute) == 2
-                                        assert (
-                                            Peer.writes,
-                                            Peer.saves,
-                                            Peer.bulk_saves,
-                                        ) == mutations
-                                    finally:
-                                        Peer.offer_release.set()
-                                    await ready(
-                                        "return !p.pending && "
-                                        f"p._hass.states[{target}]?.state==='On';"
+                                # Hold an actual peer offer before submitting
+                                # the UI command. Whether the occupied grant
+                                # is a routine read or the command itself, the
+                                # user must still see pending, no mutation and
+                                # a responsive independent Engineering view.
+                                Peer.hold_next_offer = True
+                                try:
+                                    assert await panel(
+                                        f"const input=p.shadowRoot.querySelector({selector});"
+                                        "input.value='On';"
+                                        f"p.shadowRoot.querySelector({apply}).click();"
+                                        "return true;"
                                     )
+                                    assert await asyncio.to_thread(
+                                        Peer.offer_waiting.wait, 10
+                                    ), "No held offer at independent peer"
+                                    assert await panel(f"return !!({busy});")
+                                    Peer.snapshot_timestamp += 55
+                                    await asyncio.wait_for(
+                                        telemetry.async_refresh(), timeout=3
+                                    )
+                                    await panel(
+                                        "p.shadowRoot.querySelector("
+                                        "'[data-tab=engineering]').click();"
+                                        "return true;"
+                                    )
+                                    await ready(
+                                        "return !!p?.shadowRoot.querySelector("
+                                        "'[data-disclosure=transport] pre');",
+                                        timeout=7,
+                                    )
+                                    report = await panel(report_expression)
+                                    assert await panel(f"return !!({busy});")
+                                    assert report["telemetry"]["available"], report[
+                                        "telemetry"
+                                    ]
+                                    assert report["telemetry"]["stale_http_field_count"] > 0
+                                    binding = report["parameter_access"]["relays"][relay_key]
+                                    assert binding["command_identity_current"], binding
+                                    native = hass.states.get(relay_output)
+                                    assert native.attributes["command_identity_current"]
+                                    assert native.state in ("Auto", "unknown"), native
+                                    assert getattr(Peer, peer_attribute) == 2
+                                    assert (
+                                        Peer.writes,
+                                        Peer.saves,
+                                        Peer.bulk_saves,
+                                    ) == mutations
+                                finally:
+                                    Peer.offer_release.set()
+                                await ready(f"return !({busy});")
+                                assert hass.states.get(relay_output).state == "On"
                                 assert getattr(Peer, peer_attribute) == 4
                                 assert Peer.writes == mutations[0] + 1
                                 await panel(
@@ -2474,31 +2478,27 @@ async def qualify_native_browser(
                                     "'[data-tab=outputs]').click();return true;"
                                 )
                                 await ready(
-                                    f"return !!p?.shadowRoot.querySelector({restore})"
-                                    " && !p.pending;"
+                                    f"const input=p?.shadowRoot.querySelector({selector});"
+                                    f"const restore=p?.shadowRoot.querySelector({restore});"
+                                    "return input?.value==='On'&&restore&&!restore.disabled;"
                                 )
-                                # The write completed while renewal was held.
-                                # Stale target identity still prevents dispatch.
+                                # The peer still withholds renewal. Stable
+                                # target identity admits a second real command.
                                 assert Peer.post_write_renewal["renewed"] == 0
                                 Peer.snapshot_timestamp += 55
                                 await telemetry.async_refresh()
-                                assert telemetry.stale_http_keys
-                                revision = telemetry.http_revision
+                                packet_before = Peer.packet_timestamp
                                 assert await panel(
                                     f"p.shadowRoot.querySelector({restore}).click();"
                                     "return true;"
                                 )
-                                async with asyncio.timeout(30):
-                                    while telemetry.http_revision <= revision:
-                                        await asyncio.sleep(0.01)
-                                assert getattr(Peer, peer_attribute) == 4
-                                assert Peer.writes == mutations[0] + 1
-                                Peer.packet_timestamp = Peer.snapshot_timestamp + 1
-                                Peer.snapshot_timestamp = Peer.packet_timestamp
                                 await ready(
-                                    "return !p.pending && "
-                                    f"p._hass.states[{target}]?.state==='Auto';"
+                                    f"const input=p?.shadowRoot.querySelector({selector});"
+                                    f"return !({busy})&&input?.value==='Auto'&&!input.disabled;",
+                                    timeout=30,
                                 )
+                                assert hass.states.get(relay_output).state == "Auto"
+                                assert Peer.packet_timestamp == packet_before
                                 assert getattr(Peer, peer_attribute) == 2
                                 assert (
                                     Peer.writes,
@@ -8116,6 +8116,8 @@ async def native_legacy_command_history(hass, entry, registry, excluded):
 
 async def native_temperature_fallback(hass, entry, registry):
     """DS-REL-01/03/04: shared exact HTTP/VBus identity and recovery journey."""
+    from homeassistant.exceptions import HomeAssistantError
+
     await native_diagnostics_topology(hass, entry, registry)
     # Missing temperature in a healthy HTTP snapshot, with a live
     # controller packet still present. Exercise the real fallback
@@ -8417,6 +8419,22 @@ async def native_temperature_fallback(hass, entry, registry):
         await relay.async_refresh()
         assert Peer.temperature_reads == before
         assert hass.states.get(sensor).state == "unavailable"
+        # A real identity loss, unlike delayed packets, must close command
+        # admission. Exercise the native service without a peer mutation.
+        control = registry.async_get_entity_id("select", "deltasol", SELECT_UID)
+        assert control and hass.states.get(control).state == "unavailable"
+        wanted = "Off" if Peer.mode == 2 else "Auto"
+        try:
+            await hass.services.async_call(
+                "select",
+                "select_option",
+                {"entity_id": control, "option": wanted},
+                blocking=True,
+            )
+        except HomeAssistantError:
+            pass  # HA may reject an unavailable native entity directly.
+        assert hass.states.get(control).state == "unavailable"
+        assert (Peer.writes, Peer.saves, Peer.bulk_saves) == mutations
         Peer.deny_http = False
         Peer.deny_http_data = False
         Peer.packet_timestamp = Peer.snapshot_timestamp + 1
@@ -10500,8 +10518,6 @@ async def native_priority_control_recovery(hass, entry, registry, uid):
     assert uid in (MAIN_R1_UID, EM_UID)
     from datetime import UTC, datetime
 
-    from homeassistant.exceptions import HomeAssistantError
-
     from custom_components.deltasol.parameters import SESSION_FAILURE_GAPS
 
     runtime = entry.runtime_data
@@ -10652,18 +10668,11 @@ async def native_priority_control_recovery(hass, entry, registry, uid):
                 assert all(
                     scope and scope.recovery_relays == expected for scope in scopes[1:]
                 ), scopes
-                assert (
-                    hass.states.get(manual).attributes["command_identity_current"]
-                    is False
-                )
-                # No command may be sent while the gateway cannot supply
-                # fresh ownership evidence, despite a live VBus readback.
-                try:
-                    await set_mode(manual, "Auto")
-                except HomeAssistantError:
-                    pass
-                else:
-                    raise AssertionError("Stale identity authorized a write")
+                # The verified priority readback restores this binding
+                # independently of the still-cached HTTP packet. A sibling
+                # without recovered evidence must remain unavailable.
+                native = hass.states.get(manual)
+                assert native.attributes["command_identity_current"], native
                 assert (Peer.writes, Peer.saves, Peer.bulk_saves) == mutations
                 async with asyncio.timeout(90):
                     while (
@@ -10682,15 +10691,10 @@ async def native_priority_control_recovery(hass, entry, registry, uid):
                 )
                 assert hass.states.get(sibling).state == "Auto"
                 assert (Peer.writes, Peer.saves, Peer.bulk_saves) == mutations
-                # Make a fresh packet available at the peer, not in HA.
-                # The explicit action must itself refresh identity and obtain
-                # actual native write/readback; no artificial fresh snapshot.
-                revision = telemetry.http_revision
-                Peer.packet_timestamp = Peer.snapshot_timestamp + 1
-                Peer.snapshot_timestamp = Peer.packet_timestamp
-                # Preserve the stale-identity rejection above. Only after
-                # the explicitly renewed preflight and real write may the
-                # peer offer the separate post-release renewal.
+                # Prove the recovered binding can perform an explicit
+                # Auto with unchanged HTTP packet evidence. Keep the
+                # autonomous recovery/no-replay gate above separate.
+                packet_before = Peer.packet_timestamp
                 Peer.post_write_renewal = {
                     "mutations": mutations,
                     "waiting": False,
@@ -10700,7 +10704,7 @@ async def native_priority_control_recovery(hass, entry, registry, uid):
                 }
                 await set_mode(manual, "Auto")
                 assert Peer.post_write_renewal["renewed"] == 0
-                assert telemetry.http_revision > revision
+                assert Peer.packet_timestamp == packet_before
                 assert Peer.writes == mutations[0] + 1
                 Peer.post_write_renewal["hold"] = False
                 await telemetry.async_refresh()

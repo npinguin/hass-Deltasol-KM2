@@ -127,6 +127,8 @@ Owner direction (7 December): native coordinators and entities alone own refresh
 
 **1.3.19 BASIC TEST — owner-authorized field increment (7 December).** Package the current native/UX status, command reconciliation and verified HTTP cadence corrections with the existing source regression and exact package gate. The first public-interface recovery and Chromium journeys are migrated; further black-box migration, residual unavailable-reason projection, complete native lifecycle/comparative qualification and physical acceptance remain open under #19/#5/#10. This is a source-tested functional increment, not a fully qualified or stable release; no disabled controls, altered entity IDs, new store or bypass of live write verification. Retain the previous published artifact for field rollback. No manual publication outside the existing version-locked pipeline.
 
+**Full qualification test alignment (1.3.19).** The browser harness establishes an explicit disposable CDP page and navigates to the fixture; it must report startup/transport failures separately from application assertions. Native pending-action and priority-recovery journeys observe stale HTTP independently from a valid VBus binding. A successful current readback must permit the subsequent explicit Auto command without a synthetic HTTP renewal; a genuinely missing current controller or gateway outage remains fail-closed. Preserve actual peer mutation counts, sibling recovery, no replay, original timing budgets and published package bytes. Use native HA state and user-visible browser controls/diagnostics for assertions; private state is diagnostic evidence, not the acceptance contract.
+
 ## Features
 
 <details>
