@@ -869,9 +869,9 @@ class VBusSession:
         return result.index or None
 
     @contextmanager
-    def read_only_lookup_cache(self):
-        """Reuse verified index mappings only within this read-only grant."""
-        self._read_lookup_cache = {}
+    def read_only_lookup_cache(self, verified=None):
+        """Reuse exact mappings, never values, in one owner-held transaction."""
+        self._read_lookup_cache = {} if verified is None else verified
         try:
             yield
         finally:
