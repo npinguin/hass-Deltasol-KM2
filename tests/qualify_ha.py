@@ -605,6 +605,8 @@ class Peer:
     drop_relay_response = False
     silence_relay_response = False
     drop_next_offer = False
+    deny_offers = False
+    denied_offers = 0
     hold_next_offer = False
     offer_waiting = threading.Event()
     offer_release = threading.Event()
@@ -814,6 +816,9 @@ class VBusHandler(socketserver.StreamRequestHandler):
         if self.rfile.readline() != b"DATA\r\n":
             return
         self.wfile.write(b"+OK\r\n")
+        if Peer.deny_offers:
+            Peer.denied_offers += 1
+            return
         if Peer.drop_next_offer:
             Peer.drop_next_offer = False
             return
@@ -888,6 +893,9 @@ class VBusHandler(socketserver.StreamRequestHandler):
             if not frame:
                 return
             if not self.granted:
+                if Peer.deny_offers:
+                    Peer.denied_offers += 1
+                    return
                 self._acquire_grant()
             assert len(frame) == 16 and frame[0] == 170
             assert sum(frame[1:]) & 127 == 127
@@ -9587,6 +9595,7 @@ async def native_failed_action_recovery(
     from aiohttp import ClientSession
     from homeassistant.auth.const import GROUP_ID_ADMIN
     from homeassistant.exceptions import HomeAssistantError
+    from homeassistant.helpers import entity_registry as er
 
     runtime = entry.runtime_data
     relay = vbus_owner(runtime)
@@ -9602,26 +9611,23 @@ async def native_failed_action_recovery(
         | {SELECT_UID, EM_UID, unit_uid}
     )
 
-    async def require_recovery():
+    async def require_recovery(values):
+        """Wait for unchanged public values, without requesting a refresh."""
+        def read_states():
+            return {
+                entity_id: state.state if (state := hass.states.get(entity_id)) else None
+                for entity_id in values
+            }
+
         try:
-            await await_native_control_recovery(relay, expected, timeout=30)
+            async with asyncio.timeout(30):
+                while read_states() != values:
+                    await asyncio.sleep(0.1)
         except TimeoutError as error:
-            missing = expected - (
-                relay.data.capabilities.keys() | relay.data.configuration.keys()
-            )
             raise AssertionError(
-                "Native command recovery incomplete",
-                {
-                    "missing": sorted(missing),
-                    "control_recovery": relay._control_recovery,
-                    "pending_relays": sorted(relay._pending_relay_recovery),
-                    "transport": relay.api.parameter_transport_health(),
-                },
+                "Native controls did not recover autonomously",
+                {"expected": values, "actual": read_states()},
             ) from error
-        assert entry.runtime_data is runtime
-        assert relay.telemetry.last_update_success
-        assert hass.states.get(em).state == "Auto"
-        assert hass.states.get(display).state == "°C"
 
     async def set_mode(entity_id, option):
         state = hass.states.get(entity_id)
@@ -9643,34 +9649,52 @@ async def native_failed_action_recovery(
             Peer.settings[60],
         )
 
-    await require_recovery()
-    assert hass.states.get(select).state == "Off"
+    # The independently known fixture values must be present before the fault.
+    await require_recovery({select: "Off", em: "Auto", display: "°C"})
     assert Peer.mode == 0 and Peer.settings[60] == 0
+    # A pre-fault native cohort is an observable preservation baseline, not
+    # a list obtained from a private coordinator or its discovery result.
+    before_states = {
+        row.entity_id: state.state
+        for row in er.async_entries_for_config_entry(registry, entry.entry_id)
+        if row.platform == "deltasol"
+        and row.disabled_by is None
+        and row.domain in ("select", "number", "switch", "text")
+        and (state := hass.states.get(row.entity_id)) is not None
+        and state.state not in ("unknown", "unavailable")
+    }
+    assert {select, em, display} <= before_states.keys()
     mutations = (Peer.writes, Peer.saves, Peer.bulk_saves)
-    api = relay.api
-    set_relay_mode = api.set_relay_mode
-
-    def drop_action_offer(*args, **kwargs):
-        Peer.drop_next_offer = True
-        return set_relay_mode(*args, **kwargs)
-
-    with patch.object(api, "set_relay_mode", new=drop_action_offer):
+    denied = Peer.denied_offers
+    # The network peer withholds new grants for the duration of the request.
+    # Background traffic cannot accidentally consume a one-shot fault.
+    Peer.deny_offers = True
+    try:
         try:
             await set_mode(select, "Auto")
         except HomeAssistantError:
             pass
         else:
             raise AssertionError("Failed acquisition reported success")
-    assert not Peer.drop_next_offer
+        assert Peer.denied_offers > denied, "No independent grant fault observed"
+        assert (Peer.writes, Peer.saves, Peer.bulk_saves) == mutations
+        assert Peer.mode == 0
+        observed = hass.states.get(select)
+        assert observed.state in ("Off", "unknown", "unavailable"), observed
+        if observed.state == "unknown":
+            # A retained, verified command binding is not a current mode.
+            assert observed.attributes["command_identity_current"] is True
+            assert observed.attributes["last_observed_mode"] == "Off"
+    finally:
+        Peer.deny_offers = False
+    await require_recovery(before_states)
     assert (Peer.writes, Peer.saves, Peer.bulk_saves) == mutations
-    assert Peer.mode == 0
-    assert hass.states.get(select).state in ("Off", "unavailable")
-    # A recovered sibling relay is not evidence that static settings are
-    # live. Require the exact pre-fault cohort within the original 30s gate.
-    # No forced refresh, extra write attempt, or renewed historical authority.
-    await require_recovery()
-    assert hass.states.get(select).state == "Off"
-    assert (Peer.writes, Peer.saves, Peer.bulk_saves) == mutations
+    print(
+        f"NATIVE_BLACK_BOX grant rejection and recovery PASS count={len(before_states)}",
+        flush=True,
+    )
+    api = relay.api
+    set_relay_mode = api.set_relay_mode
 
     # Hold the real command's bus acquisition, not an artificial UI promise.
     # The independent HTTP coordinator and HA loop must remain available.
@@ -12423,6 +12447,7 @@ def qualification_peer_state():
     assert not Peer.deny and not Peer.deny_http and not Peer.deny_http_data
     assert not Peer.failed_release_sessions and not Peer.silent_offers
     assert not Peer.hold_next_offer and not Peer.drop_next_offer
+    assert not Peer.deny_offers
     assert not Peer.drop_discovery_response and not Peer.drop_relay_response
     assert not Peer.silence_relay_response and not Peer.release_silence
     assert not Peer.release_other_first and not Peer.release_offer_after_write
