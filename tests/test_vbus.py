@@ -1196,9 +1196,7 @@ class VBusTests(unittest.TestCase):
         session.single_release = True
         with patch.object(vbus, "monotonic", side_effect=lambda: now):
             with session.bus(ADDRESS):
-                self.assertEqual(
-                    session.write_verified(ADDRESS, 2173, 2, 12345), 2
-                )
+                self.assertEqual(session.write_verified(ADDRESS, 2173, 2, 12345), 2)
             self.assertEqual(session.write_acknowledgements, 1)
             self.assertEqual(session.verified_writes, 1)
             self.assertEqual(session.release_attempts, 1)
@@ -1207,14 +1205,10 @@ class VBusTests(unittest.TestCase):
             if offer_arrives:
                 with session.bus(ADDRESS):
                     self.assertEqual(session.read(ADDRESS, 2173), 2)
-                self.assertEqual(
-                    session.acquisition_stats["non_offer_datagrams"], 1
-                )
+                self.assertEqual(session.acquisition_stats["non_offer_datagrams"], 1)
                 self.assertAlmostEqual(session.phase_seconds["acquire"], 36)
                 self.assertAlmostEqual(session.phase_seconds["release"], 13)
-                self.assertEqual(
-                    session.release_confirmation, "controller_live_packet"
-                )
+                self.assertEqual(session.release_confirmation, "controller_live_packet")
             else:
                 with (
                     self.assertRaisesRegex(
