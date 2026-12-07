@@ -669,7 +669,7 @@ const CALIBRATION_COPY={
     "Last verified profile": "Laatst geverifieerd profiel",
     "Next recalibration": "Volgende herkalibratie",
     "Previous verified polling": "Vorig geverifieerd pollinginterval",
-    "Calibration result": "Herkalibratieresultaat",
+    "Last calibration result": "Laatste herkalibratieresultaat",
     "Effective cooldown": "Effectieve cooldown",
     "Effective background gap": "Effectieve achtergrondpauze",
     "TCP idle timeout": "TCP-idletimeout",
@@ -709,7 +709,7 @@ const CALIBRATION_COPY={
     "Last verified profile": "Dernier profil vérifié",
     "Next recalibration": "Prochain étalonnage",
     "Previous verified polling": "Intervalle précédent vérifié",
-    "Calibration result": "Résultat de l’étalonnage",
+    "Last calibration result": "Dernier résultat de l’étalonnage",
     "Effective cooldown": "Pause effective",
     "Effective background gap": "Pause de fond effective",
     "TCP idle timeout": "Délai TCP inactif",
@@ -749,7 +749,7 @@ const CALIBRATION_COPY={
     "Last verified profile": "Letztes geprüftes Profil",
     "Next recalibration": "Nächste Kalibrierung",
     "Previous verified polling": "Vorheriges geprüftes Abfrageintervall",
-    "Calibration result": "Kalibrierungsergebnis",
+    "Last calibration result": "Letztes Kalibrierungsergebnis",
     "Effective cooldown": "Effektive Wartezeit",
     "Effective background gap": "Effektive Hintergrundpause",
     "TCP idle timeout": "TCP-Leerlaufzeit",
@@ -789,7 +789,7 @@ const CALIBRATION_COPY={
     "Last verified profile": "Ultimo profilo verificato",
     "Next recalibration": "Prossima calibrazione",
     "Previous verified polling": "Intervallo precedente verificato",
-    "Calibration result": "Risultato della calibrazione",
+    "Last calibration result": "Ultimo risultato della calibrazione",
     "Effective cooldown": "Pausa effettiva",
     "Effective background gap": "Pausa in background effettiva",
     "TCP idle timeout": "Timeout TCP inattivo",
@@ -1519,7 +1519,7 @@ class ResolDashboard extends HTMLElement {
       let body=line(this.t("status"),state?.state);
       if(row.role==="http_communication"){
         body+=rates(a)+metric(a,"Effective polling","effective_poll_interval_seconds"," s")+metric(a,"Average response","average_duration_seconds"," s");
-        const calibration=metric(a,"Calibration","timing_status")+metric(a,"Calibration result","last_recalibration_result")+dateLine("Last recalibration",a.last_recalibration_at)+dateLine("Last verified profile",a.last_verified_at)+dateLine("Next recalibration",a.next_recalibration_at);
+        const calibration=metric(a,"Calibration","timing_status")+metric(a,"Last calibration result","last_recalibration_result")+dateLine("Last recalibration",a.last_recalibration_at)+dateLine("Last verified profile",a.last_verified_at)+dateLine("Next recalibration",a.next_recalibration_at);
         let technical=metric(a,"Previous verified polling","previous_verified_interval_seconds"," s")+[["Minimum polling (0 = automatic)","desired_poll_interval_seconds"," s"],["Actual request spacing","last_spacing_seconds"," s"],["Last response","last_duration_seconds"," s"],["Maximum response","maximum_duration_seconds"," s"],["Successful polls","successful_polls"],["Failed polls","failed_polls"],["Last successful poll","last_success_at"],["Last error","last_error"],["Recovery reason","recovery_reason"],["Reported fields","reported_field_count"],["Relevant fields","relevant_field_count"],["Unobserved module fields","unobserved_module_field_count"],["Cached relevant fields","cached_relevant_field_count"],["Maximum reported packet age","maximum_reported_packet_age_seconds"," s"],["Recommended polling","recommended_poll_interval_seconds"," s"],["Recommendation evidence","recommendation_status"],["Comparable normal polling windows","comparable_poll_windows"]].map(([label,key,unit])=>metric(a,label,key,unit)).join("");
         if(a.renewal_evidence)technical+=line("Sampled packets",a.renewal_evidence.compared_packets)+line("Renewed packets",a.renewal_evidence.renewed_packets)+line("Minimum sampled timestamp advance",a.renewal_evidence.minimum_advance_seconds," s")+line("Maximum sampled timestamp advance",a.renewal_evidence.maximum_advance_seconds," s");
         if(Object.keys(a.module_presence||{}).length)technical+='<h3>'+escape(this.t("Module presence"))+'</h3>'+Object.entries(a.module_presence).map(([address,status])=>line(address,status)).join("");
@@ -1545,7 +1545,7 @@ class ResolDashboard extends HTMLElement {
         technical+=metric(timing,"Effective cooldown","cooldown_seconds"," s")+metric(timing,"Effective background gap","effective_background_gap_seconds"," s")+(timing.connection_retention==="per_grant"?"":metric(timing,"TCP idle timeout","idle_seconds"," s"))+metric(a,"Effective batch limit","capture_batch_limit");
         body+=details(row,rateDetails(a)+metric(a,"Batch limit source","capture_batch_source")+technical);
       }else if(row.role==="vbus_performance"){
-        body+=metric(a,"Calibration result","last_recalibration_result")+dateLine("Last verified profile",a.last_verified_at);
+        body+=metric(a,"Last calibration result","last_recalibration_result")+dateLine("Last verified profile",a.last_verified_at);
         const technical=metric(a,"Calibration","commissioning_status")+dateLine("Last recalibration",a.last_recalibration_at)+dateLine("Next recalibration",a.next_due)+metric(a,"Latest attempt applied","last_recalibration_applied")+dateLine("Rejected profile",a.rejected_timing_at)+[["Periodic","periodic"],["Wait reason","wait_reason"],["Active samples","active_sample_count"],["Comparable context","comparable"],["Comparison evidence","comparison_status"]].map(([label,key])=>metric(a,label,key)).join("");
         body+=details(row,technical+'<h3>'+escape(this.t("Latest benchmark"))+'</h3>'+stageTable(a.latest)+'<h3>'+escape(this.t("Previous benchmark"))+'</h3>'+stageTable(a.previous),"Calibration");
         const button=rows.find(item=>item.role==="vbus_performance_test"&&item.kind==="button");
