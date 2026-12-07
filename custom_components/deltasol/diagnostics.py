@@ -369,9 +369,7 @@ def controller_discovery_summary(runtime, target):
                 "index": index,
                 "type": kind,
                 "status": (
-                    "catalog_declared"
-                    if options is None and row is None
-                    else status
+                    "catalog_declared" if options is None and row is None else status
                 ),
                 "raw_value": raw,
                 "decoded_value": decoded,
