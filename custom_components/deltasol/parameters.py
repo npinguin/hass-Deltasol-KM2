@@ -898,6 +898,28 @@ class RelayDiscovery:
             **self.configuration,
         }
 
+    def command_binding(self, uid):
+        """Known mapping for live verification; never a cached value authority."""
+        cap = self.known_relays.get(uid) or self.known_settings.get(uid)
+        if (
+            cap is None
+            or cap.controller != self.controller
+            or cap.changeset != self.changeset
+        ):
+            return None
+        if isinstance(cap, RelayCapability):
+            if self.group_status.get(cap.group.key) == "not_registered_or_present":
+                return None
+        elif self.property_reasons.get(cap.setting.name) in (
+            "inactive",
+            "layout_mismatch",
+            "not_resolved",
+            "read_refused",
+            "monitoring_disabled",
+        ):
+            return None
+        return cap
+
     def recovery_relay_batch(self, requested, inventory):
         """Keep exact manual priority; bound other recovery to one live device."""
         known = self.known_relays
