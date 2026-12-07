@@ -1579,19 +1579,32 @@ class HttpHandler(BaseHTTPRequestHandler):
                 and self.server.server_port == 18080
                 and not Peer.owner.locked()
                 and Peer.packet_timestamp is not None
-                and mutations != renewal["mutations"]
             ):
-                if not renewal["waiting"]:
-                    renewal["waiting"] = True
-                    renewal["grants"] = Peer.grants
-                    renewal["cached"] += 1
-                    Peer.snapshot_timestamp += 1
-                elif not renewal.get("hold"):
-                    renewal["waiting"] = False
-                    renewal["mutations"] = mutations
-                    renewal["renewed"] += 1
-                    Peer.packet_timestamp = Peer.snapshot_timestamp + 1
-                    Peer.snapshot_timestamp = Peer.packet_timestamp
+                if mutations != renewal["mutations"]:
+                    if not renewal["waiting"]:
+                        renewal["waiting"] = True
+                        renewal["grants"] = Peer.grants
+                        renewal["cached"] += 1
+                        Peer.snapshot_timestamp += 1
+                    elif not renewal.get("hold"):
+                        renewal["waiting"] = False
+                        renewal["mutations"] = mutations
+                        renewal["renewed"] += 1
+                        Peer.packet_timestamp = Peer.snapshot_timestamp + 1
+                        Peer.snapshot_timestamp = Peer.packet_timestamp
+                        renewal["renewed_at"] = time.monotonic()
+                elif renewal["renewed"] and not renewal.get("hold"):
+                    # After the deliberate cached window, the independent
+                    # controller resumes broadcasting. Do not freeze the
+                    # first renewed packet until another parameter mutation.
+                    # Advance its existing gateway epoch by elapsed time,
+                    # not by the number of HTTP requests or HA's wall clock.
+                    elapsed = int(time.monotonic() - renewal["renewed_at"])
+                    if elapsed > 0:
+                        Peer.packet_timestamp += elapsed
+                        Peer.snapshot_timestamp = Peer.packet_timestamp
+                        renewal["renewed_at"] += elapsed
+                        renewal["renewed"] += 1
             result = {
                 "headers": [
                     {
@@ -10786,6 +10799,8 @@ async def native_priority_control_recovery(hass, entry, registry, uid):
                         telemetry.unobserved_module_keys
                     ),
                 }
+                assert Peer.post_write_renewal["renewed"] > 0
+                assert Peer.packet_timestamp > packet_before
                 assert Peer.writes == mutations[0] + 1
                 assert not telemetry.stale_http_keys
                 assert telemetry.update_interval == original_interval
