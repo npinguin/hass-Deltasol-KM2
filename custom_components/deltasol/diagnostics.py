@@ -250,6 +250,59 @@ def controller_discovery_summary(runtime, target):
                 ),
             }
 
+    input_registry = {}
+    input_catalog_status = (
+        snapshot.input_catalog_status if exact_layout else "not_confirmed"
+    )
+    if exact_layout:
+        for name, (slot, index, physical, kind, options) in snapshot.input_layout.items():
+            entry = input_registry.setdefault(
+                slot,
+                {
+                    "source_status": (
+                        "virtual_slot"
+                        if slot.startswith("virtual/")
+                        else "mapping_unconfirmed"
+                    ),
+                    "physical_group": None,
+                    "physical_port": None,
+                    "definitions": {},
+                },
+            )
+            if physical is not None:
+                entry["physical_group"] = physical
+                entry["physical_port"] = "input/" + slot.split("/")[1]
+                entry["source_status"] = source_status[physical]
+            evidence = snapshot.input_roles.get(name)
+            row, stamp = evidence or (None, None)
+            raw = (
+                row.value
+                if row is not None and row.status == "read" and row.index == index
+                else None
+            )
+            entry["definitions"][name] = {
+                "index": index,
+                "type": kind,
+                "status": row.status if row is not None else "catalog_declared",
+                "raw_value": raw,
+                "configured_type": options.get(raw),
+                "type_status": (
+                    "configured_type_observed"
+                    if raw in options
+                    else "type_unclassified"
+                    if raw is not None
+                    else "not_confirmed"
+                ),
+                "observed_at": stamp.isoformat() if stamp else None,
+                "evidence": (
+                    "historical"
+                    if input_catalog_status != "catalog_verified" and evidence
+                    else "catalog_verified"
+                    if input_catalog_status == "catalog_verified"
+                    else "catalog_unavailable"
+                ),
+            }
+
     def group_details(group):
         source = source_status[group.key]
         limits, declared = (
@@ -291,6 +344,11 @@ def controller_discovery_summary(runtime, target):
                 port = ports.get(record["physical_port"])
                 if port is not None:
                     port["native_output_slot"] = slot
+        for slot, record in input_registry.items():
+            if record["physical_group"] == group.key:
+                port = ports.get(record["physical_port"])
+                if port is not None:
+                    port["native_input_slot"] = slot
         for port in ports.values():
             port["observation_status"] = (
                 "source_unavailable"
@@ -386,6 +444,8 @@ def controller_discovery_summary(runtime, target):
         "protocol_capability": protocol,
         "module_registry": module_registry,
         "output_registry": output_registry,
+        "input_catalog_status": input_catalog_status,
+        "input_registry": input_registry,
         "groups": {group.key: group_details(group) for group in profile.groups},
     }
 

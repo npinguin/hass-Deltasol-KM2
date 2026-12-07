@@ -1128,10 +1128,11 @@ class ParameterTests(unittest.TestCase):
         self.assertEqual(first.output_cursor, 6)
         self.session.read_parameter_observations.reset_mock()
         self.session.post_write_recovery = True
-        roles, cursor = parameters.read_output_roles(
-            self.session, first.profile, first.changeset, first
+        hardware = parameters.read_hardware_registry(
+            self.session, first.profile, first.changeset, None, first
         )
-        self.assertEqual((roles, cursor), (first.output_roles, first.output_cursor))
+        self.assertEqual(hardware["output_roles"], first.output_roles)
+        self.assertEqual(hardware["output_cursor"], first.output_cursor)
         self.session.read_parameter_observations.assert_not_called()
         self.session.post_write_recovery = False
         self.assertEqual(first.output_roles["virtual/R1"][0].value, 0x103)
@@ -1154,6 +1155,90 @@ class ParameterTests(unittest.TestCase):
         self.session.read.return_value = 12345
         other = self.api.discover(telemetry(), previous=latest)
         self.assertFalse(other.output_roles)
+        self.session.write_verified.assert_not_called()
+
+    def test_native_input_registry_uses_catalogue_and_shared_read_budget(self):
+        from importlib import import_module
+
+        catalogue = import_module(f"{PACKAGE}.catalog")
+        source = catalogue.CATALOG_SOURCES[0]
+        profile = parameters.PROFILES[0]
+        selector_meta = {
+            "rpt_storage": "preferences",
+            "size_bytes": 1,
+            "value_text": [{"value": "3", "id": "Pt1000"}],
+        }
+        temperature_meta = {
+            "rpt_storage": "volatile",
+            "compound_ref": "Sensor_Regler_S1_Wert",
+            "storeFactor": "0.1",
+            "type_chain": ("TemperatureCelsiusSensor",),
+        }
+        definitions = (
+            catalogue.Definition(
+                "Sensor_Regler_S1_Wert_C", 225, "volatile", "TemperatureCelsiusSensor",
+                temperature_meta,
+            ),
+            catalogue.Definition(
+                "Sensor_Regler_S1_Typ", 223, "preferences", "InputType", selector_meta
+            ),
+            catalogue.Definition(
+                "Sensor_Virtuell_S1_Typ", 1500, "preferences", "InputType", selector_meta
+            ),
+            catalogue.Definition(
+                "Sensor_Modul3_S1_Typ", 1600, "preferences", "InputType", selector_meta
+            ),
+            catalogue.Definition(
+                "Sensor_Regler_S2_Typ",
+                240,
+                "preferences",
+                "InputType",
+                selector_meta,
+                "ambiguous_hash",
+            ),
+        )
+        catalog = catalogue.Catalog(source.digest, definitions, source)
+        self.session.read.return_value = profile.configuration_changeset
+        self.values.update(
+            {
+                "Sensor_Regler_S1_Typ": (223, 3),
+                "Sensor_Virtuell_S1_Typ": (1500, 99),
+                "Sensor_Modul3_S1_Typ": (1599, 3),
+            }
+        )
+        hardware = parameters.read_hardware_registry(
+            self.session, profile, profile.configuration_changeset, catalog
+        )
+        self.assertEqual(hardware["input_catalog_status"], "catalog_verified")
+        self.assertEqual(len(hardware["input_layout"]), 4)
+        self.assertEqual(len(hardware["input_roles"]), 3)
+        self.assertEqual(len(hardware["output_roles"]), 3)
+        self.assertEqual(
+            hardware["input_layout"]["Sensor_Regler_S1_Wert_C"][2], "controller"
+        )
+        self.assertIsNone(hardware["input_layout"]["Sensor_Virtuell_S1_Typ"][2])
+        self.assertEqual(hardware["input_roles"]["Sensor_Regler_S1_Typ"][0].value, 3)
+        self.assertEqual(hardware["input_roles"]["Sensor_Virtuell_S1_Typ"][0].value, 99)
+        self.assertEqual(
+            hardware["input_roles"]["Sensor_Modul3_S1_Typ"][0].status,
+            "layout_mismatch",
+        )
+        self.session.read_parameter_observations.assert_called_once()
+        expected = self.session.read_parameter_observations.call_args.args[1]
+        self.assertEqual(len(expected), 6)
+        self.assertNotIn("Sensor_Regler_S1_Wert_C", expected)
+        previous = parameters.RelayDiscovery(profile, {}, {}, **hardware)
+        lost = parameters.read_hardware_registry(
+            self.session, profile, profile.configuration_changeset, None, previous
+        )
+        self.assertEqual(lost["input_catalog_status"], "catalog_unavailable")
+        self.assertEqual(lost["input_roles"], hardware["input_roles"])
+        self.assertEqual(len(lost["output_roles"]), 9)
+        rejected = parameters.read_hardware_registry(
+            self.session, profile, 12345, catalog, previous
+        )
+        self.assertFalse(rejected["input_roles"])
+        self.assertFalse(rejected["input_layout"])
         self.session.write_verified.assert_not_called()
 
     def test_exact_native_module_registry_is_independent_of_physical_sources(self):

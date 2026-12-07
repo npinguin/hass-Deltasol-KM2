@@ -1198,6 +1198,16 @@ class ResolDashboard extends HTMLElement {
         content+='<details data-disclosure="'+escape(JSON.stringify(["native-output-registry",row.entity_id,group]))+'"><summary>'+escape(group+" · "+read+"/"+slots.length+" "+this.t("read"))+'</summary>'+slots.map(([slot,record])=>'<h4>'+escape(slot)+'</h4>'+fields(record,{parameter:"Native parameter",index:"Reference index",status:"Observation status",raw_role:"Raw role",assignment_status:"Assignment status",role:"Role",instance:"Instance",physical_address:"Mapped physical address",physical_port:"Mapped physical port",source_status:"Physical source",observed_at:"Last observation"})).join("")+'</details>';
       }
     }
+    if(hardware.input_catalog_status){
+      content+='<h3>'+escape(this.t("Native input registry"))+'</h3>'+line("Catalogue status",hardware.input_catalog_status);
+      const groups={};
+      for(const [slot,record] of Object.entries(hardware.input_registry||{})){
+        (groups[slot.split("/")[0]]??=[]).push([slot,record]);
+      }
+      for(const [group,slots] of Object.entries(groups)){
+        content+='<details data-disclosure="'+escape(JSON.stringify(["native-input-registry",row.entity_id,group]))+'"><summary>'+escape(group+" · "+slots.length)+'</summary>'+slots.map(([slot,record])=>'<h4>'+escape(slot)+'</h4>'+fields(record,{physical_port:"Mapped physical port",source_status:"Physical source"})+Object.entries(record.definitions||{}).map(([name,value])=>line(name,value.status)+fields(value,{index:"Reference index",type:"Native type",raw_value:"Raw value",configured_type:"Configured type",type_status:"Type status",evidence:"Evidence",observed_at:"Last observation"})).join("")).join("")+'</details>';
+      }
+    }
     for(const [name,group] of Object.entries(hardware.groups||{})){
       content+='<h3>'+escape(name+" / "+group.address)+'</h3>'+fields(group,{source_status:"Source presence",registration_status:"Registration status",relay_slots:"Relay slots"});
       if(Object.keys(group.profile_port_limits||{}).length)content+='<h4>'+escape(this.t("Profile port limits"))+'</h4>'+inventory(group.profile_port_limits);

@@ -225,6 +225,7 @@ class DashboardTests(unittest.TestCase):
         )
         projected = project(runtime, controller)
         outputs = projected["output_registry"]
+        self.assertEqual(projected["input_catalog_status"], "not_confirmed")
         self.assertEqual(
             projected["groups"]["controller"]["ports"]["output/R1"][
                 "native_output_slot"
@@ -243,6 +244,50 @@ class DashboardTests(unittest.TestCase):
         self.assertIsNone(outputs["analog/A1"]["physical_address"])
         self.assertIsNone(outputs["M3/R1"]["physical_address"])
         self.assertEqual(outputs["virtual/R6"]["status"], "not_confirmed")
+        relay.data = replace(
+            relay.data,
+            input_catalog_status="catalog_verified",
+            input_layout={
+                "Sensor_Regler_S1_Wert_C": (
+                    "controller/S1", 225, "controller", "TemperatureCelsiusSensor", {}
+                ),
+                "Sensor_Regler_S1_Typ": (
+                    "controller/S1", 223, None, "InputType", {3: "Pt1000"}
+                ),
+                "Sensor_Virtuell_S1_Typ": (
+                    "virtual/S1", 1500, None, "InputType", {3: "Pt1000"}
+                ),
+            },
+            input_roles={
+                "Sensor_Regler_S1_Typ": (
+                    parameters.ParameterObservation(223, 3, "read"), stamp
+                ),
+                "Sensor_Virtuell_S1_Typ": (
+                    parameters.ParameterObservation(1500, 99, "read"), stamp
+                ),
+            },
+        )
+        inputs = project(runtime, controller)
+        self.assertEqual(
+            inputs["groups"]["controller"]["ports"]["input/S1"]["native_input_slot"],
+            "controller/S1",
+        )
+        configured = inputs["input_registry"]["controller/S1"]["definitions"][
+            "Sensor_Regler_S1_Typ"
+        ]
+        self.assertEqual(configured["configured_type"], "Pt1000")
+        virtual = inputs["input_registry"]["virtual/S1"]
+        self.assertIsNone(virtual["physical_port"])
+        self.assertEqual(
+            virtual["definitions"]["Sensor_Virtuell_S1_Typ"]["type_status"],
+            "type_unclassified",
+        )
+        relay.data = replace(relay.data, input_catalog_status="catalog_unavailable")
+        retained = project(runtime, controller)["input_registry"]["controller/S1"][
+            "definitions"
+        ]["Sensor_Regler_S1_Typ"]
+        self.assertEqual(retained["evidence"], "historical")
+        self.assertEqual(retained["observed_at"], stamp.isoformat())
         relay.last_update_success = False
         self.assertEqual(
             project(runtime, controller)["output_registry"]["virtual/R1"]["status"],

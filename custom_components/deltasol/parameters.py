@@ -22,6 +22,7 @@ from .bx_plus import (
     SETTINGS,
     WEEKLY_OWNERS,
     bx_plus_hardware_layout,
+    bx_plus_input_registry,
     bx_plus_output_registry,
     bx_plus_telemetry_binding,
     bx_plus_telemetry_parameter_candidates,
@@ -108,6 +109,7 @@ class ControllerProfile:
     hardware_layout: Callable | None = None
     additional_module_flags: tuple[tuple[str, tuple[tuple[str, int], ...]], ...] = ()
     native_output_registry: Callable | None = None
+    native_input_registry: Callable | None = None
 
     @property
     def module_registry(self):
@@ -244,6 +246,7 @@ PROFILES = (
         telemetry_route_role=bx_plus_telemetry_route_role,
         hardware_layout=bx_plus_hardware_layout,
         native_output_registry=bx_plus_output_registry,
+        native_input_registry=bx_plus_input_registry,
         additional_module_flags=(
             ("M3", (("Modul3_Aktiviert", 203), ("Modul3_Vorhanden", 205))),
             ("M4", (("Modul4_Aktiviert", 209), ("Modul4_Vorhanden", 211))),
@@ -924,6 +927,12 @@ class RelayDiscovery:
         default_factory=dict
     )
     output_cursor: int = 0
+    input_layout: dict = field(default_factory=dict)
+    input_roles: dict[str, tuple[ParameterObservation, datetime]] = field(
+        default_factory=dict
+    )
+    input_cursor: int = 0
+    input_catalog_status: str = "not_confirmed"
 
     def discovery_suspended(self, name):
         return self.retry_counts.get(name, 0) >= PROPERTY_RETRY_LIMIT
@@ -1681,42 +1690,106 @@ ROUTINE_NAMES_PER_GRANT = 12
 FAILED_OBJECTS_PER_REFRESH = 1
 
 
-OUTPUT_ROLES_PER_REFRESH = 6
+HARDWARE_ROLES_PER_REFRESH = 6
 
 
-def read_output_roles(session, profile, changeset, previous=None):
-    """Reuse the current discovery grant, without altering control eligibility."""
-    if (
-        profile.native_output_registry is None
-        or changeset != profile.configuration_changeset
-    ):
-        return {}, 0
-    roles = dict(previous.output_roles) if previous is not None else {}
-    cursor = previous.output_cursor if previous is not None else 0
+def read_hardware_registry(session, profile, changeset, catalog, previous=None):
+    """One bounded read-only hardware turn in the existing discovery grant."""
+    result = {
+        "output_roles": {},
+        "output_cursor": 0,
+        "input_layout": {},
+        "input_roles": {},
+        "input_cursor": 0,
+        "input_catalog_status": "not_confirmed",
+    }
+    if changeset != profile.configuration_changeset:
+        return result
+    if previous is not None:
+        result.update(
+            output_roles=dict(previous.output_roles),
+            output_cursor=previous.output_cursor,
+            input_layout=previous.input_layout,
+            input_roles=dict(previous.input_roles),
+            input_cursor=previous.input_cursor,
+            input_catalog_status=previous.input_catalog_status,
+        )
     if session is None or session.post_write_recovery:
-        return roles, cursor
-    layout = profile.native_output_registry()
-    slots = tuple(layout)
-    if not slots:
-        return {}, 0
-    cursor %= len(slots)
-    count = min(OUTPUT_ROLES_PER_REFRESH, len(slots))
-    selected = tuple(slots[(cursor + offset) % len(slots)] for offset in range(count))
-    expected = {layout[slot][0]: layout[slot][1] for slot in selected}
+        return result
+    if profile.native_input_registry is not None:
+        if catalog is None:
+            result["input_catalog_status"] = "catalog_unavailable"
+        elif not catalog.matches(profile.address, changeset):
+            result["input_catalog_status"] = "catalog_incompatible"
+        else:
+            if result["input_catalog_status"] != "catalog_verified":
+                layout = profile.native_input_registry(catalog)
+                result["input_roles"] = {
+                    name: evidence
+                    for name, evidence in result["input_roles"].items()
+                    if name in layout
+                    and layout[name] == result["input_layout"].get(name)
+                }
+                result["input_layout"] = layout
+                result["input_cursor"] = 0
+            result["input_catalog_status"] = "catalog_verified"
+    inputs = (
+        {
+            name: row[1]
+            for name, row in result["input_layout"].items()
+            if row[4]
+        }
+        if result["input_catalog_status"] == "catalog_verified"
+        else {}
+    )
+    outputs = (
+        profile.native_output_registry() if profile.native_output_registry else {}
+    )
+
+    def turn(keys, cursor, count):
+        keys = tuple(keys)
+        if not keys:
+            return (), 0
+        count = min(count, len(keys))
+        return (
+            tuple(keys[(cursor + offset) % len(keys)] for offset in range(count)),
+            (cursor + count) % len(keys),
+        )
+
+    selected_inputs, result["input_cursor"] = turn(
+        inputs, result["input_cursor"], HARDWARE_ROLES_PER_REFRESH // 2
+    )
+    selected_outputs, result["output_cursor"] = turn(
+        outputs,
+        result["output_cursor"],
+        HARDWARE_ROLES_PER_REFRESH - len(selected_inputs),
+    )
+    expected = {
+        **{outputs[slot][0]: outputs[slot][1] for slot in selected_outputs},
+        **{name: inputs[name] for name in selected_inputs},
+    }
+    if not expected:
+        return result
     observations = session.read_parameter_observations(
         profile.address, expected, changeset, expected=expected
     )
     stamp = datetime.now(UTC)
-    for slot in selected:
-        name, index, _, _ = layout[slot]
+
+    def checked(name, index, lower, upper):
         row = observations.get(name, ParameterObservation(None, None, "not_resolved"))
         if row.status == "read":
             if row.index != index:
                 row = ParameterObservation(row.index, None, "layout_mismatch")
-            elif type(row.value) is not int or not 0 <= row.value <= 0xFFFF:
+            elif type(row.value) is not int or not lower <= row.value <= upper:
                 row = ParameterObservation(index, None, "invalid_value")
-        roles[slot] = (row, stamp)
-    return roles, (cursor + count) % len(slots)
+        return row, stamp
+
+    for slot in selected_outputs:
+        name, index, _, _ = outputs[slot]
+        result["output_roles"][slot] = checked(name, index, 0, 0xFFFF)
+    for name in selected_inputs:
+        result["input_roles"][name] = checked(name, inputs[name], -(2**31), 2**31 - 1)
+    return result
 
 
 def selector_layout(profile, contracts):
@@ -4359,10 +4432,10 @@ class RelayParameters:
             if catalog is not None and selector_total:
                 selector_hints.update(observed)
                 cached_selectors = cached_selectors.difference(observed)
-            output_roles, output_cursor = previous.output_roles, previous.output_cursor
+            hardware = {}
             if scope.rotate_inventory and resume is None and not scope.control_recovery:
-                output_roles, output_cursor = read_output_roles(
-                    session, profile, changeset, previous
+                hardware = read_hardware_registry(
+                    session, profile, changeset, catalog, previous
                 )
             snapshot = replace(
                 previous,
@@ -4370,8 +4443,6 @@ class RelayParameters:
                 group_status=status,
                 module_flags=module_flags,
                 module_flag_times=flag_times,
-                output_roles=output_roles,
-                output_cursor=output_cursor,
                 configuration=configuration,
                 observation_times=times,
                 selector_hints=selector_hints,
@@ -4379,6 +4450,7 @@ class RelayParameters:
                 selector_cursor=selector_cursor,
                 selector_total=selector_total,
                 inventory_cursor=inventory_cursor,
+                **hardware,
                 inventory_pending=(
                     None if scope.rotate_inventory else previous.inventory_pending
                 ),
@@ -4494,8 +4566,8 @@ class RelayParameters:
                 and previous.changeset == changeset
                 else None
             )
-            output_roles, output_cursor = read_output_roles(
-                session, profile, changeset, prior_roles
+            hardware = read_hardware_registry(
+                session, profile, changeset, catalog, prior_roles
             )
             protocol_capability = None
             if changeset == profile.configuration_changeset:
@@ -4529,8 +4601,7 @@ class RelayParameters:
                 cached_selectors=cached_selectors,
                 protocol_capability=protocol_capability,
                 module_flag_times=dict.fromkeys(module_flags, flag_stamp),
-                output_roles=output_roles,
-                output_cursor=output_cursor,
+                **hardware,
             )
             return snapshot, settings, effective_hints, None
 

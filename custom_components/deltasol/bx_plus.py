@@ -233,33 +233,12 @@ def bx_plus_output_registry():
     return slots
 
 
-def bx_plus_temperature_parameter_binding(
-    key, endpoint, controller, catalog, inventory
-):
-    """Pinned BX Plus scalar temperature contract, never a write binding."""
-    identity = http_field_identity(key, endpoint)
-    binding = bx_plus_telemetry_binding(key, endpoint, controller)
-    if identity is None or binding is None or not binding[1].endswith("/temperature"):
+def _temperature_reference(catalog, owner, number, suffix):
+    """Reuse the pinned scalar contract for telemetry and hardware inventory."""
+    base = {"Regler": 225, "Modul1": 920, "Modul2": 1022}.get(owner)
+    limit = 9 if owner == "Regler" else 6
+    if base is None or not 1 <= number <= limit or suffix not in ("C", "F"):
         return None
-    address, capability = binding
-    number = int(capability.split("/")[1][1:])
-    if address == controller.address:
-        if identity[0] != controller or not 1 <= number <= 9:
-            return None
-        owner, base = "Regler", 225
-    elif address in (0x6651, 0x6652):
-        module = find_device(inventory or {}, address)
-        if (
-            module is None
-            or module.serial != controller.serial
-            or module.channel != controller.channel
-        ):
-            return None
-        owner = f"Modul{address - 0x6650}"
-        base = 920 if address == 0x6651 else 1022
-    else:
-        return None
-    suffix = "C" if endpoint.unit == "°C" else "F"
     parent = f"Sensor_{owner}_S{number}_Wert"
     name = f"{parent}_{suffix}"
     index = base + 17 * (number - 1) + (suffix == "F")
@@ -278,6 +257,98 @@ def bx_plus_temperature_parameter_binding(
     ):
         return None
     return name, index
+
+
+def bx_plus_input_registry(catalog):
+    """Explicit native definitions; no guessed indices or physical wiring."""
+    layout = {}
+    for name, row in catalog.by_name.items():
+        match = re.fullmatch(
+            r"Sensor[A-Za-z]*_(Regler|Modul[1-5]|Virtuell)_S([1-9][0-9]*)_"
+            r"(Wert_[CF]|Typ|Type|SensorTyp|SensorType)",
+            name,
+        )
+        if (
+            match is None
+            or row.excluded is not None
+            or is_sensitive(row)
+            or type(row.index) is not int
+            or not 0 < row.index <= 65535
+        ):
+            continue
+        owner, raw_number, suffix = match.groups()
+        number = int(raw_number)
+        group = (
+            "controller"
+            if owner == "Regler"
+            else "virtual"
+            if owner == "Virtuell"
+            else "M" + owner[-1]
+        )
+        slot = f"{group}/S{number}"
+        metadata = row.metadata
+        physical = None
+        options = {}
+        if suffix in ("Wert_C", "Wert_F"):
+            if _temperature_reference(catalog, owner, number, suffix[-1]) == (
+                name,
+                row.index,
+            ):
+                physical = group
+        elif (
+            metadata.get("rpt_storage") == "preferences"
+            and metadata.get("size_bytes") in (1, 2, 4)
+            and not metadata.get("unresolved_base")
+        ):
+            for option in metadata.get("value_text", ()):
+                raw = option.get("value")
+                if isinstance(raw, str) and re.fullmatch(r"-?[0-9]+", raw):
+                    value = int(raw)
+                    label = option.get("id") or option.get("label")
+                    if (
+                        -(2**31) <= value < 2**31
+                        and isinstance(label, str)
+                        and len(label) <= 100
+                        and label.isprintable()
+                    ):
+                        options[value] = label
+        layout[name] = (
+            slot,
+            row.index,
+            physical,
+            row.type_id,
+            options,
+        )
+    return dict(sorted(layout.items(), key=lambda item: (item[1][1], item[0])))
+
+
+def bx_plus_temperature_parameter_binding(
+    key, endpoint, controller, catalog, inventory
+):
+    """Pinned BX Plus scalar temperature contract, never a write binding."""
+    identity = http_field_identity(key, endpoint)
+    binding = bx_plus_telemetry_binding(key, endpoint, controller)
+    if identity is None or binding is None or not binding[1].endswith("/temperature"):
+        return None
+    address, capability = binding
+    number = int(capability.split("/")[1][1:])
+    if address == controller.address:
+        if identity[0] != controller or not 1 <= number <= 9:
+            return None
+        owner = "Regler"
+    elif address in (0x6651, 0x6652):
+        module = find_device(inventory or {}, address)
+        if (
+            module is None
+            or module.serial != controller.serial
+            or module.channel != controller.channel
+        ):
+            return None
+        owner = f"Modul{address - 0x6650}"
+    else:
+        return None
+    suffix = "C" if endpoint.unit == "°C" else "F"
+    return _temperature_reference(catalog, owner, number, suffix)
 
 
 def bx_plus_telemetry_parameter_candidates(
