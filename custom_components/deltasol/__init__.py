@@ -3382,12 +3382,8 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             ),
             "finished_at": now.isoformat(),
         }
-        if target_unavailable and self.data:
-            self._invalidate_uncertain_control(
-                capability.unique_id,
-                capability,
-                VBusError("Readback confirmed; target telemetry unavailable"),
-            )
+        # HTTP renewal describes monitoring only. It cannot revoke an
+        # independently verified VBus value or an established command binding.
         return True
 
     async def _async_confirm_action_dependencies(
@@ -4462,7 +4458,14 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                                 http_failed=False,
                             )[1]
                         )
-                    rotate = full_due and not reserve and not self._capture_waiting
+                    rotate = (
+                        full_due
+                        and not reserve
+                        and not self._capture_waiting
+                        and not (self.api.parameter_transport_health() or {}).get(
+                            "post_write_recovery", False
+                        )
+                    )
                     disabled = disabled_static_setting_names(
                         previous,
                         er.async_entries_for_config_entry(
@@ -4728,7 +4731,11 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                                 "Controller parameter access is unavailable",
                                 "availability",
                             )
-                        if self.has_priority_control_work() or self._capture_waiting:
+                        if (
+                            self.has_priority_control_work()
+                            or self._capture_waiting
+                            or health.get("post_write_recovery", False)
+                        ):
                             optional_scope = None
                     if optional_scope:
                         scope = optional_scope
