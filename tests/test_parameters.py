@@ -6765,9 +6765,7 @@ class ParameterTests(unittest.TestCase):
                         },
                     )
                     self.assertIsNone(projection(owner, M1_UID))
-                    owner.recent_relay_actions += (
-                        {**action, "outcome": "confirmed"},
-                    )
+                    owner.recent_relay_actions += ({**action, "outcome": "confirmed"},)
                     self.assertIsNone(projection(owner, UID))
                 else:
                     self.assertIs(owner.last_relay_action, action)
