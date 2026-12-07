@@ -8304,6 +8304,88 @@ class ParameterTests(unittest.TestCase):
         self.assertEqual(changed.retained_settings, updated.retained_settings)
         self.session.write_verified.assert_not_called()
 
+    def test_relay_readback_disproves_only_exact_inactive_dependencies(self):
+        profile = parameters.PROFILES[0]
+        group = profile.groups[1]
+        identity = parameters.DeviceIdentity(0, 0x7112, "controller", "gateway")
+        device = parameters.DeviceIdentity(0, group.address, "EM1", "gateway")
+        minimum, maximum = bx_plus.BX_PLUS_PUMP_SETTINGS[10:12]
+        prior = parameters.RelayCapability(
+            group,
+            1,
+            group.indices[0],
+            profile.configuration_changeset,
+            identity,
+            device,
+            True,
+            2,
+        )
+        settings = {}
+        for setting, raw in ((minimum, 30), (maximum, 80)):
+            cap = parameters.ConfigurationCapability(
+                setting, identity, device, prior.changeset, raw
+            )
+            settings[cap.unique_id] = cap
+        snapshot = parameters.RelayDiscovery(
+            profile,
+            {prior.unique_id: prior},
+            {},
+            controller=identity,
+            changeset=prior.changeset,
+            configuration=settings,
+            observed_at=datetime.now(UTC),
+        )
+        names, _, _ = snapshot.affected_configuration(prior.name)
+        self.assertEqual(names, {minimum.name, maximum.name})
+        for speed, mode, inactive in (
+            (False, 4, True),
+            (False, 2, True),
+            (True, 0, True),
+            (True, 2, False),
+        ):
+            with self.subTest(speed=speed, mode=mode):
+                current = snapshot.after_action(
+                    replace(prior, speed_control=speed, value=mode), names
+                )
+                self.assertEqual(current.configuration, {})
+                for uid, cap in settings.items():
+                    self.assertEqual(
+                        current.last_observation(uid), snapshot.last_observation(uid)
+                    )
+                    self.assertEqual(
+                        current.property_reasons.get(cap.setting.name),
+                        "inactive" if inactive else None,
+                    )
+                    if inactive:
+                        self.assertIsNone(current.command_binding(uid))
+        # A second variant not disproved by this exact relay read must remain
+        # a read demand; absent evidence is not a negative observation.
+        alternative = replace(minimum, dependencies=())
+        ambiguous = replace(
+            snapshot,
+            profile=replace(profile, settings=(*profile.settings, alternative)),
+        )
+        result = ambiguous.after_action(replace(prior, speed_control=False), names)
+        self.assertNotIn(minimum.name, result.property_reasons)
+        self.assertEqual(result.property_reasons[maximum.name], "inactive")
+        # A same-name dependency at a different index is not evidence.
+        mismatched = replace(
+            minimum,
+            dependencies=tuple(
+                replace(dep, index=dep.index + 1)
+                if dep.name in (prior.name, group.parameter(1, "ODrehzahl"))
+                else dep
+                for dep in minimum.dependencies
+            ),
+        )
+        uncertain = replace(
+            snapshot,
+            profile=replace(profile, settings=(*profile.settings, mismatched)),
+        )
+        result = uncertain.after_action(replace(prior, speed_control=False), names)
+        self.assertNotIn(minimum.name, result.property_reasons)
+        self.assertEqual(result.property_reasons[maximum.name], "inactive")
+
     def test_batch_invalidation_preserves_static_and_observed_dependencies(self):
         identity = parameters.DeviceIdentity(0, 0x7112, "controller", "gateway")
         profile = parameters.PROFILES[0]
@@ -9720,6 +9802,7 @@ class ActionCompletionTests(unittest.IsolatedAsyncioTestCase):
             data=SimpleNamespace(
                 capabilities={uid: verified},
                 affected_configuration=Mock(return_value=({"dependent"}, set(), set())),
+                property_reasons={},
             ),
             runtime=SimpleNamespace(closing=False),
             telemetry=SimpleNamespace(
@@ -10402,6 +10485,7 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                     ),
                     telemetry=TelemetryOwner(
                         last_update_success=True,
+                        http_timing=SimpleNamespace(active=False),
                         observed_inventory=(),
                         entry_id="test",
                         fallback_keys=set(),

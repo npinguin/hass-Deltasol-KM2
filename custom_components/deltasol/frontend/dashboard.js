@@ -641,7 +641,7 @@ const PUBLIC_COPY={
   }
 };
 const CALIBRATION_COPY={
-  "en": {},
+  "en": {"http_coverage_degraded":"HTTP source coverage deteriorated","http_calibration":"HTTP calibration in progress"},
   "nl": {
     "Error rate": "Foutpercentage",
     "Recent error rate": "Recent foutpercentage",
@@ -657,6 +657,7 @@ const CALIBRATION_COPY={
     "awaiting_http_renewal": "Wacht op vernieuwde HTTP-meetgegevens",
     "http_renewal_timeout": "Geen tijdig bewijs van HTTP-vernieuwing",
     "http_calibration": "HTTP-afstemming bezig",
+    "http_coverage_degraded": "HTTP-brondekking verslechterd",
     "profile_verified": "Profiel geverifieerd",
     "retained_profile": "Eerder profiel behouden",
     "insufficient_timing_evidence": "Onvoldoende timingbewijs",
@@ -697,6 +698,7 @@ const CALIBRATION_COPY={
     "awaiting_http_renewal": "En attente de mesures HTTP renouvelées",
     "http_renewal_timeout": "Renouvellement HTTP non confirmé dans le délai",
     "http_calibration": "Ajustement HTTP en cours",
+    "http_coverage_degraded": "Couverture des sources HTTP dégradée",
     "profile_verified": "Profil vérifié",
     "retained_profile": "Profil précédent conservé",
     "insufficient_timing_evidence": "Mesures de temporisation insuffisantes",
@@ -737,6 +739,7 @@ const CALIBRATION_COPY={
     "awaiting_http_renewal": "Warten auf erneuerte HTTP-Messwerte",
     "http_renewal_timeout": "HTTP-Erneuerung nicht rechtzeitig bestätigt",
     "http_calibration": "HTTP-Abstimmung läuft",
+    "http_coverage_degraded": "HTTP-Quellenabdeckung verschlechtert",
     "profile_verified": "Profil geprüft",
     "retained_profile": "Vorheriges Profil beibehalten",
     "insufficient_timing_evidence": "Unzureichende Zeitmessungen",
@@ -777,6 +780,7 @@ const CALIBRATION_COPY={
     "awaiting_http_renewal": "In attesa di misure HTTP aggiornate",
     "http_renewal_timeout": "Rinnovo HTTP non confermato entro il limite",
     "http_calibration": "Calibrazione HTTP in corso",
+    "http_coverage_degraded": "Copertura delle sorgenti HTTP degradata",
     "profile_verified": "Profilo verificato",
     "retained_profile": "Profilo precedente mantenuto",
     "insufficient_timing_evidence": "Misure temporali insufficienti",

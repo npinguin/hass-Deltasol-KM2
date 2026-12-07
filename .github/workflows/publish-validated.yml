@@ -354,13 +354,32 @@ jobs:
       - name: Assemble and verify candidate and predecessor artifacts
         id: assemble
         shell: bash
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
         run: |
           set -euo pipefail
           Q="$RUNNER_TEMP/deltasol-qualification"
           mkdir -p "$Q/config/custom_components/deltasol" "$Q/rollback"
           PACKAGE="$Q/deltasol.zip"
-          (cd custom_components/deltasol && zip -qr "$PACKAGE" . -x '*__pycache__*' '*.pyc')
-          zip -j "$PACKAGE" LICENSE
+          if [[ "$GITHUB_EVENT_NAME" == pull_request && "$PR_TITLE" == "qualify: DeltaSol "* ]]; then
+            VERSION="$(python -c 'import json; print(json.load(open("custom_components/deltasol/manifest.json"))["version"])')"
+            [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+            test "$PR_TITLE" = "qualify: DeltaSol $VERSION"
+            test "$(git rev-parse "refs/tags/$VERSION^{commit}")" = "$PR_BASE"
+            git diff --exit-code "$PR_BASE" HEAD -- custom_components/deltasol LICENSE tests/qualification-inputs.json
+            DIGEST="$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$VERSION" | jq -er '
+              select(.draft == false and .prerelease == true)
+              | [.assets[] | select(.name == "deltasol.zip" and .state == "uploaded")]
+              | select(length == 1) | .[0].digest | select(test("^sha256:[0-9a-f]{64}$"))
+            ')"
+            gh release download "$VERSION" --repo "$GITHUB_REPOSITORY" --pattern deltasol.zip --dir "$Q"
+            echo "${DIGEST#sha256:}  $PACKAGE" | sha256sum -c -
+            echo "QUALIFICATION published TEST $VERSION at $PR_BASE $DIGEST"
+          else
+            (cd custom_components/deltasol && zip -qr "$PACKAGE" . -x '*__pycache__*' '*.pyc')
+            zip -j "$PACKAGE" LICENSE
+          fi
           unzip -t "$PACKAGE"
           python tests/verify_qualified_package.py "$PACKAGE"
           read -r ROLLBACK_VERSION ROLLBACK_DIGEST < <(

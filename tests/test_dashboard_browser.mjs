@@ -1,12 +1,11 @@
 import assert from "node:assert/strict";
-import {spawn} from "node:child_process";
-import {once} from "node:events";
+import {execFileSync} from "node:child_process";
 import {setTimeout as delay} from "node:timers/promises";
 import {mkdtempSync,writeFileSync,readFileSync,rmSync} from "node:fs";
 import {tmpdir} from "node:os";
 import {join,resolve} from "node:path";
 import {pathToFileURL} from "node:url";
-import test from "node:test";
+import test,{before,after} from "node:test";
 
 function journey(){
   const panel=document.querySelector("deltasol-dashboard"), calls=[];
@@ -187,64 +186,90 @@ function journey(){
   }
   run().catch(error=>{document.body.dataset.result="FAIL";document.body.append(Object.assign(document.createElement("pre"),{textContent:error.stack}));});
 }
-// Use a normal running browser; virtual-time DOM dumps can starve real
-// animation frames and tempt tests to call private render methods.
-async function runBrowser(file,dir,width){
-  const profile=join(dir,"profile");
-  const browser=spawn(process.env.RESOL_BROWSER||"google-chrome",[
-    "--headless","--no-sandbox","--disable-dev-shm-usage","--disable-background-networking",
-    "--no-first-run","--window-size="+width+",900","--remote-debugging-port=0",
-    "--user-data-dir="+profile,pathToFileURL(file).href
-  ],{stdio:"ignore"});
-  const exited=once(browser,"exit");
-  let socket;
+// Use the same bounded browser lifecycle as native HA qualification.
+// Infrastructure startup is performed once; each real-frame journey owns
+// a newly created page with independent fixture data and viewport.
+const browserDir=mkdtempSync(join(tmpdir(),"resol-browser-suite-"));
+const browserLifecycle=resolve("tests/qualify_phase.sh");
+const origin="http://127.0.0.1:9222";
+function lifecycle(phase){
+  execFileSync("bash",[browserLifecycle,phase,browserDir],{stdio:"inherit"});
+}
+before(()=>{
+  try{lifecycle("browser-start");}
+  catch(error){lifecycle("browser-stop");throw error;}
+});
+after(()=>{
+  try{lifecycle("browser-stop");}
+  finally{rmSync(browserDir,{recursive:true,force:true});}
+});
+async function runBrowser(file,width){
+  const url=pathToFileURL(file).href;
+  let socket,page;
   try{
-    let page;
-    const deadline=Date.now()+10000;
-    while(!page&&Date.now()<deadline){
-      if(browser.exitCode!==null)throw new Error("Browser exited before loading fixture");
-      try{
-        const port=readFileSync(join(profile,"DevToolsActivePort"),"utf8").split("\n")[0];
-        const targets=await (await fetch("http://127.0.0.1:"+port+"/json/list",{signal:AbortSignal.timeout(1000)})).json();
-        page=targets.find(target=>target.type==="page"&&target.url===pathToFileURL(file).href);
-      }catch(error){
-        if(Date.now()>=deadline)throw error;
-      }
-      if(!page)await delay(50);
-    }
-    assert.ok(page,"Browser did not load the fixture");
+    const response=await fetch(origin+"/json/new?about:blank",{method:"PUT",signal:AbortSignal.timeout(5000)});
+    assert.ok(response.ok,"CDP page creation HTTP "+response.status);
+    page=await response.json();
+    assert.ok(page.id&&page.webSocketDebuggerUrl,"CDP page has no identity");
     socket=new WebSocket(page.webSocketDebuggerUrl);
-    const result=await new Promise((resolve,reject)=>{
-      const timer=setTimeout(()=>reject(new Error("Browser journey did not complete")),15000);
-      const finish=(callback,value)=>{clearTimeout(timer);callback(value);};
-      socket.addEventListener("error",()=>finish(reject,new Error("Browser connection failed")),{once:true});
-      socket.addEventListener("open",()=>{
-        socket.send(JSON.stringify({id:1,method:"Runtime.evaluate",params:{
-          expression:`new Promise(resolve=>{
-            const poll=()=>{
-              const status=document.body?.dataset.result;
-              if(status==="PASS"||status==="FAIL")resolve({status,error:document.querySelector("body > pre")?.textContent});
-              else setTimeout(poll,20);
-            };
-            poll();
-          })`,
-          awaitPromise:true,returnByValue:true
-        }}));
-      },{once:true});
-      socket.addEventListener("message",event=>{
-        const reply=JSON.parse(event.data);
-        if(reply.id!==1)return;
-        if(reply.error||reply.result?.exceptionDetails)finish(reject,new Error(JSON.stringify(reply)));
-        else finish(resolve,reply.result?.result?.value);
-      });
+    await new Promise((resolve,reject)=>{
+      const timer=setTimeout(()=>reject(new Error("CDP page connection timed out")),5000);
+      socket.addEventListener("open",()=>{clearTimeout(timer);resolve();},{once:true});
+      socket.addEventListener("error",()=>{clearTimeout(timer);reject(new Error("CDP page connection failed"));},{once:true});
     });
-    assert.equal(result?.status,"PASS",result?.error||"Browser journey incomplete");
+    let sequence=0;
+    async function cdp(method,params,timeout){
+      const id=++sequence;
+      return new Promise((resolve,reject)=>{
+        const cleanup=()=>{clearTimeout(timer);socket.removeEventListener("message",receive);socket.removeEventListener("close",closed);};
+        const receive=event=>{
+          const reply=JSON.parse(event.data);
+          if(reply.id!==id)return;
+          cleanup();
+          if(reply.error)reject(new Error(method+": "+JSON.stringify(reply.error)));
+          else resolve(reply.result);
+        };
+        const closed=()=>{cleanup();reject(new Error("CDP page closed during "+method));};
+        const timer=setTimeout(()=>{cleanup();reject(new Error("CDP timed out: "+method));},timeout);
+        socket.addEventListener("message",receive);
+        socket.addEventListener("close",closed,{once:true});
+        socket.send(JSON.stringify({id,method,params}));
+      });
+    }
+    const deadline=Date.now()+15000;
+    const remaining=()=>Math.max(1,deadline-Date.now());
+    await cdp("Emulation.setDeviceMetricsOverride",{width,height:900,deviceScaleFactor:1,mobile:false},remaining());
+    const navigation=await cdp("Page.navigate",{url},remaining());
+    assert.ok(!navigation.errorText,"Fixture navigation failed: "+navigation.errorText);
+    let result,lastDocument;
+    while(Date.now()<deadline){
+      let reply;
+      try{
+        reply=await cdp("Runtime.evaluate",{
+          expression:`({url:location.href,ready:document.readyState,status:document.body?.dataset.result,error:document.querySelector("body > pre")?.textContent})`,
+          returnByValue:true
+        },remaining());
+      }catch(error){
+        // A navigation can destroy the about:blank execution context once.
+        if(!/Execution context was destroyed|Cannot find context|Inspected target navigated/.test(String(error)))throw error;
+        await delay(20);continue;
+      }
+      assert.ok(!reply.exceptionDetails,"Fixture evaluation failed: "+JSON.stringify(reply.exceptionDetails));
+      lastDocument=reply.result?.value;
+      if(lastDocument?.url===url&&["PASS","FAIL"].includes(lastDocument.status)){result=lastDocument;break;}
+      await delay(20);
+    }
+    assert.ok(result,"Browser journey incomplete: "+JSON.stringify(lastDocument));
+    assert.equal(result.status,"PASS",result.error||"Browser assertion failed");
+  }catch(error){
+    const chromeLog=readFileSync(join(browserDir,"chrome.log"),"utf8").slice(-4000);
+    throw new Error(error.message+"\nChrome diagnostics:\n"+chromeLog,{cause:error});
   }finally{
     socket?.close();
-    browser.kill();
-    await Promise.race([exited,delay(2000)]);
-    if(browser.exitCode===null&&browser.signalCode===null)browser.kill("SIGKILL");
-    await exited;
+    if(page?.id){
+      const response=await fetch(origin+"/json/close/"+page.id,{signal:AbortSignal.timeout(5000)});
+      assert.ok(response.ok,"CDP page cleanup HTTP "+response.status);
+    }
   }
 }
 const script=pathToFileURL(resolve("custom_components/deltasol/frontend/dashboard.js")).href;
@@ -255,7 +280,7 @@ for(const width of [390,768,1280])for(const theme of ["light","dark"]){
       const file=join(dir,"fixture.html");
       const colors=theme==="light"?"--primary-text-color:#15212a;--primary-background-color:#f4f5f6;--card-background-color:white;--secondary-text-color:#53616b;--divider-color:#ccd2d7":"--primary-text-color:white;--primary-background-color:#182129;--card-background-color:#26313b;--secondary-text-color:#b9c2cc;--divider-color:#46535e";
       writeFileSync(file,'<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>html,body{margin:0;font:16px sans-serif}body{width:'+width+'px;max-width:100vw;'+colors+';--primary-color:#3975a8;--text-primary-color:white}</style><body data-result="PENDING"><deltasol-dashboard></deltasol-dashboard><script src="'+script+'"></script><script>('+journey.toString()+')()</script></body>');
-      await runBrowser(file,dir,width);
+      await runBrowser(file,width);
     }finally{rmSync(dir,{recursive:true,force:true});}
   });
 }
