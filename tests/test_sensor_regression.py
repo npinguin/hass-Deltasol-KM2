@@ -1653,11 +1653,16 @@ class ConfigurationPresentationTests(unittest.TestCase):
         )
         control = ns["ConfigurationEntity"]()
         control.setting = SimpleNamespace(options=(("Old", 0),))
-        control.capability = SimpleNamespace(
+        binding = SimpleNamespace(
             setting=SimpleNamespace(options=(("Current", 1),))
         )
+        control.unique_id = "setting"
+        control.capability = binding
+        control.coordinator = SimpleNamespace(command_binding=lambda _: binding)
         self.assertEqual(control.options, ["Current"])
         control.capability = None
+        self.assertEqual(control.options, ["Current"])
+        binding = None
         self.assertEqual(control.options, ["Old"])
 
 
