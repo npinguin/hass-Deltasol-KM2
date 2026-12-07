@@ -9629,6 +9629,24 @@ async def native_fixed_module_relay(
     print("NATIVE_CONTRACT fixed EM1 R1 mode and independent output PASS", flush=True)
 
 
+def require_unresolved_relay_mode(hass, entity_id, last_mode, *, before=None):
+    """A retained binding is not evidence of a current relay value."""
+    from datetime import datetime
+
+    state = hass.states.get(entity_id)
+    assert state is not None, entity_id
+    assert state.state in ("unknown", "unavailable"), state
+    if state.state == "unknown":
+        assert state.attributes["command_identity_current"] is True, state
+        assert state.attributes["last_observed_mode"] == last_mode, state
+        assert state.attributes["freshness"] == "stale_last_known", state
+        observed = state.attributes["last_observed_at"]
+        assert observed, state
+        if before is not None:
+            assert datetime.fromisoformat(observed) < before, state
+    return state
+
+
 async def native_failed_action_recovery(
     hass, entry, registry, *, restore=False, exercise_browser=False
 ):
@@ -9909,13 +9927,6 @@ async def native_failed_action_recovery(
 
     # A refused mode read withdraws that observation, not an independently
     # verified stable binding. A historical Auto is never current readback.
-    def require_unresolved_mode(entity_id):
-        state = hass.states.get(entity_id)
-        assert state.state in ("unknown", "unavailable"), state
-        if state.state == "unknown":
-            assert state.attributes["command_identity_current"] is True, state
-            assert state.attributes["last_observed_mode"] == "Auto", state
-
     # Exercise an exact correlated refusal on each relay family through the
     # actual independent peer. A healthy sibling must still accept commands.
     for target, sibling, index in (
@@ -9945,7 +9956,7 @@ async def native_failed_action_recovery(
                     assert str(error) == "Controller refused parameter read"
                 else:
                     raise AssertionError("Refused relay preflight reported success")
-            require_unresolved_mode(target)
+            require_unresolved_relay_mode(hass, target, "Auto")
             assert relay.last_update_success
             assert hass.states.get(sibling).state == "Auto"
             assert hass.states.get(display).state == unit_before
@@ -9956,7 +9967,7 @@ async def native_failed_action_recovery(
             assert sibling_mode in hass.states.get(sibling).attributes["options"]
             await set_mode(sibling, sibling_mode)
             await set_mode(sibling, "Auto")
-            require_unresolved_mode(target)
+            require_unresolved_relay_mode(hass, target, "Auto")
             assert hass.states.get(display).state == unit_before
             assert (Peer.writes, Peer.saves, Peer.bulk_saves) == (
                 before[0] + 2,
@@ -10645,8 +10656,14 @@ async def native_priority_control_recovery(hass, entry, registry, uid):
                 # exhausted three-attempt background plan.
                 assert armed and health["failed_sessions"] == before + 1
                 assert not relay.last_update_success, (scopes, health)
-                assert hass.states.get(manual).state == "unavailable"
-                assert hass.states.get(sibling).state == "unavailable"
+                assert hass.states.get(manual).state == "unavailable", (
+                    hass.states.get(manual),
+                    health,
+                )
+                assert hass.states.get(sibling).state == "unavailable", (
+                    hass.states.get(sibling),
+                    health,
+                )
                 assert (
                     relay.update_interval.total_seconds()
                     <= max(1, health["cooldown_seconds"]) + 1
@@ -10696,15 +10713,19 @@ async def native_priority_control_recovery(hass, entry, registry, uid):
                 assert (
                     datetime.now(UTC) - last_fault
                 ).total_seconds() <= last_cooldown + 5
-                assert hass.states.get(sibling).state == "unavailable"
+                # A released priority read restores the channel. The sibling
+                # may regain its stable binding, not its unverified Auto value.
+                require_unresolved_relay_mode(hass, sibling, "Auto", before=stamp)
                 assert all(
                     scope and scope.recovery_relays == expected for scope in scopes[1:]
                 ), scopes
-                # The verified priority readback restores this binding
-                # independently of the still-cached HTTP packet. A sibling
-                # without recovered evidence must remain unavailable.
+                # The native priority value must be independently renewed;
+                # a retained identity or historical Min alone is insufficient.
                 native = hass.states.get(manual)
                 assert native.attributes["command_identity_current"], native
+                assert (
+                    datetime.fromisoformat(native.attributes["last_observed_at"]) > stamp
+                ), (native, stamp)
                 assert (Peer.writes, Peer.saves, Peer.bulk_saves) == mutations
                 async with asyncio.timeout(90):
                     while (
@@ -10721,7 +10742,12 @@ async def native_priority_control_recovery(hass, entry, registry, uid):
                     scope and scope.control_recovery and not scope.rotate_inventory
                     for scope in scopes
                 )
-                assert hass.states.get(sibling).state == "Auto"
+                native_sibling = hass.states.get(sibling)
+                assert native_sibling.state == "Auto", native_sibling
+                assert (
+                    datetime.fromisoformat(native_sibling.attributes["last_observed_at"])
+                    > stamp
+                ), (native_sibling, stamp)
                 assert (Peer.writes, Peer.saves, Peer.bulk_saves) == mutations
                 # Prove the recovered binding can perform an explicit
                 # Auto with unchanged HTTP packet evidence. Keep the
