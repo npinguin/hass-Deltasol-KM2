@@ -263,6 +263,7 @@ class VBusTests(unittest.TestCase):
                 connection.sendall(b"+OK\r\n")
                 self.assertEqual(read_exact(connection, 6), b"DATA\r\n")
                 connection.sendall(b"+DATA\r\n")
+                self.assertEqual(read_exact(connection, 2), b"\r\n")
                 connection.sendall(response(0x0500))
                 self.assertEqual(
                     vbus.Datagram.decode(read_exact(connection, 16)),
@@ -296,7 +297,9 @@ class VBusTests(unittest.TestCase):
                     side_effect=[active for active, _ in sockets],
                 ):
                     for write, value in workload:
-                        with vbus.open_vbus("test-gateway", "test") as session:
+                        with vbus.open_vbus(
+                            "test-gateway", "test", post_data_crlf=True
+                        ) as session:
                             session.single_release = True
                             with session.bus(ADDRESS):
                                 if write:
@@ -1376,6 +1379,29 @@ class VBusTests(unittest.TestCase):
             pass
         self.assertEqual(conn.sendall.call_args_list[0].args[0], b"PASS test\r\n")
         self.assertEqual(conn.sendall.call_args_list[1].args[0], b"DATA\r\n")
+
+    def test_rpt_post_data_line_preserves_binary_and_requires_positive_data(self):
+        for accepted in (True, False):
+            with self.subTest(accepted=accepted):
+                conn = Mock()
+                offer = response(0x0500)
+                conn.recv.side_effect = [
+                    b"+HELLO\r\n",
+                    b"+OK\r\n",
+                    b"+DATA\r\n" + offer if accepted else b"-DENIED\r\n",
+                ]
+                session = vbus.VBusSession(conn)
+                expected = [b"PASS test\r\n", b"DATA\r\n"]
+                if accepted:
+                    session.authenticate("test", post_data_crlf=True)
+                    expected.append(b"\r\n")
+                    self.assertEqual(bytes(session.buffer), offer)
+                else:
+                    with self.assertRaises(vbus.VBusError):
+                        session.authenticate("test", post_data_crlf=True)
+                self.assertEqual(
+                    [call.args[0] for call in conn.sendall.call_args_list], expected
+                )
 
     def test_authentication_rejection(self):
         conn = Mock()
