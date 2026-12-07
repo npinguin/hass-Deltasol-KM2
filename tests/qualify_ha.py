@@ -9613,9 +9613,12 @@ async def native_failed_action_recovery(
 
     async def require_recovery(values):
         """Wait for unchanged public values, without requesting a refresh."""
+
         def read_states():
             return {
-                entity_id: state.state if (state := hass.states.get(entity_id)) else None
+                entity_id: state.state
+                if (state := hass.states.get(entity_id))
+                else None
                 for entity_id in values
             }
 
