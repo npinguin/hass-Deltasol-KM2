@@ -169,7 +169,16 @@ def capability_role(setting, state, depth):
 
 
 def capability_availability(state, setting, cap, telemetry_current, parameter_current):
-    """Current state is distinct from discovery and static reference evidence."""
+    """Project native observation quality, independently of command admission."""
+    attributes = getattr(state, "attributes", {})
+    if (
+        attributes.get("source") == "vbus"
+        and "command_identity_current" in attributes
+    ):
+        if state.state not in ("unknown", "unavailable"):
+            return "available"
+        if state.state == "unknown":
+            return "unknown"
     if not telemetry_current:
         attributes = getattr(state, "attributes", {})
         if (
@@ -335,7 +344,14 @@ def capability_access(
         and state
         and state.state != "unavailable"
         and (
-            domain == "button" or state.state != "unknown" or (relay and relay_recovery)
+            domain == "button"
+            or state.state != "unknown"
+            or (relay and relay_recovery)
+            or (
+                (relay or setting is not None)
+                and state.attributes.get("command_identity_current") is True
+                and not (setting and setting.weekly_slot is not None)
+            )
         )
         and (not relay or engineering)
         and user.permissions.check_entity(registered.entity_id, POLICY_CONTROL)
@@ -343,14 +359,10 @@ def capability_access(
     return depth, control
 
 
-def relay_auto_recovery(
-    state, capability, telemetry_current, parameter_current, telemetry
-):
-    """Authorize only Auto for a live observed mode outside the native options."""
+def relay_auto_recovery(state, capability):
+    """Present only Auto for an observed mode outside the native options."""
     return bool(
-        telemetry_current
-        and parameter_current
-        and capability is not None
+        capability is not None
         and capability.current_option is None
         and OBSERVED_MODES.get(capability.value) not in (None, "Auto")
         and "Auto" in capability.options
@@ -358,7 +370,6 @@ def relay_auto_recovery(
         and state.state == "unknown"
         and state.attributes.get("observed_mode_value") == capability.value
         and state.attributes.get("command_identity_current") is True
-        and telemetry.has_action_identity(capability)
     )
 
 
@@ -536,11 +547,7 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
                 None,
             )
             recovery = relay_control and relay_auto_recovery(
-                state,
-                relays.get(row.unique_id),
-                telemetry_current,
-                parameter_current,
-                telemetry,
+                state, relays.get(row.unique_id)
             )
             access = capability_access(
                 row,
@@ -701,7 +708,15 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
                     availability = reason
             if availability != "available" and not (
                 availability == "unknown"
-                and (row.entity_id.startswith("button.") or recovery)
+                and (
+                    row.entity_id.startswith("button.")
+                    or recovery
+                    or (
+                        (relay_control or setting is not None)
+                        and state is not None
+                        and state.attributes.get("command_identity_current") is True
+                    )
+                )
             ):
                 control = False
             section = capability_section(
