@@ -1204,7 +1204,9 @@ class VBusTests(unittest.TestCase):
                     if offer_arrives:
                         with session.bus(ADDRESS):
                             self.assertEqual(session.read(ADDRESS, 2173), 2)
-                        self.assertEqual(\n                            session.acquisition_stats["non_offer_datagrams"], 1\n                        )
+                        self.assertEqual(
+                            session.acquisition_stats["non_offer_datagrams"], 1
+                        )
                         self.assertAlmostEqual(session.phase_seconds["acquire"], 36)
                         self.assertAlmostEqual(session.phase_seconds["release"], 13)
                         self.assertEqual(
