@@ -6096,7 +6096,8 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             except HomeAssistantError as error:
                 if not self.closing and not self.runtime.closing:
                     if (
-                        capability.registration_source == "activation_and_observed_module"
+                        capability.registration_source
+                        == "activation_and_observed_module"
                     ):
                         self._invalidate_uncertain_control(unique_id, capability, error)
                     else:
