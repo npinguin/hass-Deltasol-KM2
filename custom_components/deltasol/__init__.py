@@ -235,6 +235,14 @@ async def async_setup_entry(
     try:
         return await _async_setup_coordinator(hass, config_entry, coordinator)
     except BaseException:
+        runtime = getattr(config_entry, "runtime_data", None)
+        if runtime and runtime.coordinator is coordinator:
+            runtime.closing = True
+            coordinator.stop_passive_publication()
+            task = runtime.passive_catalog_task
+            if task is not None and not task.done():
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
         await run_parameter_job(hass, coordinator.api.close_http_connection)
         raise
 
@@ -338,6 +346,11 @@ async def _async_setup_coordinator(hass, config_entry, coordinator):
     # Completed native polls, not setup, own the actual calibration windows.
     await _async_restore_observations(hass, runtime, telemetry_only=True)
     coordinator.prepare_http_timing(runtime)
+    # Start receive-only observation before native platform registration can
+    # schedule active parameter discovery. Initial HTTP identity and route
+    # evidence are still mandatory; neither optional task blocks HA setup.
+    coordinator.schedule_passive_connection()
+    coordinator.schedule_passive_catalog()
     if runtime.vbus_coordinator:
         config_entry.async_on_unload(
             coordinator.async_add_listener(
@@ -353,12 +366,6 @@ async def _async_setup_coordinator(hass, config_entry, coordinator):
 
         await async_setup_dashboard(hass, config_entry.entry_id)
         runtime.dashboard_registered = True
-    if runtime.vbus_coordinator or coordinator.api.supports_gateway_discovery:
-        runtime.passive_catalog_task = config_entry.async_create_background_task(
-            hass,
-            coordinator.async_prepare_passive_observation(),
-            "deltasol_discovery_bootstrap",
-        )
     if runtime.vbus_coordinator:
         runtime.checkpoint_error = "checkpoint_waiting_for_controller"
         runtime.parameter_start_task = config_entry.async_create_background_task(
@@ -2091,6 +2098,9 @@ class DeltasolTelemetryCoordinator(DataUpdateCoordinator):
         self.telemetry_observations = {}
         self.source_routes = {}
         self._passive_catalog = None
+        self._passive_catalog_status = "not_started"
+        self._passive_catalog_attempts = 0
+        self._passive_catalog_retry_at = 0
         self._passive_connection_task = None
         self._passive_receipts = {}
         self._passive_expiry_handle = None
@@ -2499,21 +2509,61 @@ class DeltasolTelemetryCoordinator(DataUpdateCoordinator):
 
         self._passive_connection_task = self.hass.async_create_task(maintain())
 
+    def schedule_passive_catalog(self):
+        """Reuse the entry's bootstrap task on successful HTTP recovery."""
+        if (
+            not self._http_timing_allowed()
+            or not self.api.product
+            or not self.api.supports_parameter_access
+            or self._passive_catalog is not None
+            or self._passive_catalog_status == "rejected"
+            or self._passive_catalog_attempts >= 3
+            or monotonic() < self._passive_catalog_retry_at
+        ):
+            return
+        runtime = self._http_runtime
+        task = runtime.passive_catalog_task
+        if task is not None and not task.done():
+            return
+        entry = self.hass.config_entries.async_get_entry(self.entry_id)
+        if entry is not None:
+            runtime.passive_catalog_task = entry.async_create_background_task(
+                self.hass,
+                self.async_prepare_passive_observation(),
+                "deltasol_discovery_bootstrap",
+            )
+
     async def async_prepare_passive_observation(self):
-        """Prepare optional discovery once without blocking native HA setup."""
-        if self.api.supports_parameter_access:
-            self.schedule_passive_connection()
-            self.passive_observation = {"status": "loading_catalog"}
-            try:
-                self._passive_catalog = await self.async_passive_catalog()
-            except CatalogError:
-                self.passive_observation = {"status": "catalog_unavailable"}
-            else:
-                self.passive_observation = {"status": "waiting_for_broadcast"}
-                if self.api.dedicated_passive_stream:
-                    self.notify_passive_activity()
-        # The existing successful-poll lifecycle admits optional gateway
-        # discovery after calibration/recovery; catalogue loading is independent.
+        """Acquire the pinned VSF independently of the observer and active owner."""
+        if not self._http_timing_allowed():
+            return
+        self._passive_catalog_attempts += 1
+        self._passive_catalog_status = "loading"
+        self.passive_observation["catalogue_status"] = self._passive_catalog_status
+        try:
+            catalog = await self.async_passive_catalog()
+        except (CatalogMissing, CatalogUnavailable):
+            self._passive_catalog_status = "unavailable"
+            self._passive_catalog_retry_at = (
+                monotonic()
+                + DISCOVERY_START_RETRY_SECONDS * self._passive_catalog_attempts
+            )
+        except CatalogError:
+            self._passive_catalog_status = "rejected"
+        else:
+            if not self._http_timing_allowed():
+                return
+            self._passive_catalog = catalog
+            self._passive_catalog_status = "verified"
+        if not self._http_timing_allowed():
+            return
+        self.passive_observation["catalogue_status"] = self._passive_catalog_status
+        self.passive_observation["catalogue_available"] = (
+            self._passive_catalog is not None
+        )
+        self.async_update_listeners()
+        if self.api.dedicated_passive_stream:
+            self.notify_passive_activity()
 
     def notify_passive_activity(self):
         """Reader-thread wakeup only; coalesce bursts before entering HA's loop."""
@@ -2553,10 +2603,35 @@ class DeltasolTelemetryCoordinator(DataUpdateCoordinator):
             or not self.last_update_success
         ):
             return
+        def topology_signature():
+            observation = self.passive_observation
+            return (
+                observation.get("status"),
+                observation.get("source"),
+                observation.get("catalogue_status"),
+                frozenset(
+                    (
+                        row["channel"],
+                        row["source_address"],
+                        row["destination_address"],
+                        row["protocol"],
+                        row["command"],
+                        row["device_match"],
+                        row["device_label"],
+                    )
+                    for row in observation.get("topology", ())
+                ),
+            )
+
         previous = self.telemetry_observations
         selected = frozenset(self.passive_keys)
+        topology = topology_signature()
         self.compare_passive_broadcasts(self.data or {})
-        if self.telemetry_observations is not previous or selected != self.passive_keys:
+        if (
+            self.telemetry_observations is not previous
+            or selected != self.passive_keys
+            or topology != topology_signature()
+        ):
             self.async_update_listeners()
 
     def stop_passive_publication(self):
@@ -2681,7 +2756,11 @@ class DeltasolTelemetryCoordinator(DataUpdateCoordinator):
                 self._passive_catalog is not None
                 or "topology" in self.passive_observation
             ):
-                self.passive_observation = {"status": "stream_unavailable"}
+                self.passive_observation = {
+                    "status": "stream_unavailable",
+                    "catalogue_status": self._passive_catalog_status,
+                    "catalogue_available": self._passive_catalog is not None,
+                }
             return
         count, evictions, packets, other_routes = snapshot
         reader_source = (
@@ -2804,6 +2883,7 @@ class DeltasolTelemetryCoordinator(DataUpdateCoordinator):
             "route_count": len(packets),
             "route_evictions": evictions,
             "topology": topology,
+            "catalogue_status": self._passive_catalog_status,
             "catalogue_available": self._passive_catalog is not None,
             "matched_field_count": len(matched),
             "relevant_http_field_count": len(relevant),
@@ -3128,7 +3208,11 @@ class DeltasolTelemetryCoordinator(DataUpdateCoordinator):
             if error is not None:
                 self.clear_passive_selection()
                 if self.api.supports_parameter_access:
-                    self.passive_observation = {"status": "http_identity_unavailable"}
+                    self.passive_observation = {
+                        "status": "http_identity_unavailable",
+                        "catalogue_status": self._passive_catalog_status,
+                        "catalogue_available": self._passive_catalog is not None,
+                    }
                 stats["failed_polls"] += 1
                 stats["last_error"] = error
                 stats["comparable_poll_windows"] = 0
@@ -3149,6 +3233,8 @@ class DeltasolTelemetryCoordinator(DataUpdateCoordinator):
                 self._stop_http_timing_on_failure()
             if error is not None or completed:
                 self.schedule_passive_connection(gateway_probe=completed)
+            if completed:
+                self.schedule_passive_catalog()
 
     async def _async_fetch_snapshot(self):
         """Fetch data through the existing single HTTP poller."""

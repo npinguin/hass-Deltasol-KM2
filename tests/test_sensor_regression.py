@@ -417,6 +417,7 @@ class TelemetryContinuityTests(unittest.TestCase):
         packet = SimpleNamespace(source=0x7112, destination=0x10, command=0x100)
         owner = SimpleNamespace(
             passive_observation={"status": "not_started"},
+            _passive_catalog_status="verified",
             _passive_catalog=SimpleNamespace(
                 device_name=Mock(return_value=("matched", "BX Plus"))
             ),
@@ -519,6 +520,7 @@ class TelemetryContinuityTests(unittest.TestCase):
             _http_timing_allowed=Mock(return_value=True),
             last_update_success=True,
             telemetry_observations={"sensor": "old"},
+            passive_observation={"status": "waiting_for_broadcast"},
             passive_keys=set(),
             data={"sensor": "http"},
             compare_passive_broadcasts=Mock(),
