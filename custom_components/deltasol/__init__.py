@@ -5149,13 +5149,11 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             if (
                 self.closing
                 or not self.last_update_success
-                or not self.telemetry.last_update_success
                 or not self.data
-                or unique_id not in self.data.configuration
             ):
                 raise HomeAssistantError("Configuration capability is unavailable")
-            capability = self.data.configuration.get(unique_id)
-            if capability is None:
+            capability = self.data.command_binding(unique_id)
+            if capability is None or unique_id not in self.data.known_settings:
                 raise HomeAssistantError("Configuration capability is unavailable")
             if review is not None:
                 try:
@@ -5921,15 +5919,13 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             if (
                 self.closing
                 or not self.last_update_success
-                or not self.telemetry.last_update_success
                 or not self.data
-                or unique_id not in self.data.capabilities
             ):
                 raise HomeAssistantError("Relay capability is unavailable")
             if timing is not None:
                 timing["admitted"] = monotonic()
-            prior = capability = self.data.capabilities.get(unique_id)
-            if capability is None:
+            prior = capability = self.data.command_binding(unique_id)
+            if capability is None or unique_id not in self.data.known_relays:
                 raise HomeAssistantError("Relay capability is unavailable")
             # Recheck the target's own identity, never wait on a previous
             # mutation's unrelated HTTP renewal or bypass live authority.
