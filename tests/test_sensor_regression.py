@@ -5,6 +5,7 @@ do not require a running Home Assistant instance.
 """
 
 import ast
+import asyncio
 import json
 import logging
 import re
@@ -15,7 +16,7 @@ from math import isfinite
 from pathlib import Path
 from threading import Lock, RLock
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 
 SENSOR_SOURCE = (
     Path(__file__).resolve().parents[1] / "custom_components" / "deltasol" / "sensor.py"
@@ -487,7 +488,14 @@ class TelemetryContinuityTests(unittest.TestCase):
         self.assertFalse(owner.passive_observation["live_authority"])
         owner.api.passive_broadcast_snapshot.return_value = None
         compare(owner, data)
-        self.assertEqual(owner.passive_observation, {"status": "stream_unavailable"})
+        self.assertEqual(
+            owner.passive_observation,
+            {
+                "status": "stream_unavailable",
+                "catalogue_status": "verified",
+                "catalogue_available": True,
+            },
+        )
 
     def test_passive_activity_coalesces_and_publishes_only_canonical_changes(self):
         _, reconcile = load_sensor_properties()
@@ -599,6 +607,113 @@ class TelemetryContinuityTests(unittest.TestCase):
         route["receipt_age_seconds"] = 2
         owner._publish_passive_activity()
         self.assertEqual(owner.async_update_listeners.call_count, 3)
+
+    def test_passive_catalogue_retry_is_bounded_and_independent(self):
+        _, reconcile = load_sensor_properties()
+        namespace = reconcile.__globals__
+        path = SENSOR_SOURCE.with_name("__init__.py")
+        methods = [
+            node
+            for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+            and node.name
+            in ("schedule_passive_catalog", "async_prepare_passive_observation")
+        ]
+
+        class CatalogError(Exception):
+            pass
+
+        class CatalogMissing(CatalogError):
+            pass
+
+        class CatalogUnavailable(CatalogError):
+            pass
+
+        clock = [0]
+        namespace.update(
+            CatalogError=CatalogError,
+            CatalogMissing=CatalogMissing,
+            CatalogUnavailable=CatalogUnavailable,
+            DISCOVERY_START_RETRY_SECONDS=60,
+            monotonic=lambda: clock[0],
+        )
+        exec(  # noqa: S102
+            compile(ast.Module(body=methods, type_ignores=[]), str(path), "exec"),
+            namespace,
+        )
+        catalog = object()
+
+        async def exercise():
+            def create_task(hass, coroutine, name):
+                return asyncio.create_task(coroutine, name=name)
+
+            entry = SimpleNamespace(
+                async_create_background_task=Mock(side_effect=create_task)
+            )
+            runtime = SimpleNamespace(passive_catalog_task=None)
+            owner = SimpleNamespace(
+                hass=SimpleNamespace(
+                    config_entries=SimpleNamespace(
+                        async_get_entry=Mock(return_value=entry)
+                    )
+                ),
+                entry_id="test",
+                api=SimpleNamespace(
+                    product="km2",
+                    supports_parameter_access=True,
+                    dedicated_passive_stream=True,
+                ),
+                _http_runtime=runtime,
+                _http_timing_allowed=Mock(return_value=True),
+                _passive_catalog=None,
+                _passive_catalog_status="not_started",
+                _passive_catalog_attempts=0,
+                _passive_catalog_retry_at=0,
+                passive_observation={"status": "observing", "topology": ["retained"]},
+                async_passive_catalog=AsyncMock(
+                    side_effect=(CatalogUnavailable(), catalog)
+                ),
+                async_update_listeners=Mock(),
+                notify_passive_activity=Mock(),
+            )
+            for method in methods:
+                setattr(owner, method.name, namespace[method.name].__get__(owner))
+            owner.schedule_passive_catalog()
+            pending = runtime.passive_catalog_task
+            owner.schedule_passive_catalog()
+            self.assertIs(runtime.passive_catalog_task, pending)
+            await pending
+            self.assertEqual(owner._passive_catalog_status, "unavailable")
+            self.assertEqual(owner.passive_observation["topology"], ["retained"])
+            owner.schedule_passive_catalog()
+            self.assertEqual(entry.async_create_background_task.call_count, 1)
+            clock[0] = 60
+            owner.schedule_passive_catalog()
+            await runtime.passive_catalog_task
+            self.assertIs(owner._passive_catalog, catalog)
+            self.assertTrue(owner.passive_observation["catalogue_available"])
+            owner.schedule_passive_catalog()
+            self.assertEqual(owner.async_passive_catalog.await_count, 2)
+
+            # An invalid pinned catalogue is not repeatedly downloaded.
+            owner._passive_catalog = None
+            owner._passive_catalog_status = "not_started"
+            owner._passive_catalog_attempts = 0
+            owner.async_passive_catalog.side_effect = CatalogError()
+            owner.schedule_passive_catalog()
+            await runtime.passive_catalog_task
+            self.assertEqual(owner._passive_catalog_status, "rejected")
+            clock[0] = 600
+            owner.schedule_passive_catalog()
+            self.assertEqual(owner.async_passive_catalog.await_count, 3)
+
+            # Closing the existing owner never admits another acquisition.
+            owner._passive_catalog_status = "not_started"
+            owner._http_timing_allowed.return_value = False
+            owner.schedule_passive_catalog()
+            self.assertEqual(owner.async_passive_catalog.await_count, 3)
+
+        asyncio.run(exercise())
 
     def test_selected_passive_receipt_uses_canonical_history_and_expires(self):
         _, reconcile = load_sensor_properties()

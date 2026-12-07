@@ -7876,10 +7876,14 @@ async def native_hqm_fallback(hass, entry, registry):
 
 async def native_passive_bootstrap(hass, entry, registry, directory):
     """Actual native HA source publication, loss and recovery on two sockets."""
+    from homeassistant.config_entries import ConfigEntryState
+
     uid = f"isolated-gateway_{SENSOR_UID}"
     sensor = registry.async_get_entity_id("sensor", "deltasol", uid)
     original = registry.async_get(sensor)
     assert original
+    previous = vbus_owner(entry.runtime_data).data
+    expected = previous.capabilities.keys() | previous.configuration.keys()
     options = dict(entry.options)
     previous_temperature = Peer.temperature
     previous_keep = Peer.keep_connected
@@ -7889,17 +7893,36 @@ async def native_passive_bootstrap(hass, entry, registry, directory):
     shutil.copyfile("/reference/vbus_specification.vsf", path)
 
     async def await_source(source, value, timeout):
-        async with asyncio.timeout(timeout):
-            while True:
-                state = hass.states.get(sensor)
-                if (
-                    state
-                    and state.attributes.get("source") == source
-                    and state.state not in ("unknown", "unavailable")
-                    and float(state.state) == value
-                ):
-                    return state
-                await asyncio.sleep(0.1)
+        try:
+            async with asyncio.timeout(timeout):
+                while True:
+                    state = hass.states.get(sensor)
+                    if (
+                        state
+                        and state.attributes.get("source") == source
+                        and state.state not in ("unknown", "unavailable")
+                        and float(state.state) == value
+                    ):
+                        return state
+                    await asyncio.sleep(0.1)
+        except TimeoutError as error:
+            diagnostic = registry.async_get_entity_id(
+                "sensor", "deltasol", f"{entry.entry_id}_vbus_communication"
+            )
+            evidence = hass.states.get(diagnostic) if diagnostic else None
+            raise AssertionError(
+                "Native passive source transition timed out",
+                {
+                    "expected": (source, value),
+                    "actual": str(hass.states.get(sensor)),
+                    "passive": evidence.attributes.get("passive_observation")
+                    if evidence
+                    else None,
+                    "peer_connections": Peer.passive_connections,
+                    "peer_http_polls": Peer.stream_http_polls,
+                    "peer_passive_commands": Peer.passive_command_attempts,
+                },
+            ) from error
 
     # Stop the old gateway owner before the independent peer changes its
     # advertised revision. The same HA entry and registry must survive.
@@ -7964,7 +7987,7 @@ async def native_passive_bootstrap(hass, entry, registry, directory):
         assert (Peer.writes, Peer.saves, Peer.bulk_saves) == mutations
         print("NATIVE_CONTRACT RES-01 stream loss/recovery PASS", flush=True)
     finally:
-        if entry.runtime_data is not None:
+        if entry.state is ConfigEntryState.LOADED:
             assert await hass.config_entries.async_unload(entry.entry_id)
         Peer.streaming_test = False
         Peer.stream_temperature_raw = None
@@ -7973,7 +7996,7 @@ async def native_passive_bootstrap(hass, entry, registry, directory):
         hass.config_entries.async_update_entry(entry, options=options)
         assert await hass.config_entries.async_setup(entry.entry_id)
         await await_parameter_start(entry)
-        await await_native_control_recovery(vbus_owner(entry.runtime_data))
+        await await_native_control_recovery(vbus_owner(entry.runtime_data), expected)
     assert registry.async_get_entity_id("sensor", "deltasol", uid) == sensor
     assert (Peer.writes, Peer.saves, Peer.bulk_saves) == mutations
 
