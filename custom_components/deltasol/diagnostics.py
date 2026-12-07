@@ -969,7 +969,9 @@ async def async_get_config_entry_diagnostics(hass, entry):
                     else f"{group.key}_R{number}"
                 )
                 cap, stamp, live = cached.get(key, (None, None, False))
-                binding = relay.command_binding(cap.unique_id) if relay and cap else None
+                binding = (
+                    relay.command_binding(cap.unique_id) if relay and cap else None
+                )
                 valid = bool(current and live and binding)
                 relays[key] = {
                     "parameter": group.parameter(number, "Handbetrieb"),
