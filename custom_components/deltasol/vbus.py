@@ -15,6 +15,8 @@ from time import monotonic
 SELF_ADDRESS = 0x0020
 VBUS_PORT = 7053
 CONTROLLER_INACTIVITY_SECONDS = 10
+POST_WRITE_OFFER_SECONDS = 60
+POST_WRITE_RELEASE_SECONDS = 30
 OFFER_WINDOW_SECONDS = 0.4
 MASTER_CONTACT_SECONDS = 8
 READER_SOCKET_TIMEOUT = 0.5
@@ -287,6 +289,7 @@ class VBusSession:
     def __init__(self, connection):
         self.connection = connection
         self.single_release = False
+        self.post_write_recovery = False
         self.buffer = bytearray()
         self._received_at = None
         self._frame_started_at = None
@@ -1057,7 +1060,9 @@ class VBusSession:
         self._acquiring = True
         try:
             self.prepare_for_grant()
-            self.receive_matching(offered, 20)
+            self.receive_matching(
+                offered, POST_WRITE_OFFER_SECONDS if self.post_write_recovery else 20
+            )
         except (OSError, VBusError) as error:
             raise VBusTransientError(
                 "VBus bus acquisition failed", "acquire"
@@ -1117,6 +1122,7 @@ class VBusSession:
 
     def _release(self, address, *, single=False):
         """Keep one armed release waiter across the bounded recovery windows."""
+        single = single or self.post_write_recovery
         started = monotonic()
         self.release_failed = True
         self.release_confirmation = None
@@ -1129,7 +1135,11 @@ class VBusSession:
                 lambda frame: self._master_returned(address, frame),
                 transmitting=True,
             ) as wait:
-                windows = (CONTROLLER_INACTIVITY_SECONDS,) if single else (1.5, 1.5)
+                windows = (
+                    (POST_WRITE_RELEASE_SECONDS,)
+                    if self.post_write_recovery
+                    else (CONTROLLER_INACTIVITY_SECONDS,) if single else (1.5, 1.5)
+                )
                 for attempt, timeout in enumerate(windows):
                     with self._reader_condition:
                         if self._wait_result is not None:
