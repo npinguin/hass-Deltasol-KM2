@@ -710,7 +710,7 @@ def find_profile(inventory):
     return matches[0] if len(matches) == 1 else (None, None)
 
 
-def identity_telemetry(current, retained, capability):
+def identity_telemetry(current, observations, capability, *, inventory=None):
     """Reuse established target binding, not its historical measurement values.
 
     A current exact controller is required. A missing module packet alone does
@@ -719,13 +719,15 @@ def identity_telemetry(current, retained, capability):
     parameter contract and value before writing.
     """
     current = current or {}
-    inventory = device_inventory(current)
+    if inventory is None:
+        inventory = device_inventory(current)
     if find_profile(inventory)[1] != capability.controller:
         return None
     target = capability.device
     candidates = {device for device in inventory if device.address == target.address}
     if candidates:
         return current if find_device(inventory, target.address) == target else None
+    retained = {key: endpoint for key, (endpoint, _) in observations.items()}
     historical = device_inventory(retained)
     if (
         target.serial != capability.controller.serial
@@ -900,7 +902,12 @@ class RelayDiscovery:
 
     def command_binding(self, uid):
         """Known mapping for live verification; never a cached value authority."""
-        cap = self.known_relays.get(uid) or self.known_settings.get(uid)
+        cap = (
+            self.capabilities.get(uid)
+            or self.configuration.get(uid)
+            or self.retained_relays.get(uid, (None, None))[0]
+            or self.retained_settings.get(uid, (None, None))[0]
+        )
         if (
             cap is None
             or cap.controller != self.controller
