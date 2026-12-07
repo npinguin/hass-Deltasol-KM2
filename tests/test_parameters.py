@@ -10823,7 +10823,7 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
             if isinstance(node, ast.FunctionDef) and node.name in names
         ]
         self.assertEqual({method.name for method in methods}, names)
-        namespace = {}
+        namespace = {"OBSERVED_MODES": parameters.OBSERVED_MODES}
         exec(  # noqa: S102
             compile(ast.Module(body=methods, type_ignores=[]), str(path), "exec"),
             namespace,
@@ -10857,7 +10857,7 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
             _pending_names={"target"},
             last_update_success=True,
             data=SimpleNamespace(
-                known_relays={"manual": SimpleNamespace(current_option="Min")}
+                known_relays={"manual": SimpleNamespace(current_option="Min", value=1)}
             ),
             _recovery_interval=Mock(return_value=timedelta(seconds=10)),
             runtime=SimpleNamespace(closing=False),
@@ -10885,8 +10885,8 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
             last_update_success=True,
             data=SimpleNamespace(
                 known_relays={
-                    "manual": SimpleNamespace(current_option="Min"),
-                    "auto": SimpleNamespace(current_option="Auto"),
+                    "manual": SimpleNamespace(current_option="Min", value=1),
+                    "auto": SimpleNamespace(current_option="Auto", value=2),
                 }
             ),
             _recovery_interval=Mock(return_value=timedelta(seconds=10)),
@@ -10915,10 +10915,11 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
     async def test_restored_manual_priority_is_read_demand_only(self):
         snapshot = SimpleNamespace(
             known_relays={
-                "manual": SimpleNamespace(current_option="Min"),
-                "off": SimpleNamespace(current_option="Off"),
-                "auto": SimpleNamespace(current_option="Auto"),
-                "unknown": SimpleNamespace(current_option=None),
+                "manual": SimpleNamespace(current_option="Min", value=1),
+                "off": SimpleNamespace(current_option="Off", value=0),
+                "auto": SimpleNamespace(current_option="Auto", value=2),
+                "unknown": SimpleNamespace(current_option=None, value=None),
+                "fixed_min": SimpleNamespace(current_option=None, value=1),
             },
             known_settings={
                 "target": SimpleNamespace(
@@ -10947,7 +10948,7 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
             last_update_success=False,
         )
         coordinator._prioritize_restored_overrides()
-        self.assertEqual(coordinator._pending_relay_recovery, {"manual", "off"})
+        self.assertEqual(coordinator._pending_relay_recovery, {"manual", "off", "fixed_min"})
         self.assertEqual(coordinator._pending_names, {"Target"})
         self.assertEqual(coordinator._pending_weekly_owners, {"timer"})
         self.assertTrue(coordinator._control_recovery)
@@ -10956,7 +10957,7 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(snapshot.capabilities)
         self.assertFalse(snapshot.configuration)
         # No known override: normal first live refresh owns readiness.
-        snapshot.known_relays = {"auto": SimpleNamespace(current_option="Auto")}
+        snapshot.known_relays = {"auto": SimpleNamespace(current_option="Auto", value=2)}
         coordinator._pending_relay_recovery.clear()
         coordinator._control_recovery = False
         coordinator._prioritize_restored_overrides()
