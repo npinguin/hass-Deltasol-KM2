@@ -10485,6 +10485,7 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                     ),
                     telemetry=TelemetryOwner(
                         last_update_success=True,
+                        http_timing=SimpleNamespace(active=False),
                         observed_inventory=(),
                         entry_id="test",
                         fallback_keys=set(),
