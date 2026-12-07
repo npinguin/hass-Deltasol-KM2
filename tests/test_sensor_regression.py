@@ -1450,9 +1450,7 @@ class TelemetryContinuityTests(unittest.TestCase):
         self.assertFalse(stale(prior, {"a": first._replace(packet_at=None)}, received))
         # A newly observed packet within a verified 17-second source window
         # is not stale simply because it exceeds the startup fallback.
-        self.assertFalse(
-            stale({}, {"a": delayed}, UPDATE_TIME, verified_interval=17)
-        )
+        self.assertFalse(stale({}, {"a": delayed}, UPDATE_TIME, verified_interval=17))
         self.assertEqual(
             stale(
                 {},
