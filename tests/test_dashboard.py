@@ -158,21 +158,23 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(len(inventory_summary(telemetry)), 2)
         self.assertEqual(inventory_summary(telemetry)[0]["status"], "source_observed")
         telemetry.stale_http_keys = set(current)
-        self.assertTrue(all(
-            row["status"] == "reported_not_fresh"
-            for row in inventory_summary(telemetry)
-        ))
+        self.assertTrue(
+            all(
+                row["status"] == "reported_not_fresh"
+                for row in inventory_summary(telemetry)
+            )
+        )
         telemetry.stale_http_keys.clear()
         observed = project(runtime, controller)
         self.assertEqual(observed["profile_status"], "verified_layout")
         self.assertEqual(
-            observed["groups"]["controller"]["profile_port_limits"]["temperature_inputs"],
+            observed["groups"]["controller"]["profile_port_limits"][
+                "temperature_inputs"
+            ],
             8,
         )
         self.assertEqual(observed["groups"]["M1"]["registration_status"], "supported")
-        telemetry.observed_inventory = {
-            controller: inventory[controller]
-        }
+        telemetry.observed_inventory = {controller: inventory[controller]}
         missing = project(runtime, controller)
         self.assertEqual(
             missing["groups"]["M1"]["source_status"],
@@ -184,7 +186,9 @@ class DashboardTests(unittest.TestCase):
         relay.last_update_success = False
         self.assertIsNone(project(runtime, controller)["changeset"])
         telemetry.last_update_success = False
-        self.assertEqual(project(runtime, controller), {"status": "controller_unavailable"})
+        self.assertEqual(
+            project(runtime, controller), {"status": "controller_unavailable"}
+        )
 
     def test_historical_sensor_projects_only_to_unique_visible_physical_owner(self):
         project = self.ns["canonical_dashboard_device"]

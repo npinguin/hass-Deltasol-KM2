@@ -2495,16 +2495,18 @@ class DeltasolTelemetryCoordinator(DataUpdateCoordinator):
             )
             # Project the existing bounded reader inventory. No second cache,
             # identity registration or assertion of installed hardware.
-            topology.append({
-                "channel": 0,
-                "source_address": f"0x{packet.source:04X}",
-                "destination_address": f"0x{packet.destination:04X}",
-                "protocol": "0x10",
-                "command": f"0x{packet.command:04X}",
-                "device_match": match,
-                "device_label": label,
-                "receipt_age_seconds": max(0, now - received_at),
-            })
+            topology.append(
+                {
+                    "channel": 0,
+                    "source_address": f"0x{packet.source:04X}",
+                    "destination_address": f"0x{packet.destination:04X}",
+                    "protocol": "0x10",
+                    "command": f"0x{packet.command:04X}",
+                    "device_match": match,
+                    "device_label": label,
+                    "receipt_age_seconds": max(0, now - received_at),
+                }
+            )
             if self._passive_catalog is None:
                 continue
             candidates = self.passive_packet_candidates(

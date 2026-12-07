@@ -574,13 +574,9 @@ class DeltasolApi:
     def _km2_rpc(self, method, params, *, timeout=HTTP_TIMEOUT):
         """Reuse the existing authenticated RPC envelope validation."""
         url = f"http://{self.host}:{self.port}/cgi-bin/resol-webservice"
-        payload = [
-            {"id": "1", "jsonrpc": "2.0", "method": method, "params": params}
-        ]
+        payload = [{"id": "1", "jsonrpc": "2.0", "method": method, "params": params}]
         try:
-            response = self._http_request(
-                "POST", url, json=payload, timeout=timeout
-            )
+            response = self._http_request("POST", url, json=payload, timeout=timeout)
         except RequestException:
             raise IntegrationError("RESOL HTTP request failed") from None
         if response.status_code in (401, 403):
@@ -619,7 +615,8 @@ class DeltasolApi:
         if not self.username or not self.password:
             raise IntegrationError("RESOL HTTP authentication failed")
         auth_id = self._km2_rpc(
-            "login", {"username": self.username, "password": self.password},
+            "login",
+            {"username": self.username, "password": self.password},
             timeout=timeout,
         ).get("authId")
         if not isinstance(auth_id, str) or not auth_id:
@@ -629,13 +626,19 @@ class DeltasolApi:
     @property
     def supports_gateway_discovery(self):
         """Probe only the gateway revision corroborated by the supplied SDK."""
-        return self.product == "km2" and (
-            self.product_details or {}
-        ).get("version") == "2.0.8"
+        return (
+            self.product == "km2"
+            and (self.product_details or {}).get("version") == "2.0.8"
+        )
 
     def _gateway_revision(self):
         details = self.product_details or {}
-        return self.product, details.get("serial"), details.get("version"), details.get("build")
+        return (
+            self.product,
+            details.get("serial"),
+            details.get("version"),
+            details.get("build"),
+        )
 
     @property
     def gateway_discovery_pending(self):
@@ -696,9 +699,8 @@ class DeltasolApi:
                     result["status"] = "identity_unconfirmed"
                 else:
                     cache_id = state.get("vsf1CacheId")
-                    if (
-                        type(cache_id) in (str, int)
-                        and re.fullmatch(r"[A-Za-z0-9._-]{1,64}", str(cache_id))
+                    if type(cache_id) in (str, int) and re.fullmatch(
+                        r"[A-Za-z0-9._-]{1,64}", str(cache_id)
                     ):
                         result["vsf_cache_id"] = str(cache_id)
                     result["status"] = "partial"
@@ -720,7 +722,10 @@ class DeltasolApi:
                 # Optional capability failure cannot reset identity or telemetry.
                 pass
             self._gateway_discovery = (
-                revision, result, attempts, monotonic() + 60 * attempts
+                revision,
+                result,
+                attempts,
+                monotonic() + 60 * attempts,
             )
         finally:
             self._http_lock.release()

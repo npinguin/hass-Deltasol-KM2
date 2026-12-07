@@ -7083,9 +7083,7 @@ class ParameterTests(unittest.TestCase):
         catalogue = importlib.import_module(f"{PACKAGE}.catalog")
         data = bytearray(120)
         struct.pack_into("<HHIII", data, 0, 0, 0, len(data), 1, 16)
-        struct.pack_into(
-            "<11i", data, 16, 20240922, 3, 60, 1, 72, 0, 84, 1, 84, 0, 96
-        )
+        struct.pack_into("<11i", data, 16, 20240922, 3, 60, 1, 72, 0, 84, 1, 84, 0, 96)
         struct.pack_into("<3i", data, 60, 96, 100, 104)
         struct.pack_into("<3i", data, 72, 0, 1, 2)
         struct.pack_into("<HHHHi", data, 84, 0x7771, 0xFFFF, 0x0010, 0xFFFF, 0)
@@ -7096,9 +7094,7 @@ class ParameterTests(unittest.TestCase):
         self.assertEqual(parsed.device_name(0x7771, 0x0010), ("matched", "EN1"))
         self.assertEqual(parsed.device_name(0x7771, 0x0020), ("unknown", None))
         self.assertEqual(parsed.device_name(0x7772, 0x0010), ("unknown", None))
-        duplicate = replace(
-            parsed, device_templates=parsed.device_templates * 2
-        )
+        duplicate = replace(parsed, device_templates=parsed.device_templates * 2)
         self.assertEqual(duplicate.device_name(0x7771, 0x0010), ("ambiguous", None))
         with self.assertRaises(catalogue.CatalogError):
             catalogue.parse_packet_catalog(bytes(data))
@@ -7112,19 +7108,22 @@ class ParameterTests(unittest.TestCase):
         _, controller = parameters.find_profile(inventory)
         device = parameters.find_device(inventory, 0x6651)
         group = parameters.profile_group_for_device
-        self.assertEqual(group(profile, controller, inventory, device), profile.groups[1])
+        self.assertEqual(
+            group(profile, controller, inventory, device), profile.groups[1]
+        )
         other = replace(device, serial="other")
         self.assertIsNone(group(profile, controller, {other: []}, other))
         channel = replace(device, channel=1)
         self.assertIsNone(group(profile, controller, {channel: []}, channel))
-        self.assertIsNone(group(profile, controller, {**inventory, channel: []}, device))
+        self.assertIsNone(
+            group(profile, controller, {**inventory, channel: []}, device)
+        )
         unknown = replace(device, address=0x6653)
         self.assertIsNone(group(profile, controller, {unknown: []}, unknown))
         self.assertIsNone(group(None, controller, inventory, device))
         self.assertIsNone(group(profile, None, inventory, device))
         ambiguous = replace(profile, groups=(profile.groups[1], profile.groups[1]))
         self.assertIsNone(group(ambiguous, controller, inventory, device))
-
 
     def test_exact_controller_temperature_binding(self):
         key = "00_0010_7112_0100__000_2_0"

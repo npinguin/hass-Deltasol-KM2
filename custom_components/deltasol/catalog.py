@@ -154,7 +154,8 @@ class PacketCatalog:
     def device_name(self, address, peer):
         """Return label evidence only when the exact mask match is unique."""
         matches = [
-            template for template in self.device_templates
+            template
+            for template in self.device_templates
             if template.matches(address, peer)
         ]
         if len(matches) != 1:
@@ -235,9 +236,7 @@ def _parse_verified_packet_catalog(data):
                 raise CatalogError("Invalid VBus specification text offset")
             return data[start : data.index(b"\x00", start)].decode("utf-8")
 
-        localized = tuple(
-            table(localized_count, localized_offset, "<3i")
-        )
+        localized = tuple(table(localized_count, localized_offset, "<3i"))
         devices = []
         for address, mask, peer, peer_mask, label in table(
             device_count, device_offset, "<HHHHi"
@@ -246,7 +245,9 @@ def _parse_verified_packet_catalog(data):
                 raise CatalogError("Invalid VBus device label index")
             # English is a display label; never part of a native identity.
             devices.append(
-                DeviceTemplate(address, mask, peer, peer_mask, text(localized[label][0]))
+                DeviceTemplate(
+                    address, mask, peer, peer_mask, text(localized[label][0])
+                )
             )
         units = {
             unit_id: (text(code), text(symbol))

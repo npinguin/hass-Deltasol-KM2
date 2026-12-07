@@ -77,18 +77,23 @@ def native_source_inventory(telemetry):
         live = group["live"]
         keys = set().union(*live.values()) if live else set()
         eligible = keys - telemetry.stale_http_keys - telemetry.unobserved_module_keys
-        result.append({
-            "channel": f"0x{channel:02X}",
-            "address": f"0x{address:04X}",
-            "status": (
-                "ambiguous" if len(live) > 1
-                else "source_observed" if eligible
-                else "reported_not_fresh" if live
-                else "previously_observed_unavailable"
-            ),
-            "reported_fields": len(keys),
-            "eligible_current_fields": len(eligible) if len(live) == 1 else 0,
-        })
+        result.append(
+            {
+                "channel": f"0x{channel:02X}",
+                "address": f"0x{address:04X}",
+                "status": (
+                    "ambiguous"
+                    if len(live) > 1
+                    else "source_observed"
+                    if eligible
+                    else "reported_not_fresh"
+                    if live
+                    else "previously_observed_unavailable"
+                ),
+                "reported_fields": len(keys),
+                "eligible_current_fields": len(eligible) if len(live) == 1 else 0,
+            }
+        )
     return result
 
 
@@ -109,9 +114,7 @@ def controller_discovery_summary(runtime, target):
     )
     previous = device_inventory(telemetry.historical_data)
     source_status = {
-        group.key: module_source_status(
-            inventory, previous, controller, group.address
-        )
+        group.key: module_source_status(inventory, previous, controller, group.address)
         for group in profile.groups
     }
     # Existing semantic identity map is the sole meaning of a reported I/O.
@@ -127,15 +130,18 @@ def controller_discovery_summary(runtime, target):
             name = identity.removeprefix(prefix)
             if name.startswith(("input/", "output/")):
                 quality = (
-                    "reported_cached" if key in telemetry.stale_http_keys
+                    "reported_cached"
+                    if key in telemetry.stale_http_keys
                     else "reported_current"
                 )
                 if properties.get(name) != "reported_current":
                     properties[name] = quality
     return {
         "status": (
-            "snapshot_observed" if current and not snapshot.incomplete
-            else "partial" if current
+            "snapshot_observed"
+            if current and not snapshot.incomplete
+            else "partial"
+            if current
             else "registration_unconfirmed"
         ),
         "profile": profile.name,
@@ -169,11 +175,13 @@ def controller_discovery_summary(runtime, target):
                 "relay_slots": len(group.indices),
                 "profile_port_limits": (
                     profile.hardware_port_limits(group.address)
-                    if profile.hardware_port_limits else {}
+                    if profile.hardware_port_limits
+                    else {}
                 ),
                 "reported_io_properties": (
                     observed_io[group.address]
-                    if source_status[group.key] == "source_observed" else {}
+                    if source_status[group.key] == "source_observed"
+                    else {}
                 ),
                 "registration_evidence": {
                     name: {

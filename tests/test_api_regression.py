@@ -253,7 +253,8 @@ class HttpRpcTests(unittest.TestCase):
             node
             for node in api.body
             if isinstance(node, ast.FunctionDef)
-            and node.name in (
+            and node.name
+            in (
                 "fetch_data_km2",
                 "_km2_rpc",
                 "_km2_login",
@@ -283,7 +284,9 @@ class HttpRpcTests(unittest.TestCase):
         client._http_closed = False
         client.product = "km2"
         client.product_details = {
-            "serial": "gateway-1", "version": "2.0.8", "build": "one"
+            "serial": "gateway-1",
+            "version": "2.0.8",
+            "build": "one",
         }
         client._gateway_discovery = None
         client.test_clock = namespace["monotonic"]
@@ -326,7 +329,6 @@ class HttpRpcTests(unittest.TestCase):
         client._http_request.side_effect = [login, rejected]
         with self.assertRaisesRegex(RuntimeError, "RPC request rejected"):
             client.fetch_data_km2()
-
 
     @staticmethod
     def response(result):
