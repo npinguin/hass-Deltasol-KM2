@@ -4705,9 +4705,9 @@ class DiscoveryTests(unittest.TestCase):
         parsed = catalog.load_catalog(os.environ["RPT_ARCHIVE"])
         self.assertEqual(parsed.digest, catalog.BX_PLUS_SHA256)
         inputs = bx_plus.bx_plus_input_registry(parsed)
-        self.assertEqual(len(inputs), 254)
-        self.assertEqual(len({row[0] for row in inputs.values()}), 65)
-        self.assertEqual(sum(row[4] is not None for row in inputs.values()), 124)
+        self.assertEqual(len(inputs), 279)
+        self.assertEqual(len({row[0] for row in inputs.values()}), 66)
+        self.assertEqual(sum(row[4] is not None for row in inputs.values()), 134)
         self.assertEqual(
             inputs["Sensor_Virtuell_Hk1_Moeglich"][:3], ("virtual/Hk1", 1697, None)
         )
@@ -4715,7 +4715,21 @@ class DiscoveryTests(unittest.TestCase):
             inputs["Sensor_Virtuell_Fv7_Status"][:3], ("virtual/Fv7", 1919, None)
         )
         self.assertEqual(inputs["Sensor_Regler_S1_Type"][1], 227)
-        self.assertEqual(inputs["Sensor_Regler_S1_Type"][4], {})
+        self.assertEqual(inputs["Sensor_Regler_S1_Type"][4][3], "Pt1000")
+        self.assertEqual(inputs["Sensor_Virtuell_Fv7_Status"][4][7], "OK")
+        for native, physical in ((13, 9), (19, 11), (20, 12)):
+            self.assertEqual(
+                inputs[f"Sensor_Regler_S{native}_Wert_C"][2],
+                ("controller", f"input/S{physical}"),
+            )
+        self.assertIsNone(inputs["Sensor_Regler_S9_Wert_C"][2])
+        self.assertIsNone(inputs["Sensor_Regler_S11_Wert_C"][2])
+        self.assertEqual(
+            inputs["SensorEinstrahlung_Regler_S16_Type"][2],
+            ("controller", "input/S10"),
+        )
+        self.assertEqual(inputs["SensorGrundfosDigital_Regler_S19_Type"][4][1], "VFD")
+        self.assertEqual(inputs["SensorVolumenstrom_Regler_S13_Status"][4][7], "OK")
         self.assertNotIn("Sensor_Virtuell_S1_Type", inputs)
         definitions = {d.name: d for d in parsed.definitions}
         self.assertGreater(len(definitions), 7000)
@@ -4932,9 +4946,9 @@ class DiscoveryTests(unittest.TestCase):
             (0x7112, "028_4_0", "l/h", (647,)),
             (0x7112, "032_4_0", "l/h", (660,)),
             (0x7112, "036_2_0", "bar", (711,)),
-            (0x7112, "038_2_0", "bar", (722,)),
-            (0x7112, "020_2_0", "°C", (395, 396, 531, 532)),
-            (0x7112, "022_2_0", "°C", (412, 413, 548, 549)),
+            (0x7112, "038_2_0", "bar", (722, 711)),
+            (0x7112, "020_2_0", "°C", (531, 532)),
+            (0x7112, "022_2_0", "°C", (548, 549)),
             (0x7112, "040_1_0", "%", (1972,)),
             (0x7E61, "012_1_0", "%", (2168,)),
             (0x7E62, "012_1_0", "%", (2238,)),

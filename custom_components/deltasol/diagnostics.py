@@ -355,9 +355,10 @@ def controller_discovery_summary(runtime, target):
                 },
             )
             if physical is not None:
-                entry["physical_group"] = physical
-                entry["physical_port"] = "input/" + slot.split("/")[1]
-                entry["source_status"] = source_status[physical]
+                group, port = physical
+                entry["physical_group"] = group
+                entry["physical_port"] = port
+                entry["source_status"] = source_status[group]
             evidence = snapshot.input_roles.get(name)
             row, stamp = evidence or (None, None)
             lower, upper = (

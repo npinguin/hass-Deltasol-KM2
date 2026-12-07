@@ -8,7 +8,7 @@ import re
 from dataclasses import dataclass, replace
 from decimal import Decimal
 
-from .catalog import CatalogError, explicit_options, is_sensitive
+from .catalog import CatalogError, explicit_options, is_sensitive, ordinal_options
 from .configuration import (
     BX_PLUS_SOLAR_SYSTEMS,
     ActorReferences,
@@ -218,6 +218,8 @@ def bx_plus_output_registry():
         group = port = None
         if kind == "analog":
             slot = f"analog/A{number}"
+            if number <= 2:
+                group, port = "controller", f"output/{'AB'[number - 1]}"
         elif number >= 40:
             slot = f"virtual/R{number - 39}"
         elif number <= 14:
@@ -233,11 +235,25 @@ def bx_plus_output_registry():
     return slots
 
 
+# Exact Datenlogger_CSV_BX_Plus (not the adjacent generic MX menu).
+# Native numbering is not physical terminal numbering.
+BX_PLUS_TEMPERATURE_PORTS = {
+    **{number: number for number in range(1, 9)},
+    9: 13,
+    11: 19,
+    12: 20,
+}
+
+
 def _temperature_reference(catalog, owner, number, suffix):
     """Reuse the pinned scalar contract for telemetry and hardware inventory."""
     base = {"Regler": 225, "Modul1": 920, "Modul2": 1022}.get(owner)
-    limit = 9 if owner == "Regler" else 6
-    if base is None or not 1 <= number <= limit or suffix not in ("C", "F"):
+    valid = (
+        number in BX_PLUS_TEMPERATURE_PORTS.values()
+        if owner == "Regler"
+        else 1 <= number <= 6
+    )
+    if base is None or not valid or suffix not in ("C", "F"):
         return None
     parent = f"Sensor_{owner}_S{number}_Wert"
     name = f"{parent}_{suffix}"
@@ -262,6 +278,28 @@ def _temperature_reference(catalog, owner, number, suffix):
 def bx_plus_input_registry(catalog):
     """Exact 2.08 input references, separate from installed hardware."""
     layout = {}
+
+    def add(native, slot, physical, index, suffix, storage, kind, options):
+        name = f"{native}_{suffix}"
+        row = catalog.by_name.get(name)
+        if (
+            row is None
+            or row.excluded is not None
+            or is_sensitive(row)
+            or row.index != index
+            or row.metadata.get("rpt_storage") != storage
+            or row.metadata.get("struct_ref") != native
+            or row.metadata.get("unresolved_base")
+            or kind not in row.metadata.get("type_chain", ())
+        ):
+            return
+        if options == {}:
+            options = explicit_options(row) or ordinal_options(row)
+        layout[name] = (slot, row.index, physical, row.type_id, options)
+
+    native_to_port = {
+        native: physical for physical, native in BX_PLUS_TEMPERATURE_PORTS.items()
+    }
     groups = (
         ("Virtuell", "Hk", 7, 1695),
         ("Virtuell", "Fv", 7, 1814),
@@ -280,17 +318,19 @@ def bx_plus_input_registry(catalog):
             native = f"Sensor_{owner}_{prefix}{number}"
             slot = f"{group}/{prefix}{number}"
             index = base + 17 * (number - 1)
+            port_number = native_to_port.get(number) if owner == "Regler" else number
             physical = (
-                group
+                (group, f"input/S{port_number}")
                 if prefix == "S"
+                and port_number is not None
                 and any(
                     _temperature_reference(catalog, owner, number, unit)
                     for unit in ("C", "F")
                 )
                 else None
             )
-            # None = catalogue-only; an empty dict = exact raw read, with
-            # no proven enum interpretation. Boolean is a known wire type.
+            # None = catalogue-only; an empty dict = exact raw read.
+            # Decode only explicitly numbered or corroborated ordinal types.
             specs = [
                 (
                     "Moeglich",
@@ -307,22 +347,52 @@ def bx_plus_input_registry(catalog):
             elif owner != "Regler" or number <= 15:
                 specs.append(("Type", 7, "preferences", "Sensor_Vt{0}_Type", {}))
             for suffix, offset, storage, kind, options in specs:
-                name = f"{native}_{suffix}"
-                row = catalog.by_name.get(name)
-                if (
-                    row is None
-                    or row.excluded is not None
-                    or is_sensitive(row)
-                    or row.index != index + offset
-                    or row.metadata.get("rpt_storage") != storage
-                    or row.metadata.get("struct_ref") != native
-                    or row.metadata.get("unresolved_base")
-                    or kind not in row.metadata.get("type_chain", ())
-                ):
-                    continue
-                if suffix == "Type":
-                    options = explicit_options(row)
-                layout[name] = (slot, row.index, physical, row.type_id, options)
+                add(native, slot, physical, index + offset, suffix, storage, kind, options)
+
+    # Specialized physical input families in the exact BX Plus menu.
+    # Declare measurements but do not grant them active fallback authority.
+    native = "SensorEinstrahlung_Regler_S16"
+    slot = "controller/irradiance/S16"
+    physical = ("controller", "input/S10")
+    add(native, slot, physical, 682, "Wert", "volatile", "Irradiation", None)
+    add(
+        native, slot, physical, 683, "Type", "preferences",
+        "SensorEinstrahlung_Vt{0}_Type", {},
+    )
+    for number, base in ((13, 577), (19, 642), (20, 655)):
+        native = f"SensorVolumenstrom_Regler_S{number}"
+        slot = f"controller/S{number}"
+        physical = ("controller", f"input/S{native_to_port[number]}")
+        for suffix, offset, kind, options in (
+            ("Status", 1, "WfX_Status", {}),
+            ("Wert_LpH", 5, "FlowSensorLiterPerHour", None),
+            ("Wert_GpH", 6, "FlowSensorGallonsPerHour", None),
+        ):
+            add(native, slot, physical, base + offset, suffix, "volatile", kind, options)
+    for number, base in ((19, 708), (20, 719)):
+        native = f"SensorDruck_Regler_S{number}"
+        slot = f"controller/S{number}"
+        physical = ("controller", f"input/S{native_to_port[number]}")
+        for suffix, offset, kind, options in (
+            ("Status", 1, "WfX_Status", {}),
+            ("Wert_Bar", 3, "PressureSensorBar", None),
+            ("Wert_Psi", 4, "PressureSensorPsi", None),
+        ):
+            add(native, slot, physical, base + offset, suffix, "volatile", kind, options)
+    for number, base in ((19, 748), (20, 753)):
+        native = f"SensorGrundfosDigital_Regler_S{number}"
+        slot = f"controller/S{number}"
+        physical = ("controller", f"input/S{native_to_port[number]}")
+        for suffix, offset, storage, options in (
+            ("Type", 1, "preferences", {}),
+            ("FlowRange", 2, "preferences", {}),
+            ("Wert1", 3, "volatile", None),
+            ("Wert2", 4, "volatile", None),
+        ):
+            add(
+                native, slot, physical, base + offset, suffix, storage,
+                f"SensorGrundfosDigital_Vt{{0}}_{suffix}", options,
+            )
     return layout
 
 
@@ -340,6 +410,7 @@ def bx_plus_temperature_parameter_binding(
         if identity[0] != controller or not 1 <= number <= 9:
             return None
         owner = "Regler"
+        number = BX_PLUS_TEMPERATURE_PORTS[number]
     elif address in (0x6651, 0x6652):
         module = find_device(inventory or {}, address)
         if (
@@ -515,16 +586,18 @@ def bx_plus_review_candidates(address, capability, catalog):
         }
         if capability in analog:
             refs.append(analog[capability])
+        if capability == "input/S12/pressure":
+            # The BX CSV repeats S19 for S12 pressure; the native S20
+            # pressure definition also exists. Preserve the conflict.
+            refs.append(("SensorDruck_Regler_S19_Wert_Bar", 711))
         if capability in ("input/S11/temperature", "input/S12/temperature"):
-            # Both numbering interpretations remain review-only. Neither
-            # equal labels nor an inactive capture can resolve this ambiguity.
-            numbers = (11, 19) if capability.startswith("input/S11/") else (12, 20)
-            for number in numbers:
-                base = 225 + 17 * (number - 1)
-                for suffix, offset in (("C", 0), ("F", 1)):
-                    refs.append(
-                        (f"Sensor_Regler_S{number}_Wert_{suffix}", base + offset)
-                    )
+            # Exact BX CSV physical mapping; active fallback still requires
+            # independent digital sensor decoding and measurement evidence.
+            port = int(capability.split("/")[1][1:])
+            number = BX_PLUS_TEMPERATURE_PORTS[port]
+            base = 225 + 17 * (number - 1)
+            for suffix, offset in (("C", 0), ("F", 1)):
+                refs.append((f"Sensor_Regler_S{number}_Wert_{suffix}", base + offset))
     if address in (0x7112, 0x6651, 0x6652) and capability.endswith("/actual_speed"):
         group = {
             0x7112: ("Regler", 1972),

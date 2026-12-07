@@ -1215,7 +1215,8 @@ class ParameterTests(unittest.TestCase):
         self.assertEqual(len(hardware["input_roles"]), 3)
         self.assertEqual(len(hardware["output_roles"]), 3)
         self.assertEqual(
-            hardware["input_layout"]["Sensor_Regler_S1_Wert_C"][2], "controller"
+            hardware["input_layout"]["Sensor_Regler_S1_Wert_C"][2],
+            ("controller", "input/S1"),
         )
         self.assertIsNone(hardware["input_layout"]["Sensor_Virtuell_Hk1_Status"][2])
         self.assertEqual(hardware["input_roles"]["Sensor_Regler_S1_Type"][0].value, 3)

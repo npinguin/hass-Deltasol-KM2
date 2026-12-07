@@ -251,8 +251,8 @@ PROFILES = (
         native_output_registry=bx_plus_output_registry,
         native_input_registry=bx_plus_input_registry,
         # Exact descriptor/menu verification, not physical port counts.
-        native_input_definition_count=254,
-        native_input_read_count=124,
+        native_input_definition_count=279,
+        native_input_read_count=134,
         additional_module_flags=(
             ("M3", (("Modul3_Aktiviert", 203), ("Modul3_Vorhanden", 205))),
             ("M4", (("Modul4_Aktiviert", 209), ("Modul4_Vorhanden", 211))),

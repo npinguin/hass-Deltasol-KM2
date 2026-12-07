@@ -290,9 +290,9 @@ class DashboardTests(unittest.TestCase):
         )
         self.assertEqual(coverage["modules"]["expected"], 10)
         self.assertEqual(coverage["modules"]["pending"], 10)
-        self.assertEqual(coverage["inputs"]["definitions_expected"], 254)
-        self.assertEqual(coverage["inputs"]["expected"], 124)
-        self.assertEqual(coverage["inputs"]["pending"], 124)
+        self.assertEqual(coverage["inputs"]["definitions_expected"], 279)
+        self.assertEqual(coverage["inputs"]["expected"], 134)
+        self.assertEqual(coverage["inputs"]["pending"], 134)
         self.assertEqual(
             projected["groups"]["controller"]["ports"]["output/R1"][
                 "native_output_slot"
@@ -308,7 +308,10 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(outputs["controller/R1"]["physical_address"], "0x7112")
         self.assertEqual(outputs["controller/R1"]["physical_port"], "output/R1")
         self.assertEqual(outputs["analog/A1"]["assignment_status"], "role_unclassified")
-        self.assertIsNone(outputs["analog/A1"]["physical_address"])
+        self.assertEqual(outputs["analog/A1"]["physical_address"], "0x7112")
+        self.assertEqual(outputs["analog/A1"]["physical_port"], "output/A")
+        self.assertEqual(outputs["analog/A2"]["physical_port"], "output/B")
+        self.assertIsNone(outputs["analog/A3"]["physical_address"])
         self.assertIsNone(outputs["M3/R1"]["physical_address"])
         self.assertEqual(outputs["virtual/R6"]["status"], "not_confirmed")
         relay.data = replace(
@@ -318,14 +321,14 @@ class DashboardTests(unittest.TestCase):
                 "Sensor_Regler_S1_Wert_C": (
                     "controller/S1",
                     225,
-                    "controller",
+                    ("controller", "input/S1"),
                     "TemperatureCelsiusSensor",
                     None,
                 ),
                 "Sensor_Regler_S1_Type": (
                     "controller/S1",
                     227,
-                    "controller",
+                    ("controller", "input/S1"),
                     "InputType",
                     {},
                 ),
@@ -365,7 +368,7 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(coverage["inputs"]["definitions_verified"], 4)
         self.assertEqual(coverage["inputs"]["read_candidates_verified"], 3)
         self.assertEqual(coverage["inputs"]["read"], 3)
-        self.assertEqual(coverage["inputs"]["pending"], 121)
+        self.assertEqual(coverage["inputs"]["pending"], 131)
         self.assertEqual(
             inputs["groups"]["controller"]["ports"]["input/S1"]["native_input_slot"],
             "controller/S1",
@@ -418,7 +421,7 @@ class DashboardTests(unittest.TestCase):
         coverage = project(runtime, controller)["hardware_coverage"]
         self.assertEqual(coverage["inputs"]["definitions_verified"], 0)
         self.assertEqual(coverage["inputs"]["attempted"], 0)
-        self.assertEqual(coverage["inputs"]["pending"], 124)
+        self.assertEqual(coverage["inputs"]["pending"], 134)
         relay.last_update_success = False
         self.assertEqual(
             project(runtime, controller)["hardware_coverage"]["status"], "not_confirmed"

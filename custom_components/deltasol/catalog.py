@@ -836,6 +836,12 @@ ORDINAL_TYPES = frozenset(
         "Solar_Solar_Urlaubsfunktion_Vt{0}_Kuehlung",
         "SDKarte_Vt{0}_Logging_Methode",
         "Wmz_WmzX_Struct_Vt{0}_AlternativAnzeigeEinheit",
+        # RPT 2.02 TypeInfo enum initialization (bytecode 1100–1203).
+        "Sensor_Vt{0}_Type",
+        "WfX_Status",
+        "SensorEinstrahlung_Vt{0}_Type",
+        "SensorGrundfosDigital_Vt{0}_Type",
+        "SensorGrundfosDigital_Vt{0}_FlowRange",
     )
 )
 
