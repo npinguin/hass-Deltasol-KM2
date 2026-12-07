@@ -3007,6 +3007,8 @@ class RelayParameters:
             "last_failure": None,
             "last_acquisition": None,
             "last_failed_acquisition": None,
+            "post_write_recovery": False,
+            "last_write_evidence": None,
             "active_session_started_at": None,
             "last_session_started_at": None,
             "last_session_finished_at": None,
@@ -3296,6 +3298,18 @@ class RelayParameters:
         self._health = {
             **previous,
             "last_wire_trace": wire,
+            "post_write_recovery": self._post_write_recovery,
+            "last_write_evidence": (
+                {
+                    "finished_at": finished_at,
+                    "acknowledgements": session.write_acknowledgements,
+                    "same_grant_readbacks": session.verified_writes,
+                    "release_confirmation": session.release_confirmation,
+                    "error": failure if error is not None else None,
+                }
+                if real_session and session.mutation_requests > 0
+                else previous.get("last_write_evidence")
+            ),
             "last_failed_wire_trace": (
                 wire
                 if error is not None and wire is not None
@@ -3496,7 +3510,7 @@ class RelayParameters:
                 if session is not None and acquire and (self.fresh_grants or raw_test):
                     # A dispatched mutation may slow the next grant even on a
                     # fresh socket. Never clear this evidence on transport error.
-                    if mutation and (session.mutation_requests or failure is None):
+                    if mutation and session.mutation_requests:
                         self._post_write_recovery = True
                     elif failure is None and session.release_confirmation in (
                         "controller_offer",
@@ -3512,6 +3526,9 @@ class RelayParameters:
                     test_trace["release_confirmation"] = session.release_confirmation
                     test_trace["mutation_requests"] = session.mutation_requests
                     test_trace["post_write_recovery"] = session.post_write_recovery
+                    test_trace["recovery_pending"] = self._post_write_recovery
+                    test_trace["write_acknowledgements"] = session.write_acknowledgements
+                    test_trace["same_grant_readbacks"] = session.verified_writes
                 if not (
                     retain
                     and failure is None
