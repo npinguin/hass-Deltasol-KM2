@@ -22,7 +22,7 @@ from .parameters import (
     telemetry_parameter_candidates,
     temperature_binding,
 )
-from .vbus import VBusError
+from .vbus import VBusError, VBusTransientError
 
 _LOGGER = logging.getLogger(__name__)
 HTTP_TIMEOUT = (5, 15)
@@ -666,10 +666,14 @@ class DeltasolApi:
             return {"status": "not_probed"}
         result = observation[1]
         if self.product == "dl3":
+            firmware = (self.product_details or {}).get("version")
             return {
                 "status": result["status"],
                 "product": self.product,
-                "firmware": (self.product_details or {}).get("version"),
+                "firmware": firmware
+                if isinstance(firmware, str)
+                and re.fullmatch(r"[0-9]{1,5}(\.[0-9]{1,5}){0,4}", firmware)
+                else None,
                 "channels": result.get("channels"),
                 "channel_evidence": (
                     "dl3_command_list" if "channels" in result else None
@@ -703,7 +707,7 @@ class DeltasolApi:
             if self.product == "dl3":
                 try:
                     channels = self._parameters.gateway_channels()
-                except OSError:
+                except (OSError, VBusTransientError):
                     pass
                 except VBusError:
                     result["status"] = "rejected_or_invalid"

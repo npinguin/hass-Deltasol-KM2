@@ -1773,6 +1773,20 @@ class VBusTests(unittest.TestCase):
                         session.discover_channels("test")
                 self.assertEqual(conn.sendall.call_count, 2)
 
+    def test_dl3_channel_list_requires_final_ack_and_live_connection(self):
+        for failure in (b"", TimeoutError()):
+            with self.subTest(failure=failure):
+                conn = Mock()
+                conn.recv.side_effect = [
+                    b"+HELLO\r\n",
+                    b"+OK\r\n",
+                    b"*1:a\r\n",
+                    failure,
+                ]
+                with self.assertRaises((vbus.VBusTransientError, TimeoutError)):
+                    vbus.VBusSession(conn).discover_channels("test")
+                self.assertEqual(conn.sendall.call_count, 2)
+
     def test_dl3_channel_list_never_queries_after_denied_password(self):
         conn = Mock()
         conn.recv.side_effect = [b"+HELLO\r\n", b"-DENIED\r\n"]
