@@ -111,6 +111,8 @@ class ControllerProfile:
     additional_module_flags: tuple[tuple[str, tuple[tuple[str, int], ...]], ...] = ()
     native_output_registry: Callable | None = None
     native_input_registry: Callable | None = None
+    native_input_definition_count: int | None = None
+    native_input_read_count: int | None = None
 
     @property
     def module_registry(self):
@@ -248,6 +250,9 @@ PROFILES = (
         hardware_layout=bx_plus_hardware_layout,
         native_output_registry=bx_plus_output_registry,
         native_input_registry=bx_plus_input_registry,
+        # Exact descriptor/menu verification, not physical port counts.
+        native_input_definition_count=254,
+        native_input_read_count=124,
         additional_module_flags=(
             ("M3", (("Modul3_Aktiviert", 203), ("Modul3_Vorhanden", 205))),
             ("M4", (("Modul4_Aktiviert", 209), ("Modul4_Vorhanden", 211))),
