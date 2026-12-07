@@ -15,6 +15,7 @@ from time import monotonic
 SELF_ADDRESS = 0x0020
 VBUS_PORT = 7053
 CONTROLLER_INACTIVITY_SECONDS = 10
+BUS_OFFER_SECONDS = 20
 POST_WRITE_OFFER_SECONDS = 60
 POST_WRITE_RELEASE_SECONDS = 30
 POST_WRITE_READ_RESPONSE_SECONDS = 3.0
@@ -1073,7 +1074,10 @@ class VBusSession:
         try:
             self.prepare_for_grant()
             self.receive_matching(
-                offered, POST_WRITE_OFFER_SECONDS if self.post_write_recovery else 20
+                offered,
+                POST_WRITE_OFFER_SECONDS
+                if self.post_write_recovery
+                else BUS_OFFER_SECONDS,
             )
         except (OSError, VBusError) as error:
             raise VBusTransientError(
