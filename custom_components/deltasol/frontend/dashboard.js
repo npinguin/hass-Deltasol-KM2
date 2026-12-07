@@ -1180,6 +1180,16 @@ class ResolDashboard extends HTMLElement {
     const inventory=(value)=>Object.entries(value||{}).map(([key,status])=>line(key,status)).join("");
     let content=fields(hardware,{status:"Discovery status",profile:"Controller profile",profile_status:"Layout status",channel:"Bus channel",address:"Source address",changeset:"Changeset",observed_at:"Last observation"});
     if(hardware.protocol_capability)content+='<h3>'+escape(this.t("Controller protocol capability"))+'</h3>'+fields(hardware.protocol_capability,{parameter_protocol:"Parameter protocol",status:"Capability evidence",flags:"Advertised flags",bulk_transactions_advertised:"Bulk transactions advertised",observed_at:"Last observation"});
+    if(hardware.hardware_coverage){
+      const coverage=hardware.hardware_coverage;
+      content+='<h3>'+escape(this.t("Hardware inventory coverage"))+'</h3>'+line("Observation status",coverage.status);
+      for(const registry of ["modules","outputs","inputs"]){
+        const record=coverage[registry];
+        if(!record)continue;
+        content+='<h4>'+escape(this.t(registry))+'</h4>'+fields(record,{expected:"Expected",attempted:"Attempted",read:"read",unresolved:"Unresolved",pending:"Pending"});
+        if(registry==="inputs")content+=fields(record,{definitions_expected:"Expected definitions",definitions_verified:"Verified definitions",read_candidates_verified:"Verified read candidates"});
+      }
+    }
     if(Object.keys(hardware.selector_coverage||{}).length)content+='<h3>'+escape(this.t("Selector coverage"))+'</h3>'+inventory(hardware.selector_coverage);
     if(Object.keys(hardware.module_registry||{}).length){
       content+='<h3>'+escape(this.t("Native module registry"))+'</h3>';
