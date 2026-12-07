@@ -104,14 +104,20 @@ class VBusTests(unittest.TestCase):
         telegram_three = bytes.fromhex(
             "aa2211443330772e000c1824303c48000354606c7804101c70472834404c5864707f6c"
         )
+        telegram31_wire = bytes.fromhex("aa7177112031251060182b040000000454")
         datagram_wire = bytes.fromhex("aa362335332034433353300332630851")
         expected = (
             vbus.Packet(0x2336, 0x3335, 0x4334, bytes(range(0, 208, 4))),
             vbus.Telegram(0x7771, 0x2011, 0x25, bytes.fromhex("6018ab04000000")),
             vbus.Telegram(0x1122, 0x3344, 0x77, bytes(range(0, 252, 12))),
+            vbus.Telegram(
+                0x7771, 0x2011, 0x25, bytes.fromhex("6018ab04000000"), 0x31
+            ),
             vbus.Datagram(0x2336, 0x3335, 0x4334, 0x5333, 0x63328330),
         )
-        wire = packet_wire + telegram_wire + telegram_three + datagram_wire
+        wire = (
+            packet_wire + telegram_wire + telegram_three + telegram31_wire + datagram_wire
+        )
         for split in range(len(wire) + 1):
             with self.subTest(split=split):
                 conn = Mock()
@@ -126,7 +132,13 @@ class VBusTests(unittest.TestCase):
                 self.assertFalse(session.buffer)
         self.assertEqual(
             tuple(frame.encode() for frame in expected),
-            (packet_wire, telegram_wire, telegram_three, datagram_wire),
+            (
+                packet_wire,
+                telegram_wire,
+                telegram_three,
+                telegram31_wire,
+                datagram_wire,
+            ),
         )
 
     def test_packet_and_telegram_encoder_reject_invalid_wire_data(self):
@@ -136,20 +148,25 @@ class VBusTests(unittest.TestCase):
             vbus.Packet(0x7180, 0x20, 0x0100, b""),
             vbus.Telegram(ADDRESS, 0x20, 0x25, b""),
             vbus.Telegram(ADDRESS, 0x20, 0x80, b""),
+            vbus.Telegram(ADDRESS, 0x20, 0x04, b"", 0x32),
         ):
             with self.subTest(frame=frame), self.assertRaises(vbus.VBusError):
                 frame.encode()
 
     def test_telegram_does_not_confirm_release_or_active_reply(self):
-        telegram = bytes.fromhex("aa7177112030251160182b040000000454")
-        conn = Mock()
-        conn.recv.side_effect = [telegram + response(0x0100, 10, 7)]
-        session = vbus.VBusSession(conn)
-        self.assertEqual(session.read(ADDRESS, 10), 7)
-        conn.recv.side_effect = [telegram, TimeoutError()]
-        with self.assertRaises(TimeoutError):
-            session._wait_for_master(0x2011, 1)
-        self.assertIsNone(session.release_confirmation)
+        for telegram in (
+            bytes.fromhex("aa7177112030251160182b040000000454"),
+            bytes.fromhex("aa7177112031251060182b040000000454"),
+        ):
+            with self.subTest(protocol=telegram[5]):
+                conn = Mock()
+                conn.recv.side_effect = [telegram + response(0x0100, 10, 7)]
+                session = vbus.VBusSession(conn)
+                self.assertEqual(session.read(ADDRESS, 10), 7)
+                conn.recv.side_effect = [telegram, TimeoutError()]
+                with self.assertRaises(TimeoutError):
+                    session._wait_for_master(0x2011, 1)
+                self.assertIsNone(session.release_confirmation)
 
     def test_independent_sockets_observe_ten_consecutive_control_cycles(self):
         # Real local sockets, independent scripted peer, no gateway claims.
@@ -551,11 +568,12 @@ class VBusTests(unittest.TestCase):
                 # Same socket, valid non-packet protocol evidence is independent
                 # of the active waiter and never enters the packet value map.
                 telegram = vbus.Telegram(0x10, ADDRESS, 0x20, b"\x00" * 7)
-                peer.sendall(telegram.encode())
+                telegram31 = vbus.Telegram(0x10, ADDRESS, 0x20, b"\x00" * 7, 0x31)
+                peer.sendall(telegram.encode() + telegram31.encode())
                 with session._reader_condition:
                     self.assertTrue(
                         session._reader_condition.wait_for(
-                            lambda: session._sequence == 4, timeout=2
+                            lambda: session._sequence == 5, timeout=2
                         )
                     )
                 evidence = session.broadcast_snapshot(include_routes=True)
@@ -565,6 +583,7 @@ class VBusTests(unittest.TestCase):
                     {
                         (ADDRESS, 0x20, 0x20, 0x0500),
                         (ADDRESS, 0x10, 0x30, 0x20),
+                        (ADDRESS, 0x10, 0x31, 0x20),
                     },
                 )
                 self.assertTrue(all(route[4] is not None for route in evidence[3]))
@@ -617,6 +636,31 @@ class VBusTests(unittest.TestCase):
                 future.result(timeout=3)
             finally:
                 session.stop_reader()
+
+    def test_optional_capability_probe_is_single_and_does_not_authorize_mutation(self):
+        conn = Mock()
+        session = vbus.VBusSession(conn)
+        with self.assertRaises(vbus.VBusError):
+            session.read_capabilities(ADDRESS, optional=True)
+        conn.sendall.assert_not_called()
+        session._master_address = session._target_address = ADDRESS
+        conn.recv.side_effect = [response(0x1301, value=0xAE), TimeoutError()]
+        self.assertEqual(session.read_capabilities(ADDRESS, optional=True), 0xAE)
+        self.assertIsNone(session.read_capabilities(ADDRESS, optional=True))
+        self.assertEqual(
+            [
+                vbus.Datagram.decode(call.args[0]).command
+                for call in conn.sendall.call_args_list
+            ],
+            [0x1300, 0x1300],
+        )
+        self.assertEqual(session.mutation_requests, 0)
+        # A late capability reply cannot satisfy the writer's mandatory query.
+        with self.assertRaises(vbus.VBusTransientError):
+            session.read_capabilities(ADDRESS)
+        with self.assertRaises(vbus.VBusTransientError):
+            session.prepare_for_grant()
+        self.assertEqual(conn.sendall.call_count, 2)
 
     def test_read_only_mapping_reuse_does_not_cache_values_or_cross_grants(self):
         session = vbus.VBusSession(Mock())

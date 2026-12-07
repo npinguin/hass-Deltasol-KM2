@@ -153,6 +153,30 @@ def controller_discovery_summary(runtime, target):
         and snapshot.controller == controller
         and snapshot.profile == profile
     )
+    protocol_capability = (
+        snapshot.protocol_capability
+        if current and snapshot.changeset == profile.configuration_changeset
+        else None
+    )
+    flags, stamp = protocol_capability or (None, None)
+    # Only the existing writer's 0x08 BVT flag has a verified meaning here.
+    # Raw remaining bits are evidence, not inferred capability names.
+    valid_flags = type(flags) is int and -(2**31) <= flags < 2**31
+    protocol = {
+        "parameter_protocol": "0x20" if current else None,
+        "status": (
+            "observed"
+            if valid_flags
+            else "no_response"
+            if protocol_capability is not None and flags is None
+            else "invalid_response"
+            if protocol_capability is not None
+            else "not_confirmed"
+        ),
+        "flags": f"0x{flags & 0xFFFFFFFF:08X}" if valid_flags else None,
+        "bulk_transactions_advertised": bool(flags & 0x08) if valid_flags else None,
+        "observed_at": stamp.isoformat() if stamp is not None else None,
+    }
     previous = device_inventory(telemetry.historical_data)
     source_status = {
         group.key: module_source_status(inventory, previous, controller, group.address)
@@ -282,6 +306,7 @@ def controller_discovery_summary(runtime, target):
             else None
         ),
         "selector_coverage": snapshot.selector_coverage if current else {},
+        "protocol_capability": protocol,
         "groups": {group.key: group_details(group) for group in profile.groups},
     }
 

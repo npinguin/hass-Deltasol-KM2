@@ -179,6 +179,33 @@ class DashboardTests(unittest.TestCase):
         telemetry.stale_http_keys.clear()
         observed = project(runtime, controller)
         self.assertEqual(observed["profile_status"], "verified_layout")
+        self.assertEqual(observed["protocol_capability"]["status"], "not_confirmed")
+        from dataclasses import replace
+        from datetime import UTC, datetime
+
+        stamp = datetime(2026, 12, 7, tzinfo=UTC)
+        relay.data = replace(snapshot, protocol_capability=(0xAE, stamp))
+        capability = project(runtime, controller)["protocol_capability"]
+        self.assertEqual(capability["flags"], "0x000000AE")
+        self.assertIs(capability["bulk_transactions_advertised"], True)
+        self.assertEqual(capability["observed_at"], stamp.isoformat())
+        relay.data = replace(snapshot, protocol_capability=(0, stamp))
+        self.assertIs(
+            project(runtime, controller)["protocol_capability"][
+                "bulk_transactions_advertised"
+            ],
+            False,
+        )
+        relay.data = replace(snapshot, protocol_capability=(None, stamp))
+        self.assertEqual(
+            project(runtime, controller)["protocol_capability"]["status"], "no_response"
+        )
+        self.assertIsNone(
+            project(runtime, controller)["protocol_capability"][
+                "bulk_transactions_advertised"
+            ]
+        )
+        relay.data = snapshot
         self.assertEqual(
             observed["groups"]["controller"]["profile_port_limits"][
                 "temperature_inputs"

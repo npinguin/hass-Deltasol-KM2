@@ -1063,6 +1063,8 @@ class ParameterTests(unittest.TestCase):
         self.session = MagicMock()
         self.session.bus.return_value.__enter__.return_value = self.session
         self.session.read.return_value = 12345
+        self.session.read_capabilities.return_value = 0xAE
+        self.session.post_write_recovery = False
         self.values = {"Schema": (86, 0), NAME: (2019, 2), SPEED: (2015, 0)}
         self.session.read_parameters.side_effect = self.read_parameters
         self.session.read_parameter_observations.side_effect = self.observe_parameters
@@ -1091,6 +1093,22 @@ class ParameterTests(unittest.TestCase):
             else parameters.ParameterObservation(None, None, "not_resolved")
             for name in names
         }
+
+    def test_controller_protocol_probe_uses_exact_layout_and_preserves_observation(self):
+        self.api.discover(telemetry())
+        self.session.read_capabilities.assert_not_called()
+        self.session.read.return_value = 0x2734DABC
+        snapshot = self.api.discover(telemetry())
+        self.session.read_capabilities.assert_called_once_with(0x7112, optional=True)
+        self.assertEqual(snapshot.protocol_capability[0], 0xAE)
+        repeated = self.api.discover(telemetry(), previous=snapshot)
+        self.assertEqual(repeated.protocol_capability, snapshot.protocol_capability)
+        self.assertEqual(self.session.read_capabilities.call_count, 1)
+        self.session.read_capabilities.return_value = None
+        restarted = self.api.discover(telemetry())
+        self.assertIsNone(restarted.protocol_capability[0])
+        self.assertEqual(restarted.capabilities, snapshot.capabilities)
+        self.assertEqual(self.session.read_capabilities.call_count, 2)
 
     def test_main_heating_activity_and_native_manual(self):
         for slot in range(1, 8):

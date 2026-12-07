@@ -2489,6 +2489,29 @@ class DeltasolTelemetryCoordinator(DataUpdateCoordinator):
                 self.passive_observation = {"status": "stream_unavailable"}
             return
         count, evictions, packets, other_routes = snapshot
+        reader_source = (
+            "dedicated_passive_socket"
+            if self.api.dedicated_passive_stream
+            else "shared_active_socket"
+        )
+        receipt_times = [at for _, at, _ in packets if at is not None]
+        receipt_times.extend(at for _, _, _, _, at in other_routes)
+        latest_receipt = max(receipt_times, default=None)
+        previous = self.passive_observation
+        previous_receipt = (
+            previous.get("last_wire_receipt_monotonic")
+            if previous.get("source") == reader_source
+            else None
+        )
+        receipt_renewal = (
+            "not_observed"
+            if latest_receipt is None
+            else "first_observation"
+            if previous_receipt is None
+            else "renewed"
+            if latest_receipt > previous_receipt
+            else "not_renewed"
+        )
         matched = set()
         equal = set()
         different = set()
@@ -2556,11 +2579,19 @@ class DeltasolTelemetryCoordinator(DataUpdateCoordinator):
             and http_field_identity(key, endpoint) is not None
         }
         self.passive_observation = {
-            "status": "observing" if topology else "waiting_for_broadcast",
-            "source": (
-                "dedicated_passive_socket"
-                if self.api.dedicated_passive_stream
-                else "shared_active_socket"
+            "status": (
+                "waiting_for_broadcast"
+                if not topology
+                else "observed_no_renewal"
+                if receipt_renewal == "not_renewed"
+                else "observing"
+            ),
+            "source": reader_source,
+            # Receipt progression between comparisons, not sample freshness.
+            "receipt_renewal": receipt_renewal,
+            "last_wire_receipt_monotonic": latest_receipt,
+            "newest_wire_receipt_seconds": (
+                max(0, now - latest_receipt) if latest_receipt is not None else None
             ),
             "channel": 0,
             "channel_evidence": "default_data_mode",

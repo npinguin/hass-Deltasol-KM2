@@ -895,6 +895,10 @@ class RelayDiscovery:
     # Provenance only: restored hints share the existing scheduling map,
     # but must not be reported or consumed as live observations.
     cached_selectors: frozenset[str] = frozenset()
+    # Optional raw 1301 capability word and original observation timestamp.
+    # None word = no correlated reply; no tuple = not attempted.
+    # Runtime-only evidence, never authority for commands or cached writes.
+    protocol_capability: tuple[int | None, datetime] | None = None
 
     def discovery_suspended(self, name):
         return self.retry_counts.get(name, 0) >= PROPERTY_RETRY_LIMIT
@@ -4368,6 +4372,22 @@ class RelayParameters:
                 ),
                 "inactive",
             )
+            protocol_capability = None
+            if changeset == profile.configuration_changeset:
+                if (
+                    previous is not None
+                    and previous.controller == controller
+                    and previous.changeset == changeset
+                    and previous.profile == profile
+                    and previous.protocol_capability is not None
+                ):
+                    protocol_capability = previous.protocol_capability
+                elif not session.post_write_recovery:
+                    # After the required layout/registration/selector reads,
+                    # reuse this owned grant for one optional capability query.
+                    # Never probe unknown profiles or add a background grant.
+                    flags = session.read_capabilities(profile.address, optional=True)
+                    protocol_capability = (flags, datetime.now(UTC))
             snapshot = RelayDiscovery(
                 profile,
                 capabilities,
@@ -4382,6 +4402,7 @@ class RelayParameters:
                 total,
                 property_reasons=reasons,
                 cached_selectors=cached_selectors,
+                protocol_capability=protocol_capability,
             )
             return snapshot, settings, effective_hints, None
 

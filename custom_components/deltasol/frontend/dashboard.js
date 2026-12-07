@@ -1179,6 +1179,7 @@ class ResolDashboard extends HTMLElement {
     const fields=(value,labels)=>Object.entries(labels).map(([key,label])=>line(label,value[key])).join("");
     const inventory=(value)=>Object.entries(value||{}).map(([key,status])=>line(key,status)).join("");
     let content=fields(hardware,{status:"Discovery status",profile:"Controller profile",profile_status:"Layout status",channel:"Bus channel",address:"Source address",changeset:"Changeset",observed_at:"Last observation"});
+    if(hardware.protocol_capability)content+='<h3>'+escape(this.t("Controller protocol capability"))+'</h3>'+fields(hardware.protocol_capability,{parameter_protocol:"Parameter protocol",status:"Capability evidence",flags:"Advertised flags",bulk_transactions_advertised:"Bulk transactions advertised",observed_at:"Last observation"});
     if(Object.keys(hardware.selector_coverage||{}).length)content+='<h3>'+escape(this.t("Selector coverage"))+'</h3>'+inventory(hardware.selector_coverage);
     for(const [name,group] of Object.entries(hardware.groups||{})){
       content+='<h3>'+escape(name+" / "+group.address)+'</h3>'+fields(group,{source_status:"Source presence",registration_status:"Registration status",relay_slots:"Relay slots"});
@@ -1582,7 +1583,7 @@ class ResolDashboard extends HTMLElement {
         if(passive.status){
           body+=metric(passive,"Passive telemetry","status");
           technical+=metric(passive,"Passive source","source")+metric(passive,"Observed packets","packet_count")+metric(passive,"Observed packet routes","route_count")+metric(passive,"Matched fields","matched_field_count")+metric(passive,"Relevant HTTP fields","relevant_http_field_count")+metric(passive,"Equal sampled values","equal_value_count")+metric(passive,"Different sampled values","different_value_count")+metric(passive,"Oldest matched receipt","oldest_matched_receipt_seconds"," s")+metric(passive,"Newest matched receipt","newest_matched_receipt_seconds"," s");
-          technical+=metric(passive,"Packet catalogue available","catalogue_available")+metric(passive,"Live authority","live_authority")+metric(passive,"Route evictions","route_evictions")+metric(passive,"Channel evidence","channel_evidence")+line("Observed wire protocols",(passive.observed_wire_protocols||[]).join(", "));
+          technical+=metric(passive,"Packet catalogue available","catalogue_available")+metric(passive,"Live authority","live_authority")+metric(passive,"Route evictions","route_evictions")+metric(passive,"Channel evidence","channel_evidence")+line("Observed wire protocols",(passive.observed_wire_protocols||[]).join(", "))+metric(passive,"Receipt renewal","receipt_renewal")+metric(passive,"Newest wire receipt","newest_wire_receipt_seconds"," s");
           if(Array.isArray(passive.topology)&&passive.topology.length){
             technical+='<h3>'+escape(this.t("Passive topology"))+'</h3>'+passive.topology.map(route=>line([route.channel,route.source_address,route.destination_address,route.protocol,route.command].join(" / "),route.device_label||route.device_match)+line("Evidence",route.evidence)+line("Receipt age",route.receipt_age_seconds," s")).join("");
           }

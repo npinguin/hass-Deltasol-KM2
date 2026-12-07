@@ -240,19 +240,24 @@ class Packet:
 
 @dataclass(frozen=True)
 class Telegram:
-    """Validated VBus 3.0 telegram; no implied semantic mapping."""
+    """Validated VBus 3.x telegram; no implied semantic mapping."""
 
     destination: int
     source: int
     command: int
     payload: bytes
+    protocol: int = 0x30
 
     def encode(self):
         """Serialize a telegram for offline codec parity; no bus access."""
+        if self.protocol not in (0x30, 0x31):
+            raise VBusError("Invalid VBus telegram protocol")
         if len(self.payload) != 7 * ((self.command >> 5) & 3):
             raise VBusError("Invalid VBus telegram payload length")
         header = _wire_header(
-            struct.pack("<HHBB", self.destination, self.source, 0x30, self.command)
+            struct.pack(
+                "<HHBB", self.destination, self.source, self.protocol, self.command
+            )
         )
         return b"\xaa" + _with_checksum(header) + _encode_payload(self.payload, 7)
 
@@ -262,7 +267,7 @@ class Telegram:
         if (
             len(header) != 8
             or header[0] != 0xAA
-            or header[5] != 0x30
+            or header[5] not in (0x30, 0x31)
             or not _checked(header[1:])
         ):
             raise VBusError("Invalid VBus telegram header")
@@ -273,8 +278,10 @@ class Telegram:
         """Decode every seven-byte payload group."""
         if len(frame) != cls.size(frame[:8]):
             raise VBusError("Invalid VBus telegram length")
-        destination, source, _, command = struct.unpack("<HHBB", frame[1:7])
-        return cls(destination, source, command, _decode_payload(frame, 8, 7))
+        destination, source, protocol, command = struct.unpack("<HHBB", frame[1:7])
+        return cls(
+            destination, source, command, _decode_payload(frame, 8, 7), protocol
+        )
 
 
 def parameter_hash(name):
@@ -436,7 +443,7 @@ class VBusSession:
                     if isinstance(frame, Datagram)
                     else 0x10
                     if isinstance(frame, Packet)
-                    else 0x30
+                    else frame.protocol
                 ),
                 "command": frame.command,
                 "index": frame.index if isinstance(frame, Datagram) else None,
@@ -777,8 +784,16 @@ class VBusSession:
         replies=(0x0100,),
         acquisition=False,
         master_contact=False,
+        capability_probe=False,
     ):
         """Correlate replies; only established read requests may retransmit."""
+        if capability_probe and (
+            command != 0x1300
+            or replies != (0x1301,)
+            or self._master_address is None
+            or self._target_address != address
+        ):
+            raise VBusError("Optional capability probe requires an owned grant")
         self._initial_changeset = None
         if (
             not acquisition
@@ -801,7 +816,9 @@ class VBusSession:
         # The offer window is not a reusable grant. The initial changeset
         # request is sent once; a missed response requires passive recovery.
         timeouts = (
-            (POST_WRITE_READ_RESPONSE_SECONDS,)
+            (0.5,)
+            if capability_probe
+            else (POST_WRITE_READ_RESPONSE_SECONDS,)
             if self.post_write_recovery and read_only
             else (0.5,)
             if acquisition or master_contact
@@ -874,6 +891,14 @@ class VBusSession:
                     )
                     if timed_out and attempt + 1 < len(timeouts):
                         continue
+                    if timed_out and capability_probe:
+                        # A late 1301 might satisfy another capability request.
+                        # Store only a correlation key, not a received frame.
+                        # Existing prepare_for_grant retires this reply epoch.
+                        self._ambiguous_replies.append(
+                            Datagram(SELF_ADDRESS, address, 0x1301)
+                        )
+                        return None
                     raise VBusTransientError(
                         "VBus parameter response failed",
                         "response",
@@ -915,9 +940,12 @@ class VBusSession:
             cache[key] = index
         return index
 
-    def read_capabilities(self, address):
+    def read_capabilities(self, address, *, optional=False):
         """Read controller capability flags (MIT getCaps1, RESOL RPT 2.02)."""
-        return self.request(address, 0x1300, replies=(0x1301,)).value
+        reply = self.request(
+            address, 0x1300, replies=(0x1301,), capability_probe=optional
+        )
+        return reply.value if reply is not None else None
 
     def read(self, address, index, *, subindex=0):
         """Read one correlated 32-bit parameter word.
@@ -962,7 +990,7 @@ class VBusSession:
             if len(self.buffer) < 6:
                 return None
             version = self.buffer[5]
-            if version in (0x10, 0x30):
+            if version in (0x10, 0x30, 0x31):
                 kind, header_size = (Packet, 10) if version == 0x10 else (Telegram, 8)
                 if len(self.buffer) < header_size:
                     return None

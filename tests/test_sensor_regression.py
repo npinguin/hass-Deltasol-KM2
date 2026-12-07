@@ -402,6 +402,7 @@ class TelemetryContinuityTests(unittest.TestCase):
         data = {"a": endpoint(20, "W"), "b": endpoint(30, "W")}
         packet = SimpleNamespace(source=0x7112, destination=0x10, command=0x100)
         owner = SimpleNamespace(
+            passive_observation={"status": "not_started"},
             _passive_catalog=SimpleNamespace(
                 device_name=Mock(return_value=("matched", "BX Plus"))
             ),
@@ -439,10 +440,29 @@ class TelemetryContinuityTests(unittest.TestCase):
         self.assertEqual(result["topology"][0]["device_label"], "BX Plus")
         self.assertEqual(result["topology"][1]["evidence"], "recent_wire_trace")
         self.assertEqual(result["topology"][1]["receipt_age_seconds"], 1)
+        self.assertEqual(result["receipt_renewal"], "first_observation")
+        self.assertEqual(result["newest_wire_receipt_seconds"], 1)
         self.assertFalse(result["live_authority"])
         self.assertEqual(data["b"].value, 30)
         self.assertEqual(owner.telemetry_observations, {"old": "retained"})
         self.assertEqual(owner.fallback_keys, {"old"})
+        namespace["monotonic"] = lambda: 110.0
+        compare(owner, data)
+        self.assertEqual(owner.passive_observation["status"], "observed_no_renewal")
+        self.assertEqual(owner.passive_observation["receipt_renewal"], "not_renewed")
+        self.assertEqual(owner.passive_observation["newest_wire_receipt_seconds"], 11)
+        owner.api.passive_broadcast_snapshot.return_value = (
+            3,
+            0,
+            ((packet, 109.0, 3),),
+            ((0x7112, 0x20, 0x31, 0x0500, 109.0),),
+        )
+        compare(owner, data)
+        self.assertEqual(owner.passive_observation["receipt_renewal"], "renewed")
+        self.assertEqual(
+            owner.passive_observation["observed_wire_protocols"], ["0x10", "0x31"]
+        )
+        self.assertFalse(owner.passive_observation["live_authority"])
         owner.api.dedicated_passive_stream = False
         compare(owner, data)
         self.assertEqual(owner.passive_observation["source"], "shared_active_socket")
