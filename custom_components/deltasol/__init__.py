@@ -109,6 +109,7 @@ from .parameters import (
     find_profile,
     http_field_identity,
     http_route_alias,
+    identity_telemetry,
     module_route_presence,
     module_temperature_groups,
     parameter_read_slot,
@@ -2298,13 +2299,15 @@ class DeltasolTelemetryCoordinator(DataUpdateCoordinator):
             if key not in stale and key not in self.unobserved_module_keys
         }
 
+    def action_binding(self, capability):
+        """Stable identity for the existing live VBus contract check."""
+        return identity_telemetry(self.data, self.historical_data, capability)
+
     def has_action_identity(self, capability, data=None):
-        """Current identity evidence, not permission to skip VBus verification."""
-        inventory = device_inventory(self.action_telemetry if data is None else data)
-        return (
-            find_profile(inventory)[1] == capability.controller
-            and find_device(inventory, capability.device.address) == capability.device
-        )
+        """Identity admission is separate from fresh packet renewal evidence."""
+        if data is None:
+            return self.action_binding(capability) is not None
+        return identity_telemetry(data, {}, capability) is not None
 
     def post_write_packet_baseline(self, capability):
         """Keep only timed packets belonging to the actual mutation owner."""
@@ -2348,32 +2351,13 @@ class DeltasolTelemetryCoordinator(DataUpdateCoordinator):
         )
 
     async def async_action_telemetry(self, capability, *, refresh=False):
-        """Renew exact HTTP identity while the existing VBus owner is idle."""
-        live = self.action_telemetry
-        if not refresh and self.has_action_identity(capability, live):
-            return live
-        await self.async_refresh()
-        # One protocol inactivity cycle, not an arbitrary additional write
-        # retry. Holding the VBus owner permits normal master broadcasts.
-        windows = CONTROLLER_INACTIVITY_SECONDS // MIN_SCAN_INTERVAL
-        for window in range(windows + 1):
-            live = self.action_telemetry
-            if self.has_action_identity(capability, live):
-                return live
-            if not self.last_update_success:
-                break
-            observed = find_profile(self.observed_inventory)[1]
-            device = find_device(self.observed_inventory, capability.device.address)
-            if observed not in (None, capability.controller) or device not in (
-                None,
-                capability.device,
-            ):
-                break
-            if window == windows:
-                break
-            await asyncio.sleep(MIN_SCAN_INTERVAL)
+        """Use established binding; never wait for an unrelated fresh packet."""
+        if refresh:
             await self.async_refresh()
-        raise HomeAssistantError("Controller telemetry is unavailable")
+        binding = self.action_binding(capability)
+        if binding is None:
+            raise HomeAssistantError("Controller telemetry is unavailable")
+        return binding
 
     async def async_passive_catalog(self):
         """Acquire the pinned packet specification off the HA event loop."""
@@ -3234,12 +3218,11 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             self.closing
             or self.runtime.closing
             or not self.last_update_success
-            or not self.telemetry.last_update_success
             or self.data is None
             or verified.unique_id != unique_id
             or verified.controller != self.data.controller
             or verified.changeset != self.data.changeset
-            or not self.telemetry.has_action_identity(verified, self.telemetry.data)
+            or not self.telemetry.has_action_identity(verified)
         ):
             error = uncertain or VBusError("Readback confirmed")
             if (
@@ -3362,7 +3345,9 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             and not renewed
             and capability.device != capability.controller
             and now - released_at >= timedelta(seconds=CONTROLLER_INACTIVITY_SECONDS)
-            and not self.telemetry.has_action_identity(capability)
+            and not self.telemetry.has_action_identity(
+                capability, self.telemetry.action_telemetry
+            )
             and self.telemetry.post_write_renewed(
                 capability, baseline, released_at, controller_only=True
             )
