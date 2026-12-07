@@ -206,6 +206,14 @@ class DashboardTests(unittest.TestCase):
             ]
         )
         relay.data = snapshot
+        registry = observed["module_registry"]
+        self.assertEqual(set(registry), {"M1", "M2", "M3", "M4", "M5"})
+        self.assertEqual(registry["M1"]["physical_address"], "0x6651")
+        self.assertEqual(registry["M3"]["source_status"], "mapping_unconfirmed")
+        self.assertIsNone(registry["M3"]["physical_address"])
+        self.assertEqual(
+            registry["M3"]["flags"]["Modul3_Aktiviert"]["status"], "not_confirmed"
+        )
         self.assertEqual(
             observed["groups"]["controller"]["profile_port_limits"][
                 "temperature_inputs"

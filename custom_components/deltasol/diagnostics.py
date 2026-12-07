@@ -279,6 +279,27 @@ def controller_discovery_summary(runtime, target):
             },
         }
 
+    # Registry slots do not imply physical addresses or supported control groups.
+    module_registry = {}
+    for slot, expected_flags in profile.module_registry.items():
+        group = next((group for group in profile.groups if group.key == slot), None)
+        exact_layout = current and snapshot.changeset == profile.configuration_changeset
+        observed = snapshot.module_flags.get(slot, {}) if exact_layout else {}
+        stamp = snapshot.module_flag_times.get(slot) if exact_layout else None
+        module_registry[slot] = {
+            "physical_address": f"0x{group.address:04X}" if group else None,
+            "source_status": source_status[group.key] if group else "mapping_unconfirmed",
+            "observed_at": stamp.isoformat() if stamp else None,
+            "flags": {
+                name: {
+                    "index": index,
+                    "status": observed[name].status if name in observed else "not_confirmed",
+                    "value": observed[name].value if name in observed else None,
+                }
+                for name, index in expected_flags
+            },
+        }
+
     return {
         "status": (
             "snapshot_observed"
@@ -307,6 +328,7 @@ def controller_discovery_summary(runtime, target):
         ),
         "selector_coverage": snapshot.selector_coverage if current else {},
         "protocol_capability": protocol,
+        "module_registry": module_registry,
         "groups": {group.key: group_details(group) for group in profile.groups},
     }
 

@@ -1181,6 +1181,12 @@ class ResolDashboard extends HTMLElement {
     let content=fields(hardware,{status:"Discovery status",profile:"Controller profile",profile_status:"Layout status",channel:"Bus channel",address:"Source address",changeset:"Changeset",observed_at:"Last observation"});
     if(hardware.protocol_capability)content+='<h3>'+escape(this.t("Controller protocol capability"))+'</h3>'+fields(hardware.protocol_capability,{parameter_protocol:"Parameter protocol",status:"Capability evidence",flags:"Advertised flags",bulk_transactions_advertised:"Bulk transactions advertised",observed_at:"Last observation"});
     if(Object.keys(hardware.selector_coverage||{}).length)content+='<h3>'+escape(this.t("Selector coverage"))+'</h3>'+inventory(hardware.selector_coverage);
+    if(Object.keys(hardware.module_registry||{}).length){
+      content+='<h3>'+escape(this.t("Native module registry"))+'</h3>';
+      for(const [slot,record] of Object.entries(hardware.module_registry)){
+        content+='<h4>'+escape(slot)+'</h4>'+fields(record,{physical_address:"Mapped physical address",source_status:"Physical source",observed_at:"Last observation"})+Object.entries(record.flags||{}).map(([name,flag])=>line(name+" / "+flag.index,this.t(String(flag.status??"not_confirmed"))+" · "+String(flag.value??this.t("not_confirmed")))).join("");
+      }
+    }
     for(const [name,group] of Object.entries(hardware.groups||{})){
       content+='<h3>'+escape(name+" / "+group.address)+'</h3>'+fields(group,{source_status:"Source presence",registration_status:"Registration status",relay_slots:"Relay slots"});
       if(Object.keys(group.profile_port_limits||{}).length)content+='<h4>'+escape(this.t("Profile port limits"))+'</h4>'+inventory(group.profile_port_limits);

@@ -104,6 +104,15 @@ class ControllerProfile:
     telemetry_parameter_candidates: Callable | None = None
     telemetry_route_role: Callable | None = None
     hardware_layout: Callable | None = None
+    additional_module_flags: tuple[tuple[str, tuple[tuple[str, int], ...]], ...] = ()
+
+    @property
+    def module_registry(self):
+        """Native slots are not necessarily mapped physical module groups."""
+        return {
+            **{group.key: group.flags for group in self.groups if group.flags},
+            **dict(self.additional_module_flags),
+        }
 
     @cached_property
     def _dependency_index(self):
@@ -231,6 +240,11 @@ PROFILES = (
         telemetry_parameter_candidates=bx_plus_telemetry_parameter_candidates,
         telemetry_route_role=bx_plus_telemetry_route_role,
         hardware_layout=bx_plus_hardware_layout,
+        additional_module_flags=(
+            ("M3", (("Modul3_Aktiviert", 203), ("Modul3_Vorhanden", 205))),
+            ("M4", (("Modul4_Aktiviert", 209), ("Modul4_Vorhanden", 211))),
+            ("M5", (("Modul5_Aktiviert", 215), ("Modul5_Vorhanden", 217))),
+        ),
         settings=SETTINGS,
     ),
 )
@@ -899,6 +913,8 @@ class RelayDiscovery:
     # None word = no correlated reply; no tuple = not attempted.
     # Runtime-only evidence, never authority for commands or cached writes.
     protocol_capability: tuple[int | None, datetime] | None = None
+    # Slot evidence can outlive a physical route or scoped relay read.
+    module_flag_times: dict[str, datetime] = field(default_factory=dict)
 
     def discovery_suspended(self, name):
         return self.retry_counts.get(name, 0) >= PROPERTY_RETRY_LIMIT
@@ -2643,22 +2659,29 @@ def _read_weekly_settings(
     return result
 
 
+def _module_flag_evidence(expected, observed):
+    """Validate native registration words independently of a physical route."""
+    flags = {}
+    evidence = {}
+    for name, expected_index in expected:
+        result = observed[name]
+        if result.index is not None and result.index != expected_index:
+            result = replace(result, value=None, status="layout_mismatch")
+        elif result.status == "read":
+            if result.index == expected_index and result.value in (0, 1):
+                flags[name] = result.value
+            else:
+                result = replace(result, value=None, status="invalid_value")
+        evidence[name] = result
+    return flags, evidence
+
+
 def _group_registration(profile, changeset, group, controller, device, observed):
     """Evaluate the same registration contract for one positively observed group."""
     registration_source = "controller"
     evidence = {}
     if group.flags:
-        flags = {}
-        for name, expected_index in group.flags:
-            result = observed[name]
-            if result.index is not None and result.index != expected_index:
-                result = replace(result, value=None, status="layout_mismatch")
-            elif result.status == "read":
-                if result.index == expected_index and result.value in (0, 1):
-                    flags[name] = result.value
-                else:
-                    result = replace(result, value=None, status="invalid_value")
-            evidence[name] = result
+        flags, evidence = _module_flag_evidence(group.flags, observed)
         if any(v == 0 for v in flags.values()):
             return "not_registered_or_present", None, evidence
         if len(flags) == len(group.flags):
@@ -3808,12 +3831,19 @@ class RelayParameters:
                 if (setting.owner_address or profile.address) in physical_owners
             )
 
-        def read_relays(session, changeset):
+        def read_relays(session, changeset, *, include_registry=False):
             capabilities = {}
             status = {}
             module_flags = {}
             observed_groups = []
-            flags = {}
+            registry = (
+                profile.module_registry
+                if include_registry and changeset == profile.configuration_changeset
+                else {}
+            )
+            flags = dict(
+                pair for slot_flags in registry.values() for pair in slot_flags
+            )
             for group in profile.groups:
                 device = find_device(inventory, group.address)
                 if device is None or device.serial != controller.serial:
@@ -3828,6 +3858,10 @@ class RelayParameters:
                 if flags
                 else {}
             )
+            for slot, expected_flags in registry.items():
+                _, module_flags[slot] = _module_flag_evidence(
+                    expected_flags, observations
+                )
             confirmed = []
             expected = {}
             for group, device in observed_groups:
@@ -3981,7 +4015,9 @@ class RelayParameters:
                         module_flags,
                     )
                     capabilities.update(relays)
-                times = dict.fromkeys(capabilities, datetime.now(UTC))
+                stamp = datetime.now(UTC)
+                times = dict.fromkeys(capabilities, stamp)
+                flag_times = dict.fromkeys(module_flags, stamp)
                 configuration = {}
                 if not scope.control_recovery:
                     # An interrupted preflight need not invalidate unrelated
@@ -4030,6 +4066,9 @@ class RelayParameters:
                         **module_flags,
                     }
                     status = {**previous.group_status, **status}
+                # Keep native registry evidence separate from live relay authority.
+                module_flags = {**previous.module_flags, **module_flags}
+                flag_times = {**previous.module_flag_times, **flag_times}
                 return (
                     replace(
                         previous,
@@ -4037,6 +4076,7 @@ class RelayParameters:
                         configuration=configuration,
                         group_status=status,
                         module_flags=module_flags,
+                        module_flag_times=flag_times,
                         observation_times=times,
                     ),
                     (),
@@ -4051,10 +4091,20 @@ class RelayParameters:
             capabilities = previous.capabilities
             status = previous.group_status
             module_flags = previous.module_flags
+            flag_times = previous.module_flag_times
             relay_stamp = None
             if scope.relays:
-                capabilities, status, module_flags = read_relays(session, changeset)
+                capabilities, status, observed_flags = read_relays(
+                    session,
+                    changeset,
+                    include_registry=scope.rotate_inventory and not scope.control_recovery,
+                )
                 relay_stamp = datetime.now(UTC)
+                module_flags = {**module_flags, **observed_flags}
+                flag_times = {
+                    **flag_times,
+                    **dict.fromkeys(observed_flags, relay_stamp),
+                }
                 # A local controller action can invalidate pump properties just
                 # like an HA action. Revalidate only its known dependencies.
                 old_relays = (
@@ -4261,6 +4311,7 @@ class RelayParameters:
                 capabilities=capabilities,
                 group_status=status,
                 module_flags=module_flags,
+                module_flag_times=flag_times,
                 configuration=configuration,
                 observation_times=times,
                 selector_hints=selector_hints,
@@ -4332,7 +4383,10 @@ class RelayParameters:
                 session, profile, changeset, {"Schema": profile.schema_index}
             ):
                 raise VBusError("Unrecognized controller parameter layout")
-            capabilities, status, module_flags = read_relays(session, changeset)
+            capabilities, status, module_flags = read_relays(
+                session, changeset, include_registry=True
+            )
+            flag_stamp = datetime.now(UTC)
             contracts = profile.settings_for(changeset, catalog)
             (
                 selector_hints,
@@ -4403,6 +4457,7 @@ class RelayParameters:
                 property_reasons=reasons,
                 cached_selectors=cached_selectors,
                 protocol_capability=protocol_capability,
+                module_flag_times=dict.fromkeys(module_flags, flag_stamp),
             )
             return snapshot, settings, effective_hints, None
 

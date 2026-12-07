@@ -279,9 +279,7 @@ class Telegram:
         if len(frame) != cls.size(frame[:8]):
             raise VBusError("Invalid VBus telegram length")
         destination, source, protocol, command = struct.unpack("<HHBB", frame[1:7])
-        return cls(
-            destination, source, command, _decode_payload(frame, 8, 7), protocol
-        )
+        return cls(destination, source, command, _decode_payload(frame, 8, 7), protocol)
 
 
 def parameter_hash(name):

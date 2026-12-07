@@ -1094,7 +1094,9 @@ class ParameterTests(unittest.TestCase):
             for name in names
         }
 
-    def test_controller_protocol_probe_uses_exact_layout_and_preserves_observation(self):
+    def test_controller_protocol_probe_uses_exact_layout_and_preserves_observation(
+        self,
+    ):
         self.api.discover(telemetry())
         self.session.read_capabilities.assert_not_called()
         self.session.read.return_value = 0x2734DABC
@@ -1109,6 +1111,37 @@ class ParameterTests(unittest.TestCase):
         self.assertIsNone(restarted.protocol_capability[0])
         self.assertEqual(restarted.capabilities, snapshot.capabilities)
         self.assertEqual(self.session.read_capabilities.call_count, 2)
+
+    def test_exact_native_module_registry_is_independent_of_physical_sources(self):
+        self.session.read.return_value = 0x2734DABC
+        self.values.update(
+            {
+                "Modul1_Aktiviert": (191, 1),
+                "Modul1_Vorhanden": (193, 0),
+                "Modul3_Aktiviert": (203, 1),
+                "Modul3_Vorhanden": (205, 0),
+                "Modul4_Aktiviert": (209, 2),
+                "Modul5_Aktiviert": (214, 1),
+            }
+        )
+        snapshot = self.api.discover(telemetry())
+        self.assertEqual(set(snapshot.module_flags), {"M1", "M2", "M3", "M4", "M5"})
+        self.assertEqual(set(snapshot.capabilities), {UID})
+        self.assertEqual(snapshot.group_status["M1"], "not_observed_or_ambiguous")
+        self.assertNotIn("M3", snapshot.group_status)
+        flags = snapshot.module_flags
+        self.assertEqual(flags["M1"]["Modul1_Vorhanden"].value, 0)
+        self.assertEqual(flags["M3"]["Modul3_Aktiviert"].value, 1)
+        self.assertEqual(flags["M3"]["Modul3_Vorhanden"].value, 0)
+        self.assertEqual(flags["M4"]["Modul4_Aktiviert"].status, "invalid_value")
+        self.assertEqual(flags["M5"]["Modul5_Aktiviert"].status, "layout_mismatch")
+        self.assertEqual(flags["M5"]["Modul5_Vorhanden"].status, "not_resolved")
+        self.assertEqual(set(snapshot.module_flag_times), set(flags))
+        self.session.read.return_value = 12345
+        other = self.api.discover(telemetry())
+        self.assertFalse(other.module_flags)
+        self.assertFalse(other.module_flag_times)
+        self.session.write_verified.assert_not_called()
 
     def test_main_heating_activity_and_native_manual(self):
         for slot in range(1, 8):

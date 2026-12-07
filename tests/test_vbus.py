@@ -110,13 +110,15 @@ class VBusTests(unittest.TestCase):
             vbus.Packet(0x2336, 0x3335, 0x4334, bytes(range(0, 208, 4))),
             vbus.Telegram(0x7771, 0x2011, 0x25, bytes.fromhex("6018ab04000000")),
             vbus.Telegram(0x1122, 0x3344, 0x77, bytes(range(0, 252, 12))),
-            vbus.Telegram(
-                0x7771, 0x2011, 0x25, bytes.fromhex("6018ab04000000"), 0x31
-            ),
+            vbus.Telegram(0x7771, 0x2011, 0x25, bytes.fromhex("6018ab04000000"), 0x31),
             vbus.Datagram(0x2336, 0x3335, 0x4334, 0x5333, 0x63328330),
         )
         wire = (
-            packet_wire + telegram_wire + telegram_three + telegram31_wire + datagram_wire
+            packet_wire
+            + telegram_wire
+            + telegram_three
+            + telegram31_wire
+            + datagram_wire
         )
         for split in range(len(wire) + 1):
             with self.subTest(split=split):
