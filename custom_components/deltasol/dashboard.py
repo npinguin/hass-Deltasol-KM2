@@ -48,7 +48,12 @@ from .diagnostics import (
     selector_wait_reason,
     snapshot_capture,
 )
-from .parameters import device_inventory, find_profile, http_field_identity
+from .parameters import (
+    OBSERVED_MODES,
+    device_inventory,
+    find_profile,
+    http_field_identity,
+)
 from .sensor import (
     canonical_sensor_groups,
     canonical_sensor_primary,
@@ -293,6 +298,7 @@ def capability_access(
     engineering,
     *,
     relay=False,
+    relay_recovery=False,
     command=False,
     technical=False,
     diagnostic=False,
@@ -328,11 +334,34 @@ def capability_access(
         domain in ("select", "number", "switch", "text", "button")
         and state
         and state.state != "unavailable"
-        and (domain == "button" or state.state != "unknown")
+        and (
+            domain == "button"
+            or state.state != "unknown"
+            or (relay and relay_recovery)
+        )
         and (not relay or engineering)
         and user.permissions.check_entity(registered.entity_id, POLICY_CONTROL)
     )
     return depth, control
+
+
+def relay_auto_recovery(
+    state, capability, telemetry_current, parameter_current, telemetry
+):
+    """Authorize only Auto for a live observed mode outside the native options."""
+    return bool(
+        telemetry_current
+        and parameter_current
+        and capability is not None
+        and capability.current_option is None
+        and OBSERVED_MODES.get(capability.value) not in (None, "Auto")
+        and "Auto" in capability.options
+        and state is not None
+        and state.state == "unknown"
+        and state.attributes.get("observed_mode_value") == capability.value
+        and state.attributes.get("command_identity_current") is True
+        and telemetry.has_action_identity(capability)
+    )
 
 
 def telemetry_evidence(state):
@@ -508,6 +537,13 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
                 ),
                 None,
             )
+            recovery = relay_control and relay_auto_recovery(
+                state,
+                relays.get(row.unique_id),
+                telemetry_current,
+                parameter_current,
+                telemetry,
+            )
             access = capability_access(
                 row,
                 setting,
@@ -515,6 +551,7 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
                 user,
                 engineering,
                 relay=relay_control,
+                relay_recovery=recovery,
                 command=command,
                 technical=resistance,
                 diagnostic=diagnostic is not None,
@@ -522,7 +559,7 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
             if access is None:
                 continue
             visible_rows.append(
-                (row, device, state, known, stamp, setting, relay_control, access)
+                (row, device, state, known, stamp, setting, relay_control, recovery, access)
             )
         # Apply the same native identity grouping only after permission and
         # visibility filtering. A denied primary cannot disclose its state.
@@ -552,6 +589,7 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
             stamp,
             setting,
             relay_control,
+            recovery,
             access,
         ) in visible_rows:
             if row.entity_id in duplicates:
@@ -654,7 +692,8 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
                 if reason != "available":
                     availability = reason
             if availability != "available" and not (
-                row.entity_id.startswith("button.") and availability == "unknown"
+                availability == "unknown"
+                and (row.entity_id.startswith("button.") or recovery)
             ):
                 control = False
             section = capability_section(
@@ -750,7 +789,9 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
                     ),
                     "availability": availability,
                     "last_observed_value": (
-                        known.current_option if relay_control and known else value
+                        OBSERVED_MODES.get(known.value)
+                        if relay_control and known
+                        else value
                     ),
                     "last_observed_at": observed
                     or (stamp.isoformat() if stamp else None),
@@ -784,6 +825,7 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
                     ),
                     **(telemetry_evidence(state) if engineering else {}),
                     "control": control,
+                    "return_auto_only": bool(control and recovery),
                     **(
                         {"change": change}
                         if user.is_admin
@@ -1360,6 +1402,8 @@ def scoped_control(hass, user, entry_id, entity_id):
 
 def service_request(row, value):
     kind = row["kind"]
+    if row.get("return_auto_only") and (kind != "select" or value != "Auto"):
+        raise HomeAssistantError("Only return to Auto is permitted")
     if kind == "switch" and type(value) is bool:
         return kind, "turn_on" if value else "turn_off", {}
     if kind == "select" and isinstance(value, str):
