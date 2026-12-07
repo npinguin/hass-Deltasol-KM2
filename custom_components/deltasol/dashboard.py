@@ -655,7 +655,9 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
             if availability != "available" and not native_reason:
                 if telemetry_current and presence == {"not_observed"}:
                     availability = "module_not_observed"
-                elif telemetry_current and presence == {"previously_observed_unavailable"}:
+                elif telemetry_current and presence == {
+                    "previously_observed_unavailable"
+                }:
                     availability = "previously_observed_unavailable"
             if (
                 not native_reason
