@@ -77,6 +77,24 @@ def native_source_inventory(telemetry):
         live = group["live"]
         keys = set().union(*live.values()) if live else set()
         eligible = keys - telemetry.stale_http_keys - telemetry.unobserved_module_keys
+        routes = {}
+        for role, sources in (("historical", group["historical"]), ("live", live)):
+            for device, source_keys in sources.items():
+                for key in source_keys:
+                    endpoint = (
+                        (telemetry.data or {}).get(key)
+                        if role == "live"
+                        else (telemetry.historical_data or {}).get(key)
+                    )
+                    identity = http_field_identity(key, endpoint) if endpoint else None
+                    if identity is None or identity[0] != device:
+                        continue
+                    destination, protocol, command, _field = identity[1]
+                    route = routes.setdefault(
+                        (destination, protocol, command),
+                        {"historical": set(), "live": set()},
+                    )
+                    route[role].add(key)
         result.append(
             {
                 "channel": f"0x{channel:02X}",
@@ -92,6 +110,27 @@ def native_source_inventory(telemetry):
                 ),
                 "reported_fields": len(keys),
                 "eligible_current_fields": len(eligible) if len(live) == 1 else 0,
+                "routes": [
+                    {
+                        "destination_address": f"0x{destination:04X}",
+                        "protocol": f"0x{protocol:02X}",
+                        "command": f"0x{command:04X}",
+                        "status": (
+                            "ambiguous"
+                            if len(live) > 1 and route["live"]
+                            else "source_observed"
+                            if route["live"] & eligible
+                            else "reported_not_fresh"
+                            if route["live"]
+                            else "previously_observed_unavailable"
+                        ),
+                        "reported_fields": len(route["live"]),
+                        "eligible_current_fields": (
+                            len(route["live"] & eligible) if len(live) == 1 else 0
+                        ),
+                    }
+                    for (destination, protocol, command), route in sorted(routes.items())
+                ],
             }
         )
     return result
@@ -136,6 +175,81 @@ def controller_discovery_summary(runtime, target):
                 )
                 if properties.get(name) != "reported_current":
                     properties[name] = quality
+    def group_details(group):
+        source = source_status[group.key]
+        limits, declared = (
+            profile.hardware_layout(group.address, len(group.indices))
+            if profile.hardware_layout
+            else ({}, {})
+        )
+        properties = observed_io[group.address] if source == "source_observed" else {}
+        ports = {
+            name: {"declared_kind": kind, "properties": {}}
+            for name, kind in declared.items()
+        }
+        for name, quality in properties.items():
+            port, _, field = name.rpartition("/")
+            ports.setdefault(port, {"declared_kind": None, "properties": {}})[
+                "properties"
+            ][field] = quality
+        if current and source == "source_observed":
+            for uid, cap in snapshot.capabilities.items():
+                if (
+                    cap.group != group
+                    or cap.controller != controller
+                    or cap.changeset != snapshot.changeset
+                    or not cap.matches(inventory)
+                ):
+                    continue
+                port = f"output/R{cap.number}"
+                if port not in ports:
+                    continue
+                observed_at = snapshot.observation_times.get(uid, snapshot.observed_at)
+                ports[port]["relay_configuration"] = {
+                    "status": "observed" if observed_at else "timestamp_unconfirmed",
+                    "observed_at": observed_at.isoformat() if observed_at else None,
+                    "speed_control": cap.speed_control,
+                    "registration_source": cap.registration_source,
+                }
+        for port in ports.values():
+            port["observation_status"] = (
+                "source_unavailable"
+                if source != "source_observed"
+                else "reported_current"
+                if "reported_current" in port["properties"].values()
+                else "reported_cached"
+                if port["properties"]
+                else "configuration_observed"
+                if "relay_configuration" in port
+                else "not_confirmed"
+            )
+        return {
+            "address": f"0x{group.address:04X}",
+            "source_status": source,
+            "registration_status": (
+                snapshot.group_status.get(group.key, "not_confirmed")
+                if current and source == "source_observed"
+                else "not_confirmed"
+            ),
+            "relay_slots": len(group.indices),
+            "profile_port_limits": limits,
+            "reported_io_properties": properties,
+            "ports": ports,
+            "virtual_port_inventory": "not_confirmed",
+            "registration_evidence": {
+                name: {
+                    "status": observation.status,
+                    "index": observation.index,
+                    "value": observation.value,
+                }
+                for name, observation in (
+                    snapshot.module_flags.get(group.key, {}).items()
+                    if current and source == "source_observed"
+                    else ()
+                )
+            },
+        }
+
     return {
         "status": (
             "snapshot_observed"
@@ -163,41 +277,7 @@ def controller_discovery_summary(runtime, target):
             else None
         ),
         "selector_coverage": snapshot.selector_coverage if current else {},
-        "groups": {
-            group.key: {
-                "address": f"0x{group.address:04X}",
-                "source_status": source_status[group.key],
-                "registration_status": (
-                    snapshot.group_status.get(group.key, "not_confirmed")
-                    if current and source_status[group.key] == "source_observed"
-                    else "not_confirmed"
-                ),
-                "relay_slots": len(group.indices),
-                "profile_port_limits": (
-                    profile.hardware_port_limits(group.address)
-                    if profile.hardware_port_limits
-                    else {}
-                ),
-                "reported_io_properties": (
-                    observed_io[group.address]
-                    if source_status[group.key] == "source_observed"
-                    else {}
-                ),
-                "registration_evidence": {
-                    name: {
-                        "status": observation.status,
-                        "index": observation.index,
-                        "value": observation.value,
-                    }
-                    for name, observation in (
-                        snapshot.module_flags.get(group.key, {}).items()
-                        if current and source_status[group.key] == "source_observed"
-                        else ()
-                    )
-                },
-            }
-            for group in profile.groups
-        },
+        "groups": {group.key: group_details(group) for group in profile.groups},
     }
 
 

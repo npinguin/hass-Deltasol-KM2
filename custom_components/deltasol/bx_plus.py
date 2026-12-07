@@ -176,10 +176,10 @@ def bx_plus_telemetry_route_role(binding, source_address):
     return None
 
 
-def bx_plus_hardware_port_limits(address):
-    """Manufacturer-declared hardware limits, not installed or mapped ports."""
+def bx_plus_hardware_layout(address, relay_slots):
+    """Declared physical ports, not installation or current signal evidence."""
     if address == 0x7112:
-        return {
+        limits = {
             "temperature_inputs": 8,
             "configurable_impulse_inputs": 1,
             "irradiance_inputs": 1,
@@ -187,9 +187,22 @@ def bx_plus_hardware_port_limits(address):
             "pwm_or_0_10v_outputs": 2,
             "extension_modules_max": 2,
         }
-    if address in (0x6651, 0x6652):
-        return {"temperature_inputs": 6}
-    return {}
+        ports = {
+            **{f"input/S{n}": "temperature_input" for n in range(1, 9)},
+            "input/S9": "configurable_impulse_input",
+            "input/S10": "irradiance_input",
+            "input/S11": "digital_sensor_port",
+            "input/S12": "digital_sensor_port",
+            "output/A": "pwm_or_0_10v_output",
+            "output/B": "pwm_or_0_10v_output",
+        }
+    elif address in (0x6651, 0x6652):
+        limits = {"temperature_inputs": 6}
+        ports = {f"input/S{n}": "temperature_input" for n in range(1, 7)}
+    else:
+        return {}, {}
+    ports.update({f"output/R{n}": "relay" for n in range(1, relay_slots + 1)})
+    return limits, ports
 
 
 def bx_plus_temperature_parameter_binding(

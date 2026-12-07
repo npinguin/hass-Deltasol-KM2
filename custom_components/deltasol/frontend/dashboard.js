@@ -1183,7 +1183,8 @@ class ResolDashboard extends HTMLElement {
     for(const [name,group] of Object.entries(hardware.groups||{})){
       content+='<h3>'+escape(name+" / "+group.address)+'</h3>'+fields(group,{source_status:"Source presence",registration_status:"Registration status",relay_slots:"Relay slots"});
       if(Object.keys(group.profile_port_limits||{}).length)content+='<h4>'+escape(this.t("Profile port limits"))+'</h4>'+inventory(group.profile_port_limits);
-      if(Object.keys(group.reported_io_properties||{}).length)content+='<h4>'+escape(this.t("Reported I/O properties"))+'</h4>'+inventory(group.reported_io_properties);
+      if(Object.keys(group.ports||{}).length)content+='<h4>'+escape(this.t("Hardware ports"))+'</h4>'+Object.entries(group.ports).map(([name,port])=>line(name,port.observation_status)+line("Declared kind",port.declared_kind)+inventory(port.properties)+(port.relay_configuration?fields(port.relay_configuration,{status:"Relay configuration",observed_at:"Last observation",speed_control:"Speed control",registration_source:"Registration source"}):"")).join("");
+      if(group.virtual_port_inventory)content+=line("Virtual port inventory",group.virtual_port_inventory);
       if(Object.keys(group.registration_evidence||{}).length)content+='<h4>'+escape(this.t("Registration evidence"))+'</h4>'+Object.entries(group.registration_evidence).map(([key,evidence])=>'<div class="line"><span>'+escape(key+" / "+(evidence.index??this.t("not_confirmed")))+'</span><strong>'+escape(this.t(String(evidence.status??"not_confirmed"))+" · "+String(evidence.value??this.t("not_confirmed")))+'</strong></div>').join("");
     }
     return '<details data-disclosure="'+escape(JSON.stringify(["hardware-discovery",row.entity_id]))+'"><summary>'+escape(this.t("Hardware discovery"))+'</summary>'+content+'</details>';
@@ -1564,7 +1565,7 @@ class ResolDashboard extends HTMLElement {
           technical+=Object.entries(gateway.licensed_features||{}).map(([name,licensed])=>line(name,licensed==null?null:licensed?"licensed":"not_licensed")).join("");
         }
         if(Array.isArray(a.native_source_inventory)&&a.native_source_inventory.length){
-          technical+='<h3>'+escape(this.t("Native source inventory"))+'</h3>'+a.native_source_inventory.map(source=>line(source.channel+" / "+source.address,source.status)+line("Reported fields",source.reported_fields)+line("Eligible current fields",source.eligible_current_fields)).join("");
+          technical+='<h3>'+escape(this.t("Native source inventory"))+'</h3>'+a.native_source_inventory.map(source=>line(source.channel+" / "+source.address,source.status)+line("Reported fields",source.reported_fields)+line("Eligible current fields",source.eligible_current_fields)+(source.routes||[]).map(route=>line([route.destination_address,route.protocol,route.command].join(" / "),route.status)+line("Eligible current fields",route.eligible_current_fields)).join("")).join("");
         }
         body+=details(row,calibration,"Calibration")+details(row,rateDetails(a)+technical);
       }else if(row.role==="vbus_communication"){

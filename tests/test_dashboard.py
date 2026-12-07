@@ -120,7 +120,12 @@ class DashboardTests(unittest.TestCase):
         ]
         namespace = {
             name: getattr(parameters, name)
-            for name in ("find_profile", "device_inventory", "module_source_status")
+            for name in (
+                "find_profile",
+                "device_inventory",
+                "module_source_status",
+                "http_field_identity",
+            )
         }
         exec(compile(tree, str(PATH), "exec"), namespace)  # noqa: S102
         project = namespace["controller_discovery_summary"]
@@ -157,6 +162,13 @@ class DashboardTests(unittest.TestCase):
         inventory_summary = namespace["native_source_inventory"]
         self.assertEqual(len(inventory_summary(telemetry)), 2)
         self.assertEqual(inventory_summary(telemetry)[0]["status"], "source_observed")
+        self.assertEqual(
+            inventory_summary(telemetry)[0]["routes"][0]["protocol"], "0x10"
+        )
+        self.assertEqual(
+            inventory_summary(telemetry)[0]["routes"][0]["destination_address"],
+            "0x7112",
+        )
         telemetry.stale_http_keys = set(current)
         self.assertTrue(
             all(
@@ -174,6 +186,29 @@ class DashboardTests(unittest.TestCase):
             8,
         )
         self.assertEqual(observed["groups"]["M1"]["registration_status"], "supported")
+        ports = observed["groups"]["controller"]["ports"]
+        self.assertEqual(len(ports), 19)
+        self.assertEqual(ports["input/S9"]["declared_kind"], "configurable_impulse_input")
+        self.assertEqual(ports["input/S9"]["observation_status"], "not_confirmed")
+        self.assertEqual(
+            observed["groups"]["controller"]["virtual_port_inventory"], "not_confirmed"
+        )
+        module_key = "00_7112_6651_0100__000_4_0"
+        telemetry.capability_identities = {
+            module_key: controller.key_for_address(0x6651) + "/input/S1/resistance"
+        }
+        observed = project(runtime, controller)
+        port = observed["groups"]["M1"]["ports"]["input/S1"]
+        self.assertEqual(port["properties"], {"resistance": "reported_current"})
+        self.assertEqual(port["observation_status"], "reported_current")
+        telemetry.stale_http_keys.add(module_key)
+        self.assertEqual(
+            project(runtime, controller)["groups"]["M1"]["ports"]["input/S1"][
+                "observation_status"
+            ],
+            "reported_cached",
+        )
+        telemetry.stale_http_keys.clear()
         telemetry.observed_inventory = {controller: inventory[controller]}
         missing = project(runtime, controller)
         self.assertEqual(
@@ -182,6 +217,10 @@ class DashboardTests(unittest.TestCase):
         )
         self.assertEqual(
             missing["groups"]["M1"]["registration_status"], "not_confirmed"
+        )
+        self.assertEqual(
+            missing["groups"]["M1"]["ports"]["input/S1"]["observation_status"],
+            "source_unavailable",
         )
         relay.last_update_success = False
         self.assertIsNone(project(runtime, controller)["changeset"])

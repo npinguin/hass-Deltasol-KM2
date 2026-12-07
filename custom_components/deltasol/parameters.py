@@ -21,7 +21,7 @@ from time import monotonic, sleep
 from .bx_plus import (
     SETTINGS,
     WEEKLY_OWNERS,
-    bx_plus_hardware_port_limits,
+    bx_plus_hardware_layout,
     bx_plus_telemetry_binding,
     bx_plus_telemetry_parameter_candidates,
     bx_plus_telemetry_route_role,
@@ -103,7 +103,7 @@ class ControllerProfile:
     temperature_parameter_binding: Callable | None = None
     telemetry_parameter_candidates: Callable | None = None
     telemetry_route_role: Callable | None = None
-    hardware_port_limits: Callable | None = None
+    hardware_layout: Callable | None = None
 
     @cached_property
     def _dependency_index(self):
@@ -230,7 +230,7 @@ PROFILES = (
         temperature_parameter_binding=bx_plus_temperature_parameter_binding,
         telemetry_parameter_candidates=bx_plus_telemetry_parameter_candidates,
         telemetry_route_role=bx_plus_telemetry_route_role,
-        hardware_port_limits=bx_plus_hardware_port_limits,
+        hardware_layout=bx_plus_hardware_layout,
         settings=SETTINGS,
     ),
 )
