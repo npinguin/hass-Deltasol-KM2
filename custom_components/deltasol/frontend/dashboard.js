@@ -851,7 +851,8 @@ const BACKUP_COPY = {
     "backup_error": "File SET non valido o acquisizione non disponibile."
   }
 };
-const TEXT_SOURCES=[BACKUP_COPY,MENU_COPY,CALIBRATION_COPY,DIAGNOSTIC_COPY,CHANGE_COPY,OUTPUT_COPY,OBSERVATION_COPY,CONTRACT_COPY,EVIDENCE_COPY,TASK_COPY,RELATION_COPY,LIVE_COPY,OBJECT_COPY,WEEK_COPY,ENGINEERING_COPY,STATUS_COPY,COPY,UX_COPY,PUBLIC_COPY];
+const RECOVERY_COPY={en:{mode_observed_after_recovery:"Requested mode now observed"},nl:{mode_observed_after_recovery:"Gevraagde modus nu waargenomen"},fr:{mode_observed_after_recovery:"Mode demandé maintenant observé"},de:{mode_observed_after_recovery:"Angeforderter Modus jetzt beobachtet"},it:{mode_observed_after_recovery:"Modalità richiesta ora osservata"}};
+const TEXT_SOURCES=[RECOVERY_COPY,BACKUP_COPY,MENU_COPY,CALIBRATION_COPY,DIAGNOSTIC_COPY,CHANGE_COPY,OUTPUT_COPY,OBSERVATION_COPY,CONTRACT_COPY,EVIDENCE_COPY,TASK_COPY,RELATION_COPY,LIVE_COPY,OBJECT_COPY,WEEK_COPY,ENGINEERING_COPY,STATUS_COPY,COPY,UX_COPY,PUBLIC_COPY];
 const TEXT=Object.fromEntries(["en","nl","fr","de","it"].map(lang=>[lang,Object.assign({},...TEXT_SOURCES.map(source=>source[lang]))]));
 const LABELS={
   en:{"anlage wf# activity":"Arrangement function # · Activity","anlage wf# weekly timer enabled":"Arrangement function # · Weekly timer enabled","anlauf mode":"Startup mode","drainback befuellzeit":"Drainback filling time","drainback drainimpuls_dauer":"Drainback drain pulse duration","drainback drainimpuls_verzoegerung":"Drainback drain pulse delay","drainback erholungszeit":"Drainback recovery time","drainback initialisierungszeit":"Drainback initialization time","feststoffkessel modulation rise":"Solid-fuel boiler modulation rise","feststoffkessel sink maximum temperature":"Solid-fuel boiler sink maximum temperature","feststoffkessel source minimum temperature":"Solid-fuel boiler source minimum temperature","feststoffkessel switch-off differential":"Solid-fuel boiler switch-off differential","feststoffkessel switch-on differential":"Solid-fuel boiler switch-on differential","feststoffkessel target differential":"Solid-fuel boiler target differential","feststoffkessel target temperature":"Solid-fuel boiler target temperature","funktionsblock switch-off differential":"Function block switch-off differential","funktionsblock switch-on differential":"Function block switch-on differential","funktionsblock target differential":"Function block target differential","heating pumpe # manual mode":"Heating pump # · Manual mode","heating ventil # manual mode":"Heating valve # · Manual mode","heizung heizkreis# activity":"Heating circuit # · Activity","heizung heizkreis# nachheizung activity":"Heating circuit # · Supplementary heating activity","heizung heizkreis# raumthermostat# temporary activation":"Heating circuit # · Room thermostat # · Temporary activation","heizung heizkreis# raumthermostat# weekly timer enabled":"Heating circuit # · Room thermostat # · Weekly timer enabled","heizung heizkreis# weekly timer enabled":"Heating circuit # · Weekly timer enabled","heizung wf# activity":"Heating function # · Activity","heizung wf# weekly timer enabled":"Heating function # · Weekly timer enabled","nachlauf mode":"Run-on mode","ruecklaufanhebung switch-off differential":"Return temperature boost switch-off differential","ruecklaufanhebung switch-on differential":"Return temperature boost switch-on differential","solar sp# activity":"Solar store # · Activity","solar wf# activity":"Solar function # · Activity","solar wf# bereitschaft activity":"Solar function # · Standby activity","solar wf# bypass activity":"Solar function # · Bypass activity","solar wf# csbypass activity":"Solar function # · CS bypass activity","solar wf# drainback activity":"Solar function # · Drainback activity","solar wf# roehrenkollektor activity":"Solar function # · Tube collector activity","solar wf# zieltemperatur activity":"Solar function # · Target temperature activity","waermeaustausch modulation rise":"Heat exchange modulation rise","waermeaustausch sink maximum temperature":"Heat exchange sink maximum temperature","waermeaustausch source minimum temperature":"Heat exchange source minimum temperature","waermeaustausch switch-off differential":"Heat exchange switch-off differential","waermeaustausch switch-on differential":"Heat exchange switch-on differential","waermeaustausch target differential":"Heat exchange target differential","wmz# activity":"Heat meter # · Activity"},
@@ -992,6 +993,11 @@ class ResolDashboard extends HTMLElement {
     const action=this.actions?.get(this.context);
     if(!action||!this.row(action.id))return this.notice||"";
     if(action.pending)return action.label+": "+this.t("working")+(action.requested?" · "+action.requested:"");
+    const row=this.row(action.id);
+    // This is a new native observation, not an optimistic write outcome.
+    if(action.uncertain&&row?.role==="relay_mode"&&this.valid(row)&&this.state(row)?.state===action.value&&Date.parse(row.last_observed_at)>Date.parse(action.priorObserved)){
+      return action.label+": "+this.t("mode_observed_after_recovery")+" · "+this.optionLabel(action.value);
+    }
     if(this.notice&&this.notice!==action.message)return this.notice;
     return action.message?action.label+": "+action.message:"";
   }
@@ -999,7 +1005,7 @@ class ResolDashboard extends HTMLElement {
     if(!this.allowed(row))return null;
     const context=this.context;
     const requested=value==null?"":typeof value==="boolean"?this.optionLabel(value?"On":"Off"):typeof value==="number"?this.formatNumber(value):this.optionLabel(value);
-    const action={context,id:row.entity_id,label:this.capabilityLabel(row),requested,pending:true,message:""};
+    const action={context,id:row.entity_id,label:this.capabilityLabel(row),requested,value,priorObserved:row.last_observed_at,pending:true,message:""};
     this.actions.set(context,action);this.notice="";this.render();
     return action;
   }
@@ -1840,7 +1846,8 @@ class ResolDashboard extends HTMLElement {
         if(sameEditor&&editor?.id===row.entity_id)this.editor=null;
       }
     }catch(error){
-      message=this.t(["action_rejected","action_confirmed_incomplete"].includes(error?.code)?error.code:"action_uncertain");
+      pending.uncertain=!["action_rejected","action_confirmed_incomplete"].includes(error?.code);
+      message=this.t(pending.uncertain?"action_uncertain":error.code);
       if(this.context===pending.context&&this.editor===editor&&editor)editor.review=null;
     }
     finally{this.finishAction(pending,message);}
