@@ -3458,9 +3458,8 @@ class RelayParameters:
                 session = self._connection_session
                 session.single_release = self.fresh_grants
                 session.post_write_recovery = (
-                    (self.fresh_grants or raw_test)
-                    and self._post_write_recovery
-                )
+                    self.fresh_grants or raw_test
+                ) and self._post_write_recovery
                 connect_seconds = 0.0 if reused else monotonic() - started
                 if reused:
                     session.reset_operation_metrics()
@@ -3499,10 +3498,9 @@ class RelayParameters:
                     # fresh socket. Never clear this evidence on transport error.
                     if mutation and (session.mutation_requests or failure is None):
                         self._post_write_recovery = True
-                    elif (
-                        failure is None
-                        and session.release_confirmation
-                        in ("controller_offer", "controller_live_packet")
+                    elif failure is None and session.release_confirmation in (
+                        "controller_offer",
+                        "controller_live_packet",
                     ):
                         self._post_write_recovery = False
                 if test_trace is not None and session is not None:
