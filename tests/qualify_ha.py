@@ -2455,8 +2455,13 @@ async def qualify_native_browser(
                                     assert report["telemetry"]["available"], report[
                                         "telemetry"
                                     ]
-                                    assert report["telemetry"]["stale_http_field_count"] > 0
-                                    binding = report["parameter_access"]["relays"][relay_key]
+                                    assert (
+                                        report["telemetry"]["stale_http_field_count"]
+                                        > 0
+                                    )
+                                    binding = report["parameter_access"]["relays"][
+                                        relay_key
+                                    ]
                                     assert binding["command_identity_current"], binding
                                     native = hass.states.get(relay_output)
                                     assert native.attributes["command_identity_current"]
