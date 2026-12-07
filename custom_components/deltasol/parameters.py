@@ -3078,7 +3078,7 @@ class RelayParameters:
     def timing(self):
         """Effective timing, without acquiring a transport grant."""
         profile = self._timing_profile
-        retain = self.keep_connected and not self.fresh_grants
+        retain = self.keep_connected or self.fresh_grants
         return {
             "communication_load": self.communication_load(),
             "minimum_cooldown_seconds": 0,
@@ -3434,8 +3434,7 @@ class RelayParameters:
             failure = None
             reused = False
             retain = reuse and (
-                test_trace is not None
-                or (self.keep_connected and not self.fresh_grants)
+                test_trace is not None or self.keep_connected or self.fresh_grants
             )
             try:
                 if not retain:
@@ -4777,7 +4776,14 @@ class RelayParameters:
                             )
                 if rejection is not None:
                     raise rejection
-                with self._session(profile.address) as session:
+                with self._session(
+                    profile.address,
+                    reuse=(
+                        self.fresh_grants
+                        and not setting.save
+                        and setting.weekly_slot is None
+                    ),
+                ) as session:
                     verified = current_contract(session)
                     if not same_context(verified) or verified.raw != wanted:
                         raise VBusError("Configuration reconnect readback differs")
@@ -4867,9 +4873,9 @@ class RelayParameters:
                 if current.value == wanted:
                     return current
                 session.write_ack(profile.address, current.index, wanted)
-            # On the KM2 fresh-grant path no GET follows SET on its socket.
-            # A failed ACK or RELEASE exits above; never replay the write.
-            with self._session(profile.address) as session:
+            # End the SET grant before GET; retain the healthy authenticated
+            # reader, not bus ownership. A failed ACK/RELEASE never replays SET.
+            with self._session(profile.address, reuse=True) as session:
                 verified = self._verified_relay(session, profile, controller, current)
                 if verified.value != wanted:
                     raise VBusError("VBus write readback differs")
