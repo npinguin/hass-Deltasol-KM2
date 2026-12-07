@@ -3449,13 +3449,10 @@ class RelayParameters:
                     else:
                         reused = True
                 if self._connection_session is None:
-                    context = (
-                        open_vbus(
-                            self.host, self.password, test_route=(address, test_index)
-                        )
-                        if test_trace is not None
-                        else open_vbus(self.host, self.password)
-                    )
+                    options = {"post_data_crlf": True} if self.fresh_grants else {}
+                    if test_trace is not None:
+                        options["test_route"] = (address, test_index)
+                    context = open_vbus(self.host, self.password, **options)
                     self._connection_session = context.__enter__()
                     self._connection_context = context
                 session = self._connection_session
