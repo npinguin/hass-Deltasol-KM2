@@ -282,6 +282,17 @@ class DashboardTests(unittest.TestCase):
         projected = project(runtime, controller)
         outputs = projected["output_registry"]
         self.assertEqual(projected["input_catalog_status"], "not_confirmed")
+        coverage = projected["hardware_coverage"]
+        self.assertEqual(coverage["status"], "partial")
+        self.assertEqual(
+            coverage["outputs"],
+            {"expected": 49, "attempted": 3, "read": 3, "unresolved": 0, "pending": 46},
+        )
+        self.assertEqual(coverage["modules"]["expected"], 10)
+        self.assertEqual(coverage["modules"]["pending"], 10)
+        self.assertEqual(coverage["inputs"]["definitions_expected"], 254)
+        self.assertEqual(coverage["inputs"]["expected"], 124)
+        self.assertEqual(coverage["inputs"]["pending"], 124)
         self.assertEqual(
             projected["groups"]["controller"]["ports"]["output/R1"][
                 "native_output_slot"
@@ -349,6 +360,12 @@ class DashboardTests(unittest.TestCase):
             },
         )
         inputs = project(runtime, controller)
+        coverage = inputs["hardware_coverage"]
+        self.assertEqual(coverage["status"], "partial")
+        self.assertEqual(coverage["inputs"]["definitions_verified"], 4)
+        self.assertEqual(coverage["inputs"]["read_candidates_verified"], 3)
+        self.assertEqual(coverage["inputs"]["read"], 3)
+        self.assertEqual(coverage["inputs"]["pending"], 121)
         self.assertEqual(
             inputs["groups"]["controller"]["ports"]["input/S1"]["native_input_slot"],
             "controller/S1",
@@ -369,13 +386,43 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(
             virtual["definitions"]["Sensor_Virtuell_Hk1_Status"]["raw_value"], 99
         )
+        # A mismatched index or refused read is evidence of an attempt, not a
+        # confirmed value, even if a stale raw value is present.
+        relay.data = replace(
+            relay.data,
+            output_roles={
+                **relay.data.output_roles,
+                "virtual/R1": (
+                    parameters.ParameterObservation(2518, 0x103, "read"),
+                    stamp,
+                ),
+                "analog/A1": (
+                    parameters.ParameterObservation(2602, 0, "refused"),
+                    stamp,
+                ),
+            },
+        )
+        invalid = project(runtime, controller)
+        self.assertEqual(
+            invalid["output_registry"]["virtual/R1"]["status"], "layout_mismatch"
+        )
+        self.assertIsNone(invalid["output_registry"]["analog/A1"]["raw_role"])
+        self.assertEqual(invalid["hardware_coverage"]["outputs"]["read"], 1)
+        self.assertEqual(invalid["hardware_coverage"]["outputs"]["unresolved"], 2)
         relay.data = replace(relay.data, input_catalog_status="catalog_unavailable")
         retained = project(runtime, controller)["input_registry"]["controller/S1"][
             "definitions"
         ]["Sensor_Regler_S1_Type"]
         self.assertEqual(retained["evidence"], "historical")
         self.assertEqual(retained["observed_at"], stamp.isoformat())
+        coverage = project(runtime, controller)["hardware_coverage"]
+        self.assertEqual(coverage["inputs"]["definitions_verified"], 0)
+        self.assertEqual(coverage["inputs"]["attempted"], 0)
+        self.assertEqual(coverage["inputs"]["pending"], 124)
         relay.last_update_success = False
+        self.assertEqual(
+            project(runtime, controller)["hardware_coverage"]["status"], "not_confirmed"
+        )
         self.assertEqual(
             project(runtime, controller)["output_registry"]["virtual/R1"]["status"],
             "not_confirmed",
