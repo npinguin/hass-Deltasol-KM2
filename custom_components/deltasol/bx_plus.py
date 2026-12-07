@@ -347,7 +347,16 @@ def bx_plus_input_registry(catalog):
             elif owner != "Regler" or number <= 15:
                 specs.append(("Type", 7, "preferences", "Sensor_Vt{0}_Type", {}))
             for suffix, offset, storage, kind, options in specs:
-                add(native, slot, physical, index + offset, suffix, storage, kind, options)
+                add(
+                    native,
+                    slot,
+                    physical,
+                    index + offset,
+                    suffix,
+                    storage,
+                    kind,
+                    options,
+                )
 
     # Specialized physical input families in the exact BX Plus menu.
     # Declare measurements but do not grant them active fallback authority.
@@ -356,8 +365,14 @@ def bx_plus_input_registry(catalog):
     physical = ("controller", "input/S10")
     add(native, slot, physical, 682, "Wert", "volatile", "Irradiation", None)
     add(
-        native, slot, physical, 683, "Type", "preferences",
-        "SensorEinstrahlung_Vt{0}_Type", {},
+        native,
+        slot,
+        physical,
+        683,
+        "Type",
+        "preferences",
+        "SensorEinstrahlung_Vt{0}_Type",
+        {},
     )
     for number, base in ((13, 577), (19, 642), (20, 655)):
         native = f"SensorVolumenstrom_Regler_S{number}"
@@ -368,7 +383,9 @@ def bx_plus_input_registry(catalog):
             ("Wert_LpH", 5, "FlowSensorLiterPerHour", None),
             ("Wert_GpH", 6, "FlowSensorGallonsPerHour", None),
         ):
-            add(native, slot, physical, base + offset, suffix, "volatile", kind, options)
+            add(
+                native, slot, physical, base + offset, suffix, "volatile", kind, options
+            )
     for number, base in ((19, 708), (20, 719)):
         native = f"SensorDruck_Regler_S{number}"
         slot = f"controller/S{number}"
@@ -378,7 +395,9 @@ def bx_plus_input_registry(catalog):
             ("Wert_Bar", 3, "PressureSensorBar", None),
             ("Wert_Psi", 4, "PressureSensorPsi", None),
         ):
-            add(native, slot, physical, base + offset, suffix, "volatile", kind, options)
+            add(
+                native, slot, physical, base + offset, suffix, "volatile", kind, options
+            )
     for number, base in ((19, 748), (20, 753)):
         native = f"SensorGrundfosDigital_Regler_S{number}"
         slot = f"controller/S{number}"
@@ -390,8 +409,14 @@ def bx_plus_input_registry(catalog):
             ("Wert2", 4, "volatile", None),
         ):
             add(
-                native, slot, physical, base + offset, suffix, storage,
-                f"SensorGrundfosDigital_Vt{{0}}_{suffix}", options,
+                native,
+                slot,
+                physical,
+                base + offset,
+                suffix,
+                storage,
+                f"SensorGrundfosDigital_Vt{{0}}_{suffix}",
+                options,
             )
     return layout
 

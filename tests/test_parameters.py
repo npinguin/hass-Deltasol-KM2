@@ -7349,6 +7349,23 @@ class ParameterTests(unittest.TestCase):
         ):
             self.assertIsNone(binding(other, endpoint, controller, 0x2734DABC, catalog))
         self.assertIsNone(binding(key, endpoint, controller, 0, catalog))
+        # BX Plus terminal S9 uses native S13, not the generic MX S9.
+        key9 = "00_0010_7112_0100__016_2_0"
+        catalog.by_name["Sensor_Regler_S9_Wert_C"] = SimpleNamespace(
+            index=361,
+            excluded=None,
+            metadata={**row.metadata, "compound_ref": "Sensor_Regler_S9_Wert"},
+        )
+        self.assertIsNone(binding(key9, endpoint, controller, 0x2734DABC, catalog))
+        catalog.by_name["Sensor_Regler_S13_Wert_C"] = SimpleNamespace(
+            index=429,
+            excluded=None,
+            metadata={**row.metadata, "compound_ref": "Sensor_Regler_S13_Wert"},
+        )
+        self.assertEqual(
+            binding(key9, endpoint, controller, 0x2734DABC, catalog),
+            ("Sensor_Regler_S13_Wert_C", 429),
+        )
         row.metadata["storeFactor"] = "1"
         self.assertIsNone(binding(key, endpoint, controller, 0x2734DABC, catalog))
 

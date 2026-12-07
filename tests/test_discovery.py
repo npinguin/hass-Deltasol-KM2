@@ -4818,6 +4818,13 @@ class DiscoveryTests(unittest.TestCase):
                     ["temperature_scalar", "temperature_proxy"],
                     key,
                 )
+                if address == 0x7112 and number == 8:
+                    self.assertEqual(
+                        candidates[0][1], (("Sensor_Regler_S13_Wert_C", 429),)
+                    )
+                    self.assertEqual(
+                        candidates[1][1][-1], ("Sensor_Regler_S13_Wert", 428)
+                    )
         endpoint = SimpleNamespace(
             product_details={"serial": "fixture"}, bus_src="Controller", unit="°C"
         )
