@@ -417,30 +417,19 @@ class DashboardTests(unittest.TestCase):
         inherit(asset)
         self.assertEqual(asset["capabilities"][1]["section"], "overview")
 
-    def test_availability_is_not_inferred_from_cached_entity_state(self):
+    def test_native_availability_precedes_aggregate_health(self):
         availability = self.ns["capability_availability"]
         state = SimpleNamespace(state="42")
         setting = object()
-        self.assertEqual(
-            availability(state, setting, object(), False, True),
-            "telemetry_unavailable",
-        )
-        self.assertEqual(
-            availability(state, setting, object(), True, False),
-            "parameter_unavailable",
-        )
-        self.assertEqual(
-            availability(state, setting, None, True, True),
-            "requirements_not_confirmed",
-        )
-        self.assertEqual(availability(state, None, None, True, False), "available")
-        state.entity_id = "sensor.temperature"
-        state.attributes = {
-            "source": "vbus",
-            "property_identity": "native",
-            "source_mapping": "verified",
-            "freshness": "unknown",
-        }
+        for telemetry in (True, False):
+            for parameter in (True, False):
+                self.assertEqual(
+                    availability(state, setting, None, telemetry, parameter),
+                    "available",
+                )
+        state.attributes = {"source": "http", "freshness": "cached"}
+        self.assertEqual(availability(state, None, None, False, False), "available")
+        state.attributes = {"source": "vbus", "freshness": "unknown"}
         self.assertEqual(availability(state, None, None, False, False), "available")
         state.state = "unavailable"
         for reason in (
@@ -448,14 +437,21 @@ class DashboardTests(unittest.TestCase):
             "input_unconfirmed",
             "packet_stale",
             "field_missing",
+            "module_not_observed",
         ):
             state.attributes["Measurement status"] = reason
-            self.assertEqual(availability(state, None, None, True, False), reason)
-        state.state = "42"
-        state.attributes["freshness"] = "stale_last_known"
+            self.assertEqual(availability(state, None, None, False, False), reason)
+        state.attributes = {"observation_quality": "inactive"}
+        self.assertEqual(availability(state, setting, None, False, False), "inactive")
+        state.attributes = {}
         self.assertEqual(
             availability(state, None, None, False, False), "telemetry_unavailable"
         )
+        self.assertEqual(
+            availability(state, setting, None, True, False), "parameter_unavailable"
+        )
+        state.state = "unknown"
+        self.assertEqual(availability(state, setting, None, False, False), "unknown")
 
     def test_assignments_deduplicate_and_reject_conflicting_native_observations(self):
         project = self.ns["project_assignments"]

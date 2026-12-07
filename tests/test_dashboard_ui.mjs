@@ -56,7 +56,7 @@ test("live unsupported relay mode offers Auto only, never on unavailable evidenc
   assert.equal(p.value(row),p.t("unavailable"));
   assert.ok(p.control(row).includes("disabled"));
   p._hass.states[row.entity_id].state="unknown";
-  row.return_auto_only=false;
+  row.return_auto_only=false;row.control=false;
   assert.equal(p.allowed(row),false);
 });
 test("retained verified binding permits explicit relay choice without fabricating a mode",()=>{
@@ -71,7 +71,10 @@ test("retained verified binding permits explicit relay choice without fabricatin
   Object.assign(sensor,{availability:"packet_stale",last_observed_at:"2026-12-07T10:00:00Z",last_observed_value:42});
   p._hass.states[sensor.entity_id].state="unavailable";
   assert.equal(p.attentionItems().filter(item=>item.reason==="refresh_incomplete").length,1);
+  // Eligibility comes from the backend projection, not raw attribute heuristics.
   p._hass.states[row.entity_id].attributes.command_identity_current=false;
+  assert.equal(p.allowed(row),true);
+  row.control=false;
   assert.equal(p.allowed(row),false);
 });
 
@@ -153,6 +156,7 @@ test("live updates preserve navigation while a relay action is pending",async()=
   row.last_observed_at="2026-12-07T09:02:00Z";
   assert.ok(p.feedback().includes(p.t("mode_observed_after_recovery")));
   row.availability="parameter_unavailable";
+  p._hass.states[row.entity_id].state="unavailable";
   assert.ok(p.feedback().includes(p.t("action_uncertain")));
 });
 
@@ -414,16 +418,24 @@ test("function detail follows a positively observed shared program without dupli
   assert.equal(p.weekPrograms().length,0);
 });
 
-test("cached values are not presented as current when native availability is lost",()=>{
+test("live native values win over older dashboard metadata, never over native outage",()=>{
   const p=model(true,true),row=p.row("sensor.temperature");
   row.availability="telemetry_unavailable";
+  assert.equal(p.valid(row),true);
+  assert.equal(p.value(row),"42 °C");
+  row.availability="module_not_observed";
+  assert.ok(p.visibleRows(p.current().objects[0]).includes(row));
+  p._hass.states[row.entity_id].state="unavailable";
+  row.availability="available";
   assert.equal(p.valid(row),false);
   assert.equal(p.value(row),"Niet beschikbaar");
-  row.availability="available";assert.equal(p.value(row),"42 °C");
+  p._hass.states[row.entity_id].state="42";
+  assert.equal(p.value(row),"42 °C");
 });
 test("historical property value and time are explicit and never enable controls",()=>{
   const p=model(true,true),row=p.row("select.heating");
   row.availability="parameter_unavailable";
+  p._hass.states[row.entity_id].state="unavailable";
   row.last_observed_value="Auto";
   row.last_observed_at="2026-11-29T08:00:00Z";
   assert.equal(p.allowed(row),false);
@@ -466,6 +478,7 @@ test("attention is grouped by observed condition and gateway failure is not repe
   const p=model(true,true),asset=p.current().objects[0];asset.name="Heating";
   p.current().health={telemetry:true,parameter_access:true,parameter_current:true};
   const row=p.row("sensor.temperature");row.availability="requirements_not_confirmed";
+  p._hass.states[row.entity_id].state="unavailable";
   assert.equal(p.attentionItems().length,1);
   assert.equal(p.attentionItems()[0].reason,"requirements_not_confirmed");
   assert.ok(p.attentionView().includes("Controleer de geïnstalleerde functie"));
@@ -491,7 +504,9 @@ test("daily controls only use currently permitted native capabilities",()=>{
   assert.equal(p.routineControls().length,1);
   assert.equal(p.routineControls()[0].row.entity_id,"select.heating");
   p.row("select.heating").control=false;assert.equal(p.routineControls().length,0);
-  p.row("select.heating").control=true;p.row("select.heating").availability="parameter_unavailable";assert.equal(p.routineControls().length,0);
+  p.row("select.heating").control=true;p.row("select.heating").availability="parameter_unavailable";
+  assert.equal(p.routineControls().length,1);
+  p._hass.states["select.heating"].state="unavailable";assert.equal(p.routineControls().length,0);
 });
 
 test("engineering separates live relay controls from captured values and reference evidence",()=>{
@@ -664,6 +679,8 @@ test("energy shows related sources and other measurements remain in overview",()
   assert.ok(p.cards().includes("1200 Wh"));
   assert.ok(!p.domainTask().includes(p.t("no_energy_measurement")));
   p.row("sensor.yield").availability="telemetry_unavailable";
+  assert.ok(!p.domainTask().includes(p.t("no_energy_measurement")));
+  p._hass.states["sensor.yield"].state="unavailable";
   assert.ok(p.domainTask().includes(p.t("no_energy_measurement")));
 });
 test("functional views use existing controls and offer one scoped route to settings",()=>{

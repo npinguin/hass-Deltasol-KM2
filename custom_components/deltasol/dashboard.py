@@ -169,48 +169,26 @@ def capability_role(setting, state, depth):
 
 
 def capability_availability(state, setting, cap, telemetry_current, parameter_current):
-    """Project native observation quality, independently of command admission."""
+    """Project native state; use source context only to explain unavailable."""
+    if state is None or state.state == "unknown":
+        return "unknown"
+    if state.state != "unavailable":
+        return "available"
     attributes = getattr(state, "attributes", {})
-    if attributes.get("source") == "vbus" and "command_identity_current" in attributes:
-        if state.state not in ("unknown", "unavailable"):
-            return "available"
-        if state.state == "unknown":
-            return "unknown"
+    reason = attributes.get("Measurement status") or attributes.get(
+        "observation_quality"
+    )
+    if reason and reason not in ("available", "unknown"):
+        return reason
+    # HA can omit extra attributes on unavailable states. These fallbacks
+    # explain an existing native outage; they never change a usable state.
     if not telemetry_current:
-        attributes = getattr(state, "attributes", {})
-        if (
-            setting is None
-            and state is not None
-            and state.state not in ("unknown", "unavailable")
-            and attributes.get("source") == "vbus"
-            and attributes.get("property_identity")
-            and attributes.get("source_mapping")
-            and attributes.get("freshness") == "unknown"
-            and getattr(state, "entity_id", "").startswith("sensor.")
-        ):
-            # Native sensor already verified the live read-only fallback.
-            # Do not impose HTTP availability on a valid VBus observation.
-            return "available"
         return "telemetry_unavailable"
     if setting and not parameter_current:
         return "parameter_unavailable"
     if setting and cap is None:
         return "requirements_not_confirmed"
-    if state is None or state.state == "unknown":
-        return "unknown"
-    if state.state == "unavailable":
-        reason = getattr(state, "attributes", {}).get("Measurement status")
-        if reason in (
-            "sensor_fault",
-            "input_unconfirmed",
-            "module_not_observed",
-            "previously_observed_unavailable",
-            "packet_stale",
-            "field_missing",
-        ):
-            return reason
-        return "unavailable"
-    return "available"
+    return "unavailable"
 
 
 def inherit_object_section(asset):
@@ -673,12 +651,15 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
             )
             routes = observations.get(row.unique_id, ())
             presence = {module_route_presence.get(key) for key, _, _ in routes}
-            if telemetry_current and presence == {"not_observed"}:
-                availability = "module_not_observed"
-            elif telemetry_current and presence == {"previously_observed_unavailable"}:
-                availability = "previously_observed_unavailable"
+            native_reason = getattr(state, "attributes", {}).get("Measurement status")
+            if availability != "available" and not native_reason:
+                if telemetry_current and presence == {"not_observed"}:
+                    availability = "module_not_observed"
+                elif telemetry_current and presence == {"previously_observed_unavailable"}:
+                    availability = "previously_observed_unavailable"
             if (
-                availability
+                not native_reason
+                and availability
                 not in (
                     "available",
                     "module_not_observed",
@@ -703,19 +684,6 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
                 reason = snapshot.property_quality(row.unique_id)
                 if reason != "available":
                     availability = reason
-            if availability != "available" and not (
-                availability == "unknown"
-                and (
-                    row.entity_id.startswith("button.")
-                    or recovery
-                    or (
-                        (relay_control or setting is not None)
-                        and state is not None
-                        and state.attributes.get("command_identity_current") is True
-                    )
-                )
-            ):
-                control = False
             section = capability_section(
                 setting, state, confirmed=bool(cap and availability == "available")
             )
@@ -886,7 +854,7 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
                 entry.runtime_data.coordinator.observed_inventory,
                 visible_devices,
             )
-            if telemetry_current and parameter_current and assignments
+            if assignments
             else {}
         )
         for asset in objects.values():
