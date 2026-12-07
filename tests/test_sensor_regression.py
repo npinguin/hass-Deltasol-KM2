@@ -163,6 +163,7 @@ def load_sensor_properties():
                 "module_route_presence",
                 "unobserved_module_routes",
                 "bx_plus_telemetry_binding",
+                "bx_plus_telemetry_route_role",
                 "module_temperature_groups",
                 "device_inventory",
                 "find_device",
@@ -178,7 +179,9 @@ def load_sensor_properties():
     )
     namespace["PROFILES"] = (
         SimpleNamespace(
-            address=0x7112, telemetry_binding=namespace["bx_plus_telemetry_binding"]
+            address=0x7112,
+            telemetry_binding=namespace["bx_plus_telemetry_binding"],
+            telemetry_route_role=namespace["bx_plus_telemetry_route_role"],
         ),
     )
     operating = next(
@@ -397,13 +400,22 @@ class TelemetryContinuityTests(unittest.TestCase):
         )
         endpoint = namedtuple("Endpoint", "value unit")
         data = {"a": endpoint(20, "W"), "b": endpoint(30, "W")}
+        packet = SimpleNamespace(source=0x7112, destination=0x10, command=0x100)
         owner = SimpleNamespace(
-            _passive_catalog=object(),
+            _passive_catalog=SimpleNamespace(
+                device_name=Mock(return_value=("matched", "BX Plus"))
+            ),
             api=SimpleNamespace(
                 product_details={"serial": "gateway"},
+                supports_parameter_access=True,
                 dedicated_passive_stream=True,
                 passive_broadcast_snapshot=Mock(
-                    return_value=(2, 0, (("packet", 95.0, 2),))
+                    return_value=(
+                        2,
+                        0,
+                        ((packet, 95.0, 2),),
+                        ((0x7112, 0x20, 0x20, 0x0500, 99.0),),
+                    )
                 ),
             ),
             passive_packet_candidates=Mock(
@@ -423,6 +435,10 @@ class TelemetryContinuityTests(unittest.TestCase):
         self.assertEqual(result["equal_value_count"], 1)
         self.assertEqual(result["different_value_count"], 1)
         self.assertEqual(result["oldest_matched_receipt_seconds"], 5)
+        self.assertEqual(result["observed_wire_protocols"], ["0x10", "0x20"])
+        self.assertEqual(result["topology"][0]["device_label"], "BX Plus")
+        self.assertEqual(result["topology"][1]["evidence"], "recent_wire_trace")
+        self.assertEqual(result["topology"][1]["receipt_age_seconds"], 1)
         self.assertFalse(result["live_authority"])
         self.assertEqual(data["b"].value, 30)
         self.assertEqual(owner.telemetry_observations, {"old": "retained"})
