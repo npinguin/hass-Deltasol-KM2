@@ -947,8 +947,9 @@ class ResolDashboard extends HTMLElement {
     // Compatibility fallback for a connection without native subscriptions.
     if(!this.projectionSubscription&&this.installations.some(installation=>installation.objects.some(asset=>asset.capabilities.some(row=>previous?.states?.[row.entity_id]!==hass.states?.[row.entity_id])))){this.load();return;}
     if(this.editor||this.shadowRoot.activeElement?.matches("input,select,textarea")){this.updateObservationLabels();return;}
-    if(previous?.language!==hass.language||rows.some(row=>previous?.states?.[row.entity_id]!==hass.states?.[row.entity_id])){
-      this.render();
+    if(previous?.language!==hass.language){this.render();return;}
+    if(rows.some(row=>previous?.states?.[row.entity_id]!==hass.states?.[row.entity_id])){
+      this.scheduleRender();
     }
   }
   async loadBrand(){
@@ -1041,7 +1042,8 @@ class ResolDashboard extends HTMLElement {
       }
     }
     this.loaded=true;
-    if(scopeChanged||reviewChanged||!this.editor&&!this.shadowRoot?.activeElement?.matches("input,select,textarea"))this.render();
+    if(scopeChanged||reviewChanged)this.render();
+    else if(!this.editor&&!this.shadowRoot?.activeElement?.matches("input,select,textarea"))this.scheduleRender();
     else this.updateObservationLabels();
     if(this.tab==="engineering"&&current?.engineering&&!this.report&&!this.engineeringRequest)this.engineering();
     if(this.tab==="diagnostics"&&current?.engineering&&!this.protocolState().checked&&!this.protocolState().checking)this.protocolRefresh(true);
@@ -1629,7 +1631,18 @@ class ResolDashboard extends HTMLElement {
     const matches=Array.from(root.querySelectorAll("button,input,select,textarea,summary")).filter(node=>this.interactionKey(node)===snapshot.focus&&!node.disabled);
     if(matches.length===1)matches[0].focus({preventScroll:true});
   }
+  scheduleRender(){
+    if(this.renderQueued)return;
+    if(!globalThis.requestAnimationFrame){this.render();return;}
+    this.renderQueued=true;
+    globalThis.requestAnimationFrame(()=>{
+      if(!this.renderQueued)return;
+      this.renderQueued=false;
+      if(this.isConnected)this.render();
+    });
+  }
   render(){
+    this.renderQueued=false;
     if(!this.shadowRoot)return;
     const view=JSON.stringify([this.context,this.tab,this.object]);
     const sameView=this.renderedView===view;
@@ -1649,7 +1662,15 @@ class ResolDashboard extends HTMLElement {
     const oldInventory=this.tab==="engineering"?this.shadowRoot.querySelector("#inventory"):null;
     const retainInventory=oldInventory&&this.inventoryReport===this.report&&this.inventoryRenderContext===this.inventoryContext();
     const interaction=this.captureInteraction(this.shadowRoot,sameView);
-    this.shadowRoot.innerHTML=markup;
+    // Keep navigation and the gateway selector mounted while live state
+    // changes. Replacing a pressed navigation button can swallow its click.
+    const bodyStart=markup.indexOf('<div role="status" aria-live="polite" class="notice">');
+    const shell=markup.slice(0,bodyStart);
+    const body=markup.slice(bodyStart,-7);
+    const mountedBody=this.shadowRoot.querySelector("[data-dashboard-body]");
+    if(mountedBody&&this.renderedShell===shell){mountedBody.innerHTML=body;}
+    else{this.shadowRoot.innerHTML=shell+'<div data-dashboard-body>'+body+'</div></main>';}
+    this.renderedShell=shell;
     this.renderedMarkup=structure;
     this.renderedView=view;
     if(retainInventory)this.shadowRoot.querySelector("#inventory")?.replaceWith(oldInventory);
