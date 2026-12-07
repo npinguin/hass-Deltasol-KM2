@@ -8774,6 +8774,36 @@ class ParameterTests(unittest.TestCase):
         finally:
             self.api.close()
 
+    def test_km2_auto_after_module_packet_loss_rechecks_live_registration(self):
+        self.api.fresh_grants = True
+        self.api.keep_connected = True
+        self.session.release_failed = False
+        self.session.release_confirmation = "controller_live_packet"
+        self.activate_modules()
+        self.values[M1_SPEED] = (2169, 0)
+        data = {**telemetry(), **module(1)}
+        cap = self.discover(data)[M1_UID]
+
+        def ack(_address, index, wanted):
+            self.assertEqual(index, 2173)
+            self.values[M1_NAME] = (index, wanted)
+
+        self.session.write_ack.side_effect = ack
+        on = self.api.set_mode(data, cap, "On")
+        self.assertEqual(on.value, 4)
+        observations = {
+            key: (endpoint, datetime.now(UTC)) for key, endpoint in data.items()
+        }
+        binding = parameters.identity_telemetry(telemetry(), observations, on)
+        self.assertIsNotNone(binding)
+        auto = self.api.set_mode(binding, on, "Auto")
+        self.assertEqual(auto.value, 2)
+        self.assertEqual(self.session.write_ack.call_count, 2)
+        self.values["Modul1_Aktiviert"] = (191, 0)
+        with self.assertRaises(parameters.VBusError):
+            self.api.set_mode(binding, auto, "On")
+        self.assertEqual(self.session.write_ack.call_count, 2)
+
     def test_km2_relay_set_auto_uses_separate_released_grants_on_one_socket(self):
         self.api.fresh_grants = True
         self.api.keep_connected = True
