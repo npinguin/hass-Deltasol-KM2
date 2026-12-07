@@ -1431,7 +1431,9 @@ class VBusPerformanceTests(unittest.TestCase):
                     parameter_load_wait=MagicMock(return_value=0),
                     parameter_transport_health=MagicMock(
                         side_effect=[
-                            {},
+                            {},  # eligibility before admission
+                            {},  # eligibility under the owner
+                            {},  # pre-grant snapshot
                             {"failed_sessions": 1, "consecutive_transport_failures": 1},
                         ]
                     ),
@@ -2214,6 +2216,7 @@ class StartupCommissioningTests(unittest.IsolatedAsyncioTestCase):
             "limited",
             "manual",
             "pending",
+            "recovery",
             "offline",
         ):
             with self.subTest(condition=condition):
@@ -2246,6 +2249,9 @@ class StartupCommissioningTests(unittest.IsolatedAsyncioTestCase):
                     ),
                     _configuration_catalog=MagicMock(return_value=None),
                     api=SimpleNamespace(
+                        parameter_transport_health=MagicMock(
+                            return_value={"post_write_recovery": condition == "recovery"}
+                        ),
                         parameter_timing=MagicMock(
                             return_value=(
                                 {"report": "retained", "background_gap_seconds": 0}
