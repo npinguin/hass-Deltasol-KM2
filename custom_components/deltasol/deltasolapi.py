@@ -700,7 +700,9 @@ class DeltasolApi:
                         **record,
                         "routes": [dict(route) for route in record.get("routes", ())],
                     }
-                    for channel, record in result.get("channel_observations", {}).items()
+                    for channel, record in result.get(
+                        "channel_observations", {}
+                    ).items()
                 },
             }
         return {
@@ -752,7 +754,8 @@ class DeltasolApi:
                         record["status"] = "rejected_or_invalid"
                     records[str(channel)] = {
                         **record,
-                        "attempts": records.get(str(channel), {}).get("attempts", 0) + 1,
+                        "attempts": records.get(str(channel), {}).get("attempts", 0)
+                        + 1,
                         "observed_at": datetime.datetime.now(datetime.UTC).isoformat(),
                     }
                     result["channel_observations"] = records

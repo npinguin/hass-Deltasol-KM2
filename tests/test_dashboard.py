@@ -217,7 +217,11 @@ class DashboardTests(unittest.TestCase):
                 {**wire_route, "channel": 3, "receipt_age_seconds": 1},
             ],
         }
-        matched = inventory_summary(telemetry)[0]["routes"][0]["wire_evidence"]
+        matched = next(
+            row["routes"][0]["wire_evidence"]
+            for row in inventory_summary(telemetry)
+            if row["address"] == "0x7112"
+        )
         self.assertEqual(matched["receipt_age_at_comparison_seconds"], 2)
         self.assertNotIn("observed_at", matched)
         self.assertEqual(len(inventory_summary(telemetry)), 2)

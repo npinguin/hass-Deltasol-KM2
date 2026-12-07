@@ -450,7 +450,10 @@ class HttpRpcTests(unittest.TestCase):
         client.test_clock.return_value = 10059
         client.discover_gateway_capabilities()
         self.assertEqual(
-            [call.args[0] for call in client._parameters.gateway_channel.call_args_list],
+            [
+                call.args[0]
+                for call in client._parameters.gateway_channel.call_args_list
+            ],
             [1, 3],
         )
         records = client.gateway_discovery["channel_observations"]
@@ -490,7 +493,10 @@ class HttpRpcTests(unittest.TestCase):
         self.assertEqual(records["3"]["status"], "traffic_observed")
         self.assertFalse(client.gateway_discovery_pending)
         self.assertEqual(
-            [call.args[0] for call in client._parameters.gateway_channel.call_args_list],
+            [
+                call.args[0]
+                for call in client._parameters.gateway_channel.call_args_list
+            ],
             [1, 3, 1, 3, 1],
         )
         client._http_request.assert_not_called()
