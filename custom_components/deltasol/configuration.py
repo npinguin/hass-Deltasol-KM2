@@ -963,12 +963,88 @@ class Setting:
                 return type(values.get(dependency.name)) is int and not (
                     dependency.matches(values)
                 )
-            if isinstance(dependency, ActorReferences):
-                # Native actor zero is an explicit absent assignment. A
-                # missing/refused role or registry read is not such evidence.
-                return type(values.get(dependency.name)) is int and (
-                    values[dependency.name] == 0
+            if isinstance(dependency, PeerComparison):
+                return (
+                    type(values.get(dependency.name)) is int
+                    and type(values.get(dependency.other)) is int
+                    and not dependency.matches(values)
                 )
+            if isinstance(dependency, SolarSelection):
+                system = values.get("Solar_SystemId")
+                mask = values.get(dependency.name)
+                assignments = dependency.assignments
+                if type(system) is int and system not in BX_PLUS_SOLAR_SYSTEMS:
+                    return True
+                if type(mask) is not int:
+                    return False
+                if not 0 < mask < (1 << len(assignments)):
+                    return True
+                if type(system) is not int:
+                    return False
+                count = (system // 100) % 100 if dependency.stores else system // 10000
+                return mask >= (1 << count) or any(
+                    disproved(condition)
+                    for bit, group in enumerate(assignments)
+                    if mask & (1 << bit)
+                    for condition in group
+                )
+            if isinstance(dependency, WeeklyProgram):
+                raw = values.get(dependency.name)
+                if type(raw) is not int:
+                    return False
+                slot = dependency.slot(values)
+                if slot is None:
+                    return True
+                allocation, _ = dependency.layout(slot)
+                return any(
+                    type(values.get(name)) is int and values[name] != 1
+                    for name in allocation
+                )
+            if isinstance(dependency, ActorReferences):
+                # Missing/refused registry data is not a negative observation.
+                raw = values.get(dependency.name)
+                if type(raw) is not int:
+                    return False
+                layout = dependency.actor_layout(raw)
+                if not layout:
+                    return True
+                if not all(
+                    type(values.get(name)) is int
+                    for name in (*dependency.expected, *layout)
+                ):
+                    return False
+                return all(
+                    type(values.get(name)) is int
+                    or values.get(name + "#verified") == 1
+                    for name in dependency.output_dependencies(values)
+                ) and not dependency.matches(values)
+            if isinstance(dependency, FunctionSelection):
+                mask = values.get(dependency.name)
+                slots = dependency.slots
+                if type(mask) is not int:
+                    return False
+                if not 0 < mask < (1 << len(slots)):
+                    return True
+                for root, _ in slots:
+                    kind = values.get(root + "_Type")
+                    if type(kind) is not int:
+                        return False
+                    if kind != (1 if dependency.heating else 6):
+                        continue
+                    number = values.get(root + "_Nr")
+                    if type(number) is not int:
+                        return False
+                    if (
+                        dependency.heating
+                        and 1 <= number <= len(slots)
+                        and mask & (1 << (number - 1))
+                        and any(
+                            type(values.get(root + "_" + field)) is not int
+                            for field in ("System", "Sensor1_Nr", "Relais1_Nr")
+                        )
+                    ):
+                        return False
+                return not dependency.matches(values)
             if isinstance(dependency, AnyDependencies):
                 return all(
                     any(disproved(condition) for condition in group)

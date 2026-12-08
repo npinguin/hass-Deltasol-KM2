@@ -908,7 +908,7 @@ class RelayDiscovery:
         field(default_factory=dict)
     )
     observation_times: dict[str, datetime | None] = field(default_factory=dict)
-    # Disk-only bindings are read-planning evidence until this runtime verifies them.
+    # Restored or explicitly withdrawn bindings need positive revalidation.
     unverified_bindings: frozenset[str] = frozenset()
     incomplete: bool = False
     failed_objects: tuple[tuple[str, str | int], ...] = ()
@@ -998,18 +998,19 @@ class RelayDiscovery:
             uid not in self.capabilities and uid not in self.configuration
         ):
             return None
+        return None if self._binding_disproved(cap) else cap
+
+    def _binding_disproved(self, cap):
+        """Explicit admission withdrawal is distinct from a missing value."""
         if isinstance(cap, RelayCapability):
-            if self.group_status.get(cap.group.key) == "not_registered_or_present":
-                return None
-        elif self.property_reasons.get(cap.setting.name) in (
+            return self.group_status.get(cap.group.key) == "not_registered_or_present"
+        return self.property_reasons.get(cap.setting.name) in (
             "inactive",
             "layout_mismatch",
             "not_resolved",
             "read_refused",
             "monitoring_disabled",
-        ):
-            return None
-        return cap
+        )
 
     def recovery_relay_batch(self, requested, inventory):
         """Keep exact manual priority; bound other recovery to one live device."""
@@ -1677,6 +1678,14 @@ class RelayDiscovery:
             }
 
         live = self.capabilities.keys() | self.configuration.keys()
+        # A later inconclusive read cannot reinstate a positively withdrawn
+        # binding. Only the exact property's next live verification can.
+        withdrawn = {
+            uid
+            for uid, cap in (previous.known_relays | previous.known_settings).items()
+            if uid not in live
+            and (self._binding_disproved(cap) or previous._binding_disproved(cap))
+        }
         if verified_uid is None:
             times = {
                 uid: self.observation_times.get(uid, self.observed_at) for uid in live
@@ -1698,7 +1707,7 @@ class RelayDiscovery:
             ),
             observation_times=times,
             unverified_bindings=(
-                self.unverified_bindings | previous.unverified_bindings
+                self.unverified_bindings | previous.unverified_bindings | withdrawn
             ).difference(live),
         )
 

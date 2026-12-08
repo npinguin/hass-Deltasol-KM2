@@ -564,6 +564,14 @@ class ParameterTests(unittest.TestCase):
             snapshot, group_status={group.key: "not_registered_or_present"}
         )
         self.assertIsNone(removed.command_binding(uid))
+        removed = removed.reconcile(snapshot)
+        self.assertIsNone(
+            replace(removed, group_status={}).reconcile(removed).command_binding(uid)
+        )
+        reverified = replace(
+            removed, capabilities={uid: cap}, group_status={}
+        ).reconcile(removed)
+        self.assertEqual(reverified.command_binding(uid), cap)
 
     def test_restored_binding_requires_its_own_live_revalidation(self):
         current = telemetry()
@@ -766,6 +774,186 @@ class ParameterTests(unittest.TestCase):
             requested_conditions=(c.RequestedCondition(1, (output,)),),
         )
         self.assertFalse(activity.inactive({"Output": 0}))
+
+    def test_compound_dependencies_distinguish_negative_from_missing_evidence(self):
+        c = parameters_configuration
+        setting = c.Setting("Control", 100, "Control", "switch", True)
+        comparison = c.PeerComparison("A", 10, "B", 11, "ne")
+        solar = c.SolarSelection("Mask", 20)
+        weekly = c.WeeklyProgram("Program", 30)
+        function = c.FunctionSelection("Mask", 40, heating=True)
+        actor = c.ActorReferences("Actor_Nr", 50, ())
+        selected = {root + "_Type": 0 for root, _ in function.slots}
+        root = function.slots[0][0]
+        selected.update(
+            {
+                "Mask": 1,
+                root + "_Type": 1,
+                root + "_Nr": 1,
+                root + "_System": 0,
+                root + "_Sensor1_Nr": 1,
+                root + "_Relais1_Nr": 1,
+            }
+        )
+        allocation, _ = weekly.layout(1)
+        active_program = {"Program": 1, **dict.fromkeys(allocation, 1)}
+        actor_values = {
+            "Actor_Nr": 1,
+            "Actor_Funktion": 3,
+            "Aktor1_Funktion": 3,
+            "Aktor1_RelaisNr": 1,
+            "Aktor1_AusgangNr": 0,
+            "Relais_Regler_R1_AktorFunktion": 3,
+        }
+        cases = (
+            (comparison, {"A": 1, "B": 2}, {"A": 1, "B": 1}, {"A": 1}),
+            (
+                solar,
+                {
+                    "Solar_SystemId": 20101,
+                    "Mask": 3,
+                    "Solar_Kol1_Sensor1_Nr": 1,
+                    "Solar_Kol2_Sensor1_Nr": 2,
+                },
+                {"Solar_SystemId": 10101, "Mask": 3},
+                {"Mask": 3},
+            ),
+            (
+                weekly,
+                active_program,
+                {**active_program, next(iter(allocation)): 0},
+                {"Program": 1},
+            ),
+            (
+                function,
+                selected,
+                {**selected, root + "_Relais1_Nr": 0},
+                {**selected, root + "_Relais1_Nr": None},
+            ),
+            (
+                actor,
+                actor_values,
+                {**actor_values, "Relais_Regler_R1_AktorFunktion": 0},
+                {**actor_values, "Relais_Regler_R1_AktorFunktion": None},
+            ),
+        )
+        for dependency, active, negative, missing in cases:
+            with self.subTest(dependency=dependency):
+                control = replace(setting, dependencies=(dependency,))
+                self.assertTrue(dependency.matches(active))
+                self.assertFalse(control.inactive(active))
+                self.assertFalse(dependency.matches(negative))
+                self.assertTrue(control.inactive(negative))
+                self.assertFalse(dependency.matches(missing))
+                self.assertFalse(control.inactive(missing))
+                alternate = replace(
+                    control, dependencies=(c.Dependency("Fallback", 90, (1,)),)
+                )
+                self.assertFalse(
+                    parameters.inactive_contracts((control, alternate), negative)
+                )
+                self.assertEqual(
+                    parameters.inactive_contracts(
+                        (control, alternate), {**negative, "Fallback": 0}
+                    ),
+                    {"Control"},
+                )
+                requested_only = replace(
+                    control,
+                    dependencies=(),
+                    requested_conditions=(c.RequestedCondition(1, (dependency,)),),
+                )
+                self.assertFalse(requested_only.inactive(negative))
+
+    def test_solar_topology_withdrawal_survives_missing_read_and_recovers(self):
+        tube = "Solar_Wf1_Roehrenkollektor"
+        exchanger = "Solar_Wf1_ExtWT"
+        names = {tube + "_tBeginn", exchanger + "_dTein"}
+        contracts = tuple(
+            s for s in bx_plus.BX_PLUS_SOLAR_DEDICATED_SETTINGS if s.name in names
+        )
+        profile = replace(parameters.PROFILES[0], settings=contracts)
+        self.session.read.return_value = profile.configuration_changeset
+        self.values.update(
+            {
+                "Solar_SystemId": (3416, 20201),
+                "Solar_Relais1_Nr": (3452, 1),
+                "Solar_Kol1_Sensor1_Nr": (3536, 1),
+                "Solar_Kol2_Sensor1_Nr": (3550, 2),
+                "Solar_Sp1_Sensor1_Nr": (3576, 1),
+                "Solar_Sp1_Aktiviert_Modus": (3604, 1),
+                "Solar_Sp2_Sensor1_Nr": (3612, 2),
+                "Solar_Sp2_Aktiviert_Modus": (3640, 1),
+                "TemperatureHysteresisSelector": (60, 0),
+                tube + "_Aktiviert_Modus": (3834, 1),
+                tube + "_KollektorMaske": (3839, 3),
+                tube + "_tBeginn": (3840, 360),
+                tube + "_tEnde": (3841, 420),
+                exchanger + "_SpeicherMaske": (4089, 3),
+                exchanger + "_Sensor1_Nr": (4094, 3),
+                exchanger + "_Relais1_Nr": (4102, 2),
+                exchanger + "_dTein": (4112, 60),
+                exchanger + "_dTein_K": (4113, 60),
+                exchanger + "_dTaus": (4115, 40),
+                exchanger + "_dTaus_K": (4116, 40),
+            }
+        )
+        inventory = parameters.device_inventory(telemetry())
+        controller = parameters.find_device(inventory, profile.address)
+
+        def read(previous=None):
+            reasons = {}
+            caps = parameters._read_settings(
+                self.session,
+                profile,
+                profile.configuration_changeset,
+                contracts,
+                controller,
+                inventory,
+                reasons=reasons,
+            )
+            return parameters.RelayDiscovery(
+                profile,
+                {},
+                {},
+                controller=controller,
+                changeset=profile.configuration_changeset,
+                configuration=caps,
+                property_reasons=reasons,
+                observed_at=datetime.now(UTC),
+            ).reconcile(previous)
+
+        current = read()
+        self.assertEqual(
+            {cap.setting.name for cap in current.configuration.values()}, names
+        )
+        self.values["Solar_SystemId"] = (3416, 10101)
+        removed = read(current)
+        self.assertFalse(removed.configuration)
+        self.assertEqual(removed.property_reasons, dict.fromkeys(names, "inactive"))
+        for uid in current.configuration:
+            self.assertIsNone(removed.command_binding(uid))
+            self.assertEqual(
+                removed.last_observation(uid), current.last_observation(uid)
+            )
+        del self.values["Solar_SystemId"]
+        # Mere absence does not disprove a verified same-runtime binding,
+        # but must never reverse the earlier explicit authority withdrawal.
+        uncertain = read(current)
+        missing_after_negative = read(removed)
+        for uid, cap in current.configuration.items():
+            self.assertEqual(uncertain.command_binding(uid), cap)
+            self.assertIsNone(missing_after_negative.command_binding(uid))
+            self.assertEqual(
+                missing_after_negative.last_observation(uid),
+                current.last_observation(uid),
+            )
+        self.values["Solar_SystemId"] = (3416, 20201)
+        restored = read(missing_after_negative)
+        self.assertEqual(restored.configuration, current.configuration)
+        for uid, cap in current.configuration.items():
+            self.assertEqual(restored.command_binding(uid), cap)
+        self.session.write_verified.assert_not_called()
 
     def test_weekly_rotation_drops_only_positively_detached_history(self):
         owner = SimpleNamespace(name="Owner", index=90)

@@ -4138,18 +4138,9 @@ async def qualify(directory, phase):
             else:
                 raise AssertionError("Invalid Solar pair accepted")
         assert Peer.saves == 46
-        tube_entity = entity(tube + "_tBeginn", "number")
-        exchanger_entity = entity(exchanger + "_dTein", "number")
-        Peer.extra_values[3416] = 10101
-        await refresh_external_inventory(vbus_owner(entry.runtime_data))
-        assert hass.states.get(tube_entity).state == "unavailable"
-        assert hass.states.get(exchanger_entity).state == "unavailable"
-        Peer.extra_values[3416] = 20201
-        await refresh_external_inventory(vbus_owner(entry.runtime_data))
-        assert entity(tube + "_tBeginn", "number") == tube_entity
-        assert entity(exchanger + "_dTein", "number") == exchanger_entity
-        assert float(await observed_state(tube_entity, 390)) == 390
-        assert float(await observed_state(exchanger_entity, 14)) == 14
+        await native_solar_topology_dependencies(
+            hass, registry, entry, full_rotation=True
+        )
 
         before_comfort = Peer.saves
         for suffix, value in (
@@ -6455,6 +6446,68 @@ async def independent_inventory_recovery(hass, entry):
     )
 
 
+async def native_solar_topology_dependencies(
+    hass, registry, entry, *, full_rotation=False
+):
+    """The same real native topology regression runs before and during release."""
+    from homeassistant.exceptions import HomeAssistantError
+
+    names = ("Solar_Wf1_Roehrenkollektor_tBeginn", "Solar_Wf1_ExtWT_dTein")
+    relay = vbus_owner(entry.runtime_data)
+    previous = {}
+    for name in names:
+        uid = f"isolated-gateway_7112_{name}_configuration"
+        entity = registry.async_get_entity_id("number", "deltasol", uid)
+        assert entity and relay.command_binding(uid), (name, entity)
+        state = hass.states.get(entity)
+        assert state and state.state not in ("unknown", "unavailable"), state
+        previous[uid] = (name, entity, state.state, relay.data.last_observation(uid))
+    topology = Peer.extra_values[3416]
+    assert topology == 20201, topology
+    mutations = (Peer.writes, Peer.saves, Peer.bulk_saves)
+    indices = () if full_rotation else (3416,)
+    try:
+        Peer.extra_values[3416] = 10101
+        await refresh_external_inventory(relay, *indices)
+        await hass.async_block_till_done()
+        for uid, (name, entity, value, observation) in previous.items():
+            state = hass.states.get(entity)
+            evidence = {
+                "state": state,
+                "reason": relay.data.property_reasons.get(name),
+                "binding": relay.command_binding(uid),
+                "retained": relay.data.last_observation(uid),
+                "topology": Peer.extra_values[3416],
+            }
+            assert state.state == "unavailable", evidence
+            assert relay.data.property_reasons.get(name) == "inactive", evidence
+            assert relay.command_binding(uid) is None, evidence
+            retained, stamp = relay.data.last_observation(uid)
+            assert retained.value == float(value) and stamp == observation[1], evidence
+            try:
+                await relay.async_set_configuration(uid, float(value))
+            except HomeAssistantError:
+                pass
+            else:
+                raise AssertionError(("Inactive topology admitted control", evidence))
+            assert (Peer.writes, Peer.saves, Peer.bulk_saves) == mutations
+    finally:
+        Peer.extra_values[3416] = topology
+    await refresh_external_inventory(relay, *indices)
+    await hass.async_block_till_done()
+    for uid, (name, entity, value, _) in previous.items():
+        assert registry.async_get_entity_id("number", "deltasol", uid) == entity
+        state = hass.states.get(entity)
+        assert state and float(state.state) == float(value), (name, state)
+        assert relay.command_binding(uid), (name, state)
+    assert (Peer.writes, Peer.saves, Peer.bulk_saves) == mutations
+    print(
+        f"NATIVE_CONTRACT external Solar topology removal/restore PASS "
+        f"full_rotation={full_rotation}",
+        flush=True,
+    )
+
+
 async def native_solar_assignment_dependencies(hass, registry, entry):
     """External assignment removal is a resolved inactive read, not a fault."""
     name = "Solar_Sp1_dTein"
@@ -7436,6 +7489,7 @@ async def representative_refresh(hass, entry, registry, directory, button):
             # Archive-specific restoration and production-pacing checks.
             # The general partial-readback journey runs on the packaged upgrade.
             await native_solar_assignment_dependencies(hass, registry, entry)
+            await native_solar_topology_dependencies(hass, registry, entry)
             await native_hqm_dependencies(hass, registry, restore=True)
             await native_unit_dependencies(hass, registry, restore=True)
             await native_weekly_dependencies(hass, registry, restore=True)
