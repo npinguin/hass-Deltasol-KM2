@@ -1490,8 +1490,8 @@ class RelayDiscovery:
         )
         return RefreshScope(names=frozenset(names), relays=relays)
 
-    def invalidate_configuration(self, names):
-        """Keep unrelated live evidence and retain only invalidated history."""
+    def invalidate_configuration(self, names, *, inactive=()):
+        """Withdraw affected observations; positive disproof also revokes binding."""
         return replace(
             self,
             configuration={
@@ -1499,7 +1499,31 @@ class RelayDiscovery:
                 for uid, cap in self.configuration.items()
                 if cap.setting.name not in names
             },
+            property_reasons={
+                **self.property_reasons,
+                **dict.fromkeys(inactive, "inactive"),
+            },
         ).reconcile(self)
+
+    def after_rejected_configuration(self, capability, *, inactive):
+        """Reconcile a released, non-mutating rejection at the semantic owner."""
+        setting = capability.setting
+        dependents, _, owners = self.affected_configuration(setting.name)
+        names = dependents | set(setting.expected)
+        disproved = set()
+        if inactive:
+            disproved.add(setting.name)
+            if setting.weekly_slot is not None:
+                # A packed program's allocation and active ownership are
+                # shared by all its known days.
+                disproved.update(
+                    cap.setting.name
+                    for cap in self.known_settings.values()
+                    if cap.setting.weekly_slot == setting.weekly_slot
+                )
+                owners.update(capability.owners)
+        names.update(disproved)
+        return self.invalidate_configuration(names, inactive=disproved), names, owners
 
     def invalidate_relay(self, unique_id, dependents):
         """Withdraw only the uncertain relay and its dependent settings."""

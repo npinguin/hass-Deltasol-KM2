@@ -5792,35 +5792,9 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                 # No command was sent and the bus was released. Revalidate
                 # the rejected property's inputs and its dependent controls,
                 # rather than declaring the whole controller unavailable.
-                dependents, _, owners = self.data.affected_configuration(
-                    capability.setting.name
+                snapshot, names, owners = self.data.after_rejected_configuration(
+                    capability, inactive=error.inactive
                 )
-                names = dependents | set(capability.setting.expected)
-                inactive_names = set()
-                if error.inactive:
-                    inactive_names.add(capability.setting.name)
-                    slot = capability.setting.weekly_slot
-                    if slot is not None:
-                        # Allocation and active ownership are program-wide,
-                        # not individual packed-day prerequisites.
-                        inactive_names.update(
-                            cap.setting.name
-                            for cap in self.data.known_settings.values()
-                            if cap.setting.weekly_slot == slot
-                        )
-                        owners.update(capability.owners)
-                names.update(inactive_names)
-                snapshot = self.data.invalidate_configuration(names)
-                if inactive_names:
-                    # A positively disproved contract cannot retain command
-                    # authority, even if the following read is inconclusive.
-                    snapshot = replace(
-                        snapshot,
-                        property_reasons={
-                            **snapshot.property_reasons,
-                            **dict.fromkeys(inactive_names, "inactive"),
-                        },
-                    ).reconcile(self.data)
                 self._publish_action(snapshot)
                 await self._async_confirm_action_dependencies(
                     names, owners, mutation_verified=False

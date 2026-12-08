@@ -4668,28 +4668,22 @@ async def qualify(directory, phase):
         independent = entity("Heizung_Heizkreis2_Betriebsart", "select")
         assert independent
         await set_mode(independent, "Night")
-        relay = vbus_owner(entry.runtime_data)
-        name = "Heizung_Heizkreis2_Betriebsart"
-        uid = f"isolated-gateway_7112_{name}_configuration"
-        previous = relay.data.last_observation(uid)
+        previous = hass.states.get(independent)
+        assert previous.state == "Night", previous
         mutations = (Peer.writes, Peer.saves, Peer.bulk_saves)
         Peer.extra_values[14534] = 1
         error = await reject_mode(independent, "Off")
         evidence = {
             "error": error,
             "state": hass.states.get(independent),
-            "reason": relay.data.property_reasons.get(name),
-            "binding": relay.command_binding(uid),
-            "retained": relay.data.last_observation(uid),
+            "previous": previous,
             "peer_coupling": Peer.extra_values[14534],
             "peer_mode": Peer.settings[14509],
         }
         assert Peer.saves == before + 7 and Peer.settings[14509] == 2, evidence
         assert (Peer.writes, Peer.saves, Peer.bulk_saves) == mutations, evidence
-        assert hass.states.get(independent).state == "unavailable", evidence
-        assert relay.data.property_reasons.get(name) == "inactive", evidence
-        assert relay.command_binding(uid) is None, evidence
-        assert relay.data.last_observation(uid) == previous, evidence
+        controls = await native_configuration_evidence(hass, entry)
+        require_inactive_configuration(hass, independent, previous, controls)
         assert entity("Heizung_Heizkreis1_Betriebsart", "select") == heating_mode
         assert hass.states.get(heating_mode).state == "Day"
 
@@ -6469,6 +6463,28 @@ async def independent_inventory_recovery(hass, entry):
     )
 
 
+async def native_configuration_evidence(hass, entry):
+    """Read the public diagnostics projection, including unavailable controls."""
+    from custom_components.deltasol.diagnostics import (
+        async_get_config_entry_diagnostics,
+    )
+
+    diagnostic = await async_get_config_entry_diagnostics(hass, entry)
+    return diagnostic["configuration_controls"]
+
+
+def require_inactive_configuration(hass, entity, previous, controls):
+    """HA omits extra attributes for unavailable entities; diagnostics retains them."""
+    state = hass.states.get(entity)
+    assert state and state.state == "unavailable", (entity, previous, state)
+    row = controls[previous.attributes["parameter"]]
+    assert row["observation_quality"] == "inactive", row
+    assert row["command_identity_current"] is False, row
+    assert row["value"] is None, row
+    for key in ("last_observed_value", "last_observed_at"):
+        assert row[key] == previous.attributes[key], (key, previous, row)
+
+
 async def native_solar_topology_dependencies(
     hass, registry, entry, *, full_rotation=False
 ):
@@ -6481,10 +6497,11 @@ async def native_solar_topology_dependencies(
     for name in names:
         uid = f"isolated-gateway_7112_{name}_configuration"
         entity = registry.async_get_entity_id("number", "deltasol", uid)
-        assert entity and relay.command_binding(uid), (name, entity)
+        assert entity, name
         state = hass.states.get(entity)
         assert state and state.state not in ("unknown", "unavailable"), state
-        previous[uid] = (name, entity, state.state, relay.data.last_observation(uid))
+        assert state.attributes["command_identity_current"] is True, state
+        previous[uid] = (name, entity, state)
     topology = Peer.extra_values[3416]
     assert topology == 20201, topology
     mutations = (Peer.writes, Peer.saves, Peer.bulk_saves)
@@ -6493,36 +6510,31 @@ async def native_solar_topology_dependencies(
         Peer.extra_values[3416] = 10101
         await refresh_external_inventory(relay, *indices)
         await hass.async_block_till_done()
-        for uid, (name, entity, value, observation) in previous.items():
-            state = hass.states.get(entity)
-            evidence = {
-                "state": state,
-                "reason": relay.data.property_reasons.get(name),
-                "binding": relay.command_binding(uid),
-                "retained": relay.data.last_observation(uid),
-                "topology": Peer.extra_values[3416],
-            }
-            assert state.state == "unavailable", evidence
-            assert relay.data.property_reasons.get(name) == "inactive", evidence
-            assert relay.command_binding(uid) is None, evidence
-            retained, stamp = relay.data.last_observation(uid)
-            assert retained.value == float(value) and stamp == observation[1], evidence
+        controls = await native_configuration_evidence(hass, entry)
+        for _, entity, state in previous.values():
+            require_inactive_configuration(hass, entity, state, controls)
+            # HA can skip an unavailable entity before invoking its owner.
+            # The safety outcome is no mutation, not a particular exception.
             try:
-                await relay.async_set_configuration(uid, float(value))
+                await hass.services.async_call(
+                    "number",
+                    "set_value",
+                    {"entity_id": entity, "value": float(state.state)},
+                    blocking=True,
+                )
             except HomeAssistantError:
                 pass
-            else:
-                raise AssertionError(("Inactive topology admitted control", evidence))
+            assert hass.states.get(entity).state == "unavailable"
             assert (Peer.writes, Peer.saves, Peer.bulk_saves) == mutations
     finally:
         Peer.extra_values[3416] = topology
     await refresh_external_inventory(relay, *indices)
     await hass.async_block_till_done()
-    for uid, (name, entity, value, _) in previous.items():
+    for uid, (name, entity, prior) in previous.items():
         assert registry.async_get_entity_id("number", "deltasol", uid) == entity
         state = hass.states.get(entity)
-        assert state and float(state.state) == float(value), (name, state)
-        assert relay.command_binding(uid), (name, state)
+        assert state and float(state.state) == float(prior.state), (name, state)
+        assert state.attributes["command_identity_current"] is True, state
     assert (Peer.writes, Peer.saves, Peer.bulk_saves) == mutations
     print(
         f"NATIVE_CONTRACT external Solar topology removal/restore PASS "
@@ -6549,9 +6561,6 @@ async def native_heating_room_dependencies(hass, registry, entry):
     def evidence(entity):
         return {
             "state": hass.states.get(entity) if entity else None,
-            "reason": relay.data.property_reasons.get(name),
-            "binding": relay.command_binding(uid),
-            "retained": relay.data.last_observation(uid),
             "peer_room_options": tuple(
                 Peer.extra_values[index]
                 for index in (13819, 13851, 13883, 13915, 13947)
@@ -6567,39 +6576,41 @@ async def native_heating_room_dependencies(hass, registry, entry):
         expected = {1: "Minimum", 2: "Average", 3: "Maximum"}[Peer.settings[14175]]
         assert entity, evidence(entity)
         assert hass.states.get(entity).state == expected, evidence(entity)
-        assert relay.command_binding(uid), evidence(entity)
+        state = hass.states.get(entity)
+        assert state.attributes["command_identity_current"] is True, state
 
         # The second independently configured room must keep the control live.
         Peer.extra_values[13851] = 1
         Peer.extra_values[13834] = 0
         await refresh(13851, 13834)
         assert hass.states.get(entity).state == expected, evidence(entity)
-        assert relay.command_binding(uid), evidence(entity)
+        state = hass.states.get(entity)
+        assert state.attributes["command_identity_current"] is True, state
 
         # Now every possible room assignment is positively disproved.
-        previous, stamp = relay.data.last_observation(uid)
+        previous = hass.states.get(entity)
         Peer.extra_values[13851] = 0
         await refresh(13851)
-        assert hass.states.get(entity).state == "unavailable", evidence(entity)
-        assert relay.data.property_reasons.get(name) == "inactive", evidence(entity)
-        assert relay.command_binding(uid) is None, evidence(entity)
-        retained, observed_at = relay.data.last_observation(uid)
-        assert retained.value == previous.value and observed_at == stamp, evidence(
-            entity
-        )
+        controls = await native_configuration_evidence(hass, entry)
+        require_inactive_configuration(hass, entity, previous, controls)
         try:
-            await relay.async_set_configuration(uid, Peer.settings[14175])
+            await hass.services.async_call(
+                "select",
+                "select_option",
+                {"entity_id": entity, "option": expected},
+                blocking=True,
+            )
         except HomeAssistantError:
             pass
-        else:
-            raise AssertionError(("Inactive room admitted control", evidence(entity)))
+        assert hass.states.get(entity).state == "unavailable", evidence(entity)
         assert (Peer.writes, Peer.saves, Peer.bulk_saves) == mutations
 
         Peer.extra_values[13834] = original[13834]
         await refresh(13834)
         assert registry.async_get_entity_id("select", "deltasol", uid) == entity
         assert hass.states.get(entity).state == expected, evidence(entity)
-        assert relay.command_binding(uid), evidence(entity)
+        state = hass.states.get(entity)
+        assert state.attributes["command_identity_current"] is True, state
     finally:
         Peer.extra_values.update(original)
     await refresh(13978, 13834, 13851)
@@ -6876,20 +6887,24 @@ async def native_weekly_allocation_withdrawal(hass, registry, entry, slot, days)
 
     relay = vbus_owner(entry.runtime_data)
     allocation = 18401 + 13 * slot
-    expected = {f"Wsu{slot}_Schaltuhr_Woche_Tag{day}_Daten" for day in days}
-    cohort = {
-        cap.unique_id: (
-            cap.setting.name,
-            registry.async_get_entity_id("text", "deltasol", cap.unique_id),
-            relay.data.last_observation(cap.unique_id),
-        )
-        for cap in relay.data.configuration.values()
-        if cap.setting.weekly_slot == slot
-    }
-    assert {row[0] for row in cohort.values()} == expected, cohort
-    monday = next(row[1] for row in cohort.values() if "_TagMo_" in row[0])
-    assert monday and Peer.extra_values[allocation] == 1
-    assert all(target and previous[0] for _, target, previous in cohort.values())
+    expected = set(days)
+
+    def live_days():
+        result = {}
+        for day in ("Mo", "Di", "Mi", "Do", "Fr", "Sa", "So"):
+            name = f"Wsu{slot}_Schaltuhr_Woche_Tag{day}_Daten"
+            uid = f"isolated-gateway_7112_{name}_configuration"
+            target = registry.async_get_entity_id("text", "deltasol", uid)
+            state = hass.states.get(target) if target else None
+            if state and state.state not in ("unknown", "unavailable"):
+                assert state.attributes["command_identity_current"] is True, state
+                result[day] = (uid, target, state)
+        return result
+
+    cohort = live_days()
+    assert set(cohort) == expected, cohort
+    monday = cohort["Mo"][1]
+    assert Peer.extra_values[allocation] == 1
     mutations = (Peer.writes, Peer.saves, Peer.bulk_saves)
     words = {index: tuple(value) for index, value in Peer.weekly_words.items()}
     try:
@@ -6905,33 +6920,20 @@ async def native_weekly_allocation_withdrawal(hass, registry, entry, slot, days)
             rejection = str(error)
         else:
             raise AssertionError("Expired weekly allocation accepted")
-        for uid, (name, target, previous) in cohort.items():
-            evidence = {
-                "error": rejection,
-                "name": name,
-                "state": hass.states.get(target),
-                "reason": relay.data.property_reasons.get(name),
-                "binding": relay.command_binding(uid),
-                "retained": relay.data.last_observation(uid),
-                "allocation": Peer.extra_values[allocation],
-            }
-            assert hass.states.get(target).state == "unavailable", evidence
-            assert relay.data.property_reasons.get(name) == "inactive", evidence
-            assert relay.command_binding(uid) is None, evidence
-            assert relay.data.last_observation(uid) == previous, evidence
+        assert rejection, "Missing rejection evidence"
+        controls = await native_configuration_evidence(hass, entry)
+        for _, target, previous in cohort.values():
+            require_inactive_configuration(hass, target, previous, controls)
+        assert not live_days()
         assert (Peer.writes, Peer.saves, Peer.bulk_saves) == mutations
     finally:
         Peer.extra_values[allocation] = 1
     await refresh_external_inventory(relay, allocation)
-    for uid, (name, target, previous) in cohort.items():
-        assert registry.async_get_entity_id("text", "deltasol", uid) == target, name
-        assert hass.states.get(target).state == previous[0].value, name
-        assert relay.command_binding(uid), name
-    assert {
-        cap.setting.name
-        for cap in relay.data.configuration.values()
-        if cap.setting.weekly_slot == slot
-    } == expected
+    restored = live_days()
+    assert set(restored) == expected, restored
+    for day, (uid, target, previous) in cohort.items():
+        assert registry.async_get_entity_id("text", "deltasol", uid) == target, day
+        assert restored[day][2].state == previous.state, (day, restored[day])
     assert (Peer.writes, Peer.saves, Peer.bulk_saves) == mutations
     assert {index: tuple(value) for index, value in Peer.weekly_words.items()} == words
     print(

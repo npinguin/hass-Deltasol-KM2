@@ -618,6 +618,82 @@ class ParameterTests(unittest.TestCase):
         self.assertIsNone(withdrawn.command_binding(second))
         self.assertEqual(withdrawn.last_observation(second), (caps[1], stamp))
 
+    def test_rejected_configuration_preserves_history_and_scopes_withdrawal(self):
+        identity = parameters.DeviceIdentity(0, 0x7112, "controller", "gateway")
+        changeset = parameters.PROFILES[0].configuration_changeset
+        setting = parameters.Setting("Control", 100, "Control", "switch", True)
+        day = replace(setting, name="Day", index=101, kind="text", weekly_slot=1)
+        sibling = replace(day, name="Sibling", index=102)
+        unrelated = replace(day, name="Unrelated", index=103, weekly_slot=2)
+        words = parameters_configuration.parse_weekly_day("08:00-10:00")
+        ordinary, first, second, other = (
+            parameters.ConfigurationCapability(item, identity, identity, changeset, raw)
+            for item, raw in (
+                (setting, 1),
+                (day, words),
+                (sibling, words),
+                (unrelated, words),
+            )
+        )
+        first = replace(first, owners=("Timer",))
+        second = replace(second, owners=("Timer",))
+        caps = (ordinary, first, second, other)
+        stamp = datetime.now(UTC)
+        snapshot = parameters.RelayDiscovery(
+            None,
+            {},
+            {},
+            controller=identity,
+            changeset=changeset,
+            observed_at=stamp,
+            configuration={cap.unique_id: cap for cap in caps},
+        )
+        for target, inactive, withdrawn in (
+            (ordinary, False, ()),
+            (ordinary, True, (ordinary,)),
+            (first, False, ()),
+            (first, True, (first, second)),
+        ):
+            with self.subTest(target=target.setting.name, inactive=inactive):
+                updated, names, owners = snapshot.after_rejected_configuration(
+                    target, inactive=inactive
+                )
+                expected = {target.setting.name} | {
+                    cap.setting.name for cap in withdrawn
+                }
+                self.assertEqual(names, expected)
+                self.assertEqual(owners, {"Timer"} if len(withdrawn) == 2 else set())
+                self.assertEqual(
+                    updated.property_reasons,
+                    dict.fromkeys((cap.setting.name for cap in withdrawn), "inactive"),
+                )
+                for cap in caps:
+                    uid = cap.unique_id
+                    self.assertEqual(updated.last_observation(uid), (cap, stamp))
+                    self.assertEqual(
+                        uid in updated.configuration, cap.setting.name not in names
+                    )
+                    self.assertEqual(
+                        updated.command_binding(uid),
+                        None if cap in withdrawn else cap,
+                    )
+                missing = replace(updated, property_reasons={}).reconcile(updated)
+                for cap in caps:
+                    self.assertEqual(
+                        missing.command_binding(cap.unique_id),
+                        None if cap in withdrawn else cap,
+                    )
+                    self.assertEqual(
+                        missing.last_observation(cap.unique_id), (cap, stamp)
+                    )
+                restored = replace(
+                    missing,
+                    configuration=snapshot.configuration,
+                    property_reasons={},
+                ).reconcile(missing)
+                for cap in caps:
+                    self.assertEqual(restored.command_binding(cap.unique_id), cap)
+
     def test_profile_packet_mapping_uses_shared_native_identity(self):
         c = parameters_configuration
         endpoints = telemetry()
