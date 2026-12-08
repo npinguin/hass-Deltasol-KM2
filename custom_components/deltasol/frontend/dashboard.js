@@ -1137,12 +1137,14 @@ class ResolDashboard extends HTMLElement {
     }
     const unit=state.attributes.unit_of_measurement;
     const numeric=unit&&String(state.state).trim()!==""&&Number.isFinite(Number(state.state));
-    return (row.kind==="select"||row.kind==="switch"?this.optionLabel(row.kind==="switch"?(state.state==="on"?"On":"Off"):state.state):numeric?this.formatNumber(Number(state.state)):state.state)+(unit?" "+unit:"");
+    const displayed=(row.kind==="select"||row.kind==="switch"?this.optionLabel(row.kind==="switch"?(state.state==="on"?"On":"Off"):state.state):numeric?this.formatNumber(Number(state.state)):state.state)+(unit?" "+unit:"");
+    const freshness=state.attributes.freshness;
+    return row.kind==="sensor"&&["stale_last_known","cached"].includes(freshness)?this.t("last_known")+": "+displayed:displayed;
   }
   valid(row){return this.status(row)==="available";}
   status(row){
     const state=this.state(row);
-    if(state?.state==="unknown")return "unknown";
+    if(state?.state==="unknown")return row.kind==="sensor"?(state.attributes?.["Measurement status"]||"unknown"):"unknown";
     if(state&&state.state!=="unavailable")return "available";
     const reason=state?.attributes?.["Measurement status"]||state?.attributes?.observation_quality||row.availability;
     return reason&&!["available","unknown"].includes(reason)?reason:"unavailable";
@@ -1232,7 +1234,8 @@ class ResolDashboard extends HTMLElement {
     const historical=!this.valid(row)&&row.last_observed_at&&row.last_observed_value!=null&&!(row.return_auto_only&&state?.state==="unknown");
     const previous=historical?(typeof row.last_observed_value==="number"?this.formatNumber(row.last_observed_value):row.kind==="switch"?this.optionLabel(row.last_observed_value?"On":"Off"):this.optionLabel(row.last_observed_value))+(row.last_observed_unit?" "+row.last_observed_unit:""):"";
     const retained=historical&&["unknown","unavailable","telemetry_unavailable","parameter_unavailable","packet_stale","field_missing","previously_observed_unavailable"].includes(status);
-    const reason=!retained&&status&&!(["available","inactive","unavailable","unknown","module_not_observed","input_unconfirmed","previously_observed_unavailable"].includes(status))?this.t(status):"";
+    const nativeReason=row.kind==="sensor"?state?.attributes?.["Measurement status"]:null;
+    const reason=nativeReason?this.t(nativeReason):!retained&&status&&!(["available","inactive","unavailable","unknown","module_not_observed","input_unconfirmed","previously_observed_unavailable"].includes(status))?this.t(status):"";
     const attrs=state?.attributes||{};
     const limits=control&&row.kind==="number"&&Number.isFinite(attrs.min)&&Number.isFinite(attrs.max)?'<small style="display:block">'+escape(this.t("range_limits")+": "+attrs.min+" – "+attrs.max+(attrs.unit_of_measurement?" "+attrs.unit_of_measurement:"")+(Number.isFinite(attrs.step)?" · "+this.t("increment")+" "+attrs.step:""))+'</small>':"";
     const access=control&&["number","select","switch","text"].includes(row.kind)&&!row.control&&this.valid(row)?'<small>'+escape(this.t("not_writable"))+'</small>':"";
@@ -1279,6 +1282,7 @@ class ResolDashboard extends HTMLElement {
         if(row.role==="relay_mode"&&this.valid(row)&&this.state(row)?.state!=="Auto")reason="override";
         else if(row.role==="attention"&&this.valid(row)&&this.state(row)?.state==="on")reason="alarm_action";
         else if(!this.valid(row))reason=this.status(row);
+        else if(row.kind==="sensor"&&this.state(row)?.attributes?.["Measurement status"])reason=this.state(row).attributes["Measurement status"];
         else continue;
         if(reason==="inactive"||reason==="module_not_observed"||reason==="input_unconfirmed"&&!row.renamed)continue;
         if(["parameter_unavailable","telemetry_unavailable","packet_stale","field_missing","previously_observed_unavailable"].includes(reason)||(reason==="unknown"&&row.last_observed_at)){

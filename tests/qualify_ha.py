@@ -6190,7 +6190,8 @@ async def qualify(directory, phase):
             assert (
                 registry.async_get_entity_id("select", "deltasol", SELECT_UID) == select
             )
-            assert hass.states.get(sensor).state == "unavailable"
+            assert float(hass.states.get(sensor).state) == 42
+            assert hass.states.get(sensor).attributes["freshness"] == "stale_last_known"
             assert hass.states.get(select).state == "unavailable"
             assert Peer.sessions == sessions
             assert Peer.writes == 7
@@ -6202,7 +6203,8 @@ async def qualify(directory, phase):
         try:
             await runtime.coordinator.async_refresh()
             assert not runtime.coordinator.last_update_success
-            assert hass.states.get(sensor).state == "unavailable"
+            assert float(hass.states.get(sensor).state) == 42
+            assert hass.states.get(sensor).attributes["freshness"] == "stale_last_known"
             assert hass.states.get(select).state == "unavailable"
         finally:
             Peer.gateway_serial = "isolated-gateway"
@@ -7812,18 +7814,21 @@ async def native_hqm_fallback(hass, entry, registry):
             # Keep one observed field as positive physical meter evidence.
             Peer.hqm_fields.clear()
             Peer.hqm_fields["016_4_0"] = fields["016_4_0"]
+            last_power = hass.states.get(power).state
             Peer.hqm_power_missing = True
             await telemetry.async_refresh()
             power_hash = semantic_hash("Wmz1_Leistung_W")
             Peer.extra_lookups.pop(power_hash)
             await relay.async_refresh()
-            assert hass.states.get(power).state == "unavailable"
+            assert hass.states.get(power).state == last_power
+            assert hass.states.get(power).attributes["freshness"] == "stale_last_known"
             assert HQM_SENSOR_UID in relay._measurement_retries
             lookup_count = Peer.hqm_power_lookups
             Peer.extra_lookups[power_hash] = names["Wmz1_Leistung_W"]
             await relay.async_refresh()
             assert Peer.hqm_power_lookups == lookup_count
-            assert hass.states.get(power).state == "unavailable"
+            assert hass.states.get(power).state == last_power
+            assert hass.states.get(power).attributes["freshness"] == "stale_last_known"
             # Advance only the retry deadline, without changing production
             # timeouts or the operational cadence in this native test.
             retry = relay._measurement_retries[HQM_SENSOR_UID]
@@ -7854,9 +7859,13 @@ async def native_hqm_fallback(hass, entry, registry):
             assert Peer.extra_values[17260] in (1, 2)
             with patch.dict(Peer.extra_values, {17260: 0}):
                 await relay.async_refresh()
-                assert hass.states.get(power).state == "unavailable"
+                assert float(hass.states.get(power).state) == 2345
+                assert (
+                    hass.states.get(power).attributes["freshness"] == "stale_last_known"
+                )
                 assert all(
-                    hass.states.get(entities[field]).state == "unavailable"
+                    hass.states.get(entities[field]).attributes["freshness"]
+                    == "stale_last_known"
                     for field in fields
                     if field not in Peer.hqm_fields
                 )
@@ -8274,7 +8283,10 @@ async def native_legacy_command_history(hass, entry, registry, excluded):
     try:
         await telemetry.async_refresh()
         await hass.async_block_till_done()
-        assert hass.states.get(registered.entity_id).state == "unavailable"
+        assert float(hass.states.get(registered.entity_id).state) == endpoint.value
+        assert (
+            hass.states.get(registered.entity_id).attributes["freshness"] == "stale_last_known"
+        )
         assert telemetry.telemetry_observations[key][1] == stamp
         assert telemetry.module_route_presence[key] == "not_observed"
         users = []
@@ -8300,7 +8312,7 @@ async def native_legacy_command_history(hass, entry, registry, excluded):
                     assert not rows
                     continue
                 (row,) = rows
-                assert row["availability"] == "module_not_observed"
+                assert row["availability"] == "available"
                 assert row["role"] == "module_command" and not row["control"]
                 assert row["last_observed_at"] == stamp.isoformat()
                 assert row["name"] == "Legacy command"
@@ -8314,7 +8326,10 @@ async def native_legacy_command_history(hass, entry, registry, excluded):
         assert key not in telemetry.data
         assert telemetry.module_route_presence[key] == "not_observed"
         assert telemetry.telemetry_observations[key][1] == stamp
-        assert hass.states.get(registered.entity_id).state == "unavailable"
+        assert float(hass.states.get(registered.entity_id).state) == endpoint.value
+        assert (
+            hass.states.get(registered.entity_id).attributes["freshness"] == "stale_last_known"
+        )
         current = registry.async_get(registered.entity_id)
         assert current.unique_id == key and current.name == "Legacy command"
         assert current.device_id == registered.device_id
@@ -8398,11 +8413,10 @@ async def native_temperature_fallback(hass, entry, registry):
         assert SENSOR_UID not in telemetry.data
         Peer.temperature_refused = True
         await relay.async_refresh()
-        assert hass.states.get(sensor).state == "unavailable"
+        assert float(hass.states.get(sensor).state) == 43.7
+        assert hass.states.get(sensor).attributes["freshness"] == "stale_last_known"
         assert_same_native_entity()
-        # HA may omit extra attributes on an unavailable state.
-        # Check the actual retained observation, not an optional
-        # state-machine projection of unavailable attributes.
+        # The native state and persisted observation must retain identical evidence.
         retained, stamp = telemetry.telemetry_observations[SENSOR_UID]
         assert retained.value == 43.7 and stamp
         assert retained.parameter_mapping.endswith("/225")
@@ -8437,7 +8451,8 @@ async def native_temperature_fallback(hass, entry, registry):
         before = Peer.temperature_reads
         await relay.async_refresh()
         assert Peer.temperature_reads == before
-        assert hass.states.get(sensor).state == "unavailable"
+        assert float(hass.states.get(sensor).state) == 43.7
+        assert hass.states.get(sensor).attributes["freshness"] == "stale_last_known"
         Peer.temperature = original_temperature
         await telemetry.async_refresh()
         assert float(hass.states.get(sensor).state) == 42
@@ -8634,7 +8649,8 @@ async def native_temperature_fallback(hass, entry, registry):
         await telemetry.async_refresh()
         await relay.async_refresh()
         assert Peer.temperature_reads == before
-        assert hass.states.get(sensor).state == "unavailable"
+        assert float(hass.states.get(sensor).state) == 43.7
+        assert hass.states.get(sensor).attributes["freshness"] == "stale_last_known"
         # A real identity loss, unlike delayed packets, must close command
         # admission. Exercise the native service without a peer mutation.
         control = registry.async_get_entity_id("select", "deltasol", SELECT_UID)
@@ -8822,7 +8838,8 @@ async def native_temperature_fallback(hass, entry, registry):
         await telemetry.async_refresh()
         await relay.async_refresh()
         assert Peer.module_temperature_reads == before
-        assert hass.states.get(entity).state == "unavailable"
+        assert float(hass.states.get(entity).state) == 40
+        assert hass.states.get(entity).attributes["freshness"] == "stale_last_known"
         http_diagnostic = registry.async_get_entity_id(
             "sensor", "deltasol", f"{entry.entry_id}_http_communication"
         )
@@ -8892,7 +8909,10 @@ async def native_temperature_fallback(hass, entry, registry):
                 assert endpoint.parameter_mapping.endswith("/224")
                 Peer.temperature_parent_vbus = 8888
                 await relay.async_refresh()
-                assert hass.states.get(sensor).state == "unavailable"
+                assert float(hass.states.get(sensor).state) == 43
+                assert (
+                    hass.states.get(sensor).attributes["freshness"] == "stale_last_known"
+                )
                 Peer.temperature_parent_vbus = live_raw
                 Peer.deny_http_data = True
                 await telemetry.async_refresh()
@@ -10087,11 +10107,15 @@ async def native_failed_action_recovery(
                     assert hass.states.get(entity_id).state == "unavailable"
                     rejected = (Peer.writes, Peer.saves, Peer.bulk_saves)
                     try:
-                        await set_mode(entity_id, "Auto")
+                        await hass.services.async_call(
+                            "select",
+                            "select_option",
+                            {"entity_id": entity_id, "option": "Auto"},
+                            blocking=True,
+                        )
                     except HomeAssistantError:
                         pass
-                    else:
-                        raise AssertionError("Stale-only module presence admitted SET")
+                    assert hass.states.get(entity_id).state == "unavailable"
                     assert (Peer.writes, Peer.saves, Peer.bulk_saves) == rejected
                     assert peer_mode() == 4
                     # Renew just the independent direct module packet; all
@@ -12394,7 +12418,8 @@ async def developer_smoke(directory, phase):
             assert hass.states.get(power).attributes["unit_of_measurement"] == "W"
             Peer.temperature = (3.0, "bar")
             await coordinator.async_refresh()
-            assert hass.states.get(sensor).state == "unavailable"
+            assert float(hass.states.get(sensor).state) == 50
+            assert hass.states.get(sensor).attributes["freshness"] == "stale_last_known"
             Peer.temperature = (42.0, "°C")
             Peer.thermal_power = (1000.0, "W")
             await coordinator.async_refresh()
