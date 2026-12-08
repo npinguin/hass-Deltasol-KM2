@@ -4756,16 +4756,24 @@ class RelayParameters:
         # A failed fresh reference must not remove the last known program
         # from the recovery plan. Prior linkage is scheduling evidence only;
         # the same grant verifies whether the owner is still linked.
-        known_weekly_owners = {}
-        if (
+        same_layout = (
             previous is not None
             and previous.controller == controller
             and previous.changeset == changeset
-        ):
+        )
+        known_names = set()
+        known_by_object = {}
+        known_weekly_owners = {}
+        if same_layout:
             for cap in previous.known_settings.values():
-                slot = cap.setting.weekly_slot
-                if slot is not None:
-                    known_weekly_owners.setdefault(slot, set()).update(cap.owners)
+                setting = cap.setting
+                known_names.add(setting.name)
+                key = setting.object_key(profile.address)
+                known_by_object.setdefault(key, set()).add(setting.name)
+                if setting.weekly_slot is not None:
+                    known_weekly_owners.setdefault(setting.weekly_slot, set()).update(
+                        cap.owners
+                    )
 
         def checked_read(session, batch, weekly=False):
             if session.read(profile.address, 0) != changeset:
@@ -4832,20 +4840,11 @@ class RelayParameters:
                 dict.fromkeys(setting.object_key(profile.address) for setting in batch)
             )
 
-        known_names = (
-            {cap.setting.name for cap in previous.known_settings.values()}
-            if previous is not None
-            and previous.controller == controller
-            and previous.changeset == changeset
-            else set()
+        retry_counts = dict(
+            previous.retry_counts
+            if not scoped and same_layout
+            else snapshot.retry_counts
         )
-        retry_counts = dict(snapshot.retry_counts)
-        if (
-            not scoped
-            and previous is not None
-            and (previous.controller == controller and previous.changeset == changeset)
-        ):
-            retry_counts = dict(previous.retry_counts)
         selected = {setting.object_key(profile.address) for setting in settings}
         failed = dict.fromkeys(
             key
@@ -4864,17 +4863,13 @@ class RelayParameters:
         invalidated = set()
         attempted = set()
         transport_failed = set()
-        known_by_object = {}
-        if previous is not None and known_names:
-            for cap in previous.known_settings.values():
-                key = cap.setting.object_key(profile.address)
-                known_by_object.setdefault(key, set()).add(cap.setting.name)
 
         def invalidate(changed):
             if changed:
                 dependents, _, _ = prior_live.affected_configuration(*changed)
-                invalidated.update(dependents | changed)
-                for name in dependents | changed:
+                affected = dependents | changed
+                invalidated.update(affected)
+                for name in affected:
                     retry_counts.pop(name, None)
 
         def settled(name):
@@ -4924,19 +4919,21 @@ class RelayParameters:
                 and cap.setting.name not in invalidated
                 and reasons.get(cap.setting.name) != "inactive"
             }
-            pending_failures = {
-                setting.object_key(profile.address)
-                for setting in settings
-                if setting.name in pending_names
-            }
-            retained_failures = tuple(
-                dict.fromkeys(
-                    [
-                        *remaining_failures(),
-                        *(key for key in prior_failures if key in pending_failures),
-                    ]
+            failures = remaining_failures()
+            if deferred:
+                pending_failures = {
+                    setting.object_key(profile.address)
+                    for setting in settings
+                    if setting.name in pending_names
+                }
+                failures = tuple(
+                    dict.fromkeys(
+                        [
+                            *failures,
+                            *(key for key in prior_failures if key in pending_failures),
+                        ]
+                    )
                 )
-            )
             return replace(
                 snapshot,
                 configuration={**waiting, **configuration},
@@ -4944,8 +4941,8 @@ class RelayParameters:
                     **{uid: prior_live.last_observation(uid)[1] for uid in waiting},
                     **times,
                 },
-                incomplete=bool(retained_failures) if deferred else True,
-                failed_objects=retained_failures if deferred else remaining_failures(),
+                incomplete=bool(failures) if deferred else True,
+                failed_objects=failures,
                 retry_counts=dict(retry_counts),
                 property_reasons=dict(reasons),
                 # A foreground action can supersede this scan between grants.
@@ -4981,7 +4978,8 @@ class RelayParameters:
                 pending_names.update(setting.name for setting in batch)
                 return checkpoint(deferred=True)
             except VBusTransientError as error:
-                transport_failed.update(grant_objects(batch))
+                objects = grant_objects(batch)
+                transport_failed.update(objects)
                 # Keep completed observations; unread controls remain
                 # historical. Commissioned refreshes stop after the first
                 # channel fault instead of continuing optional grants.
@@ -4994,7 +4992,7 @@ class RelayParameters:
                         for key in grant_objects(pending)
                     }
                     failed = {**unread, **failed}
-                    failed.update(dict.fromkeys(grant_objects(batch)))
+                    failed.update(dict.fromkeys(objects))
                     reasons.update(
                         dict.fromkeys(pending_names, "parameter_unavailable")
                     )
@@ -5004,7 +5002,7 @@ class RelayParameters:
                         )
                     )
                     break
-                failed.update(dict.fromkeys(grant_objects(batch)))
+                failed.update(dict.fromkeys(objects))
                 reasons.update(
                     dict.fromkeys(
                         (setting.name for setting in batch), "parameter_unavailable"

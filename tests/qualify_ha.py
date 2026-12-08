@@ -6623,11 +6623,16 @@ async def native_heating_room_dependencies(hass, registry, entry):
 
 async def native_solar_assignment_dependencies(hass, registry, entry):
     """External assignment removal is a resolved inactive read, not a fault."""
+    from custom_components.deltasol.diagnostics import (
+        async_get_config_entry_diagnostics,
+    )
+
     name = "Solar_Sp1_dTein"
     uid = f"isolated-gateway_7112_{name}_configuration"
     entity = registry.async_get_entity_id("number", "deltasol", uid)
     assert entity
-    previous = float(hass.states.get(entity).state)
+    previous = hass.states.get(entity)
+    assert previous.attributes["command_identity_current"] is True, previous
     relay = vbus_owner(entry.runtime_data)
     assignment = Peer.extra_values[3452]
     assert assignment > 0
@@ -6637,16 +6642,22 @@ async def native_solar_assignment_dependencies(hass, registry, entry):
     try:
         Peer.extra_values[3452] = 0
         await refresh_external_inventory(relay, 3452)
-        assert hass.states.get(entity).state == "unavailable"
-        assert relay.data.property_reasons[name] == "inactive"
-        assert uid in relay.data.known_settings
-        assert not relay._pending_names
+        report = await async_get_config_entry_diagnostics(hass, entry)
+        require_inactive_configuration(
+            hass, entity, previous, report["configuration_controls"]
+        )
+        demand = report["parameter_access"]["communication"]["deferred_read_demand"]
+        assert demand["properties"] == 0, demand
     finally:
         Peer.extra_values[3452] = assignment
     await refresh_external_inventory(relay, 3452)
     assert registry.async_get_entity_id("number", "deltasol", uid) == entity
-    assert float(hass.states.get(entity).state) == previous
-    assert not relay._pending_names
+    current = hass.states.get(entity)
+    assert float(current.state) == float(previous.state), current
+    assert current.attributes["command_identity_current"] is True, current
+    report = await async_get_config_entry_diagnostics(hass, entry)
+    demand = report["parameter_access"]["communication"]["deferred_read_demand"]
+    assert demand["properties"] == 0, demand
     assert (Peer.writes, Peer.saves, Peer.bulk_saves) == before
     print(
         f"NATIVE_CONTRACT external solar assignment removal/restore PASS "
