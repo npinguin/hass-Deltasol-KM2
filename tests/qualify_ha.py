@@ -4994,7 +4994,7 @@ async def qualify(directory, phase):
         assert Peer.saves == before_timer
         Peer.extra_values[18427] = 1
         await refresh_external_inventory(vbus_owner(entry.runtime_data))
-        await native_weekly_dependencies(hass, registry)
+        await native_weekly_dependencies(hass, registry, entry)
         assert Peer.saves == before_timer + 3
         assert all(
             Peer.weekly_words[idx] == words for idx, words in week_before.items()
@@ -5103,47 +5103,12 @@ async def qualify(directory, phase):
 
         await rejected_schedule("08:01-10:00")
         assert Peer.bulk_saves == 1
-        # The allocation expires after the last displayed snapshot.
-        # All seven days share the same allocation and ownership contract.
-        relay = vbus_owner(entry.runtime_data)
-        days = {
-            cap.unique_id: (
-                cap.setting.name,
-                entity(cap.setting.name, "text"),
-                relay.data.last_observation(cap.unique_id),
-            )
-            for cap in relay.data.configuration.values()
-            if cap.setting.weekly_slot == 1
-        }
-        assert len(days) == 7, days
-        mutations = (Peer.writes, Peer.saves, Peer.bulk_saves)
-        Peer.extra_values[18414] = 0
-        error = await rejected_schedule("09:00-10:00")
-        assert Peer.bulk_saves == 1
-        for uid, (name, target, previous) in days.items():
-            evidence = {
-                "error": error,
-                "name": name,
-                "state": hass.states.get(target),
-                "reason": relay.data.property_reasons.get(name),
-                "binding": relay.command_binding(uid),
-                "retained": relay.data.last_observation(uid),
-                "allocation": Peer.extra_values[18414],
-            }
-            assert hass.states.get(target).state == "unavailable", evidence
-            assert relay.data.property_reasons.get(name) == "inactive", evidence
-            assert relay.command_binding(uid) is None, evidence
-            assert relay.data.last_observation(uid) == previous, evidence
-        assert (Peer.writes, Peer.saves, Peer.bulk_saves) == mutations
-        Peer.extra_values[18414] = 1
-        await refresh_external_inventory(relay)
-        for uid, (name, target, previous) in days.items():
-            assert entity(name, "text") == target
-            assert hass.states.get(target).state == previous[0].value
-            assert relay.command_binding(uid)
+        # Wsu1 intentionally contains a valid Monday and a refused Tuesday
+        # packed word. Wsu2 separately exercises the full seven-day cohort.
+        await native_weekly_allocation_withdrawal(hass, registry, entry, 1, ("Mo",))
         assert entity("Wsu1_Schaltuhr_Woche_TagMo_Daten", "text") == schedule
         assert hass.states.get(schedule).state == "08:30-10:00, 18:00-20:00"
-        assert (Peer.writes, Peer.saves, Peer.bulk_saves) == mutations
+        assert Peer.bulk_saves == 1
 
         # Use the real admin panel after the native concurrency/negative cases.
         # Restore both values through the same UI so all downstream lifecycle
@@ -6902,7 +6867,78 @@ async def native_unit_dependencies(hass, registry, *, restore=False):
     print("NATIVE_CONTRACT DS-PAR unit dependency completion PASS", flush=True)
 
 
-async def native_weekly_dependencies(hass, registry, *, restore=False):
+async def native_weekly_allocation_withdrawal(hass, registry, entry, slot, days):
+    """Prove scoped preflight withdrawal and recovery of the actual live cohort."""
+    from homeassistant.exceptions import HomeAssistantError
+
+    relay = vbus_owner(entry.runtime_data)
+    allocation = 18401 + 13 * slot
+    expected = {f"Wsu{slot}_Schaltuhr_Woche_Tag{day}_Daten" for day in days}
+    cohort = {
+        cap.unique_id: (
+            cap.setting.name,
+            registry.async_get_entity_id("text", "deltasol", cap.unique_id),
+            relay.data.last_observation(cap.unique_id),
+        )
+        for cap in relay.data.configuration.values()
+        if cap.setting.weekly_slot == slot
+    }
+    assert {row[0] for row in cohort.values()} == expected, cohort
+    monday = next(row[1] for row in cohort.values() if "_TagMo_" in row[0])
+    assert monday and Peer.extra_values[allocation] == 1
+    assert all(target and previous[0] for _, target, previous in cohort.values())
+    mutations = (Peer.writes, Peer.saves, Peer.bulk_saves)
+    words = {index: tuple(value) for index, value in Peer.weekly_words.items()}
+    try:
+        Peer.extra_values[allocation] = 0
+        try:
+            await hass.services.async_call(
+                "text",
+                "set_value",
+                {"entity_id": monday, "value": "09:00-10:00"},
+                blocking=True,
+            )
+        except HomeAssistantError as error:
+            rejection = str(error)
+        else:
+            raise AssertionError("Expired weekly allocation accepted")
+        for uid, (name, target, previous) in cohort.items():
+            evidence = {
+                "error": rejection,
+                "name": name,
+                "state": hass.states.get(target),
+                "reason": relay.data.property_reasons.get(name),
+                "binding": relay.command_binding(uid),
+                "retained": relay.data.last_observation(uid),
+                "allocation": Peer.extra_values[allocation],
+            }
+            assert hass.states.get(target).state == "unavailable", evidence
+            assert relay.data.property_reasons.get(name) == "inactive", evidence
+            assert relay.command_binding(uid) is None, evidence
+            assert relay.data.last_observation(uid) == previous, evidence
+        assert (Peer.writes, Peer.saves, Peer.bulk_saves) == mutations
+    finally:
+        Peer.extra_values[allocation] = 1
+    await refresh_external_inventory(relay, allocation)
+    for uid, (name, target, previous) in cohort.items():
+        assert registry.async_get_entity_id("text", "deltasol", uid) == target, name
+        assert hass.states.get(target).state == previous[0].value, name
+        assert relay.command_binding(uid), name
+    assert {
+        cap.setting.name
+        for cap in relay.data.configuration.values()
+        if cap.setting.weekly_slot == slot
+    } == expected
+    assert (Peer.writes, Peer.saves, Peer.bulk_saves) == mutations
+    assert {index: tuple(value) for index, value in Peer.weekly_words.items()} == words
+    print(
+        f"NATIVE_CONTRACT weekly allocation withdrawal/restore PASS "
+        f"slot={slot} verified_days={len(cohort)}",
+        flush=True,
+    )
+
+
+async def native_weekly_dependencies(hass, registry, entry, *, restore=False):
     """DS-PAR-03/04/05: enable, observe, no-op and disable shared weekly days."""
 
     def entity(name, kind):
@@ -6939,6 +6975,9 @@ async def native_weekly_dependencies(hass, registry, *, restore=False):
     await action(True, 1)
     day = entity("Wsu2_Schaltuhr_Woche_TagMo_Daten", "text")
     await action(True, 0)
+    await native_weekly_allocation_withdrawal(
+        hass, registry, entry, 2, ("Mo", "Di", "Mi", "Do", "Fr", "Sa", "So")
+    )
     await action(False, 1)
     if not restore:
         await action(True, 1)
@@ -7627,7 +7666,7 @@ async def representative_refresh(hass, entry, registry, directory, button):
             await native_heating_room_dependencies(hass, registry, entry)
             await native_hqm_dependencies(hass, registry, restore=True)
             await native_unit_dependencies(hass, registry, restore=True)
-            await native_weekly_dependencies(hass, registry, restore=True)
+            await native_weekly_dependencies(hass, registry, entry, restore=True)
             started = time.monotonic()
             before = relay.api.parameter_transport_health()["sessions"]
             with patch(
@@ -9563,7 +9602,10 @@ async def refresh_external_inventory(relay, *changed_indices):
         snapshot = relay.data
         matches = {
             (name, index)
-            for setting in snapshot.profile.settings
+            for setting in (
+                *snapshot.profile.settings,
+                *(cap.setting for cap in snapshot.known_settings.values()),
+            )
             for name, index in setting.expected.items()
             if index in changed_indices
         }

@@ -401,13 +401,12 @@ jobs:
           echo "artifact_name=qualification-inputs-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
           echo "ha_image=$HA_IMAGE" >> "$GITHUB_OUTPUT"
       - name: Verify full native restart then actual automatic and untimed communication
-        if: github.event_name != 'pull_request' || !github.event.pull_request.draft
         run: |
           bash tests/qualify_phase.sh prepare
           bash tests/qualify_phase.sh communication
       - name: Explain developer lifecycle scope
         if: github.event_name == 'pull_request' && github.event.pull_request.draft
-        run: echo 'Draft developer lifecycle only — no qualification seal or publication.' >> "$GITHUB_STEP_SUMMARY"
+        run: echo 'Draft full TEST validation — no qualification seal or publication.' >> "$GITHUB_STEP_SUMMARY"
       # Only integration ZIPs and provenance; never redistribute the vendor archive.
       - uses: actions/upload-artifact@v4
         with:
@@ -496,7 +495,6 @@ jobs:
     needs: [reuse, qualify-package, test-and-lint]
     if: >-
       !cancelled() && needs.qualify-package.result == 'success' &&
-      (github.event_name != 'pull_request' || !github.event.pull_request.draft) &&
       (needs.test-and-lint.result == 'success' ||
       needs.reuse.outputs.native_verified == 'true' ||
       needs.reuse.outputs.source_verified == 'true')
