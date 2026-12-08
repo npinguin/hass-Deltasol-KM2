@@ -6,9 +6,12 @@ do not require a running Home Assistant instance.
 
 import ast
 import asyncio
+import importlib
 import json
 import logging
 import re
+import sys
+import types
 import unittest
 from collections import namedtuple
 from datetime import UTC, date, datetime, timedelta
@@ -16,13 +19,21 @@ from math import isfinite
 from pathlib import Path
 from threading import Lock, RLock
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock, Mock, patch
 
 SENSOR_SOURCE = (
     Path(__file__).resolve().parents[1] / "custom_components" / "deltasol" / "sensor.py"
 )
 INITIAL_TIME = datetime(2026, 1, 1, tzinfo=UTC)
 UPDATE_TIME = datetime(2026, 1, 2, tzinfo=UTC)
+
+# Use real controller-neutral contracts and profile semantics. Only the
+# HA-dependent source tests below still require an isolated namespace.
+package = types.ModuleType("_deltasol_sensor_tests")
+package.__path__ = [str(SENSOR_SOURCE.parent)]
+sys.modules[package.__name__] = package
+configuration = importlib.import_module(f"{package.__name__}.configuration")
+parameters = importlib.import_module(f"{package.__name__}.parameters")
 
 
 class SensorDeviceClass:
@@ -137,26 +148,10 @@ def load_sensor_properties():
         ),
         namespace,
     )
-    parameter_tree = ast.parse(
-        SENSOR_SOURCE.with_name("parameters.py").read_text(encoding="utf-8")
-    )
-    config_tree = ast.parse(
-        SENSOR_SOURCE.with_name("configuration.py").read_text(encoding="utf-8")
-    )
-    profile_tree = ast.parse(
-        SENSOR_SOURCE.with_name("bx_plus.py").read_text(encoding="utf-8")
-    )
-    from dataclasses import dataclass
-
-    namespace["dataclass"] = dataclass
-    native_nodes = [
-        node
-        for node in (*config_tree.body, *profile_tree.body, *parameter_tree.body)
-        if (isinstance(node, ast.ClassDef) and node.name == "DeviceIdentity")
-        or (
-            isinstance(node, ast.FunctionDef)
-            and node.name
-            in (
+    namespace.update(
+        {
+            name: getattr(parameters, name)
+            for name in (
                 "http_field_identity",
                 "http_route_alias",
                 "http_property_identity",
@@ -167,39 +162,14 @@ def load_sensor_properties():
                 "module_source_status",
                 "module_route_presence",
                 "unobserved_module_routes",
-                "bx_plus_telemetry_binding",
-                "bx_plus_telemetry_route_role",
                 "module_temperature_groups",
                 "device_inventory",
                 "find_device",
                 "find_profile",
             )
-        )
-    ]
-    exec(  # noqa: S102
-        compile(
-            ast.Module(body=native_nodes, type_ignores=[]), str(SENSOR_SOURCE), "exec"
-        ),
-        namespace,
+        }
     )
-    namespace["PROFILES"] = (
-        SimpleNamespace(
-            address=0x7112,
-            telemetry_binding=namespace["bx_plus_telemetry_binding"],
-            telemetry_route_role=namespace["bx_plus_telemetry_route_role"],
-        ),
-    )
-    operating = next(
-        node
-        for node in config_tree.body
-        if isinstance(node, ast.FunctionDef) and node.name == "is_operating_control"
-    )
-    exec(  # noqa: S102
-        compile(
-            ast.Module(body=[operating], type_ignores=[]), str(SENSOR_SOURCE), "exec"
-        ),
-        namespace,
-    )
+    namespace["is_operating_control"] = configuration.is_operating_control
     # Only our checked-in sensor.py methods are executed in this test harness.
     exec(  # noqa: S102
         compile(
@@ -1243,26 +1213,17 @@ class TelemetryContinuityTests(unittest.TestCase):
 
     def test_registered_route_alias_reuses_only_exact_native_owner(self):
         tree = ast.parse(SENSOR_SOURCE.with_name("__init__.py").read_text())
-        parameter_tree = ast.parse(SENSOR_SOURCE.with_name("parameters.py").read_text())
-        config_tree = ast.parse(SENSOR_SOURCE.with_name("configuration.py").read_text())
-        from dataclasses import dataclass
-
         nodes = [
-            node
-            for node in (*config_tree.body, *parameter_tree.body)
-            if (isinstance(node, ast.ClassDef) and node.name == "DeviceIdentity")
-            or (
-                isinstance(node, ast.FunctionDef)
-                and node.name in ("http_field_identity", "http_route_alias")
-            )
-        ]
-        nodes.extend(
             node
             for node in tree.body
             if isinstance(node, ast.FunctionDef)
             and node.name == "registered_route_aliases"
-        )
-        ns = {"dataclass": dataclass, "DOMAIN": "deltasol"}
+        ]
+        ns = {
+            "DOMAIN": "deltasol",
+            "http_field_identity": configuration.http_field_identity,
+            "http_route_alias": parameters.http_route_alias,
+        }
         exec(  # noqa: S102
             compile(ast.Module(body=nodes, type_ignores=[]), "<routes>", "exec"),
             ns,
@@ -2544,6 +2505,54 @@ class DeltasolSensorRegressionTests(unittest.TestCase):
         self.assertEqual(
             plan(previous, {**live, alternate: conflict}, set(), controller), ()
         )
+
+    def test_hqm_fallback_resolves_known_bindings_once_per_planning_turn(self):
+        ns = self.reconcile.__globals__
+        controller_key = "00_0010_7112_0100__000_2_0"
+        energy = "00_0010_7131_0100__000_4_0"
+        power = "00_0010_7131_0100__004_4_0"
+        volume = "00_0010_7131_0100__016_4_0"
+
+        def endpoint(name, unit, value, source):
+            return SimpleNamespace(
+                name=name,
+                unit=unit,
+                value=value,
+                product_details={"serial": "gateway"},
+                bus_src=source,
+                bus_dest="Broadcast",
+            )
+
+        live = {
+            controller_key: endpoint("S1", "°C", 42, "Controller"),
+            energy: endpoint("Energy", "Wh", 2000, "HQM"),
+        }
+        previous = {
+            energy: (live[energy], INITIAL_TIME),
+            power: (endpoint("Power", "W", 1000, "HQM"), INITIAL_TIME),
+            volume: (endpoint("Volume", "L", 10, "HQM"), INITIAL_TIME),
+        }
+        profile, controller = parameters.find_profile(parameters.device_inventory(live))
+        binding = Mock(wraps=profile.telemetry_binding)
+        measured = SimpleNamespace(
+            telemetry_binding=binding,
+            telemetry_route_role=profile.telemetry_route_role,
+        )
+        with patch.dict(ns, {"find_profile": lambda _: (measured, controller)}):
+            plan = ns["telemetry_fallback_candidates"]
+            self.assertEqual(plan(previous, live, set(), controller), (power, volume))
+            self.assertEqual(binding.call_count, len(previous) + len(previous | live))
+            binding.reset_mock()
+            alternate = "00_0010_7131_10_0100__004_4_0"
+            conflict = endpoint("Power", "bar", 1, "HQM")
+            self.assertEqual(
+                plan(previous, {**live, alternate: conflict}, set(), controller),
+                (volume,),
+            )
+            self.assertEqual(
+                binding.call_count,
+                len(previous) + len(previous | live | {alternate: conflict}),
+            )
 
     def test_disabled_temperature_demand_respects_all_native_aliases(self):
         suppress = self.reconcile.__globals__["disabled_temperature_routes"]

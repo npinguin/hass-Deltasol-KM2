@@ -694,6 +694,95 @@ class ParameterTests(unittest.TestCase):
                 for cap in caps:
                     self.assertEqual(restored.command_binding(cap.unique_id), cap)
 
+    def test_relay_invalidation_reconciles_one_consistent_observation(self):
+        profile, controller = parameters.find_profile(
+            parameters.device_inventory(telemetry())
+        )
+        group = profile.groups[0]
+        relay, sibling = (
+            parameters.RelayCapability(
+                group,
+                number,
+                group.indices[number - 1],
+                profile.configuration_changeset,
+                controller,
+                controller,
+                False,
+                2,
+            )
+            for number in (1, 2)
+        )
+        setting = parameters.Setting("Dependent", 100, "Dependent", "switch", True)
+        dependent, unrelated = (
+            parameters.ConfigurationCapability(
+                item, controller, controller, profile.configuration_changeset, 1
+            )
+            for item in (setting, replace(setting, name="Unrelated", index=101))
+        )
+        stamp = datetime.now(UTC)
+        original = parameters.RelayDiscovery(
+            profile,
+            {cap.unique_id: cap for cap in (relay, sibling)},
+            {},
+            controller=controller,
+            changeset=profile.configuration_changeset,
+            observed_at=stamp,
+            configuration={cap.unique_id: cap for cap in (dependent, unrelated)},
+        )
+        for reason in (None, "inactive", "requirements_not_confirmed"):
+            with self.subTest(reason=reason):
+                snapshot = replace(
+                    original,
+                    property_reasons={setting.name: reason} if reason else {},
+                )
+                updated = snapshot.invalidate_relay(relay.unique_id, {setting.name})
+                self.assertTrue(updated.incomplete)
+                self.assertEqual(updated.capabilities, {sibling.unique_id: sibling})
+                self.assertEqual(
+                    updated.configuration, {unrelated.unique_id: unrelated}
+                )
+                for cap in (relay, sibling, dependent, unrelated):
+                    self.assertEqual(
+                        updated.last_observation(cap.unique_id), (cap, stamp)
+                    )
+                self.assertEqual(updated.command_binding(relay.unique_id), relay)
+                self.assertEqual(
+                    updated.command_binding(dependent.unique_id),
+                    None if reason == "inactive" else dependent,
+                )
+                self.assertEqual(
+                    updated.command_binding(unrelated.unique_id), unrelated
+                )
+                self.assertEqual(updated.property_reasons, snapshot.property_reasons)
+
+    def test_equivalent_http_packet_pairs_are_checked_once(self):
+        short = "00_0010_7112_0100__000_2_0"
+        full = "00_0010_7112_10_0100__000_2_0"
+        endpoint = SimpleNamespace(
+            name="Temperature",
+            unit="°C",
+            bus_src="Controller",
+            bus_dest="Broadcast",
+            product_details={"serial": "gateway"},
+        )
+        for keys in ((short, full), (full, short)):
+            with self.subTest(keys=keys):
+                with patch.object(
+                    parameters,
+                    "same_http_route_metadata",
+                    wraps=parameters.same_http_route_metadata,
+                ) as compare:
+                    groups = parameters.equivalent_packet_groups(
+                        dict.fromkeys(keys, endpoint)
+                    )
+                self.assertEqual(groups, dict.fromkeys(keys, tuple(sorted(keys))))
+                compare.assert_called_once()
+        conflict = SimpleNamespace(**{**vars(endpoint), "unit": "W"})
+        self.assertEqual(
+            parameters.equivalent_packet_groups({short: endpoint, full: conflict}),
+            {},
+        )
+
     def test_profile_packet_mapping_uses_shared_native_identity(self):
         c = parameters_configuration
         endpoints = telemetry()

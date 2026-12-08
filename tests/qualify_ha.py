@@ -10,7 +10,6 @@ import base64
 import gzip
 import json
 import logging
-import os
 import select
 import shutil
 import socketserver
@@ -11560,26 +11559,6 @@ def archive_wire_summary(trace, finished):
     }
 
 
-def accepted_predecessor_timeout(evidence, authorized):
-    """Owner-approved TEST exception only for the observed healthy partial scan."""
-    return (
-        authorized
-        and not evidence["changed_indices"]
-        and evidence["sessions_since_request"] > 0
-        and evidence["live_controls"] >= 184
-        and evidence["live_controls"] == evidence["known_controls"]
-        and evidence["inventory_cursor"] is not None
-        and evidence["last_full_attempt"] is not None
-        and evidence["selectors"]["pending"] == 0
-        and not evidence["failed_objects"]
-        and not evidence["pending_names"]
-        and not evidence["pending_weekly_owners"]
-        and evidence["transport"]["failed_sessions"] == 0
-        and evidence["transport"]["release_failures"] == 0
-        and evidence["transport"]["consecutive_transport_failures"] == 0
-    )
-
-
 async def paired_performance(
     hass, entry, directory, phase, started, before, normal_read_gap
 ):
@@ -11603,21 +11582,9 @@ async def paired_performance(
     initial_grant_active = Peer.owner.locked()
     assert Peer.cadence_trace is None
     Peer.cadence_trace = trace
-    archive_timeout = None
     try:
         await refresh_external_inventory(relay)
         await hass.async_block_till_done()
-    except InventoryRefreshTimeout as error:
-        evidence = error.args[1]
-        authorized = (
-            os.environ.get("DELTASOL_ACCEPT_PREDECESSOR_INVENTORY_TIMEOUT") == "true"
-        )
-        if not accepted_predecessor_timeout(evidence, authorized):
-            raise
-        # The observed predecessor failed the deadline. Do not retry the
-        # scan or invent a completion cost; continue unaffected comparisons.
-        archive_timeout = evidence
-        print("PREDECESSOR_ARCHIVE_TIMEOUT " + json.dumps(evidence), flush=True)
     finally:
         Peer.cadence_trace = None
     finished = time.monotonic()
@@ -11626,30 +11593,6 @@ async def paired_performance(
     archive_wire = archive_wire_summary(trace, finished)
     archive_wire["initial_grant_active"] = initial_grant_active
     archive_wire["untraced_grants"] = max(0, archive["grants"] - len(trace))
-    post_timeout_recovery = None
-    if archive_timeout is not None:
-        # The canceled refresh can withdraw availability despite healthy
-        # transport at the deadline. Observe the same cohort autonomously,
-        # without restarting the failed archive or altering its frozen costs.
-        snapshot = relay.data
-        expected = set(snapshot.capabilities) | set(snapshot.configuration)
-        owner = snapshot.controller, snapshot.changeset
-        recovery_before = performance_counters()
-        recovery_started = time.monotonic()
-        await await_native_control_recovery(relay, expected)
-        assert (relay.data.controller, relay.data.changeset) == owner
-        health = relay.api.parameter_transport_health()
-        for key in ("failed_sessions", "release_failures"):
-            assert health[key] == archive_timeout["transport"][key], health
-        assert not health["consecutive_transport_failures"], health
-        post_timeout_recovery = {
-            **performance_delta(recovery_before, recovery_started),
-            "controls": len(expected),
-        }
-        print(
-            "PREDECESSOR_POST_TIMEOUT_RECOVERY " + json.dumps(post_timeout_recovery),
-            flush=True,
-        )
     assert relay.last_update_success
     assert relay._configuration_catalog().matches(ADDRESS, CHANGESET)
     controls = set(relay.data.capabilities) | set(relay.data.configuration)
@@ -11661,9 +11604,7 @@ async def paired_performance(
         "startup": startup,
         "capture_ready": capture_ready,
         "archive": archive,
-        "archive_status": "deadline_exceeded" if archive_timeout else "complete",
-        "archive_timeout": archive_timeout,
-        "post_timeout_recovery": post_timeout_recovery,
+        "archive_status": "complete",
         "archive_wire": archive_wire,
         "initialized": initialized,
         "controls": sorted(controls),

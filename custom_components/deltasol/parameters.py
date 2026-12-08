@@ -675,6 +675,8 @@ def equivalent_packet_groups(known):
     """Exact protocol-10 spellings, not similar display names or values."""
     groups = {}
     for key, endpoint in known.items():
+        if key in groups:
+            continue
         alternate = http_route_alias(key, endpoint)
         if (
             alternate is None
@@ -1528,7 +1530,12 @@ class RelayDiscovery:
     def invalidate_relay(self, unique_id, dependents):
         """Withdraw only the uncertain relay and its dependent settings."""
         return replace(
-            self.invalidate_configuration(dependents),
+            self,
+            configuration={
+                uid: cap
+                for uid, cap in self.configuration.items()
+                if cap.setting.name not in dependents
+            },
             capabilities={
                 uid: cap for uid, cap in self.capabilities.items() if uid != unique_id
             },

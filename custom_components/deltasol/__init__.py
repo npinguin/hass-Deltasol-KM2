@@ -1672,6 +1672,7 @@ def telemetry_fallback_candidates(previous, current, stale, controller):
     historical = {key: endpoint for key, (endpoint, _) in previous.items()}
     known = {**historical, **current}
     groups = {}
+    native_routes = {}
     for key, endpoint in historical.items():
         binding = profile.telemetry_binding(key, endpoint, controller)
         route = http_field_identity(key, endpoint)
@@ -1682,23 +1683,34 @@ def telemetry_fallback_candidates(previous, current, stale, controller):
             and profile.telemetry_route_role(binding, route[0].address) == "heat_meter"
         ):
             groups.setdefault(binding, []).append(key)
+            native_routes.setdefault(route, set()).add(binding)
+    if not groups:
+        return tuple(sorted(set(candidates)))
+
+    # Reuse exact route and binding evidence across all meter properties.
+    # Current metadata wins over historical metadata, including conflicts.
+    related_routes = {binding: set(keys) for binding, keys in groups.items()}
+    bindings = {}
+    for key, endpoint in known.items():
+        route = http_field_identity(key, endpoint)
+        binding = profile.telemetry_binding(key, endpoint, controller)
+        bindings[key] = binding
+        for related in native_routes.get(route, ()):
+            related_routes[related].add(key)
+        if binding in related_routes:
+            related_routes[binding].add(key)
+
+    equivalent = None
     for binding, keys in groups.items():
         owner = find_device(fresh_inventory, binding[0])
         if owner is None or owner.serial != controller.serial:
             continue
         # A conflicting current route must not be hidden by an alternative.
-        routes = set(keys)
-        native_routes = {http_field_identity(key, historical[key]) for key in keys}
-        for key, endpoint in known.items():
-            if (
-                http_field_identity(key, endpoint) in native_routes
-                or profile.telemetry_binding(key, endpoint, controller) == binding
-            ):
-                routes.add(key)
+        routes = related_routes[binding]
         if any(
             key in current
             and (
-                profile.telemetry_binding(key, current[key], controller) != binding
+                bindings[key] != binding
                 or current[key].bus_dest != historical.get(key, current[key]).bus_dest
                 or (
                     type(current[key].value) in (int, float)
@@ -1711,7 +1723,8 @@ def telemetry_fallback_candidates(previous, current, stale, controller):
         # Only exact spellings of a single route are interchangeable. A
         # different native route claiming the property needs separate proof.
         if len(routes) > 1:
-            equivalent = equivalent_packet_groups(known)
+            if equivalent is None:
+                equivalent = equivalent_packet_groups(known)
             if set(equivalent.get(keys[0], ())) != routes:
                 continue
         candidates.append(min(keys))
