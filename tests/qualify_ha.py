@@ -9457,6 +9457,8 @@ async def await_native_control_recovery(
             {
                 "missing": sorted(expected - live),
                 "current": relay.last_update_success,
+                "last_exception": repr(relay.last_exception),
+                "live_controls": len(live),
                 "control_recovery": getattr(relay, "_control_recovery", False),
                 "pending_relays": sorted(relay._pending_relay_recovery),
                 "pending_properties": sorted(relay._pending_names),
@@ -10947,6 +10949,7 @@ async def native_priority_control_recovery(hass, entry, registry, uid):
                     scope and scope.control_recovery and not scope.rotate_inventory
                     for scope in scopes
                 )
+                cohort_ready = time.monotonic() - started
                 native_sibling = hass.states.get(sibling)
                 assert native_sibling.state == "Auto", native_sibling
                 assert (
@@ -10968,6 +10971,7 @@ async def native_priority_control_recovery(hass, entry, registry, uid):
                     "hold": True,
                 }
                 await set_mode(manual, "Auto")
+                auto_complete = time.monotonic() - started
                 assert Peer.post_write_renewal["renewed"] == 0
                 assert Peer.packet_timestamp == packet_before
                 assert Peer.writes == mutations[0] + 1
@@ -10999,6 +11003,9 @@ async def native_priority_control_recovery(hass, entry, registry, uid):
                     "NATIVE_CONTRACT priority control recovery PASS "
                     f"uid={uid} failures={failure_count} "
                     f"first={first_control:.2f}s "
+                    f"cohort_ready={cohort_ready:.2f}s "
+                    f"auto_action={auto_complete - cohort_ready:.2f}s "
+                    f"http_and_refresh={time.monotonic() - started - auto_complete:.2f}s "
                     f"command_ready={time.monotonic() - started:.2f}s",
                     flush=True,
                 )

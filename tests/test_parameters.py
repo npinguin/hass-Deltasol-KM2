@@ -8527,6 +8527,111 @@ class ParameterTests(unittest.TestCase):
             )
         self.session.write_verified.assert_not_called()
 
+    def test_warm_bootstrap_restores_native_seed_before_optional_inventory(self):
+        c = parameters_configuration
+        seed = c.Setting("Display", 100, "Display", "switch", True)
+        static = replace(
+            seed,
+            name="Static",
+            index=200,
+            dependencies=(c.Dependency("Mode", 400, (1,)),),
+        )
+        operating = replace(static, name="HC1_Betriebsart", index=300)
+        unseen = replace(static, name="Later", index=500)
+        profile = replace(
+            parameters.PROFILES[0], settings=(seed, static, operating, unseen)
+        )
+        catalog = object()
+        self.session.read.return_value = profile.configuration_changeset
+        self.values.update(
+            {
+                seed.name: (seed.index, 0),
+                static.name: (static.index, 0),
+                operating.name: (operating.index, 0),
+                "Mode": (400, 1),
+            }
+        )
+        with (
+            patch.object(parameters, "PROFILES", (profile,)),
+            patch.object(
+                parameters.ControllerProfile,
+                "settings_for",
+                return_value=profile.settings,
+            ),
+        ):
+            prior = self.api.discover(telemetry(), catalog=catalog)
+            names = {
+                cap.setting.name: uid for uid, cap in prior.configuration.items()
+            }
+            self.assertEqual(set(names), {seed.name, static.name, operating.name})
+            self.assertTrue(prior.capabilities)
+            historical = replace(
+                prior,
+                capabilities={},
+                configuration={},
+                observation_times={},
+                retained_relays={
+                    uid: prior.last_observation(uid) for uid in prior.capabilities
+                },
+                retained_settings={
+                    uid: prior.last_observation(uid) for uid in prior.configuration
+                },
+            )
+            self.values.update(
+                {setting.name: (setting.index, 1) for setting in profile.settings}
+            )
+            self.session.read_parameter_observations.reset_mock()
+            ready = self.api.discover(
+                telemetry(), catalog=catalog, previous=historical
+            ).reconcile(historical)
+            self.assertEqual(ready.capabilities.keys(), prior.capabilities.keys())
+            self.assertEqual(
+                set(ready.configuration), {names[seed.name], names[operating.name]}
+            )
+            self.assertTrue(all(cap.raw == 1 for cap in ready.configuration.values()))
+            self.assertEqual(
+                ready.last_observation(names[static.name]),
+                historical.last_observation(names[static.name]),
+            )
+            calls = self.session.read_parameter_observations.call_args_list
+            self.assertFalse(any(static.name in call.args[1] for call in calls))
+            self.assertFalse(any(unseen.name in call.args[1] for call in calls))
+            demand = ready.restoration_read_names(
+                first_attempt=True,
+                inventory=parameters.device_inventory(telemetry()),
+                catalog=catalog,
+            )
+            self.assertEqual(demand, {static.name})
+            restored = self.api.discover(
+                telemetry(),
+                catalog=catalog,
+                previous=ready,
+                scope=parameters.RefreshScope(names=frozenset(demand)),
+            ).reconcile(ready)
+            self.assertEqual(restored.configuration[names[static.name]].raw, 1)
+            self.assertGreater(
+                restored.last_observation(names[static.name])[1],
+                historical.last_observation(names[static.name])[1],
+            )
+            for _ in range(8):
+                discovered = self.api.discover(
+                    telemetry(),
+                    catalog=catalog,
+                    previous=restored,
+                    scope=parameters.RefreshScope(rotate_inventory=True, routine=True),
+                ).reconcile(restored)
+                restored = discovered
+                if any(
+                    cap.setting.name == unseen.name
+                    for cap in restored.configuration.values()
+                ):
+                    break
+            self.assertEqual(
+                {cap.setting.name for cap in restored.configuration.values()},
+                {setting.name for setting in profile.settings},
+            )
+            self.session.write_verified.assert_not_called()
+
     def test_native_inventory_checkpoint_restores_only_historical_controls(self):
         self.session.read.return_value = 0x2734DABC
         self.values["AutoSommerWinterzeit"] = (56, 1)

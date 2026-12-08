@@ -4550,8 +4550,26 @@ class RelayParameters:
             # independently checks live conditions and identity.
             contracts = observed_contracts(contracts)
             selected_names = scheduled_setting_names(contracts, effective_hints)
+            # A restored exact layout contains historical scheduling evidence,
+            # not live controls. Revalidate the established operating/context
+            # seed before returning native readiness; a broad catalogue scan
+            # must not delay the first released relay observation. The existing
+            # restoration planner reads the remaining known settings, while
+            # ordinary inventory discovery admits previously unknown properties.
+            warm_bootstrap = (
+                previous is not None
+                and previous.controller == controller
+                and previous.profile == profile
+                and previous.changeset == changeset
+                and not previous.capabilities
+                and not previous.configuration
+                and (previous.retained_relays or previous.retained_settings)
+            )
+            read_names = (
+                previous.recovery_setting_names() if warm_bootstrap else selected_names
+            )
             settings = tuple(
-                setting for setting in contracts if setting.name in selected_names
+                setting for setting in contracts if setting.name in read_names
             )
             # Only freshly observed, exact selectors can explain omitted
             # contracts. Older hints guide scheduling, not quality claims.
