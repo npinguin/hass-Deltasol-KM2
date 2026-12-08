@@ -6236,9 +6236,7 @@ class ParameterTests(unittest.TestCase):
             partial.retained_relays[M1_UID],
             (first.capabilities[M1_UID], first.observed_at),
         )
-        self.assertEqual(
-            partial.retained_settings[uid], (setting, first.observed_at)
-        )
+        self.assertEqual(partial.retained_settings[uid], (setting, first.observed_at))
         self.assertNotIn(uid, partial.configuration)
         self.assertFalse(first.retained_relays)
         self.values[M1_SPEED] = (2169, 1)
