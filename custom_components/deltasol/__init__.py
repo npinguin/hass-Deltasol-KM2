@@ -4998,7 +4998,9 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                     )
                     rotate = full_due and inventory_admitted
                     hardware_only = (
-                        inventory_admitted and not full_due and previous.hardware_pending
+                        inventory_admitted
+                        and not full_due
+                        and previous.hardware_pending
                     )
                     disabled = disabled_settings(previous)
                     resumed = {

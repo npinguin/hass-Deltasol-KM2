@@ -675,9 +675,7 @@ class DeltasolApi:
                 "invalid_response",
             )
         return (
-            result["status"] in retryable
-            and attempts < 3
-            and monotonic() >= retry_at
+            result["status"] in retryable and attempts < 3 and monotonic() >= retry_at
         )
 
     @property
