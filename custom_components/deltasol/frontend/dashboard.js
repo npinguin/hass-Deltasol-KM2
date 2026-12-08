@@ -1653,14 +1653,15 @@ class ResolDashboard extends HTMLElement {
       const technical=this.tab==="engineering";
       const header='<div class="toolbar"><div class="grow"><h2>'+escape(this.objectTitle(asset))+'</h2>'+(technical?'<small>'+available+' / '+monitored.length+' '+escape(this.t("available"))+'</small>':"")+'</div>'+(this.object?"":'<button data-object="'+escape(asset.id)+'">'+escape(this.t("details"))+'</button>')+'</div>';
 
+      const measurementNotice=asset.object_kind&&!["settings","engineering","outputs"].includes(this.tab)&&!rows.some(row=>row.depth==="status")?'<p class="subtle-note">'+escape(this.t("unconfirmed"))+'</p>':"";
       if(this.tab==="overview"&&!this.object){
         const prominent=[...new Set([...this.prominentRows(rows),...rows.filter(row=>row.depth==="controls")])];
-        return '<article class="card">'+header+prominent.map(row=>this.detail(row,row.depth==="controls")).join("")+'</article>';
+        return '<article class="card">'+header+measurementNotice+prominent.map(row=>this.detail(row,row.depth==="controls")).join("")+'</article>';
       }
       const ordinary=this.tab!=="settings"&&this.tab!=="engineering"&&this.tab!=="outputs";
       const settingsLink=ordinary&&this.current()?.settings&&asset.capabilities.some(row=>row.depth==="settings"||row.linked_program)?'<button data-object-settings="'+escape(asset.id)+'">'+escape(this.t("domain_settings"))+'</button>':"";
       const scheduleLink=ordinary&&!this.object&&rows.some(row=>row.linked_program)?'<button data-object="'+escape(asset.id)+'">'+escape(this.t("domain_schedule"))+'</button>':"";
-      return '<article class="card">'+header+(this.tab==="outputs"?this.outputRows(rows):ordinary?this.objectDetail(rows,!this.object&&this.tab!=="energy"):technical?this.technicalDetails(rows,asset):rows.map(row=>this.detail(row,row.depth!=="status")).join(""))+(this.object?this.relationView(asset):"")+settingsLink+scheduleLink+'</article>';
+      return '<article class="card">'+header+measurementNotice+(this.tab==="outputs"?this.outputRows(rows):ordinary?this.objectDetail(rows,!this.object&&this.tab!=="energy"):technical?this.technicalDetails(rows,asset):rows.map(row=>this.detail(row,row.depth!=="status")).join(""))+(this.object?this.relationView(asset):"")+settingsLink+scheduleLink+'</article>';
     }).filter(Boolean);
     return cards.length?'<div class="grid">'+cards.join("")+'</div>':this.tab==="settings"&&this.weekPrograms().length?"":'<p class="muted">'+escape(this.t("empty"))+'</p>';
   }
