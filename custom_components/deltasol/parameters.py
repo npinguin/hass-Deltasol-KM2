@@ -5177,19 +5177,25 @@ class RelayParameters:
                 requested=requested,
                 reasons=reasons,
             ).get(capability.unique_id)
-            if current is None and reasons is not None:
-                # Missing selectors are not proof that competing contracts
-                # are absent. Withdraw only on positive live disproof.
-                if setting.name in inactive_contracts(alternatives, values) or (
-                    reasons.get(setting.name) == "inactive"
-                    and all(
-                        candidate in candidates or candidate.inactive(values)
-                        for candidate in alternatives
+            # Missing selectors are not proof that competing contracts
+            # are absent. Withdraw only on positive live disproof.
+            if (
+                current is None
+                and reasons is not None
+                and (
+                    setting.name in inactive_contracts(alternatives, values)
+                    or (
+                        reasons.get(setting.name) == "inactive"
+                        and all(
+                            candidate in candidates or candidate.inactive(values)
+                            for candidate in alternatives
+                        )
                     )
-                ):
-                    raise ConfigurationConstraintRejected(
-                        "Configuration parameter is no longer supported", inactive=True
-                    )
+                )
+            ):
+                raise ConfigurationConstraintRejected(
+                    "Configuration parameter is no longer supported", inactive=True
+                )
             return current
 
         # Hold the existing owner lock across both sessions. Never retry a save
