@@ -7663,6 +7663,26 @@ async def representative_refresh(hass, entry, registry, directory, button):
             assert full_sessions > 0, full_sessions
             assert len(relay.data.configuration) >= 184, len(relay.data.configuration)
             assert relay._configuration_catalog().matches(ADDRESS, CHANGESET)
+            # Inspect the actual HA discovery entity, not a reconstruction of
+            # the controller profile. The independent peer supplies A1's role.
+            discovery = registry.async_get_entity_id(
+                "sensor", "deltasol", f"{entry.entry_id}_configuration_discovery_status"
+            )
+            assert discovery, "Missing native hardware discovery entity"
+            hardware = hass.states.get(discovery).attributes["hardware_discovery"]
+            coverage = hardware["hardware_coverage"]
+            assert coverage["inputs"]["definitions_verified"] == 279, coverage
+            assert coverage["inputs"]["read_candidates_verified"] == 134, coverage
+            assert coverage["outputs"]["expected"] == 49, coverage
+            assert coverage["modules"]["expected"] == 10, coverage
+            assert coverage["inputs"]["attempted"] > 0, coverage
+            analog = hardware["output_registry"]["analog/A1"]
+            assert analog["status"] == "read" and analog["raw_role"] == 7, analog
+            assert analog["physical_port"] == "output/A", analog
+            assert analog["observed_at"], analog
+            assert hardware["input_registry"]["virtual/Hk1"]["physical_port"] is None
+            assert hardware["output_registry"]["virtual/R1"]["physical_address"] is None
+            print(f"NATIVE_HARDWARE_DISCOVERY {coverage}", flush=True)
             activity = entity("Anlage_Wf1_Aktiviert_Modus")
             heating = entity("Heizung_Heizkreis1_Betriebsart")
             circulation = entity("Heizung_Wf1_Aktiviert_Modus")

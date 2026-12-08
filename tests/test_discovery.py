@@ -4701,6 +4701,69 @@ class DiscoveryTests(unittest.TestCase):
         )
 
     @unittest.skipUnless(os.environ.get("RPT_ARCHIVE"), "real archive not provided")
+    def test_complete_native_hardware_rotation_uses_each_first_pass_word_once(self):
+        parameters = importlib.import_module(f"{PACKAGE}.parameters")
+        parsed = catalog.load_catalog(os.environ["RPT_ARCHIVE"])
+        profile = parameters.PROFILES[0]
+        inputs = {
+            name: row[1]
+            for name, row in profile.native_input_registry(parsed).items()
+            if row[4] is not None
+        }
+        outputs = {
+            name: index
+            for name, index, _, _ in profile.native_output_registry().values()
+        }
+        expected = inputs | outputs
+        self.assertEqual((len(inputs), len(outputs), len(expected)), (134, 49, 183))
+        observed = set()
+        session = MagicMock(post_write_recovery=False)
+        refused = "Sensor_Virtuell_Hk1_Status"
+
+        def read(_address, names, _changeset, **_kwargs):
+            self.assertLessEqual(len(names), parameters.HARDWARE_ROLES_PER_REFRESH)
+            self.assertFalse(observed.intersection(names))
+            self.assertEqual(names, {name: expected[name] for name in names})
+            observed.update(names)
+            return {
+                name: vbus.ParameterObservation(
+                    index,
+                    None if name == refused else 0,
+                    "read_refused" if name == refused else "read",
+                )
+                for name, index in names.items()
+            }
+
+        session.read_parameter_observations.side_effect = read
+        snapshot = None
+        for _ in range(ceil(len(expected) / parameters.HARDWARE_ROLES_PER_REFRESH)):
+            hardware = parameters.read_hardware_registry(
+                session, profile, profile.configuration_changeset, parsed, snapshot
+            )
+            snapshot = parameters.RelayDiscovery(profile, {}, {}, **hardware)
+        self.assertEqual(observed, expected.keys())
+        self.assertEqual(len(snapshot.input_roles), 134)
+        self.assertEqual(len(snapshot.output_roles), 49)
+        self.assertEqual(snapshot.input_roles[refused][0].status, "read_refused")
+        self.assertEqual(session.read_parameter_observations.call_count, 31)
+        session.write_verified.assert_not_called()
+
+        # Completion is not a permanent monitoring stop; the next turn renews
+        # only its selected observations, preserving all other timestamps.
+        observed.clear()
+        renewed = parameters.read_hardware_registry(
+            session, profile, profile.configuration_changeset, parsed, snapshot
+        )
+        self.assertEqual(len(observed), 6)
+        for name, record in snapshot.input_roles.items():
+            if name not in observed:
+                self.assertEqual(renewed["input_roles"][name], record)
+        for slot, record in snapshot.output_roles.items():
+            if profile.native_output_registry()[slot][0] not in observed:
+                self.assertEqual(renewed["output_roles"][slot], record)
+        session.write_verified.assert_not_called()
+
+    @unittest.skipUnless(os.environ.get("RPT_ARCHIVE"), "real archive not provided")
     def test_exact_vendor_archive(self):
         parsed = catalog.load_catalog(os.environ["RPT_ARCHIVE"])
         self.assertEqual(parsed.digest, catalog.BX_PLUS_SHA256)

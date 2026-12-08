@@ -1811,23 +1811,37 @@ def read_hardware_registry(session, profile, changeset, catalog, previous=None):
     )
     outputs = profile.native_output_registry() if profile.native_output_registry else {}
 
-    def turn(keys, cursor, count):
+    pending_inputs = inputs.keys() - result["input_roles"].keys()
+    pending_outputs = outputs.keys() - result["output_roles"].keys()
+    if not pending_inputs and not pending_outputs:
+        # Once the first pass completes, keep the ordinary periodic rotation.
+        pending_inputs, pending_outputs = inputs.keys(), outputs.keys()
+
+    def turn(keys, cursor, count, pending):
         keys = tuple(keys)
         if not keys:
             return (), 0
-        count = min(count, len(keys))
-        return (
-            tuple(keys[(cursor + offset) % len(keys)] for offset in range(count)),
-            (cursor + count) % len(keys),
-        )
+        cursor %= len(keys)
+        ordered = keys[cursor:] + keys[:cursor]
+        selected = tuple(key for key in ordered if key in pending)[:count]
+        if selected:
+            cursor = (keys.index(selected[-1]) + 1) % len(keys)
+        return selected, cursor
 
+    # Finish the first observation of each registry before renewing evidence.
+    # Share the existing total budget when either registry has less work.
+    input_count = max(
+        HARDWARE_ROLES_PER_REFRESH // 2,
+        HARDWARE_ROLES_PER_REFRESH - len(pending_outputs),
+    )
     selected_inputs, result["input_cursor"] = turn(
-        inputs, result["input_cursor"], HARDWARE_ROLES_PER_REFRESH // 2
+        inputs, result["input_cursor"], input_count, pending_inputs
     )
     selected_outputs, result["output_cursor"] = turn(
         outputs,
         result["output_cursor"],
         HARDWARE_ROLES_PER_REFRESH - len(selected_inputs),
+        pending_outputs,
     )
     expected = {
         **{outputs[slot][0]: outputs[slot][1] for slot in selected_outputs},
