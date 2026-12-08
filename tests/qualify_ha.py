@@ -2461,6 +2461,7 @@ async def qualify_native_browser(
                                 Peer.packet_timestamp,
                                 Peer.snapshot_timestamp,
                                 Peer.all_packet_timestamps,
+                                Peer.module_packet_timestamp,
                             )
                             mutations = (Peer.writes, Peer.saves, Peer.bulk_saves)
                             relay_key = "M1_R1" if module_relay else "R4"
@@ -2517,6 +2518,14 @@ async def qualify_native_browser(
                                     ), "No held offer at independent peer"
                                     assert await panel(f"return !!({busy});")
                                     Peer.snapshot_timestamp += 55
+                                    if module_relay:
+                                        # Independent direct EM1 presence stays
+                                        # current while controller HTTP is held.
+                                        # The native negative case separately
+                                        # proves stale-only admission is denied.
+                                        Peer.module_packet_timestamp = (
+                                            Peer.snapshot_timestamp
+                                        )
                                     await asyncio.wait_for(
                                         telemetry.async_refresh(), timeout=3
                                     )
@@ -2571,6 +2580,10 @@ async def qualify_native_browser(
                                 # target identity admits a second real command.
                                 assert Peer.post_write_renewal["renewed"] == 0
                                 Peer.snapshot_timestamp += 55
+                                if module_relay:
+                                    Peer.module_packet_timestamp = (
+                                        Peer.snapshot_timestamp
+                                    )
                                 await telemetry.async_refresh()
                                 packet_before = Peer.packet_timestamp
                                 assert await panel(
@@ -2592,6 +2605,7 @@ async def qualify_native_browser(
                                 ) == (mutations[0] + 2, mutations[1], mutations[2])
                                 assert getattr(Peer, sibling_attribute) == sibling_mode
                                 assert Peer.post_write_renewal["renewed"] == 0
+                                Peer.module_packet_timestamp = None
                                 Peer.post_write_renewal["hold"] = False
                                 await telemetry.async_refresh()
                                 await telemetry.async_refresh()
@@ -2611,6 +2625,7 @@ async def qualify_native_browser(
                                     Peer.packet_timestamp,
                                     Peer.snapshot_timestamp,
                                     Peer.all_packet_timestamps,
+                                    Peer.module_packet_timestamp,
                                 ) = original_packets
                                 await telemetry.async_refresh()
                     else:
