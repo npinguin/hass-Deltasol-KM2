@@ -27,11 +27,14 @@ function journey(){
     {entity_id:"button.discovery",name:"Discovery",section:"overview",depth:"engineering",kind:"button",control:true},
     {entity_id:"number.solar",name:"Solar store 1 target temperature",section:"solar",depth:"settings",kind:"number",control:true},
     {entity_id:"number.dhw",name:"Heating function 2 loading on temperature",section:"hot_water",depth:"settings",kind:"number",control:true},
-    {entity_id:"sensor.yield",name:"Heat yield",section:"energy",depth:"status",kind:"sensor",role:"energy"}
+    {entity_id:"sensor.yield",name:"Heat yield",section:"energy",depth:"status",kind:"sensor",role:"energy"},
+    {entity_id:"select.relay",name:"Pump mode",renamed:true,section:"outputs",depth:"controls",kind:"select",role:"relay_mode",output_number:1,control:true},
+    {entity_id:"sensor.output",name:"Pump",renamed:true,section:"outputs",depth:"status",kind:"sensor",role:"actual_speed",output_number:1},
+    {entity_id:"select.relay2",name:"Return",renamed:true,section:"outputs",depth:"controls",kind:"select",role:"relay_mode",output_number:2,control:true}
   ];
   let admin=true,engineering=true,delayedAction=null;
   let coverage={total:16,attempted:16,observed:12,unresolved:3,refused:1,layout_mismatch:0,pending:0};
-  let hass={language:"en",themes:{darkMode:getComputedStyle(document.body).getPropertyValue("--primary-text-color").trim()==="white"},states:{"sensor.temp":state("42",{unit_of_measurement:"°C"}),"select.mode":state("Auto",{options:["Auto","Off"]}),"text.week":state("08:00-10:00"),"button.discovery":state("unknown"),"number.solar":state("60",{min:30,max:85,step:1,unit_of_measurement:"°C"}),"number.dhw":state("45",{min:10,max:80,step:1,unit_of_measurement:"°C"}),"sensor.yield":state("1200",{unit_of_measurement:"Wh"})},callWS:async request=>{
+  let hass={language:"en",themes:{darkMode:getComputedStyle(document.body).getPropertyValue("--primary-text-color").trim()==="white"},states:{"sensor.temp":state("42",{unit_of_measurement:"°C"}),"select.mode":state("Auto",{options:["Auto","Off"]}),"text.week":state("08:00-10:00"),"button.discovery":state("unknown"),"number.solar":state("60",{min:30,max:85,step:1,unit_of_measurement:"°C"}),"number.dhw":state("45",{min:10,max:80,step:1,unit_of_measurement:"°C"}),"sensor.yield":state("1200",{unit_of_measurement:"Wh"}),"select.relay":state("Auto",{options:["Auto","Off","On"]}),"sensor.output":state("100",{unit_of_measurement:"%",freshness:"stale_last_known",source:"http",observed_at:"2026-12-08T09:00:00Z"}),"select.relay2":state("Auto",{options:["Auto","Off","On"]})},callWS:async request=>{
     calls.push(request);
     if(request.type==="brands/access_token")return {token:"test-brand"};
     if(request.type.endsWith("/list"))return structuredClone([{id:"one",name:"System 1",settings:admin,engineering:admin&&engineering,health:{telemetry:true,parameter_access:true,catalogue:true,selector_coverage:coverage,checkpoint:"checkpoint_incompatible"},objects:[{id:"native",name:"RESOL Arrangement function 1",object_kind:"solid_fuel",object_number:1,capabilities:rows.filter(row=>admin||row.depth!=="engineering"&&row.depth!=="settings")}]},{id:"two",name:"System 2",settings:admin,engineering:false,objects:[]}]);
@@ -77,9 +80,17 @@ function journey(){
     check(root.textContent.includes("Gateway connected"),"Missing understandable connection status");
     check(!root.textContent.includes("Historical discovery needs attention; live capabilities are checked separately."),"Technical checkpoint leaked into overview");
     check(!root.textContent.includes("16 / 16"),"Technical discovery counts leaked into overview");
-    check(root.textContent.includes("Daily controls"),"Missing resident daily controls");
-    check(root.querySelector('[data-input="select.mode"]'),"Daily mode control not reachable");
-    check(root.textContent.includes("No current attention items among the visible operational capabilities."),"Missing operational attention summary");
+    check(root.querySelectorAll('[data-input="select.mode"]').length===1,"Daily mode control missing or duplicated");
+    check(!root.textContent.includes("No current attention items among the visible operational capabilities."),"Normal operation has unnecessary attention text");
+    click('[data-tab="outputs"]');
+    const groups=root.querySelectorAll(".relay-group");
+    check(groups.length===2,"Missing functional relay groups");
+    check(groups[0].querySelector('[data-inspect="select.relay"]')&&groups[0].querySelector('[data-inspect="sensor.output"]'),"Mode and output not grouped");
+    check(groups[0].textContent.includes("100 %")&&groups[0].textContent.includes("Last known"),"Retained output not explicit");
+    check(!groups[0].querySelector("[data-observed]"),"Routine observation timestamps clutter relay view");
+    check(getComputedStyle(groups[0].querySelector(".entity-row")).borderBottomWidth==="0px","Divider inside relay group");
+    check(getComputedStyle(groups[1]).borderTopWidth!=="0px","No divider between relays");
+    click('[data-tab="overview"]');
     // The host can deliver state and dashboard projection in either order.
     rows[0].availability="telemetry_unavailable";
     click("[data-refresh]");

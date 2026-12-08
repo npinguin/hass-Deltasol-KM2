@@ -90,6 +90,7 @@ test("administrator Settings and optional Engineering share same object",()=>{
 });
 test("observation timestamps update independently of displayed value markup",()=>{
   const p=model();
+  p.tab="engineering";
   const row=p.row("sensor.temperature");
   const node={dataset:{observed:row.entity_id},textContent:"",hidden:true};
   p.shadowRoot={querySelectorAll:()=>[node]};
@@ -371,7 +372,7 @@ test("delayed actions preserve native values and independent installation naviga
   const first=p.action(row,"Day");
   assert.ok(p.pending);assert.equal(p.value(row),p.optionLabel("Auto"));
   assert.ok(p.feedback().includes(p.t("working")));
-  assert.ok(p.routineControls().some(item=>item.row===row));
+  assert.equal((p.cards().match(/data-input="select.heating"/g)||[]).length,1);
   await p.action(row,"Day");assert.equal(requests.length,1);
   p.selectTab("heating");assert.equal(p.tab,"heating");
   p.change({target:{id:"installation",value:"two",dataset:{}}});
@@ -446,7 +447,8 @@ test("historical property value and time are explicit and never enable controls"
   const html=p.detail(row,true);
   assert.ok(html.includes("Laatst gekend"));
   assert.ok(html.includes(p.optionLabel("Auto")));
-  assert.ok(html.includes(new Date(row.last_observed_at).toLocaleString("nl")));
+  assert.ok(!html.includes(new Date(row.last_observed_at).toLocaleString("nl")));
+  assert.ok(html.includes(p.t("unavailable")));
   assert.ok(html.includes("disabled"));
   row.availability="inactive";
   assert.equal(p.value(row),"Functie niet actief");
@@ -485,7 +487,7 @@ test("attention is grouped by observed condition and gateway failure is not repe
   p._hass.states[row.entity_id].state="unavailable";
   assert.equal(p.attentionItems().length,1);
   assert.equal(p.attentionItems()[0].reason,"requirements_not_confirmed");
-  assert.ok(p.attentionView().includes("Controleer de geïnstalleerde functie"));
+  assert.ok(p.attentionView().includes(p.t("requirements_not_confirmed")));
   p.current().health.telemetry=false;
   row.availability="telemetry_unavailable";
   assert.equal(p.attentionItems().length,1);assert.equal(p.attentionItems()[0].reason,"telemetry_unavailable");
@@ -498,7 +500,8 @@ test("unprofiled controller shows measurements, not advanced faults or empty tab
   asset.capabilities=[p.row("sensor.temperature")];
   p.current().health={telemetry:true,parameter_access:false,parameter_current:false,generic_controller:true};
   assert.equal(p.attentionItems().length,0);
-  assert.ok(p.summary().includes(p.t("generic_controller")));
+  assert.ok(p.summary().includes(p.t("telemetry_ok")));
+  assert.ok(!p.summary().includes(p.t("generic_controller")));
   assert.ok(!p.summary().includes(p.t("parameter_pending")));
   assert.ok(!p.tabs().includes("heating"));
   assert.ok(!p.tabs().includes("energy"));
@@ -509,12 +512,13 @@ test("unprofiled controller shows measurements, not advanced faults or empty tab
 });
 test("daily controls only use currently permitted native capabilities",()=>{
   const p=model(true,true),asset=p.current().objects[0];asset.name="Heating";
-  assert.equal(p.routineControls().length,1);
-  assert.equal(p.routineControls()[0].row.entity_id,"select.heating");
-  p.row("select.heating").control=false;assert.equal(p.routineControls().length,0);
-  p.row("select.heating").control=true;p.row("select.heating").availability="parameter_unavailable";
-  assert.equal(p.routineControls().length,1);
-  p._hass.states["select.heating"].state="unavailable";assert.equal(p.routineControls().length,0);
+  const row=p.row("select.heating");
+  assert.equal((p.cards().match(/data-input="select.heating"/g)||[]).length,1);
+  row.control=false;assert.ok(!p.cards().includes('data-input="select.heating"'));
+  row.control=true;row.availability="parameter_unavailable";
+  assert.equal((p.cards().match(/data-input="select.heating"/g)||[]).length,1);
+  p._hass.states[row.entity_id].state="unavailable";
+  assert.ok(!p.allowed(row));assert.ok(p.cards().includes(p.t("unavailable")));
 });
 
 test("engineering separates live relay controls from captured values and reference evidence",()=>{
@@ -681,7 +685,7 @@ test("energy shows related sources and other measurements remain in overview",()
   assert.ok(!p.visibleRows(a).some(row=>row.entity_id==="sensor.temperature"));
   assert.ok(p.visibleRows(a,"overview").some(row=>row.entity_id==="sensor.temperature"));
   assert.ok(!p.visibleRows(a).some(row=>row.entity_id==="select.heating"));
-  assert.ok(p.cards().includes(p.t("energy_measurements")));
+  assert.ok(p.cards().includes("1200 Wh"));
   assert.ok(!p.cards().includes(p.t("other_measurements")));
   assert.ok(p.domainTask().includes(p.t("source_measurements")));
   assert.ok(p.cards().includes("1200 Wh"));
@@ -694,7 +698,7 @@ test("energy shows related sources and other measurements remain in overview",()
 test("functional views use existing controls and offer one scoped route to settings",()=>{
   const p=model(true,true),a=p.current().objects[0];a.name="Heating";
   p.tab="heating";
-  assert.ok(p.domainTask().includes(p.t("heating_task")));
+  assert.ok(!p.domainTask().includes(p.t("heating_task")));
   const html=p.cards();
   assert.equal((html.match(/data-input="select.heating"/g)||[]).length,1);
   assert.ok(html.includes('data-object-settings="device"'));
@@ -765,11 +769,36 @@ test("outputs remain visible without granting relay control and pending is not f
   assert.equal(p.attentionItems().length,0);
   p.tab="outputs";
   assert.ok(p.cards().includes("R1"));
+  assert.ok(p.cards().includes('class="relay-group"'));
   assert.ok(!p.cards().includes('data-input="select.relay"'));
   p._hass.states[relay.entity_id].state="Off";
   assert.ok(p.attentionItems().some(item=>item.reason==="override"));
   p.current().health.refresh_failed=true;
   assert.ok(p.attentionItems().some(item=>item.reason==="refresh_incomplete"));
+});
+test("relay presentation groups native mode and output and retains sensor freshness without alarm",()=>{
+  const p=model(true,true),asset=p.current().objects[0];
+  const mode={entity_id:"select.relay",kind:"select",name:"Pump mode",renamed:true,depth:"controls",section:"outputs",role:"relay_mode",output_number:1,control:true};
+  const speed={entity_id:"sensor.speed",kind:"sensor",name:"Pump",renamed:true,depth:"status",section:"outputs",role:"actual_speed",output_number:1};
+  const other={...mode,entity_id:"select.relay2",name:"Relay 2",output_number:2};
+  asset.capabilities.push(mode,speed,other);
+  p._hass.states[mode.entity_id]={state:"Auto",attributes:{options:["Auto","Off","On"]}};
+  p._hass.states[other.entity_id]={state:"Off",attributes:{options:["Auto","Off","On"]}};
+  p._hass.states[speed.entity_id]={state:"100",attributes:{unit_of_measurement:"%",freshness:"stale_last_known",source:"http",observed_at:"2026-12-08T09:00:00Z","Measurement status":"telemetry_unavailable"}};
+  p.tab="outputs";
+  const markup=p.cards();
+  assert.equal((markup.match(/class="relay-group"/g)||[]).length,2);
+  assert.equal((markup.match(/data-inspect="select.relay"/g)||[]).length,1);
+  assert.equal((markup.match(/data-inspect="sensor.speed"/g)||[]).length,1);
+  assert.ok(markup.indexOf('data-inspect="select.relay"')<markup.indexOf('data-inspect="sensor.speed"'));
+  assert.ok(markup.indexOf('data-inspect="sensor.speed"')<markup.indexOf('data-inspect="select.relay2"'));
+  assert.ok(markup.includes("100 % · "+p.t("last_known")));
+  assert.ok(!markup.includes("2026-12-08"));
+  assert.ok(!markup.includes("data-observed"));
+  assert.ok(!p.attentionItems().some(item=>item.rows.includes(speed)));
+  assert.ok(markup.includes('data-action="select.relay2"'));
+  p._hass.states[mode.entity_id].state="unavailable";
+  assert.ok(!p.allowed(mode));assert.ok(p.cards().includes(p.t("unavailable")));
 });
 test("configuration review is scoped and delegates only reviewed change tokens",async()=>{
   const p=model(true,true),row=p.row("select.heating");
