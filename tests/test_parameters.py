@@ -8560,9 +8560,7 @@ class ParameterTests(unittest.TestCase):
             ),
         ):
             prior = self.api.discover(telemetry(), catalog=catalog)
-            names = {
-                cap.setting.name: uid for uid, cap in prior.configuration.items()
-            }
+            names = {cap.setting.name: uid for uid, cap in prior.configuration.items()}
             self.assertEqual(set(names), {seed.name, static.name, operating.name})
             self.assertTrue(prior.capabilities)
             historical = replace(
