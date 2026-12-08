@@ -3079,6 +3079,7 @@ async def refresh_relay_modes(
         *arguments,
         **({"progressive": True} if progress else {}),
         **({"interrupt_on_failure": True} if interrupt_on_failure else {}),
+        **({"bootstrap": True} if initial and previous is not None and scope is None else {}),
     )
     result = None
     try:
@@ -3915,10 +3916,12 @@ class RelayParameters:
         catalog=None,
         previous=None,
         scope=None,
+        *,
+        bootstrap=False,
     ):
         """Run the same grant sequence synchronously for direct API callers."""
         batches = self.discovery_batches(
-            telemetry, configuration_hints, catalog, previous, scope
+            telemetry, configuration_hints, catalog, previous, scope, bootstrap=bootstrap
         )
         result = None
         try:
@@ -3948,6 +3951,7 @@ class RelayParameters:
         *,
         progressive=False,
         interrupt_on_failure=False,
+        bootstrap=False,
     ):
         """Plan successive dependency-complete grants for the existing owner."""
         inventory = device_inventory(telemetry)
@@ -4557,7 +4561,8 @@ class RelayParameters:
             # restoration planner reads the remaining known settings, while
             # ordinary inventory discovery admits previously unknown properties.
             warm_bootstrap = (
-                previous is not None
+                bootstrap
+                and previous is not None
                 and previous.controller == controller
                 and previous.profile == profile
                 and previous.changeset == changeset
@@ -4585,6 +4590,7 @@ class RelayParameters:
                         for setting in contracts
                         if setting.weekly_slot is None
                         and setting.name not in selected_names
+                        and setting.name not in read_names
                     ),
                     values,
                 ),

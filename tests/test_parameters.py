@@ -8580,7 +8580,7 @@ class ParameterTests(unittest.TestCase):
             )
             self.session.read_parameter_observations.reset_mock()
             ready = self.api.discover(
-                telemetry(), catalog=catalog, previous=historical
+                telemetry(), catalog=catalog, previous=historical, bootstrap=True
             ).reconcile(historical)
             self.assertEqual(ready.capabilities.keys(), prior.capabilities.keys())
             self.assertEqual(
@@ -8628,6 +8628,11 @@ class ParameterTests(unittest.TestCase):
                 {cap.setting.name for cap in restored.configuration.values()},
                 {setting.name for setting in profile.settings},
             )
+            # Explicit complete discovery retains its full semantics.
+            full = self.api.discover(
+                telemetry(), catalog=catalog, previous=historical
+            ).reconcile(historical)
+            self.assertEqual(full.configuration, restored.configuration)
             self.session.write_verified.assert_not_called()
 
     def test_native_inventory_checkpoint_restores_only_historical_controls(self):
