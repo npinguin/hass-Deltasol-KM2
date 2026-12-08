@@ -8285,7 +8285,8 @@ async def native_legacy_command_history(hass, entry, registry, excluded):
         await hass.async_block_till_done()
         assert float(hass.states.get(registered.entity_id).state) == endpoint.value
         assert (
-            hass.states.get(registered.entity_id).attributes["freshness"] == "stale_last_known"
+            hass.states.get(registered.entity_id).attributes["freshness"]
+            == "stale_last_known"
         )
         assert telemetry.telemetry_observations[key][1] == stamp
         assert telemetry.module_route_presence[key] == "not_observed"
@@ -8328,7 +8329,8 @@ async def native_legacy_command_history(hass, entry, registry, excluded):
         assert telemetry.telemetry_observations[key][1] == stamp
         assert float(hass.states.get(registered.entity_id).state) == endpoint.value
         assert (
-            hass.states.get(registered.entity_id).attributes["freshness"] == "stale_last_known"
+            hass.states.get(registered.entity_id).attributes["freshness"]
+            == "stale_last_known"
         )
         current = registry.async_get(registered.entity_id)
         assert current.unique_id == key and current.name == "Legacy command"
@@ -8911,7 +8913,8 @@ async def native_temperature_fallback(hass, entry, registry):
                 await relay.async_refresh()
                 assert float(hass.states.get(sensor).state) == 43
                 assert (
-                    hass.states.get(sensor).attributes["freshness"] == "stale_last_known"
+                    hass.states.get(sensor).attributes["freshness"]
+                    == "stale_last_known"
                 )
                 Peer.temperature_parent_vbus = live_raw
                 Peer.deny_http_data = True
@@ -10125,7 +10128,8 @@ async def native_failed_action_recovery(
                     await telemetry.async_refresh()
                     await await_native_control_recovery(relay, cohort)
             assert hass.states.get(entity_id).state == "On", (
-                hass.states.get(entity_id), logical_key
+                hass.states.get(entity_id),
+                logical_key,
             )
             packet_before = Peer.packet_timestamp
             await asyncio.wait_for(set_mode(entity_id, "Auto"), timeout=30)

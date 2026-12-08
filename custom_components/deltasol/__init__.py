@@ -2413,10 +2413,10 @@ class DeltasolTelemetryCoordinator(DataUpdateCoordinator):
         """Stable identity for the existing live VBus contract check."""
         if not self.last_update_success:
             return None
-        if (
-            getattr(capability, "registration_source", None)
-            == "activation_and_observed_module"
-            and not self._has_current_module_presence(capability)
+        if getattr(
+            capability, "registration_source", None
+        ) == "activation_and_observed_module" and not self._has_current_module_presence(
+            capability
         ):
             return None
         return identity_telemetry(

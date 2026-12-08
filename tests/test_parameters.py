@@ -12286,9 +12286,7 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
         # registration/changeset check; old or wrong-source packets may not.
         owner.action_telemetry = current
         key = inventory[capability.device][0]
-        _, (destination, _, command, _) = parameters.http_field_identity(
-            key, full[key]
-        )
+        _, (destination, _, command, _) = parameters.http_field_identity(key, full[key])
         packet = SimpleNamespace(
             source=capability.device.address,
             destination=destination,
@@ -12309,11 +12307,17 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertTrue(owner.has_action_identity(capability))
         owner.api.passive_broadcast_snapshot.return_value = (
-            1, 0, [(packet, 89.0, 1)], ()
+            1,
+            0,
+            [(packet, 89.0, 1)],
+            (),
         )
         self.assertFalse(owner.has_action_identity(capability))
         owner.api.passive_broadcast_snapshot.return_value = (
-            1, 0, [(packet, 99.0, 1)], ()
+            1,
+            0,
+            [(packet, 99.0, 1)],
+            (),
         )
         owner.data = current
         owner.observed_inventory = parameters.device_inventory(current)
