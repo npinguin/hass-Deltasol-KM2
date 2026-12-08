@@ -100,10 +100,22 @@ function journey(){
     publish("sensor.temp",state("42",{unit_of_measurement:"°C"}));
     await until(()=>query('[data-live-value="sensor.temp"]')?.textContent.includes("42 °C"),"Native recovery still hidden by stale projection");
     delete rows[0].availability;
-    publish("sensor.temp",state("unavailable"));
-    await until(()=>visible("Check the native source device."),"Missing actionable unavailable state");
-    publish("sensor.temp",state("42",{unit_of_measurement:"°C"}));
-    await until(()=>query('[data-live-value="sensor.temp"]')?.textContent.includes("42 °C"),"Native temperature did not recover");
+    // The new native contract retains the observation, not an outage state.
+    const observedAt="2026-12-08T09:00:00Z";
+    publish("sensor.temp",state("42",{unit_of_measurement:"°C",freshness:"stale_last_known",source:"http",observed_at:observedAt,"Measurement status":"field_missing"}));
+    await until(()=>query('[data-live-value="sensor.temp"]')?.textContent.includes("42 °C · Last known"),"Retained native observation missing");
+    check(!query(".attention-list"),"Routine stale measurement raised an attention warning");
+    let sourceInspected;
+    panel.addEventListener("hass-more-info",event=>{sourceInspected=event.detail.entityId;},{once:true});
+    click('[data-inspect="sensor.temp"]');
+    check(sourceInspected==="sensor.temp","Retained measurement lost native inspection");
+    publish("select.mode",state("unavailable",{options:["Auto","Off"]}));
+    await until(()=>query('[data-input="select.mode"]')?.disabled&&query('[data-inspect="select.mode"]')?.textContent.includes("Unavailable"),"Unavailable control not explicit or still actionable");
+    check(query('[data-apply="select.mode"]')?.disabled,"Unavailable control Apply not disabled");
+    publish("select.mode",state("Auto",{options:["Auto","Off"]}));
+    await until(()=>query('[data-input="select.mode"]')?.disabled===false,"Native control did not recover");
+    publish("sensor.temp",state("43",{unit_of_measurement:"°C",freshness:"fresh",source:"http",observed_at:"2026-12-08T09:00:01Z"}));
+    await until(()=>query('[data-live-value="sensor.temp"]')?.textContent==="43 °C","New native observation did not replace retained value");
     click('[data-tab="solar"]');
     check(root.textContent.includes("Solar store 1"),"Solar preference missing");
     click('[data-object-settings="native"]');
@@ -113,7 +125,7 @@ function journey(){
     check(!root.querySelector('[data-input="number.solar"]'),"Solar setting leaked into hot water");
     choose("#object","");
     click('[data-tab="energy"]');
-    check(root.textContent.includes("Energy and power"),"Heat yield group missing");
+    check(active("energy"),"Energy navigation missing");
     check(root.querySelector('[data-inspect="sensor.yield"]')&&visible("1200 Wh"),"Observed heat yield missing");
     check(!root.querySelector('[data-inspect="sensor.temp"]'),"Non-energy measurement leaked into energy");
     check(!root.querySelector('[data-input="select.mode"]'),"Unrelated heating control in energy view");
