@@ -642,6 +642,7 @@ class Peer:
     silent_offers = 0
     failed_release_sessions = 0
     sessions = 0
+    active_connections: ClassVar[set[tuple[str, int]]] = set()
     keep_connected = False
     grants = 0
     reads = 0
@@ -888,6 +889,7 @@ class VBusHandler(socketserver.StreamRequestHandler):
         Peer.sessions += 1
         self.granted = False
         self.keep_connected = Peer.keep_connected
+        Peer.active_connections.add(self.client_address)
         try:
             self.exchange()
         except (ConnectionResetError, BrokenPipeError):
@@ -897,6 +899,7 @@ class VBusHandler(socketserver.StreamRequestHandler):
                 raise
         finally:
             self._release_grant()
+            Peer.active_connections.discard(self.client_address)
             if Peer.paced_wire is not None:
                 Peer.paced_acquiring.clear()
 
@@ -9349,10 +9352,21 @@ async def keep_connected_lifecycle(
             assert actual == expected, (uid, expected, actual)
         return relay
 
-    # Exercise the explicit reconnect opt-out and the independent write
-    # reconnect contract. Own both successful idle gaps locally: the
-    # shortened idle expiry must exceed the optional read gap on every
-    # caller, not just when developer smoke happens to accelerate it.
+    async def retained_connection():
+        # Observe the independently authenticated peer socket, not an
+        # integration-private connection object. Allow its old handler to exit.
+        async with asyncio.timeout(3):
+            while len(Peer.active_connections) != 1:
+                await asyncio.sleep(0.05)
+        return next(iter(Peer.active_connections))
+
+    async def await_closed(connection):
+        async with asyncio.timeout(3):
+            while connection in Peer.active_connections:
+                await asyncio.sleep(0.05)
+
+    # Exercise the explicit reconnect opt-out and independent readback.
+    # Accelerate healthy grant pacing only; keep the actual socket lifecycle.
     # Production cadence is measured separately in scheduled_cadence.
     Peer.keep_connected = True
     try:
@@ -9360,7 +9374,6 @@ async def keep_connected_lifecycle(
             qualification_capture_filter(),
             patch("custom_components.deltasol.parameters.SESSION_GAP_SECONDS", 0.05),
             patch("custom_components.deltasol.DISCOVERY_BATCH_GAP_SECONDS", 0.02),
-            patch("custom_components.deltasol.parameters.SESSION_IDLE_SECONDS", 2.0),
         ):
             relay = await set_connection_mode(True)
             api = relay.api
@@ -9391,9 +9404,10 @@ async def keep_connected_lifecycle(
                     "connections": connections,
                     "reused": reused,
                 }
+                connection = await retained_connection()
                 relay = await set_connection_mode(False)
-                assert api._parameters._connection_session is None
-                assert not relay.api._parameters.keep_connected
+                await await_closed(connection)
+                assert not entry.options["keep_connected"]
                 before = relay.api.parameter_transport_health()
                 await refresh_with_budget(relay, "comparison reconnect inventory")
                 after = relay.api.parameter_transport_health()
@@ -9420,19 +9434,19 @@ async def keep_connected_lifecycle(
                 ):
                     return connection.read(ADDRESS, 0)
 
-            retained = api._parameters._connection_session
-            assert retained is not None and not Peer.owner.locked()
+            retained = await retained_connection()
+            assert not Peer.owner.locked()
             assert await asyncio.to_thread(independent_read) == CHANGESET
-            assert api._parameters._connection_session is retained
+            assert await retained_connection() == retained
             assert not Peer.owner.locked()
 
-            # Fault on a retained connection, not just on a fresh connection.
-            # The idle-expiry assertion needs a genuinely idle interval:
-            # ordinary operation can now reuse the socket before two seconds.
+            # A healthy legacy retained connection stays open until a fault,
+            # opt-out or unload (1.3.6 contract). Isolate the idle window from
+            # scheduled reads without modifying the transport policy.
             from datetime import timedelta
 
             with patch.object(
-                relay, "_next_refresh_interval", return_value=timedelta(seconds=10)
+                relay, "_next_refresh_interval", return_value=timedelta(seconds=20)
             ):
                 make_relay_observations_due(relay)
                 Peer.drop_relay_response = True
@@ -9440,39 +9454,33 @@ async def keep_connected_lifecycle(
                 assert not Peer.drop_relay_response
                 recovered = api.parameter_transport_health()
                 assert recovered["tcp_connections"] > after["tcp_connections"]
+                await await_closed(retained)
                 assert_parity(relay.data, live=True)
-                # Recovery deliberately schedules one more ordinary inventory
-                # refresh at the recovery interval, even when every control is
-                # already live. Complete that real refresh before testing idle
-                # socket expiry; a busy socket must not expire.
                 await refresh_with_budget(relay, "post-recovery inventory")
                 await hass.async_block_till_done()
-                assert relay.last_update_success
-                assert not getattr(relay, "_control_recovery", False)
-                assert not relay._pending_relay_recovery
-                assert relay.update_interval == timedelta(seconds=10)
                 assert_parity(relay.data, live=True)
-                idle_before = api.parameter_transport_health()
-                assert api._parameters._connection_session is not None
-                await asyncio.sleep(2.2)
-                idle_health = api.parameter_transport_health()
-                assert idle_health["sessions"] == idle_before["sessions"], (
-                    idle_before,
-                    idle_health,
-                )
-                assert api._parameters._connection_session is None
+                retained = await retained_connection()
+                idle_before = (Peer.sessions, Peer.grants)
+                # Exceed the previous ten-second idle expiry. No bus grant
+                # may be held or renewed merely to keep TCP connected.
+                await asyncio.sleep(11)
+                assert (Peer.sessions, Peer.grants) == idle_before
+                assert Peer.active_connections == {retained}
                 assert not Peer.owner.locked()
 
-            # Resume the normal coordinator cadence and prove reconnection
-            # after a real idle close before proceeding with native writes.
             make_relay_observations_due(relay)
-            await refresh_with_budget(relay, "reconnect after idle expiry")
-            reconnected = api.parameter_transport_health()
-            assert reconnected["tcp_connections"] > recovered["tcp_connections"]
+            before = api.parameter_transport_health()
+            await refresh_with_budget(relay, "reuse after idle interval")
+            after = api.parameter_transport_health()
+            assert after["sessions"] > before["sessions"]
+            assert after["tcp_connections"] == before["tcp_connections"]
+            assert after["reused_connections"] > before["reused_connections"]
+            assert await retained_connection() == retained
             assert_parity(relay.data, live=True)
 
             # Actual native persistent write and restoration, one save each.
-            # Independent write/readback TCP connections remain mandatory.
+            # The mutation may reuse TCP; post-save verification must use
+            # a different, positively released read-only grant and fresh TCP.
             daylight = registry.async_get_entity_id(
                 "switch",
                 "deltasol",
@@ -9482,7 +9490,7 @@ async def keep_connected_lifecycle(
             original = Peer.settings[56]
             for wanted in (1 - original, original):
                 before = api.parameter_transport_health()
-                saves = Peer.saves
+                saves, grants = Peer.saves, Peer.grants
                 await hass.services.async_call(
                     "switch",
                     "turn_on" if wanted else "turn_off",
@@ -9492,7 +9500,25 @@ async def keep_connected_lifecycle(
                 assert Peer.settings[56] == wanted and Peer.saves == saves + 1
                 assert hass.states.get(daylight).state == ("on" if wanted else "off")
                 after = api.parameter_transport_health()
-                assert after["tcp_connections"] >= before["tcp_connections"] + 2
+                count = after["sessions"] - before["sessions"]
+                assert count >= 2 and Peer.grants >= grants + 2
+                rows = after["recent_sessions"][-count:]
+                mutation = [
+                    pos for pos, row in enumerate(rows) if row["mutation_requests"]
+                ]
+                assert len(mutation) == 1, rows
+                pos = mutation[0]
+                assert pos + 1 < len(rows), rows
+                write, readback = rows[pos : pos + 2]
+                for row in (write, readback):
+                    assert row["success"] and row["release_confirmation"] in (
+                        "controller_offer",
+                        "controller_live_packet",
+                    ), rows
+                assert readback["mutation_requests"] == 0, rows
+                assert readback["read_requests"] > 0, rows
+                assert not readback["reused_connection"], rows
+                assert after["tcp_connections"] > before["tcp_connections"]
 
             # A fresh snapshot can make ordinary polling a no-op. Require
             # an actual read grant before testing retained-socket lifecycle.
@@ -9500,10 +9526,10 @@ async def keep_connected_lifecycle(
             before = api.parameter_transport_health()
             await refresh_with_budget(relay, "retained connection before unload")
             assert api.parameter_transport_health()["sessions"] > before["sessions"]
-            assert api._parameters._connection_session is not None
+            retained = await retained_connection()
             relay = await set_connection_mode(False)
-            assert api._parameters._connection_session is None
-            assert not relay.api._parameters.keep_connected
+            await await_closed(retained)
+            assert not entry.options["keep_connected"]
             before = relay.api.parameter_transport_health()
             await refresh_with_budget(relay, "reconnect mode initial inventory")
             await hass.async_block_till_done()
