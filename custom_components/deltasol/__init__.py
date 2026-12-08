@@ -4990,18 +4990,15 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                             )[1]
                         )
                     inventory_admitted = (
-                        not reserve
+                        (full_due or previous.hardware_pending)
+                        and not reserve
                         and not self._capture_waiting
                         and not (self.api.parameter_transport_health() or {}).get(
                             "post_write_recovery", False
                         )
                     )
                     rotate = full_due and inventory_admitted
-                    hardware_only = (
-                        inventory_admitted
-                        and not full_due
-                        and previous.hardware_pending
-                    )
+                    hardware_only = inventory_admitted and not full_due
                     disabled = disabled_settings(previous)
                     resumed = {
                         name
