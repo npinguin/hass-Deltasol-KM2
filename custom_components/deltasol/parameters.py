@@ -3922,7 +3922,12 @@ class RelayParameters:
     ):
         """Run the same grant sequence synchronously for direct API callers."""
         batches = self.discovery_batches(
-            telemetry, configuration_hints, catalog, previous, scope, bootstrap=bootstrap
+            telemetry,
+            configuration_hints,
+            catalog,
+            previous,
+            scope,
+            bootstrap=bootstrap,
         )
         result = None
         try:
