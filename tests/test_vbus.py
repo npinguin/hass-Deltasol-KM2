@@ -1799,8 +1799,14 @@ class VBusTests(unittest.TestCase):
                 if accepted:
                     self.assertEqual(session.discover_channels("test"), ())
                 else:
-                    with self.assertRaises(vbus.VBusError):
+                    with self.assertRaises(vbus.VBusGatewayError) as error:
                         session.discover_channels("test")
+                    expected = (
+                        "command_rejected"
+                        if reply.startswith(b"-")
+                        else "invalid_response"
+                    )
+                    self.assertEqual(error.exception.status, expected)
                 self.assertEqual(conn.sendall.call_count, 2)
 
     def test_dl3_channel_list_requires_final_ack_and_live_connection(self):
@@ -1857,8 +1863,9 @@ class VBusTests(unittest.TestCase):
         )
         conn.reset_mock()
         conn.recv.side_effect = [b"+HELLO\r\n", b"+OK\r\n", b"-DENIED\r\n"]
-        with self.assertRaises(vbus.VBusError):
+        with self.assertRaises(vbus.VBusGatewayError) as error:
             vbus.VBusSession(conn).observe_dl3_channel("test", 3)
+        self.assertEqual(error.exception.status, "command_rejected")
         self.assertEqual(
             [call.args[0] for call in conn.sendall.call_args_list],
             [b"PASS test\r\n", b"CHANNEL 3\r\n"],
@@ -1867,8 +1874,18 @@ class VBusTests(unittest.TestCase):
     def test_dl3_channel_list_never_queries_after_denied_password(self):
         conn = Mock()
         conn.recv.side_effect = [b"+HELLO\r\n", b"-DENIED\r\n"]
-        with self.assertRaises(vbus.VBusError):
+        with self.assertRaises(vbus.VBusGatewayError) as error:
             vbus.VBusSession(conn).discover_channels("test")
+        self.assertEqual(error.exception.status, "authentication_denied")
+        conn.sendall.assert_called_once_with(b"PASS test\r\n")
+
+    def test_malformed_handshake_is_not_authentication_denial(self):
+        conn = Mock()
+        conn.recv.side_effect = [b"+HELLO\r\n", b"private malformed reply\r\n"]
+        with self.assertRaises(vbus.VBusGatewayError) as error:
+            vbus.VBusSession(conn).discover_channels("test")
+        self.assertEqual(error.exception.status, "invalid_response")
+        self.assertNotIn("private", str(error.exception))
         conn.sendall.assert_called_once_with(b"PASS test\r\n")
 
     def test_authentication_rejection(self):

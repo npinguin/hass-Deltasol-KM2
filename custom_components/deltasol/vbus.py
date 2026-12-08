@@ -81,6 +81,14 @@ class VBusError(Exception):
     """VBus operation failed."""
 
 
+class VBusGatewayError(VBusError):
+    """Fixed command-mode failure without exposing the remote reply."""
+
+    def __init__(self, status, message):
+        super().__init__(message)
+        self.status = status
+
+
 class VBusTransientError(VBusError):
     """Recoverable transport failure; only read-only callers may retry."""
 
@@ -701,16 +709,20 @@ class VBusSession:
         del self.buffer[:end]
         return line
 
-    def _line(self, deadline):
-        if not self._command_line(deadline).startswith(b"+"):
-            raise VBusError("VBus gateway rejected connection or credentials")
+    def _line(self, deadline, *, rejection="command_rejected"):
+        line = self._command_line(deadline)
+        if not line.startswith(b"+"):
+            raise VBusGatewayError(
+                rejection if line.startswith(b"-") else "invalid_response",
+                "VBus gateway rejected connection or credentials",
+            )
 
     def _authenticate_command(self, password, deadline):
         if not password or "\r" in password or "\n" in password:
             raise VBusError("Invalid VBus password")
         self._line(deadline)
         self.connection.sendall(b"PASS " + password.encode("utf-8") + b"\r\n")
-        self._line(deadline)
+        self._line(deadline, rejection="authentication_denied")
 
     def discover_channels(self, password):
         """Read DL3 command-mode inventory without entering DATA or a grant."""
@@ -722,6 +734,10 @@ class VBusSession:
             line = self._command_line(deadline)
             if line.startswith(b"+"):
                 return tuple(sorted(channels))
+            if line.startswith(b"-"):
+                raise VBusGatewayError(
+                    "command_rejected", "Invalid or rejected DL3 channel list"
+                )
             number, separator, _label = line[1:].partition(b":")
             if (
                 not line.startswith(b"*")
@@ -732,7 +748,9 @@ class VBusSession:
                 or int(number) in channels
                 or len(channels) >= 6
             ):
-                raise VBusError("Invalid or rejected DL3 channel list")
+                raise VBusGatewayError(
+                    "invalid_response", "Invalid or rejected DL3 channel list"
+                )
             # The native label can contain user text; retain only the channel ID.
             channels.add(int(number))
 

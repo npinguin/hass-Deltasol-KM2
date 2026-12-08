@@ -22,7 +22,7 @@ from .parameters import (
     telemetry_parameter_candidates,
     temperature_binding,
 )
-from .vbus import VBusError, VBusTransientError
+from .vbus import VBusError, VBusGatewayError, VBusTransientError
 
 _LOGGER = logging.getLogger(__name__)
 HTTP_TIMEOUT = (5, 15)
@@ -666,8 +666,16 @@ class DeltasolApi:
         _, result, attempts, retry_at = observation
         if self.product == "dl3" and result["status"] == "observed":
             return monotonic() >= retry_at and bool(self._pending_dl3_channels(result))
+        retryable = ("partial", "unavailable")
+        if self.product == "km2":
+            # Preserve the existing bounded optional RPC recovery policy.
+            retryable += (
+                "authentication_denied",
+                "command_rejected",
+                "invalid_response",
+            )
         return (
-            result["status"] in ("partial", "unavailable")
+            result["status"] in retryable
             and attempts < 3
             and monotonic() >= retry_at
         )
@@ -752,8 +760,10 @@ class DeltasolApi:
                         record = self._parameters.gateway_channel(channel)
                     except (OSError, VBusTransientError):
                         pass
+                    except VBusGatewayError as error:
+                        record["status"] = error.status
                     except VBusError:
-                        record["status"] = "rejected_or_invalid"
+                        record["status"] = "invalid_response"
                     records[str(channel)] = {
                         **record,
                         "attempts": records.get(str(channel), {}).get("attempts", 0)
@@ -772,8 +782,10 @@ class DeltasolApi:
                     channels = self._parameters.gateway_channels()
                 except (OSError, VBusTransientError):
                     pass
+                except VBusGatewayError as error:
+                    result["status"] = error.status
                 except VBusError:
-                    result["status"] = "rejected_or_invalid"
+                    result["status"] = "invalid_response"
                 else:
                     result = {
                         "status": "observed",
@@ -816,9 +828,14 @@ class DeltasolApi:
                         for value in result["licensed_features"].values()
                     ):
                         result["status"] = "observed"
-            except IntegrationError:
-                # Optional capability failure cannot reset identity or telemetry.
-                pass
+            except IntegrationError as error:
+                # Only integration-defined outcomes leave the RPC boundary.
+                # Preserve positive partial evidence and the existing retry budget.
+                result["status"] = {
+                    "RESOL HTTP authentication failed": "authentication_denied",
+                    "RESOL HTTP RPC request rejected": "command_rejected",
+                    "RESOL HTTP response invalid": "invalid_response",
+                }.get(str(error), result["status"])
             self._gateway_discovery = (
                 revision,
                 result,

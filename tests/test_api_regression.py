@@ -241,6 +241,12 @@ class HttpConnectionReuseTests(unittest.TestCase):
         self.assertEqual(session_factory.call_count, 2)
 
 
+class GatewayError(ValueError):
+    def __init__(self, status, message):
+        super().__init__(message)
+        self.status = status
+
+
 class HttpRpcTests(unittest.TestCase):
     def client(self):
         tree = ast.parse(API_SOURCE.read_text(encoding="utf-8"))
@@ -273,6 +279,7 @@ class HttpRpcTests(unittest.TestCase):
             "re": re,
             "datetime": datetime,
             "VBusError": ValueError,
+            "VBusGatewayError": GatewayError,
             "VBusTransientError": type("VBusTransientError", (ValueError,), {}),
             "monotonic": Mock(return_value=100),
         }
@@ -523,12 +530,55 @@ class HttpRpcTests(unittest.TestCase):
         self.assertIsNone(client.gateway_discovery["channels"])
         client.test_clock.return_value = 280
         client.discover_gateway_capabilities()
-        self.assertEqual(client.gateway_discovery["status"], "rejected_or_invalid")
+        self.assertEqual(client.gateway_discovery["status"], "invalid_response")
         self.assertIsNone(client.gateway_discovery["channels"])
         client.test_clock.return_value = 9999
         client.discover_gateway_capabilities()
         self.assertEqual(client._parameters.gateway_channels.call_count, 3)
         client._http_request.assert_not_called()
+
+    def test_dl3_denied_channel_does_not_starve_other_channels(self):
+        client = self.client()
+        client.product = "dl3"
+        client._parameters = Mock()
+        client._parameters.gateway_channels.return_value = (1, 3)
+        client._parameters.gateway_channel.side_effect = [
+            GatewayError("command_rejected", "private response"),
+            {"status": "traffic_observed", "frame_count": 1, "routes": []},
+        ]
+        client.discover_gateway_capabilities()
+        for stamp in (160, 220, 280):
+            client.test_clock.return_value = stamp
+            client.discover_gateway_capabilities()
+        records = client.gateway_discovery["channel_observations"]
+        self.assertEqual(records["1"]["status"], "command_rejected")
+        self.assertEqual(records["3"]["status"], "traffic_observed")
+        self.assertNotIn("private response", repr(records))
+        self.assertEqual(client._parameters.gateway_channel.call_count, 2)
+        self.assertFalse(client.gateway_discovery_pending)
+
+    def test_gateway_denial_and_malformed_rpc_are_distinct_and_recover(self):
+        for status, response, expected in (
+            (403, [], "authentication_denied"),
+            (200, [{"id": "wrong", "result": {}}], "invalid_response"),
+        ):
+            with self.subTest(expected=expected):
+                client = self.client()
+                failed = Mock(status_code=status)
+                failed.json.return_value = response
+                client._http_request.side_effect = [
+                    failed,
+                    *self.discovery_replies(),
+                ]
+                client.discover_gateway_capabilities()
+                self.assertEqual(client.gateway_discovery["status"], expected)
+                self.assertEqual(client.product, "km2")
+                self.assertEqual(client.product_details["serial"], "gateway-1")
+                self.assertEqual(client._http_request.call_count, 1)
+                client.test_clock.return_value = 160
+                client.discover_gateway_capabilities()
+                self.assertEqual(client.gateway_discovery["status"], "observed")
+                self.assertEqual(client._http_request.call_count, 4)
 
     def test_gateway_legacy_busy_or_closed_skips_optional_requests(self):
         client = self.client()

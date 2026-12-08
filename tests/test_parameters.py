@@ -11793,7 +11793,7 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                     )
                     order = []
 
-                    async def hardware_read(*_, **kwargs):
+                    async def hardware_read(*_, order=order, **kwargs):
                         scope = kwargs["scope"]
                         self.assertFalse(scope.rotate_inventory)
                         self.assertFalse(scope.relays)
