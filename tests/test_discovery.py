@@ -2015,6 +2015,7 @@ class StartupCommissioningTests(unittest.IsolatedAsyncioTestCase):
             selector_coverage={"pending": 0},
             inventory_cursor=None,
             inventory_pending=None,
+            hardware_pending=False,
             operational_deadline=MagicMock(return_value=30),
         )
         interval = namespace["_next_refresh_interval"]

@@ -3697,6 +3697,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             result.selector_coverage["pending"] > 0
             or result.inventory_cursor is not None
             or result.inventory_pending is not None
+            or result.hardware_pending
         ):
             # Finish the admitted bounded inventory rotation, without
             # postponing an earlier operating observation deadline.
@@ -4988,13 +4989,16 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                                 http_failed=False,
                             )[1]
                         )
-                    rotate = (
-                        full_due
-                        and not reserve
+                    inventory_admitted = (
+                        not reserve
                         and not self._capture_waiting
                         and not (self.api.parameter_transport_health() or {}).get(
                             "post_write_recovery", False
                         )
+                    )
+                    rotate = full_due and inventory_admitted
+                    hardware_only = (
+                        inventory_admitted and not full_due and previous.hardware_pending
                     )
                     disabled = disabled_settings(previous)
                     resumed = {
@@ -5038,6 +5042,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                             )
                         ),
                         rotate_inventory=rotate,
+                        hardware_only=hardware_only,
                         monitoring_disabled=disabled,
                         routine=True,
                     )
@@ -5046,6 +5051,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                         and not scope.relays
                         and not scope.objects
                         and not scope.rotate_inventory
+                        and not scope.hardware_only
                         and not any(
                             cap.setting.name in disabled
                             for cap in previous.configuration.values()
@@ -5059,12 +5065,15 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             )
             if scope and scope.routine:
                 if not fallback_first and (
-                    scope.rotate_inventory or (scope.objects and not retry_names)
+                    scope.rotate_inventory
+                    or scope.hardware_only
+                    or (scope.objects and not retry_names)
                 ):
                     optional_scope = RefreshScope(
                         objects=scope.objects if not retry_names else frozenset(),
                         relays=scope.relays and not due.relays,
                         rotate_inventory=scope.rotate_inventory,
+                        hardware_only=scope.hardware_only,
                         monitoring_disabled=scope.monitoring_disabled,
                         routine=True,
                     )

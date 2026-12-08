@@ -881,6 +881,8 @@ class RefreshScope:
     relays: bool = False
     recovery_relays: frozenset[str] = frozenset()
     rotate_inventory: bool = False
+    # Continue unfinished hardware evidence without restarting configuration.
+    hardware_only: bool = False
     monitoring_disabled: frozenset[str] = frozenset()
     routine: bool = False
     control_recovery: bool = False
@@ -947,6 +949,25 @@ class RelayDiscovery:
     )
     input_cursor: int = 0
     input_catalog_status: str = "not_confirmed"
+
+    @property
+    def hardware_pending(self):
+        """Unattempted compatible hardware evidence, not command authority."""
+        profile = self.profile
+        if (
+            profile is None
+            or self.controller is None
+            or self.changeset != profile.configuration_changeset
+        ):
+            return False
+        if profile.native_output_registry and (
+            profile.native_output_registry().keys() - self.output_roles.keys()
+        ):
+            return True
+        return self.input_catalog_status == "catalog_verified" and any(
+            row[4] is not None and name not in self.input_roles
+            for name, row in self.input_layout.items()
+        )
 
     def discovery_suspended(self, name):
         return self.retry_counts.get(name, 0) >= PROPERTY_RETRY_LIMIT
@@ -4532,7 +4553,11 @@ class RelayParameters:
                 selector_hints.update(observed)
                 cached_selectors = cached_selectors.difference(observed)
             hardware = {}
-            if scope.rotate_inventory and resume is None and not scope.control_recovery:
+            if (
+                (scope.rotate_inventory or scope.hardware_only)
+                and resume is None
+                and not scope.control_recovery
+            ):
                 hardware = read_hardware_registry(
                     session, profile, changeset, catalog, previous
                 )
@@ -4740,6 +4765,7 @@ class RelayParameters:
             scoped
             and (scope.names or (scope.rotate_inventory and previous.inventory_pending))
             and not scope.relays
+            and not scope.hardware_only
             and (not scope.rotate_inventory or previous.inventory_pending is not None)
             and not scope.objects
             and not scope.owners

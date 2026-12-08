@@ -1524,6 +1524,7 @@ class ParameterTests(unittest.TestCase):
         first = self.api.discover(telemetry())
         self.assertEqual(len(first.output_roles), 6)
         self.assertEqual(first.output_cursor, 6)
+        self.assertTrue(first.hardware_pending)
         self.session.read_parameter_observations.reset_mock()
         self.session.post_write_recovery = True
         hardware = parameters.read_hardware_registry(
@@ -1549,10 +1550,34 @@ class ParameterTests(unittest.TestCase):
         for _ in range(7):
             latest = self.api.discover(telemetry(), previous=latest)
         self.assertEqual(len(latest.output_roles), 49)
+        self.assertFalse(latest.hardware_pending)
         self.assertEqual(set(latest.capabilities), {UID})
         self.session.read.return_value = 12345
         other = self.api.discover(telemetry(), previous=latest)
         self.assertFalse(other.output_roles)
+        self.session.write_verified.assert_not_called()
+
+    def test_hardware_only_turn_preserves_configuration_rotation(self):
+        self.session.read.return_value = 0x2734DABC
+        first = self.api.discover(telemetry())
+        self.session.read_parameter_observations.reset_mock()
+        result = self.api.discover(
+            telemetry(),
+            previous=first,
+            scope=parameters.RefreshScope(hardware_only=True, routine=True),
+        )
+        self.assertTrue(result.hardware_pending)
+        self.assertEqual(len(result.output_roles), 12)
+        self.assertEqual(result.inventory_cursor, first.inventory_cursor)
+        self.assertEqual(result.inventory_pending, first.inventory_pending)
+        self.assertEqual(result.selector_hints, first.selector_hints)
+        self.assertEqual(result.configuration, first.configuration)
+        self.assertEqual(result.capabilities, first.capabilities)
+        self.assertEqual(result.observation_times, first.observation_times)
+        calls = self.session.read_parameter_observations.call_args_list
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(calls[0].args[1], {"Schema": first.profile.schema_index})
+        self.assertEqual(len(calls[1].args[1]), 6)
         self.session.write_verified.assert_not_called()
 
     def test_native_input_registry_uses_catalogue_and_shared_read_budget(self):
@@ -11269,6 +11294,7 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
             selector_coverage={"pending": 0},
             inventory_cursor=None,
             inventory_pending=None,
+            hardware_pending=False,
             failed_objects=(),
             property_reasons={},
             configuration={},
@@ -11339,6 +11365,7 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
             "priority_confirmed",
             "restored_controls",
             "inventory_cursor_pending",
+            "hardware_pending",
             "timed_startup",
             "timed_queued",
             "timed_pending_discovery",
@@ -11755,6 +11782,41 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                     self.assertIs(await refresh(owner), snapshot)
                     self.assertEqual(owner._last_full_attempt, 100)
                     owner._async_refresh_missing_measurements.assert_awaited_once()
+                    continue
+                if phase == "hardware_pending":
+                    snapshot.hardware_pending = True
+                    snapshot.incomplete = False
+                    health.return_value = {"consecutive_transport_failures": 0}
+                    owner._configuration_hints = Mock(return_value={})
+                    snapshot.due_scope.return_value = parameters.RefreshScope(
+                        names=frozenset({"operating"})
+                    )
+                    order = []
+
+                    async def hardware_read(*_, **kwargs):
+                        scope = kwargs["scope"]
+                        self.assertFalse(scope.rotate_inventory)
+                        self.assertFalse(scope.relays)
+                        if scope.hardware_only:
+                            self.assertFalse(scope.names)
+                            order.append("hardware")
+                            snapshot.hardware_pending = False
+                        else:
+                            self.assertEqual(scope.names, {"operating"})
+                            order.append("control")
+                        return snapshot
+
+                    namespace["refresh_relay_modes"] = AsyncMock(
+                        side_effect=hardware_read
+                    )
+                    try:
+                        self.assertIs(await refresh(owner), snapshot)
+                        self.assertEqual(order, ["control", "hardware"])
+                        self.assertEqual(owner._last_full_attempt, 99)
+                        self.assertFalse(snapshot.hardware_pending)
+                    finally:
+                        snapshot.hardware_pending = False
+                        snapshot.due_scope.return_value = parameters.RefreshScope()
                     continue
                 if phase.startswith("timed_"):
                     snapshot.incomplete = False

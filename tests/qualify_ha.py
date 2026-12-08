@@ -7670,6 +7670,15 @@ async def representative_refresh(hass, entry, registry, directory, button):
             assert full_sessions > 0, full_sessions
             assert len(relay.data.configuration) >= 184, len(relay.data.configuration)
             assert relay._configuration_catalog().matches(ADDRESS, CHANGESET)
+            # Finish the hardware first pass through ordinary owner turns,
+            # without a new inventory invalidation or a direct read API.
+            mutations = (Peer.writes, Peer.saves, Peer.bulk_saves)
+            while relay.data.hardware_pending:
+                await relay.async_refresh()
+                assert relay.last_update_success
+                await asyncio.sleep(0.1)
+            await hass.async_block_till_done()
+            assert (Peer.writes, Peer.saves, Peer.bulk_saves) == mutations
             # Inspect the actual HA discovery entity, not a reconstruction of
             # the controller profile. The independent peer supplies A1's role.
             discovery = registry.async_get_entity_id(
@@ -7682,7 +7691,10 @@ async def representative_refresh(hass, entry, registry, directory, button):
             assert coverage["inputs"]["read_candidates_verified"] == 134, coverage
             assert coverage["outputs"]["expected"] == 49, coverage
             assert coverage["modules"]["expected"] == 10, coverage
-            assert coverage["inputs"]["attempted"] > 0, coverage
+            assert coverage["inputs"]["attempted"] == 134, coverage
+            assert coverage["outputs"]["attempted"] == 49, coverage
+            assert coverage["modules"]["attempted"] == 10, coverage
+            assert coverage["status"] in ("observed", "unresolved"), coverage
             analog = hardware["output_registry"]["analog/A1"]
             assert analog["status"] == "read" and analog["raw_role"] == 7, analog
             assert analog["physical_port"] == "output/A", analog
@@ -7697,9 +7709,9 @@ async def representative_refresh(hass, entry, registry, directory, button):
             assert possible["status"] == "read", possible
             assert possible["availability_status"] == "possible", possible
             assert possible["observed_at"], possible
-            assert (
-                hardware["groups"]["controller"]["virtual_port_inventory"]
-                in ("partial", "unresolved", "observed")
+            assert hardware["groups"]["controller"]["virtual_port_inventory"] in (
+                "unresolved",
+                "observed",
             ), hardware["groups"]["controller"]
             print(f"NATIVE_HARDWARE_DISCOVERY {coverage}", flush=True)
             activity = entity("Anlage_Wf1_Aktiviert_Modus")
