@@ -12225,7 +12225,12 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
             Path(__file__).resolve().parents[1]
             / "custom_components/deltasol/__init__.py"
         )
-        names = {"action_binding", "has_action_identity", "async_action_telemetry"}
+        names = {
+            "_has_current_module_presence",
+            "action_binding",
+            "has_action_identity",
+            "async_action_telemetry",
+        }
         methods = [
             node
             for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
@@ -12277,6 +12282,44 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(owner.has_action_identity(capability))
         self.assertEqual(await owner.async_action_telemetry(capability), full)
         self.assertEqual(owner.async_refresh.await_count, 2)
+        # Independent direct wire presence may admit the existing live
+        # registration/changeset check; old or wrong-source packets may not.
+        owner.action_telemetry = current
+        key = inventory[capability.device][0]
+        _, (destination, _, command, _) = parameters.http_field_identity(
+            key, full[key]
+        )
+        packet = SimpleNamespace(
+            source=capability.device.address,
+            destination=destination,
+            command=command,
+        )
+        namespace.update(
+            find_device=parameters.find_device,
+            http_field_identity=parameters.http_field_identity,
+            monotonic=lambda: 100.0,
+            MIN_SCAN_INTERVAL=5,
+        )
+        owner.api = SimpleNamespace(
+            dedicated_passive_stream=True,
+            product_details={"serial": capability.device.serial},
+            passive_broadcast_snapshot=Mock(
+                return_value=(1, 0, [(packet, 99.0, 1)], ())
+            ),
+        )
+        self.assertTrue(owner.has_action_identity(capability))
+        owner.api.passive_broadcast_snapshot.return_value = (
+            1, 0, [(packet, 89.0, 1)], ()
+        )
+        self.assertFalse(owner.has_action_identity(capability))
+        owner.api.passive_broadcast_snapshot.return_value = (
+            1, 0, [(packet, 99.0, 1)], ()
+        )
+        owner.data = current
+        owner.observed_inventory = parameters.device_inventory(current)
+        self.assertFalse(owner.has_action_identity(capability))
+        owner.data = full
+        owner.observed_inventory = inventory
         capability.registration_source = "controller_flags"
         owner.async_refresh.reset_mock()
         owner.last_update_success = False

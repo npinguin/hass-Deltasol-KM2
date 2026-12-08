@@ -575,6 +575,7 @@ class Peer:
     em_present = True
     unused_module_commands = False
     presence_lookup = True
+    module_packet_timestamp = None
     absent_em_write_attempts = 0
     unresolved_presence_lookups = 0
     deny = False
@@ -1766,6 +1767,12 @@ class HttpHandler(BaseHTTPRequestHandler):
             if Peer.all_packet_timestamps and Peer.packet_timestamp is not None:
                 for packet in result["headersets"][0]["packets"]:
                     packet["timestamp"] = Peer.packet_timestamp
+            if Peer.module_packet_timestamp is not None:
+                for header, packet in zip(
+                    result["headers"], result["headersets"][0]["packets"], strict=True
+                ):
+                    if header["id"].split("_")[2] == "6651":
+                        packet["timestamp"] = Peer.module_packet_timestamp
             if Peer.unused_module_commands:
                 # The actual KM2 bulk HTTP representation: BX Plus emits
                 # commands even to module addresses that never return data.
@@ -10068,13 +10075,34 @@ async def native_failed_action_recovery(
             assert peer_mode() == 4 and Peer.writes == before[0] + 3
             if feedback is not None:
                 await feedback("On")
-            # The independent peer holds old HTTP packets, not VBus readback.
-            # A stable native identity must still permit the actual Auto
-            # command; do not make a new packet a test-side prerequisite.
+            # The independent peer holds old HTTP measurements, not VBus
+            # readback. The activation-only registration exception still
+            # requires direct current module presence, unlike local relays.
             await relay.async_refresh()
             Peer.snapshot_timestamp += 55
             await telemetry.async_refresh()
-            assert hass.states.get(entity_id).state == "On"
+            if logical_key == "M1_R1":
+                capability = relay.data.known_relays[EM_UID]
+                if capability.registration_source == "activation_and_observed_module":
+                    assert hass.states.get(entity_id).state == "unavailable"
+                    rejected = (Peer.writes, Peer.saves, Peer.bulk_saves)
+                    try:
+                        await set_mode(entity_id, "Auto")
+                    except HomeAssistantError:
+                        pass
+                    else:
+                        raise AssertionError("Stale-only module presence admitted SET")
+                    assert (Peer.writes, Peer.saves, Peer.bulk_saves) == rejected
+                    assert peer_mode() == 4
+                    # Renew just the independent direct module packet; all
+                    # controller measurements and global post-write renewal
+                    # remain held. No fabricated HA data or test-side SET.
+                    Peer.module_packet_timestamp = Peer.snapshot_timestamp
+                    await telemetry.async_refresh()
+                    await await_native_control_recovery(relay, cohort)
+            assert hass.states.get(entity_id).state == "On", (
+                hass.states.get(entity_id), logical_key
+            )
             packet_before = Peer.packet_timestamp
             await asyncio.wait_for(set_mode(entity_id, "Auto"), timeout=30)
             assert Peer.packet_timestamp == packet_before
@@ -10088,6 +10116,7 @@ async def native_failed_action_recovery(
             assert hass.states.get(entity_id).state == "Auto"
             # Only the external peer renews the HTTP source; a successful
             # VBus write may not synthesize a fresh HTTP packet.
+            Peer.module_packet_timestamp = None
             Peer.packet_timestamp = Peer.snapshot_timestamp + 1
             Peer.snapshot_timestamp = Peer.packet_timestamp
             Peer.post_write_renewal["hold"] = False
@@ -10114,6 +10143,7 @@ async def native_failed_action_recovery(
             )
         finally:
             Peer.post_write_renewal = None
+            Peer.module_packet_timestamp = None
             (
                 Peer.packet_timestamp,
                 Peer.snapshot_timestamp,
@@ -12705,6 +12735,7 @@ QUALIFICATION_PEER_FIELDS = (
     "em_actual_speed",
     "em_present",
     "presence_lookup",
+    "module_packet_timestamp",
     "gateway_serial",
     "settings",
     "weekly_words",

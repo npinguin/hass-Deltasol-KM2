@@ -2369,6 +2369,46 @@ class DeltasolTelemetryCoordinator(DataUpdateCoordinator):
             if key not in stale and key not in self.unobserved_module_keys
         }
 
+    def _has_current_module_presence(self, capability):
+        """Require direct module evidence, independent of measurement renewal."""
+        device = capability.device
+        if device in device_inventory(self.action_telemetry):
+            return True
+        # The existing KM2 reader can independently establish direct presence
+        # when the bulk gateway packet is cached. It never replaces a missing
+        # or conflicting current HTTP identity, or authorizes a write itself.
+        api = getattr(self, "api", None)
+        if (
+            api is None
+            or not api.dedicated_passive_stream
+            or device.channel != 0
+            or (api.product_details or {}).get("serial") != device.serial
+            or find_device(self.observed_inventory, device.address) != device
+        ):
+            return False
+        routes = set()
+        for key in self.observed_inventory[device]:
+            endpoint = self.data[key]
+            identity = http_field_identity(key, endpoint)
+            if identity is not None and identity[0] == device:
+                destination, protocol, command, _field = identity[1]
+                if protocol == 0x10 and command == 0x0100:
+                    routes.add((destination, command))
+        if not routes:
+            return False
+        snapshot = api.passive_broadcast_snapshot()
+        if snapshot is None:
+            return False
+        _, _, packets, _ = snapshot
+        now = monotonic()
+        return any(
+            packet.source == device.address
+            and (packet.destination, packet.command) in routes
+            and received is not None
+            and 0 <= now - received < 2 * MIN_SCAN_INTERVAL
+            for packet, received, _ in packets
+        )
+
     def action_binding(self, capability):
         """Stable identity for the existing live VBus contract check."""
         if not self.last_update_success:
@@ -2376,7 +2416,7 @@ class DeltasolTelemetryCoordinator(DataUpdateCoordinator):
         if (
             getattr(capability, "registration_source", None)
             == "activation_and_observed_module"
-            and capability.device not in device_inventory(self.action_telemetry)
+            and not self._has_current_module_presence(capability)
         ):
             return None
         return identity_telemetry(
@@ -2731,6 +2771,10 @@ class DeltasolTelemetryCoordinator(DataUpdateCoordinator):
                 # A repeated frame cannot displace a newer HTTP observation.
                 continue
             stamp = datetime.now(UTC) - timedelta(seconds=age)
+            if prior is not None and stamp <= prior[1]:
+                # Callback processing order is not receipt order. In
+                # particular, a delayed wire callback cannot undo a GET.
+                continue
             observations[key] = (
                 candidate._replace(parameter_mapping=mapping),
                 stamp,
