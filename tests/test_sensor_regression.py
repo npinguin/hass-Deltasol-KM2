@@ -48,6 +48,9 @@ def load_sensor_properties():
     )
     methods = {
         "available",
+        "_live_available",
+        "_display_historical",
+        "_display_endpoint",
         "_live_endpoint",
         "_live_key",
         "_observation_key",
@@ -2127,12 +2130,13 @@ class DeltasolSensorRegressionTests(unittest.TestCase):
         sensor._handle_coordinator_update = notify
         return sensor
 
-    def test_wrong_packet_destination_is_unavailable(self):
+    def test_wrong_packet_destination_cannot_replace_retained_value(self):
         sensor = self.make_sensor(
             {"vbus-field-1": SimpleNamespace(value=42, bus_dest="other")}
         )
-        self.assertFalse(sensor.available)
-        self.assertIsNone(sensor.native_value)
+        self.assertTrue(sensor.available)
+        self.assertEqual(sensor.native_value, 14)
+        self.assertEqual(sensor.extra_state_attributes["freshness"], "stale_last_known")
 
     def test_module_temperature_alias_keeps_historical_entity_and_provenance(self):
         sensor = self.make_sensor({}, unit="°C")
@@ -2184,7 +2188,8 @@ class DeltasolSensorRegressionTests(unittest.TestCase):
         coordinator.data[original] = SimpleNamespace(
             **{**vars(sensor._endpoint), "value": 41}
         )
-        self.assertFalse(sensor.available)
+        self.assertTrue(sensor.available)
+        self.assertFalse(sensor._live_available)
         coordinator.data[original] = SimpleNamespace(
             **{**vars(sensor._endpoint), "value": 103.28, "unit": "°F"}
         )
@@ -2193,8 +2198,10 @@ class DeltasolSensorRegressionTests(unittest.TestCase):
         coordinator.data[original] = SimpleNamespace(
             **{**vars(sensor._endpoint), "value": 41, "packet_at": None}
         )
-        self.assertFalse(sensor.available)
-        self.assertFalse(other.available)
+        self.assertTrue(sensor.available)
+        self.assertTrue(other.available)
+        self.assertFalse(sensor._live_available)
+        self.assertFalse(other._live_available)
         coordinator.data.pop(original)
         coordinator.data.clear()
         fallback = SimpleNamespace(
@@ -2216,11 +2223,11 @@ class DeltasolSensorRegressionTests(unittest.TestCase):
         coordinator.equivalent_sensor_groups.clear()
         coordinator.equivalent_sensor_identity_groups = coordinator.history_groups
         # An aggregate packet alone cannot make a retained module live.
-        self.assertFalse(sensor.available)
-        self.assertFalse(other.available)
+        self.assertFalse(sensor._live_available)
+        self.assertFalse(other._live_available)
         coordinator.last_update_success = False
-        self.assertFalse(sensor.available)
-        self.assertIsNone(sensor.native_value)
+        self.assertTrue(sensor.available)
+        self.assertEqual(sensor.native_value, 39.6)
         self.assertEqual(sensor._last_updated, UPDATE_TIME)
         self.assertEqual(sensor._last_observed_value, 39.6)
         attrs = sensor.extra_state_attributes
@@ -2331,22 +2338,17 @@ class DeltasolSensorRegressionTests(unittest.TestCase):
         sensor.coordinator.last_update_success = True
         sensor.coordinator.fallback_keys.clear()
         self.assertTrue(sensor.available)
-        self.assertEqual(sensor.native_value, 14)
+        self.assertEqual(sensor.native_value, 23.4)
         attrs = sensor.extra_state_attributes
-        self.assertEqual(attrs["source"], "http")
-        self.assertEqual(attrs["freshness"], "cached")
-        self.assertIsNone(attrs["observed_at"])
-        self.assertEqual(sensor._last_observed_value, 23.4)
-        self.assertEqual(attrs["last_observed_value"], 23.4)
-        self.assertEqual(attrs["last_observed_at"], UPDATE_TIME.isoformat())
-        self.assertEqual(attrs["last_observed_source"], "vbus")
-        self.assertEqual(
-            attrs["last_observed_source_mapping"], endpoint.parameter_mapping
-        )
+        self.assertEqual(attrs["source"], "vbus")
+        self.assertEqual(attrs["freshness"], "stale_last_known")
+        self.assertEqual(attrs["observed_at"], UPDATE_TIME.isoformat())
+        self.assertEqual(attrs["source_mapping"], endpoint.parameter_mapping)
         # Historical restoration alone must not grant live fallback authority.
         sensor.coordinator.last_update_success = False
-        self.assertFalse(sensor.available)
-        self.assertIsNone(sensor.native_value)
+        self.assertTrue(sensor.available)
+        self.assertFalse(sensor._live_available)
+        self.assertEqual(sensor.native_value, 23.4)
         attrs = sensor.extra_state_attributes
         self.assertEqual(attrs["source"], "vbus")
         self.assertEqual(attrs["observed_at"], UPDATE_TIME.isoformat())
@@ -2653,9 +2655,10 @@ class DeltasolSensorRegressionTests(unittest.TestCase):
         rows[0].device_id = None
         self.assertEqual(suppress(snapshot, rows, devices, "entry"), set())
 
-    def test_missing_field_is_unavailable_without_exception(self):
+    def test_missing_field_without_observation_is_unknown(self):
         sensor = self.make_sensor({})
-        self.assertFalse(sensor.available)
+        sensor.coordinator.telemetry_observations.clear()
+        self.assertTrue(sensor.available)
         self.assertIsNone(sensor.native_value)
         self.assertIsNone(sensor.device_class)
 
@@ -2671,7 +2674,8 @@ class DeltasolSensorRegressionTests(unittest.TestCase):
 
     def test_empty_string_returns_none(self):
         sensor = self.make_sensor({"vbus-field-1": SimpleNamespace(value="")})
-        self.assertFalse(sensor.available)
+        sensor.coordinator.telemetry_observations.clear()
+        self.assertTrue(sensor.available)
         self.assertIsNone(sensor.native_value)
 
     def test_time_minutes_are_formatted_as_hh_mm(self):
@@ -2691,7 +2695,7 @@ class DeltasolSensorRegressionTests(unittest.TestCase):
     def test_datetime_class_is_stable_while_field_missing(self):
         timestamp = datetime(2026, 1, 1, tzinfo=UTC)
         sensor = self.make_sensor({}, initial_value=timestamp)
-        self.assertFalse(sensor.available)
+        self.assertTrue(sensor.available)
         self.assertEqual(sensor.device_class, SensorDeviceClass.DATE)
 
     def test_missing_update_preserves_last_seen_and_recovers(self):
@@ -2706,7 +2710,7 @@ class DeltasolSensorRegressionTests(unittest.TestCase):
         self.assertEqual(sensor._last_updated, UPDATE_TIME)
         self.assertEqual(len(sensor.state_writes), 2)
 
-    def test_last_observed_value_is_not_a_live_measurement(self):
+    def test_last_observed_value_remains_readable_without_live_authority(self):
         sensor = self.make_sensor(
             {"vbus-field-1": SimpleNamespace(value=0, unit="°C")}, unit="°C"
         )
@@ -2714,8 +2718,9 @@ class DeltasolSensorRegressionTests(unittest.TestCase):
         self.assertEqual(sensor.native_value, 0)
         sensor.coordinator.data = {}
         sensor._handle_coordinator_update()
-        self.assertFalse(sensor.available)
-        self.assertIsNone(sensor.native_value)
+        self.assertTrue(sensor.available)
+        self.assertFalse(sensor._live_available)
+        self.assertEqual(sensor.native_value, 0)
         attrs = sensor.extra_state_attributes
         self.assertEqual(attrs["last_observed_value"], 0)
         self.assertEqual(attrs["last_observed_at"], UPDATE_TIME.isoformat())
@@ -2756,25 +2761,26 @@ class DeltasolSensorRegressionTests(unittest.TestCase):
         self.assertEqual(attrs["freshness"], "stale_last_known")
         self.assertEqual(attrs["observed_at"], UPDATE_TIME.isoformat())
         self.assertIsNone(attrs["captured_at"])
-        self.assertIsNone(sensor.native_value)
+        self.assertEqual(sensor.native_value, 0)
         sensor.coordinator.telemetry_observations.clear()
         attrs = sensor.extra_state_attributes
-        self.assertEqual(attrs["freshness"], "unavailable")
+        self.assertEqual(attrs["freshness"], "unknown")
         self.assertIsNone(attrs["observed_at"])
         self.assertNotIn("observation_age_seconds", attrs)
 
-    def test_failed_poll_does_not_expose_cached_value(self):
+    def test_failed_poll_retains_last_valid_value(self):
         sensor = self.make_sensor(
             {"vbus-field-1": SimpleNamespace(value=7)}, success=False
         )
-        self.assertFalse(sensor.available)
-        self.assertIsNone(sensor.native_value)
+        self.assertTrue(sensor.available)
+        self.assertFalse(sensor._live_available)
+        self.assertEqual(sensor.native_value, 14)
         sensor._handle_coordinator_update()
         self.assertEqual(sensor._last_updated, INITIAL_TIME)
 
     def test_date_class_is_stable_while_field_missing(self):
         sensor = self.make_sensor({}, initial_value=date(2026, 1, 1))
-        self.assertFalse(sensor.available)
+        self.assertTrue(sensor.available)
         self.assertEqual(sensor.device_class, SensorDeviceClass.DATE)
 
     def test_temperature_class_is_stable_while_field_missing(self):
@@ -2815,7 +2821,7 @@ class DeltasolSensorRegressionTests(unittest.TestCase):
         self.assertEqual(sensor.native_value, 2000)
         self.assertEqual(sensor.native_unit_of_measurement, "W")
 
-    def test_incompatible_or_invalid_measurement_is_unavailable_and_recovers(self):
+    def test_invalid_measurement_preserves_last_valid_value_and_recovers(self):
         sensor = self.make_sensor({}, unit="°C")
         for value, unit in (
             (3, "bar"),
@@ -2830,8 +2836,9 @@ class DeltasolSensorRegressionTests(unittest.TestCase):
                     "vbus-field-1": SimpleNamespace(value=value, unit=unit)
                 }
                 sensor._handle_coordinator_update()
-                self.assertFalse(sensor.available)
-                self.assertIsNone(sensor.native_value)
+                self.assertTrue(sensor.available)
+                self.assertFalse(sensor._live_available)
+                self.assertEqual(sensor.native_value, 14)
                 self.assertEqual(sensor._last_updated, INITIAL_TIME)
                 self.assertEqual(
                     sensor.extra_state_attributes["Measurement status"], "unit_mismatch"
@@ -2851,8 +2858,9 @@ class DeltasolSensorRegressionTests(unittest.TestCase):
                     "vbus-field-1": SimpleNamespace(value=value, unit="°C")
                 }
                 sensor._handle_coordinator_update()
-                self.assertFalse(sensor.available)
-                self.assertIsNone(sensor.native_value)
+                self.assertTrue(sensor.available)
+                self.assertFalse(sensor._live_available)
+                self.assertEqual(sensor.native_value, 42)
                 self.assertEqual(sensor._last_observed_value, 42)
                 self.assertEqual(sensor._last_updated, INITIAL_TIME)
                 self.assertEqual(
@@ -2870,7 +2878,7 @@ class DeltasolSensorRegressionTests(unittest.TestCase):
             "vbus-field-1": SimpleNamespace(value=888.8, unit="°C")
         }
         sensor._handle_coordinator_update()
-        self.assertFalse(sensor.available)
+        self.assertTrue(sensor.available)
         self.assertIsNone(sensor.native_value)
         self.assertIsNone(sensor._last_updated)
         self.assertIsNone(sensor._last_observed_value)
@@ -2898,8 +2906,8 @@ class DeltasolSensorRegressionTests(unittest.TestCase):
 
     def test_none_data_is_handled(self):
         sensor = self.make_sensor(None)
-        self.assertFalse(sensor.available)
-        self.assertIsNone(sensor.native_value)
+        self.assertTrue(sensor.available)
+        self.assertEqual(sensor.native_value, 14)
 
 
 if __name__ == "__main__":
