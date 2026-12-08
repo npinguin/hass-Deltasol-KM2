@@ -908,6 +908,8 @@ class RelayDiscovery:
         field(default_factory=dict)
     )
     observation_times: dict[str, datetime | None] = field(default_factory=dict)
+    # Disk-only bindings are read-planning evidence until this runtime verifies them.
+    unverified_bindings: frozenset[str] = frozenset()
     incomplete: bool = False
     failed_objects: tuple[tuple[str, str | int], ...] = ()
     property_reasons: dict[str, str] = field(default_factory=dict)
@@ -990,6 +992,10 @@ class RelayDiscovery:
             cap is None
             or cap.controller != self.controller
             or cap.changeset != self.changeset
+        ):
+            return None
+        if uid in self.unverified_bindings and (
+            uid not in self.capabilities and uid not in self.configuration
         ):
             return None
         if isinstance(cap, RelayCapability):
@@ -1380,7 +1386,12 @@ class RelayDiscovery:
                 snapshot.retained_settings[cap.unique_id] = (cap, stamp)
             except (KeyError, TypeError, ValueError):
                 continue
-        return snapshot
+        return replace(
+            snapshot,
+            unverified_bindings=frozenset(
+                snapshot.retained_relays.keys() | snapshot.retained_settings.keys()
+            ),
+        )
 
     def merge_restored_inventory(self, restored):
         """Rebind missing history after catalogue recovery, never live authority."""
@@ -1418,6 +1429,7 @@ class RelayDiscovery:
             ),
             retained_relays={**self.retained_relays, **relays},
             retained_settings={**self.retained_settings, **settings},
+            unverified_bindings=self.unverified_bindings.union(relays, settings),
         )
 
     def operational_deadline(self, now, interval, *, lead=NO_REFRESH_LEAD):
@@ -1685,6 +1697,9 @@ class RelayDiscovery:
                 previous.configuration, previous.retained_settings, self.configuration
             ),
             observation_times=times,
+            unverified_bindings=(
+                self.unverified_bindings | previous.unverified_bindings
+            ).difference(live),
         )
 
 

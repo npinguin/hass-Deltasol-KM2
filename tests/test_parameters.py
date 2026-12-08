@@ -565,6 +565,51 @@ class ParameterTests(unittest.TestCase):
         )
         self.assertIsNone(removed.command_binding(uid))
 
+    def test_restored_binding_requires_its_own_live_revalidation(self):
+        current = telemetry()
+        profile, controller = parameters.find_profile(
+            parameters.device_inventory(current)
+        )
+        group = profile.groups[0]
+        caps = [
+            parameters.RelayCapability(
+                group,
+                number,
+                group.indices[number - 1],
+                123,
+                controller,
+                controller,
+                False,
+                2,
+            )
+            for number in (1, 2)
+        ]
+        stamp = datetime.now(UTC)
+        old = parameters.RelayDiscovery(
+            profile,
+            {cap.unique_id: cap for cap in caps},
+            {},
+            controller=controller,
+            changeset=123,
+            observed_at=stamp,
+        )
+        restored = parameters.RelayDiscovery.restore_inventory(
+            old.inventory_checkpoint(), profile, controller, 123, None
+        )
+        first, second = (cap.unique_id for cap in caps)
+        self.assertIsNone(restored.command_binding(first))
+        self.assertIsNone(restored.command_binding(second))
+        self.assertEqual(restored.last_observation(second), (caps[1], stamp))
+        live = replace(
+            restored, capabilities={first: caps[0]}, observed_at=stamp
+        ).reconcile(restored)
+        self.assertEqual(live.command_binding(first), caps[0])
+        self.assertIsNone(live.command_binding(second))
+        withdrawn = replace(live, capabilities={}).reconcile(live)
+        self.assertEqual(withdrawn.command_binding(first), caps[0])
+        self.assertIsNone(withdrawn.command_binding(second))
+        self.assertEqual(withdrawn.last_observation(second), (caps[1], stamp))
+
     def test_profile_packet_mapping_uses_shared_native_identity(self):
         c = parameters_configuration
         endpoints = telemetry()
