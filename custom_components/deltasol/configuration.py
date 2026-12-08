@@ -1014,8 +1014,7 @@ class Setting:
                 ):
                     return False
                 return all(
-                    type(values.get(name)) is int
-                    or values.get(name + "#verified") == 1
+                    type(values.get(name)) is int or values.get(name + "#verified") == 1
                     for name in dependency.output_dependencies(values)
                 ) and not dependency.matches(values)
             if isinstance(dependency, FunctionSelection):
