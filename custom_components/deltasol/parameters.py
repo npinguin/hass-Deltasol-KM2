@@ -3075,11 +3075,12 @@ async def refresh_relay_modes(
     arguments = (telemetry.data, configuration_hints, catalog, previous)
     if scope is not None:
         arguments += (scope,)
+    bootstrap = initial and previous is not None and scope is None
     batches = telemetry.api.relay_discovery_batches(
         *arguments,
         **({"progressive": True} if progress else {}),
         **({"interrupt_on_failure": True} if interrupt_on_failure else {}),
-        **({"bootstrap": True} if initial and previous is not None and scope is None else {}),
+        **({"bootstrap": True} if bootstrap else {}),
     )
     result = None
     try:
