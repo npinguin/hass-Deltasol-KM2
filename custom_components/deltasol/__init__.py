@@ -5788,7 +5788,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                         VBusError("Configuration outcome uncertain"),
                     )
                 raise
-            except ConfigurationConstraintRejected:
+            except ConfigurationConstraintRejected as error:
                 # No command was sent and the bus was released. Revalidate
                 # the rejected property's inputs and its dependent controls,
                 # rather than declaring the whole controller unavailable.
@@ -5796,7 +5796,18 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                     capability.setting.name
                 )
                 names = dependents | set(capability.setting.expected)
-                self._publish_action(self.data.invalidate_configuration(names))
+                snapshot = self.data.invalidate_configuration(names)
+                if error.inactive:
+                    # A positively disproved contract cannot retain command
+                    # authority, even if the following read is inconclusive.
+                    snapshot = replace(
+                        snapshot,
+                        property_reasons={
+                            **snapshot.property_reasons,
+                            capability.setting.name: "inactive",
+                        },
+                    ).reconcile(self.data)
+                self._publish_action(snapshot)
                 await self._async_confirm_action_dependencies(
                     names, owners, mutation_verified=False
                 )

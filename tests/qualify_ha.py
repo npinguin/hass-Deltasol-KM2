@@ -4602,10 +4602,9 @@ async def qualify(directory, phase):
         async def reject_mode(target, option):
             try:
                 await set_mode(target, option)
-            except HomeAssistantError:
-                pass
-            else:
-                raise AssertionError("Invalid heating mode accepted")
+            except HomeAssistantError as error:
+                return str(error)
+            raise AssertionError("Invalid heating mode accepted")
 
         before = Peer.saves
         await reject_mode(heating_mode, "Holiday")
@@ -4666,11 +4665,30 @@ async def qualify(directory, phase):
         independent = entity("Heizung_Heizkreis2_Betriebsart", "select")
         assert independent
         await set_mode(independent, "Night")
+        relay = vbus_owner(entry.runtime_data)
+        name = "Heizung_Heizkreis2_Betriebsart"
+        uid = f"isolated-gateway_7112_{name}_configuration"
+        previous = relay.data.last_observation(uid)
+        mutations = (Peer.writes, Peer.saves, Peer.bulk_saves)
         Peer.extra_values[14534] = 1
-        await reject_mode(independent, "Off")
-        assert Peer.saves == before + 7 and Peer.settings[14509] == 2
-        assert hass.states.get(independent).state == "unavailable"
+        error = await reject_mode(independent, "Off")
+        evidence = {
+            "error": error,
+            "state": hass.states.get(independent),
+            "reason": relay.data.property_reasons.get(name),
+            "binding": relay.command_binding(uid),
+            "retained": relay.data.last_observation(uid),
+            "peer_coupling": Peer.extra_values[14534],
+            "peer_mode": Peer.settings[14509],
+        }
+        assert Peer.saves == before + 7 and Peer.settings[14509] == 2, evidence
+        assert (Peer.writes, Peer.saves, Peer.bulk_saves) == mutations, evidence
+        assert hass.states.get(independent).state == "unavailable", evidence
+        assert relay.data.property_reasons.get(name) == "inactive", evidence
+        assert relay.command_binding(uid) is None, evidence
+        assert relay.data.last_observation(uid) == previous, evidence
         assert entity("Heizung_Heizkreis1_Betriebsart", "select") == heating_mode
+        assert hass.states.get(heating_mode).state == "Day"
 
         matrix_checkpoint("heating modes PASS")
         # Operational flags are persisted through the existing writer. A

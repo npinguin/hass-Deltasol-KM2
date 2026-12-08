@@ -335,7 +335,15 @@ jobs:
       (needs.reuse.outputs.source_verified == 'true' ||
       (needs.source-lint.result == 'success' &&
       needs.validate-hassfest.result == 'success' && needs.validate-hacs.result == 'success')) &&
-      ((github.event_name == 'pull_request' && !github.event.pull_request.draft) ||
+      github.event.action != 'converted_to_draft' &&
+      ((github.event_name == 'pull_request' &&
+      (!github.event.pull_request.draft ||
+      (github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.pull_request.head.ref == 'work' &&
+      github.event.pull_request.base.ref == 'dev' &&
+      startsWith(github.event.pull_request.title, 'release: DeltaSol ') &&
+      endsWith(github.event.pull_request.title, ' TEST') &&
+      !endsWith(github.event.pull_request.title, ' BASIC TEST')))) ||
       (github.event_name == 'push' && github.ref == 'refs/heads/dev' &&
       startsWith(github.event.head_commit.message, 'release:')))
     needs: [reuse, source-lint, validate-hassfest, validate-hacs]
@@ -393,9 +401,13 @@ jobs:
           echo "artifact_name=qualification-inputs-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
           echo "ha_image=$HA_IMAGE" >> "$GITHUB_OUTPUT"
       - name: Verify full native restart then actual automatic and untimed communication
+        if: github.event_name != 'pull_request' || !github.event.pull_request.draft
         run: |
           bash tests/qualify_phase.sh prepare
           bash tests/qualify_phase.sh communication
+      - name: Explain developer lifecycle scope
+        if: github.event_name == 'pull_request' && github.event.pull_request.draft
+        run: echo 'Draft developer lifecycle only — no qualification seal or publication.' >> "$GITHUB_STEP_SUMMARY"
       # Only integration ZIPs and provenance; never redistribute the vendor archive.
       - uses: actions/upload-artifact@v4
         with:
@@ -408,6 +420,8 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  # Full TEST Draft candidates exercise the same native semantic and persisted
+  # lifecycle journeys before Ready. No qualification receipt is issued in Draft.
   qualify-lifecycle:
     name: Exact packaged install, upgrade, restart and rollback
     needs: [reuse, qualify-package, test-and-lint]
@@ -482,6 +496,7 @@ jobs:
     needs: [reuse, qualify-package, test-and-lint]
     if: >-
       !cancelled() && needs.qualify-package.result == 'success' &&
+      (github.event_name != 'pull_request' || !github.event.pull_request.draft) &&
       (needs.test-and-lint.result == 'success' ||
       needs.reuse.outputs.native_verified == 'true' ||
       needs.reuse.outputs.source_verified == 'true')

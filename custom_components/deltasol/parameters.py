@@ -852,6 +852,10 @@ class RelayCapability:
 class ConfigurationConstraintRejected(VBusError):
     """The observed current contract rejects the requested value."""
 
+    def __init__(self, message, *, inactive=False):
+        super().__init__(message)
+        self.inactive = inactive
+
 
 class ConfigurationWriteUncertain(VBusError):
     """A failed write may carry positively verified, independently read evidence."""
@@ -2487,7 +2491,9 @@ def _read_settings(
     # The first phase verified the exact live Schema in this grant.
     # Later read-only phases retain their own live changeset and semantic
     # index checks. Independent actions continue to verify Schema each time.
-    followup_schema = profile.schema_index if reasons is None else None
+    followup_schema = (
+        profile.schema_index if reasons is None or requested is not None else None
+    )
     _read_actor_dependencies(
         session,
         profile,
@@ -5160,7 +5166,8 @@ class RelayParameters:
                 if candidate.installed_by is None
                 or candidate.installed_by.matches(values)
             )
-            return _read_settings(
+            reasons = {} if requested is not None else None
+            current = _read_settings(
                 session,
                 profile,
                 capability.changeset,
@@ -5168,7 +5175,22 @@ class RelayParameters:
                 controller,
                 inventory,
                 requested=requested,
+                reasons=reasons,
             ).get(capability.unique_id)
+            if current is None and reasons is not None:
+                # Missing selectors are not proof that competing contracts
+                # are absent. Withdraw only on positive live disproof.
+                if setting.name in inactive_contracts(alternatives, values) or (
+                    reasons.get(setting.name) == "inactive"
+                    and all(
+                        candidate in candidates or candidate.inactive(values)
+                        for candidate in alternatives
+                    )
+                ):
+                    raise ConfigurationConstraintRejected(
+                        "Configuration parameter is no longer supported", inactive=True
+                    )
+            return current
 
         # Hold the existing owner lock across both sessions. Never retry a save
         # when acknowledgement, release or verification is uncertain.

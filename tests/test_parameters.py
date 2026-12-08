@@ -3829,8 +3829,17 @@ class ParameterTests(unittest.TestCase):
             "Night",
         )
         self.values[follower + "_Kopplung"] = (14534, 1)
-        with self.assertRaises(parameters.VBusError):
+        with self.assertRaises(parameters.ConfigurationConstraintRejected) as rejected:
             self.api.set_configuration(telemetry(), independent, "Off")
+        self.assertTrue(rejected.exception.inactive)
+        self.assertEqual(self.session.write_verified.call_count, 4)
+
+        # Missing coupling evidence still rejects a write but is not proof
+        # of inactive topology. Do not silently convert missing data to zero.
+        self.values.pop(follower + "_Kopplung")
+        with self.assertRaises(parameters.VBusError) as rejected:
+            self.api.set_configuration(telemetry(), independent, "Off")
+        self.assertFalse(getattr(rejected.exception, "inactive", False))
         self.assertEqual(self.session.write_verified.call_count, 4)
 
     def test_heating_curve_checks_live_mode_and_quantization(self):
