@@ -187,6 +187,14 @@ CONFIG_SELECTORS = {
     "Heizung_Heizkreis1_Raumthermostat1_OSchaltuhr": (13821, 1),
     "Heizung_Heizkreis1_Raumthermostat1_Typ": (13823, 0),
     "Heizung_Heizkreis1_Raumthermostat1_Sensor1_Nr": (13834, 4),
+    # Explicitly model every alternative: an absent slot is not a failed lookup.
+    "Heizung_Heizkreis1_Raumthermostat2_Option": (13851, 0),
+    "Heizung_Heizkreis1_Raumthermostat2_Aktiviert": (13852, 1),
+    "Heizung_Heizkreis1_Raumthermostat2_Typ": (13855, 0),
+    "Heizung_Heizkreis1_Raumthermostat2_Sensor1_Nr": (13866, 5),
+    "Heizung_Heizkreis1_Raumthermostat3_Option": (13883, 0),
+    "Heizung_Heizkreis1_Raumthermostat4_Option": (13915, 0),
+    "Heizung_Heizkreis1_Raumthermostat5_Option": (13947, 0),
     "Heizung_Heizkreis2_Type": (14179, 1),
     "Heizung_Heizkreis2_Kopplung": (14534, 1),
     "InbetriebnahmeAbgeschlossen": (68, 1),
@@ -4261,12 +4269,9 @@ async def qualify(directory, phase):
         await hass.async_block_till_done()
         await number(root + "Raumeinfluss_Faktor", 7)
         assert Peer.saves == before_curve + 7
-        Peer.extra_values[13834] = 0
-        await refresh_external_inventory(vbus_owner(entry.runtime_data), 13834)
-        assert hass.states.get(aggregation).state == "unavailable"
-        Peer.extra_values[13834] = 4
+        await native_heating_room_dependencies(hass, registry, entry)
         Peer.extra_values[13978] = 1
-        await refresh_external_inventory(vbus_owner(entry.runtime_data), 13834, 13978)
+        await refresh_external_inventory(vbus_owner(entry.runtime_data), 13978)
 
         async def change_request(entity_id, action, token):
             payload = {
@@ -6508,6 +6513,85 @@ async def native_solar_topology_dependencies(
     )
 
 
+async def native_heating_room_dependencies(hass, registry, entry):
+    """Prove native alternative assignment, withdrawal and recovery over TCP."""
+    from homeassistant.exceptions import HomeAssistantError
+
+    name = "Heizung_Heizkreis1_Heizsystem_Raumeinfluss_Abweichung"
+    uid = f"isolated-gateway_7112_{name}_configuration"
+    relay = vbus_owner(entry.runtime_data)
+    original = {index: Peer.extra_values[index] for index in (13978, 13834, 13851)}
+    assert original[13834] > 0 and original[13851] == 0, original
+    mutations = (Peer.writes, Peer.saves, Peer.bulk_saves)
+
+    async def refresh(*indices):
+        await refresh_external_inventory(relay, *indices)
+        await hass.async_block_till_done()
+
+    def evidence(entity):
+        return {
+            "state": hass.states.get(entity) if entity else None,
+            "reason": relay.data.property_reasons.get(name),
+            "binding": relay.command_binding(uid),
+            "retained": relay.data.last_observation(uid),
+            "peer_room_options": tuple(
+                Peer.extra_values[index]
+                for index in (13819, 13851, 13883, 13915, 13947)
+            ),
+            "peer_room_sensors": (Peer.extra_values[13834], Peer.extra_values[13866]),
+            "peer_mode": Peer.extra_values[13978],
+        }
+
+    try:
+        Peer.extra_values[13978] = 5
+        await refresh(13978)
+        entity = registry.async_get_entity_id("select", "deltasol", uid)
+        expected = {1: "Minimum", 2: "Average", 3: "Maximum"}[Peer.settings[14175]]
+        assert entity, evidence(entity)
+        assert hass.states.get(entity).state == expected, evidence(entity)
+        assert relay.command_binding(uid), evidence(entity)
+
+        # The second independently configured room must keep the control live.
+        Peer.extra_values[13851] = 1
+        Peer.extra_values[13834] = 0
+        await refresh(13851, 13834)
+        assert hass.states.get(entity).state == expected, evidence(entity)
+        assert relay.command_binding(uid), evidence(entity)
+
+        # Now every possible room assignment is positively disproved.
+        previous, stamp = relay.data.last_observation(uid)
+        Peer.extra_values[13851] = 0
+        await refresh(13851)
+        assert hass.states.get(entity).state == "unavailable", evidence(entity)
+        assert relay.data.property_reasons.get(name) == "inactive", evidence(entity)
+        assert relay.command_binding(uid) is None, evidence(entity)
+        retained, observed_at = relay.data.last_observation(uid)
+        assert retained.value == previous.value and observed_at == stamp, evidence(
+            entity
+        )
+        try:
+            await relay.async_set_configuration(uid, Peer.settings[14175])
+        except HomeAssistantError:
+            pass
+        else:
+            raise AssertionError(("Inactive room admitted control", evidence(entity)))
+        assert (Peer.writes, Peer.saves, Peer.bulk_saves) == mutations
+
+        Peer.extra_values[13834] = original[13834]
+        await refresh(13834)
+        assert registry.async_get_entity_id("select", "deltasol", uid) == entity
+        assert hass.states.get(entity).state == expected, evidence(entity)
+        assert relay.command_binding(uid), evidence(entity)
+    finally:
+        Peer.extra_values.update(original)
+    await refresh(13978, 13834, 13851)
+    assert (Peer.writes, Peer.saves, Peer.bulk_saves) == mutations
+    print(
+        "NATIVE_CONTRACT external Heating room alternative/withdrawal/restore PASS",
+        flush=True,
+    )
+
+
 async def native_solar_assignment_dependencies(hass, registry, entry):
     """External assignment removal is a resolved inactive read, not a fault."""
     name = "Solar_Sp1_dTein"
@@ -7490,6 +7574,7 @@ async def representative_refresh(hass, entry, registry, directory, button):
             # The general partial-readback journey runs on the packaged upgrade.
             await native_solar_assignment_dependencies(hass, registry, entry)
             await native_solar_topology_dependencies(hass, registry, entry)
+            await native_heating_room_dependencies(hass, registry, entry)
             await native_hqm_dependencies(hass, registry, restore=True)
             await native_unit_dependencies(hass, registry, restore=True)
             await native_weekly_dependencies(hass, registry, restore=True)
