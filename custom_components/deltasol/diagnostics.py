@@ -467,7 +467,9 @@ def controller_discovery_summary(runtime, target):
             "profile_port_limits": limits,
             "reported_io_properties": properties,
             "ports": ports,
-            "virtual_port_inventory": "not_confirmed",
+            "virtual_port_inventory": (
+                virtual_status if group.address == profile.address else None
+            ),
             "registration_evidence": {
                 name: {
                     "status": observation.status,
@@ -552,20 +554,50 @@ def controller_discovery_summary(runtime, target):
             row[4] is not None for row in input_layout.values()
         ),
     )
+    complete_input_layout = (
+        verified_input
+        and input_coverage["definitions_expected"]
+        == input_coverage["definitions_verified"]
+        and input_coverage["expected"] == input_coverage["read_candidates_verified"]
+    )
     registries = (module_coverage, output_coverage, input_coverage)
     registry_status = (
         "not_confirmed"
         if not exact_layout or input_coverage["expected"] is None
         else "partial"
         if (
-            not verified_input
-            or input_coverage["definitions_expected"]
-            != input_coverage["definitions_verified"]
-            or input_coverage["expected"] != input_coverage["read_candidates_verified"]
+            not complete_input_layout
             or any(row["expected"] != row["attempted"] for row in registries)
         )
         else "unresolved"
         if any(row["unresolved"] for row in registries)
+        else "observed"
+    )
+
+    # Virtual ports are controller-owned native slots, not physical devices.
+    # Derive their status from the same registry observations and catalogue
+    # coverage; an incomplete catalogue cannot establish complete inventory.
+    virtual_records = [
+        record
+        for slot, record in output_registry.items()
+        if slot.startswith("virtual/")
+    ]
+    virtual_records.extend(
+        input_registry[row[0]]["definitions"][name]
+        for name, row in input_layout.items()
+        if row[0].startswith("virtual/") and row[4] is not None
+    )
+    virtual = coverage(
+        len(virtual_records),
+        ((record["status"], record["observed_at"]) for record in virtual_records),
+    )
+    virtual_status = (
+        "not_confirmed"
+        if not exact_layout or not virtual["attempted"]
+        else "partial"
+        if not complete_input_layout or virtual["pending"]
+        else "unresolved"
+        if virtual["unresolved"]
         else "observed"
     )
 

@@ -4748,6 +4748,55 @@ class DiscoveryTests(unittest.TestCase):
         self.assertEqual(session.read_parameter_observations.call_count, 31)
         session.write_verified.assert_not_called()
 
+        # The same complete inventory must be visible to native HA. An
+        # unresolved virtual word must not be reported as a verified value.
+        endpoints = {
+            "00_0010_7112_0100__000_2_0": SimpleNamespace(
+                bus_src="Controller", product_details={"serial": "gateway"}
+            )
+        }
+        inventory = parameters.device_inventory(endpoints)
+        _, controller = parameters.find_profile(inventory)
+        snapshot = replace(
+            snapshot, controller=controller, changeset=profile.configuration_changeset
+        )
+        relay = SimpleNamespace(data=snapshot, last_update_success=True)
+        runtime = SimpleNamespace(
+            coordinator=SimpleNamespace(
+                observed_inventory=inventory,
+                historical_data=endpoints,
+                last_update_success=True,
+                data=endpoints,
+                capability_identities={},
+                unobserved_module_keys=set(),
+                stale_http_keys=set(),
+            ),
+            vbus_coordinator=relay,
+        )
+        report = diagnostics.controller_discovery_summary(runtime, controller)
+        self.assertEqual(
+            report["groups"]["controller"]["virtual_port_inventory"], "unresolved"
+        )
+        self.assertEqual(report["hardware_coverage"]["inputs"]["pending"], 0)
+        self.assertEqual(report["hardware_coverage"]["outputs"]["pending"], 0)
+        _, stamp = snapshot.input_roles[refused]
+        relay.data = replace(
+            snapshot,
+            input_roles={
+                **snapshot.input_roles,
+                refused: (vbus.ParameterObservation(inputs[refused], 7, "read"), stamp),
+            },
+        )
+        report = diagnostics.controller_discovery_summary(runtime, controller)
+        self.assertEqual(
+            report["groups"]["controller"]["virtual_port_inventory"], "observed"
+        )
+        relay.last_update_success = False
+        report = diagnostics.controller_discovery_summary(runtime, controller)
+        self.assertEqual(
+            report["groups"]["controller"]["virtual_port_inventory"], "not_confirmed"
+        )
+
         # Completion is not a permanent monitoring stop; the next turn renews
         # only its selected observations, preserving all other timestamps.
         observed.clear()

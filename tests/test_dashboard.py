@@ -287,6 +287,10 @@ class DashboardTests(unittest.TestCase):
         self.assertIsNone(outputs["analog/A3"]["physical_address"])
         self.assertIsNone(outputs["M3/R1"]["physical_address"])
         self.assertEqual(outputs["virtual/R6"]["status"], "not_confirmed")
+        self.assertEqual(
+            projected["groups"]["controller"]["virtual_port_inventory"], "partial"
+        )
+        self.assertIsNone(projected["groups"]["M1"]["virtual_port_inventory"])
         relay.data = replace(
             relay.data,
             input_catalog_status="catalog_verified",
@@ -343,6 +347,9 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(coverage["inputs"]["read"], 3)
         self.assertEqual(coverage["inputs"]["pending"], 131)
         self.assertEqual(
+            inputs["groups"]["controller"]["virtual_port_inventory"], "partial"
+        )
+        self.assertEqual(
             inputs["groups"]["controller"]["ports"]["input/S1"]["native_input_slot"],
             "controller/S1",
         )
@@ -395,6 +402,12 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(coverage["inputs"]["definitions_verified"], 0)
         self.assertEqual(coverage["inputs"]["attempted"], 0)
         self.assertEqual(coverage["inputs"]["pending"], 134)
+        self.assertEqual(
+            project(runtime, controller)["groups"]["controller"][
+                "virtual_port_inventory"
+            ],
+            "partial",
+        )
         relay.last_update_success = False
         self.assertEqual(
             project(runtime, controller)["hardware_coverage"]["status"], "not_confirmed"

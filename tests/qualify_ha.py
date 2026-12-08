@@ -806,7 +806,14 @@ def additional_configuration():
         Peer.extra_lookups[semantic_hash(name)] = index
     for name, (index, _, _) in {**COMPOUND_ALIASES, **TEMPERATURE_ALIASES}.items():
         Peer.extra_lookups[semantic_hash(name)] = index
-    for name, (index, value) in TIMER_VALUES.items():
+    # Independent native hardware fixtures, not capture-filter settings.
+    # Exact indices are corroborated by the pinned vendor archive tests.
+    hardware = {
+        "Relais_Virtuell_R1_AktorFunktion": (2517, 0x103),
+        "Sensor_Virtuell_Hk1_Moeglich": (1697, 1),
+        "Sensor_Virtuell_Hk1_Status": (1698, 7),
+    }
+    for name, (index, value) in {**TIMER_VALUES, **hardware}.items():
         Peer.extra_lookups[semantic_hash(name)] = index
         Peer.extra_values[index] = value
 
@@ -7680,8 +7687,20 @@ async def representative_refresh(hass, entry, registry, directory, button):
             assert analog["status"] == "read" and analog["raw_role"] == 7, analog
             assert analog["physical_port"] == "output/A", analog
             assert analog["observed_at"], analog
-            assert hardware["input_registry"]["virtual/Hk1"]["physical_port"] is None
-            assert hardware["output_registry"]["virtual/R1"]["physical_address"] is None
+            virtual_input = hardware["input_registry"]["virtual/Hk1"]
+            virtual_output = hardware["output_registry"]["virtual/R1"]
+            assert virtual_input["physical_port"] is None, virtual_input
+            assert virtual_output["physical_address"] is None, virtual_output
+            assert virtual_output["status"] == "read", virtual_output
+            assert virtual_output["raw_role"] == 0x103, virtual_output
+            possible = virtual_input["definitions"]["Sensor_Virtuell_Hk1_Moeglich"]
+            assert possible["status"] == "read", possible
+            assert possible["availability_status"] == "possible", possible
+            assert possible["observed_at"], possible
+            assert (
+                hardware["groups"]["controller"]["virtual_port_inventory"]
+                in ("partial", "unresolved", "observed")
+            ), hardware["groups"]["controller"]
             print(f"NATIVE_HARDWARE_DISCOVERY {coverage}", flush=True)
             activity = entity("Anlage_Wf1_Aktiviert_Modus")
             heating = entity("Heizung_Heizkreis1_Betriebsart")
@@ -9669,12 +9688,8 @@ async def refresh_external_inventory(relay, *changed_indices):
         }
         assert {index for _, index in matches} == set(changed_indices), changed_indices
         changed = {name for name, _ in matches}
-        names = set(changed)
-        owners = set()
-        for name in changed:
-            dependents, _, affected_owners = snapshot.affected_configuration(name)
-            names.update(dependents)
-            owners.update(affected_owners)
+        dependents, _, owners = snapshot.affected_configuration(*changed)
+        names = changed | dependents
         relay._pending_names.update(names)
         relay._pending_weekly_owners.update(owners)
     else:

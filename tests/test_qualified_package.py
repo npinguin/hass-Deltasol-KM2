@@ -169,7 +169,8 @@ class PairedPerformanceTests(unittest.IsolatedAsyncioTestCase):
                 self.subTest(timeout=timeout),
                 tempfile.TemporaryDirectory() as directory,
                 patch.dict(
-                    os.environ, {"DELTASOL_ACCEPT_PREDECESSOR_INVENTORY_TIMEOUT": "true"}
+                    os.environ,
+                    {"DELTASOL_ACCEPT_PREDECESSOR_INVENTORY_TIMEOUT": "true"},
                 ),
             ):
                 evidence = predecessor_timeout_evidence()

@@ -1098,7 +1098,7 @@ class RelayDiscovery:
             or find_device(inventory, self.controller.address) != self.controller
         ):
             return set()
-        contracts = {
+        eligible_names = names & {
             setting.name
             for setting in self.profile.settings_for(self.changeset, catalog)
         }
@@ -1109,7 +1109,7 @@ class RelayDiscovery:
             cap.setting.name
             for uid, (cap, _) in self.retained_settings.items()
             if uid not in self.configuration
-            and cap.setting.name in names & contracts
+            and cap.setting.name in eligible_names
             and cap.setting.object_key(self.controller.address)
             not in self.failed_objects
             and find_device(inventory, cap.device.address) == cap.device
