@@ -5104,14 +5104,46 @@ async def qualify(directory, phase):
         await rejected_schedule("08:01-10:00")
         assert Peer.bulk_saves == 1
         # The allocation expires after the last displayed snapshot.
+        # All seven days share the same allocation and ownership contract.
+        relay = vbus_owner(entry.runtime_data)
+        days = {
+            cap.unique_id: (
+                cap.setting.name,
+                entity(cap.setting.name, "text"),
+                relay.data.last_observation(cap.unique_id),
+            )
+            for cap in relay.data.configuration.values()
+            if cap.setting.weekly_slot == 1
+        }
+        assert len(days) == 7, days
+        mutations = (Peer.writes, Peer.saves, Peer.bulk_saves)
         Peer.extra_values[18414] = 0
-        await rejected_schedule("09:00-10:00")
+        error = await rejected_schedule("09:00-10:00")
         assert Peer.bulk_saves == 1
-        assert hass.states.get(schedule).state == "unavailable"
+        for uid, (name, target, previous) in days.items():
+            evidence = {
+                "error": error,
+                "name": name,
+                "state": hass.states.get(target),
+                "reason": relay.data.property_reasons.get(name),
+                "binding": relay.command_binding(uid),
+                "retained": relay.data.last_observation(uid),
+                "allocation": Peer.extra_values[18414],
+            }
+            assert hass.states.get(target).state == "unavailable", evidence
+            assert relay.data.property_reasons.get(name) == "inactive", evidence
+            assert relay.command_binding(uid) is None, evidence
+            assert relay.data.last_observation(uid) == previous, evidence
+        assert (Peer.writes, Peer.saves, Peer.bulk_saves) == mutations
         Peer.extra_values[18414] = 1
-        await refresh_external_inventory(vbus_owner(entry.runtime_data))
+        await refresh_external_inventory(relay)
+        for uid, (name, target, previous) in days.items():
+            assert entity(name, "text") == target
+            assert hass.states.get(target).state == previous[0].value
+            assert relay.command_binding(uid)
         assert entity("Wsu1_Schaltuhr_Woche_TagMo_Daten", "text") == schedule
         assert hass.states.get(schedule).state == "08:30-10:00, 18:00-20:00"
+        assert (Peer.writes, Peer.saves, Peer.bulk_saves) == mutations
 
         # Use the real admin panel after the native concurrency/negative cases.
         # Restore both values through the same UI so all downstream lifecycle

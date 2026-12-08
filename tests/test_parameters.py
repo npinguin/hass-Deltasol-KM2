@@ -3397,7 +3397,24 @@ class ParameterTests(unittest.TestCase):
         ).reconcile(prior)
         self.assertEqual(unavailable.property_quality(cap.unique_id), "inactive")
         self.assertNotIn(cap.unique_id, unavailable.configuration)
+
+        # Preflight uses the same positive disproof as inventory, without
+        # requiring a later polling turn to withdraw the command binding.
+        for flag, index in flags.items():
+            self.values[flag] = (index, 0)
+            with self.assertRaises(
+                parameters.ConfigurationConstraintRejected
+            ) as rejected:
+                self.api.set_configuration(telemetry(), cap, "09:00-10:00", catalogue)
+            self.assertTrue(rejected.exception.inactive)
+            self.values[flag] = (index, 1)
+        self.values.pop("Wsu1_Belegt")
+        with self.assertRaises(parameters.VBusError) as rejected:
+            self.api.set_configuration(telemetry(), cap, "09:00-10:00", catalogue)
+        self.assertFalse(getattr(rejected.exception, "inactive", False))
         self.values["Wsu1_Belegt"] = (18414, 1)
+        self.session.write_packed_verified.assert_not_called()
+        self.session.write_verified.assert_not_called()
         for invalid in (
             "24:00-24:00",
             "08:01-09:00",

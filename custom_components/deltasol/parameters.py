@@ -5130,59 +5130,60 @@ class RelayParameters:
         # one in an older entity snapshot. First read selectors to bound work.
 
         def current_contract(session, requested=None):
+            reasons = {} if requested is not None else None
             if setting.weekly_slot is not None:
-                return _read_weekly_settings(
+                current = _read_weekly_settings(
                     session,
                     profile,
                     capability.changeset,
                     (setting,),
                     controller,
                     complete=True,
+                    reasons=reasons,
                 ).get(capability.unique_id)
-            selectors = {
-                candidate.installed_by.name: candidate.installed_by.index
-                for candidate in alternatives
-                if candidate.installed_by
-            }
-            observed = (
-                session.read_parameter_observations(
-                    profile.address,
-                    selectors,
-                    capability.changeset,
-                    expected=selectors,
-                    schema=profile.schema_index,
+                inactive = (
+                    reasons is not None and reasons.get(setting.name) == "inactive"
                 )
-                if selectors
-                else {}
-            )
-            values = {
-                name: row.value
-                for name, row in observed.items()
-                if row.status == "read" and row.index == selectors[name]
-            }
-            candidates = tuple(
-                candidate
-                for candidate in alternatives
-                if candidate.installed_by is None
-                or candidate.installed_by.matches(values)
-            )
-            reasons = {} if requested is not None else None
-            current = _read_settings(
-                session,
-                profile,
-                capability.changeset,
-                candidates,
-                controller,
-                inventory,
-                requested=requested,
-                reasons=reasons,
-            ).get(capability.unique_id)
-            # Missing selectors are not proof that competing contracts
-            # are absent. Withdraw only on positive live disproof.
-            if (
-                current is None
-                and reasons is not None
-                and (
+            else:
+                selectors = {
+                    candidate.installed_by.name: candidate.installed_by.index
+                    for candidate in alternatives
+                    if candidate.installed_by
+                }
+                observed = (
+                    session.read_parameter_observations(
+                        profile.address,
+                        selectors,
+                        capability.changeset,
+                        expected=selectors,
+                        schema=profile.schema_index,
+                    )
+                    if selectors
+                    else {}
+                )
+                values = {
+                    name: row.value
+                    for name, row in observed.items()
+                    if row.status == "read" and row.index == selectors[name]
+                }
+                candidates = tuple(
+                    candidate
+                    for candidate in alternatives
+                    if candidate.installed_by is None
+                    or candidate.installed_by.matches(values)
+                )
+                current = _read_settings(
+                    session,
+                    profile,
+                    capability.changeset,
+                    candidates,
+                    controller,
+                    inventory,
+                    requested=requested,
+                    reasons=reasons,
+                ).get(capability.unique_id)
+                # Missing selectors do not disprove competing contracts.
+                inactive = reasons is not None and (
                     setting.name in inactive_contracts(alternatives, values)
                     or (
                         reasons.get(setting.name) == "inactive"
@@ -5192,7 +5193,9 @@ class RelayParameters:
                         )
                     )
                 )
-            ):
+            # Both ordinary and packed controls use the same released
+            # rejection path. No mutation or readback is implied.
+            if current is None and inactive:
                 raise ConfigurationConstraintRejected(
                     "Configuration parameter is no longer supported", inactive=True
                 )

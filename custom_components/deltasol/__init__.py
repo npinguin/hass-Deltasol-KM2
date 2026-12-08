@@ -5796,15 +5796,29 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                     capability.setting.name
                 )
                 names = dependents | set(capability.setting.expected)
-                snapshot = self.data.invalidate_configuration(names)
+                inactive_names = set()
                 if error.inactive:
+                    inactive_names.add(capability.setting.name)
+                    slot = capability.setting.weekly_slot
+                    if slot is not None:
+                        # Allocation and active ownership are program-wide,
+                        # not individual packed-day prerequisites.
+                        inactive_names.update(
+                            cap.setting.name
+                            for cap in self.data.known_settings.values()
+                            if cap.setting.weekly_slot == slot
+                        )
+                        owners.update(capability.owners)
+                names.update(inactive_names)
+                snapshot = self.data.invalidate_configuration(names)
+                if inactive_names:
                     # A positively disproved contract cannot retain command
                     # authority, even if the following read is inconclusive.
                     snapshot = replace(
                         snapshot,
                         property_reasons={
                             **snapshot.property_reasons,
-                            capability.setting.name: "inactive",
+                            **dict.fromkeys(inactive_names, "inactive"),
                         },
                     ).reconcile(self.data)
                 self._publish_action(snapshot)
