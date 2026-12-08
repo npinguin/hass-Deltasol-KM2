@@ -9,7 +9,6 @@ import re
 import sys
 import types
 import unittest
-from copy import copy
 from math import isclose
 from pathlib import Path
 from types import SimpleNamespace
@@ -21,6 +20,17 @@ PATH = (
     / "deltasol"
     / "dashboard.py"
 )
+
+
+# Use the same ordinary module imports as the existing discovery source tests.
+# Only HA-bound dashboard functions need the isolated source-level namespace.
+package = types.ModuleType("_deltasol_dashboard_tests")
+package.__path__ = [str(PATH.parent)]
+sys.modules[package.__name__] = package
+configuration = importlib.import_module(f"{package.__name__}.configuration")
+diagnostics = importlib.import_module(f"{package.__name__}.diagnostics")
+parameters = importlib.import_module(f"{package.__name__}.parameters")
+bx_plus = importlib.import_module(f"{package.__name__}.bx_plus")
 
 
 class DashboardTests(unittest.TestCase):
@@ -58,7 +68,8 @@ class DashboardTests(unittest.TestCase):
             "OBSERVED_MODES": {0: "Off", 1: "Min", 2: "Auto", 3: "Max", 4: "On"},
             "HomeAssistantError": ValueError,
             "isclose": isclose,
-            "copy": copy,
+            "is_operating_control": configuration.is_operating_control,
+            "capability_device_key": configuration.capability_device_key,
             "re": re,
             "base64": base64,
             "gzip": gzip,
@@ -69,22 +80,6 @@ class DashboardTests(unittest.TestCase):
             for node in tree.body
             if isinstance(node, ast.FunctionDef) and node.name in functions
         ]
-        contract_path = PATH.with_name("configuration.py")
-        contract_tree = ast.parse(contract_path.read_text(encoding="utf-8"))
-        tree.body.extend(
-            node
-            for node in contract_tree.body
-            if isinstance(node, ast.FunctionDef)
-            and node.name in ("is_operating_control", "capability_device_key")
-        )
-        diagnostics = ast.parse(
-            PATH.with_name("diagnostics.py").read_text(encoding="utf-8")
-        )
-        tree.body.extend(
-            node
-            for node in diagnostics.body
-            if isinstance(node, ast.FunctionDef) and node.name == "snapshot_capture"
-        )
         exec(compile(tree, str(PATH), "exec"), cls.ns)  # noqa: S102
 
     def test_diagnostics_snapshot_retains_coherent_capture_without_copying_catalogue(
@@ -96,7 +91,7 @@ class DashboardTests(unittest.TestCase):
             status="running",
             last_failure={"phase": "acquire"},
         )
-        snapshot = self.ns["snapshot_capture"](capture)
+        snapshot = diagnostics.snapshot_capture(capture)
         capture.results["Schema"] = (1, 43)
         capture.results["New"] = (2, 1)
         capture.last_failure["phase"] = "release"
@@ -107,29 +102,7 @@ class DashboardTests(unittest.TestCase):
         self.assertIs(snapshot.catalog, capture.catalog)
 
     def test_native_hardware_discovery_does_not_promote_historical_registration(self):
-        package = types.ModuleType("_deltasol_discovery_projection_test")
-        package.__path__ = [str(PATH.parent)]
-        sys.modules[package.__name__] = package
-        parameters = importlib.import_module(f"{package.__name__}.parameters")
-        tree = ast.parse(PATH.with_name("diagnostics.py").read_text(encoding="utf-8"))
-        tree.body = [
-            node
-            for node in tree.body
-            if isinstance(node, ast.FunctionDef)
-            and node.name in ("controller_discovery_summary", "native_source_inventory")
-        ]
-        namespace = {
-            name: getattr(parameters, name)
-            for name in (
-                "find_profile",
-                "device_inventory",
-                "module_source_status",
-                "http_field_identity",
-                "ActorReferences",
-            )
-        }
-        exec(compile(tree, str(PATH), "exec"), namespace)  # noqa: S102
-        project = namespace["controller_discovery_summary"]
+        project = diagnostics.controller_discovery_summary
         details = {"serial": "gateway"}
         current = {
             "00_0010_7112_0100__000_2_0": SimpleNamespace(
@@ -160,7 +133,7 @@ class DashboardTests(unittest.TestCase):
         relay = SimpleNamespace(data=snapshot, last_update_success=True)
         runtime = SimpleNamespace(coordinator=telemetry, vbus_coordinator=relay)
         telemetry.api = SimpleNamespace(product_details=details)
-        inventory_summary = namespace["native_source_inventory"]
+        inventory_summary = diagnostics.native_source_inventory
         self.assertEqual(len(inventory_summary(telemetry)), 2)
         self.assertEqual(inventory_summary(telemetry)[0]["status"], "source_observed")
         self.assertEqual(
@@ -1099,16 +1072,12 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(evidence(None), {})
 
     def test_every_static_profile_contract_has_an_authorized_dashboard_depth(self):
-        package = types.ModuleType("_deltasol_dashboard_profile")
-        package.__path__ = [str(PATH.parent)]
-        sys.modules[package.__name__] = package
-        profile = importlib.import_module(f"{package.__name__}.bx_plus")
         admin = SimpleNamespace(
             is_admin=True, permissions=SimpleNamespace(check_entity=lambda *_: True)
         )
         resident = SimpleNamespace(is_admin=False, permissions=admin.permissions)
         access = self.ns["capability_access"]
-        for setting in profile.SETTINGS:
+        for setting in bx_plus.SETTINGS:
             with self.subTest(parameter=setting.name, kind=setting.kind):
                 row = SimpleNamespace(
                     entity_id=f"{setting.kind}.native", entity_category="config"
