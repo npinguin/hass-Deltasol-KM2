@@ -478,6 +478,17 @@ test("object relations use a readable source object and do not fabricate sensor 
   assert.ok(html.includes('data-source-object="module"'));
   assert.ok(html.includes("bronmeting niet bevestigd"));
   assert.ok(!html.includes("42 °C"));
+  const module=p.current().objects[1];
+  module.capabilities.push({entity_id:"select.relay",kind:"select",depth:"outputs",section:"outputs",role:"relay_mode",output_number:1,control:true},{entity_id:"sensor.speed",kind:"sensor",depth:"status",section:"outputs",role:"actual_speed",output_number:1},{entity_id:"sensor.other",kind:"sensor",depth:"status",section:"outputs",role:"actual_speed",output_number:2});
+  p._hass.states["select.relay"]={state:"Auto",attributes:{options:["Auto","Off"]}};
+  p._hass.states["sensor.speed"]={state:"45",attributes:{unit_of_measurement:"%"}};
+  asset.relations[0].source_output_number=1;
+  const linked=p.relationView(asset);
+  assert.ok(linked.includes('data-input="select.relay"'));
+  assert.ok(linked.includes("45 %"));
+  assert.ok(!linked.includes("sensor.other"));
+  asset.relations[0].resolution="last_known";
+  assert.ok(!p.relationView(asset).includes('data-input="select.relay"'));
 });
 
 test("attention is grouped by observed condition and gateway failure is not repeated per entity",()=>{
@@ -695,15 +706,19 @@ test("energy shows related sources and other measurements remain in overview",()
   p._hass.states["sensor.yield"].state="unavailable";
   assert.ok(p.domainTask().includes(p.t("no_energy_measurement")));
 });
-test("functional views use existing controls and offer one scoped route to settings",()=>{
+test("functional views expose existing preferences directly with native permissions",()=>{
   const p=model(true,true),a=p.current().objects[0];a.name="Heating";
+  a.capabilities.push({entity_id:"number.limit",name:"Limit",depth:"settings",section:"heating",kind:"number",control:true});
+  p._hass.states["number.limit"]={state:"50",attributes:{min:0,max:100,step:1}};
   p.tab="heating";
   assert.ok(!p.domainTask().includes(p.t("heating_task")));
   const html=p.cards();
   assert.equal((html.match(/data-input="select.heating"/g)||[]).length,1);
-  assert.ok(html.includes('data-object-settings="device"'));
-  p.current().settings=false;
-  assert.ok(!p.cards().includes("data-object-settings"));
+  assert.ok(html.includes('data-input="number.limit"'));
+  assert.ok(!html.includes("data-object-settings"));
+  assert.ok(!html.includes('data-disclosure="[&quot;preferences'));
+  p.row("number.limit").control=false;
+  assert.ok(!p.cards().includes('data-input="number.limit"'));
   p.tab="hot_water";
   assert.ok(!p.cards().includes("data-input"));
 });
