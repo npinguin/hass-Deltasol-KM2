@@ -9223,6 +9223,51 @@ async def native_temperature_fallback(hass, entry, registry):
             hass.states.get(http_diagnostic).attributes["module_presence"]["0x6651"]
             == "source_observed"
         )
+        # The same historical contract applies without a parameter fallback.
+        # A simultaneous conflict has no common native value; a subsequent
+        # accepted aggregate-only packet must be retained for BOTH aliases.
+        Peer.module_temperature_packets = {
+            "7E61": (39.0, "°C"),
+            "7113": (40.0, "°C"),
+        }
+        await telemetry.async_refresh()
+        await hass.async_block_till_done()
+        for projection in (entity, alias.entity_id):
+            state = hass.states.get(projection)
+            assert state.state == "unknown", (projection, state.state, state.attributes)
+            assert state.attributes["Measurement status"] == (
+                "equivalent_source_unavailable"
+            )
+        Peer.module_temperature_packets.pop("7E61")
+        await telemetry.async_refresh()
+        await hass.async_block_till_done()
+        observed = hass.states.get(entity).attributes["observed_at"]
+        assert observed
+        for projection in (entity, alias.entity_id):
+            state = hass.states.get(projection)
+            assert float(state.state) == 40
+            assert state.attributes["source"] == "http"
+            assert state.attributes["observed_at"] == observed
+        before = Peer.module_temperature_reads
+        Peer.module_temperature_packets.clear()
+        Peer.em_present = False
+        await telemetry.async_refresh()
+        await relay.async_refresh()
+        assert Peer.module_temperature_reads == before
+        for projection in (entity, alias.entity_id):
+            state = hass.states.get(projection)
+            assert float(state.state) == 40, (projection, state.state, state.attributes)
+            assert state.attributes["freshness"] == "stale_last_known"
+            assert state.attributes["observed_at"] == observed
+        Peer.em_present = True
+        Peer.module_temperature_packets = {"7113": (40.0, "°C")}
+        await telemetry.async_refresh()
+        await hass.async_block_till_done()
+        assert registry.async_get_entity_id(
+            "sensor", "deltasol", f"isolated-gateway_{direct}"
+        ) == entity
+        assert float(hass.states.get(entity).state) == 40
+        await await_native_control_recovery(relay, expected)
         Peer.module_temperature_packets.clear()
         # Capture evidence comes from actual read-only wire observations on
         # the independent peer, not an injected decoded sensor state.

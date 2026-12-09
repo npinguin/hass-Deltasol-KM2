@@ -2274,6 +2274,38 @@ class DeltasolSensorRegressionTests(unittest.TestCase):
         history[aggregate] = (http, UPDATE_TIME + timedelta(seconds=2))
         self.assertIsNone(select(candidates, groups, (), history=history)[direct])
 
+        # HTTP-to-HTTP and verified passive-to-HTTP switches use the same
+        # retained receipt ordering, not a special active-parameter exception.
+        http.packet_at = None
+        for mapping in (None, "broadcast/7112/0100"):
+            with self.subTest(mapping=mapping):
+                parameter.parameter_mapping = mapping
+                owner.telemetry_observations = {
+                    direct: (parameter, INITIAL_TIME),
+                    aggregate: (http, UPDATE_TIME),
+                }
+                for entity in (sensor, alias):
+                    self.assertEqual(entity.native_value, 40)
+                    self.assertEqual(entity._last_updated, UPDATE_TIME)
+                    self.assertEqual(entity.extra_state_attributes["source"], "http")
+                self.assertIsNone(select(candidates, groups, ())[direct])
+
+        # The unresolved common selection must not fall through to two
+        # different per-route values. Raw historical evidence remains intact.
+        owner.telemetry_observations = {
+            direct: (parameter, UPDATE_TIME),
+            aggregate: (http, UPDATE_TIME),
+        }
+        for entity in (sensor, alias):
+            self.assertIsNone(entity.native_value)
+            self.assertIsNone(entity._last_updated)
+            self.assertEqual(
+                entity.extra_state_attributes["Measurement status"],
+                "equivalent_source_unavailable",
+            )
+        self.assertEqual(owner.telemetry_observations[direct][0].value, 38.1)
+        self.assertEqual(owner.telemetry_observations[aggregate][0].value, 40)
+
     def test_exact_packet_spellings_share_observation_not_destination(self):
         ns = self.reconcile.__globals__
         short = "00_6651_7112_0200__000_1_0"

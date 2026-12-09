@@ -926,9 +926,10 @@ class DeltasolSensor(CoordinatorEntity, SensorEntity):
         """Use one source for retained value, timestamp and provenance."""
         if self._live_available:
             return self._live_key
-        return (
-            self.coordinator.equivalent_sensor_history_routes.get(self.data_key)
-            or self.data_key
+        # A proven group with no common historical observation is unresolved.
+        # Do not silently give its aliases different individual route values.
+        return self.coordinator.equivalent_sensor_history_routes.get(
+            self.data_key, self.data_key
         )
 
     @property
@@ -1123,7 +1124,9 @@ class DeltasolSensor(CoordinatorEntity, SensorEntity):
             presence = getattr(self.coordinator, "module_route_presence", {}).get(
                 self.data_key
             )
-            if presence == "previously_observed_unavailable":
+            if key is None:
+                attr["Measurement status"] = "equivalent_source_unavailable"
+            elif presence == "previously_observed_unavailable":
                 attr["Measurement status"] = presence
             elif presence == "not_observed" or self.data_key in getattr(
                 self.coordinator, "unobserved_module_keys", ()

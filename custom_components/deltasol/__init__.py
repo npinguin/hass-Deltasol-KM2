@@ -1512,8 +1512,8 @@ def select_equivalent_sensor_routes(
 
     Temperature routes compare in Celsius; spelling-only aliases keep their
     exact reported unit. Unknown packet timing cannot resolve live conflicts.
-    Ordered receipts of untimed HTTP and verified parameter observations
-    select last-known history only, never physical sample order or authority.
+    Ordered receipts of valid untimed observations select last-known history
+    only, never physical sample order or authority.
     """
     selected = {}
     for group in dict.fromkeys(groups.values()):
@@ -1544,22 +1544,12 @@ def select_equivalent_sensor_routes(
             elif (
                 history is not None
                 and all(stamp is None for stamp in stamps)
-                and any(
-                    (mapping := getattr(current[key], "parameter_mapping", None))
-                    and not mapping.startswith("broadcast/")
-                    for key in candidates
-                )
-                and any(
-                    not getattr(current[key], "parameter_mapping", None)
-                    for key in candidates
-                )
                 and all(key in history and history[key][1] for key in candidates)
             ):
-                # A verified active read and a subsequent accepted untimed
-                # HTTP sample (or vice versa) are sequential observations.
-                # Preserve the last receipt only for unavailable history.
-                # Do not let a timestamped cached packet or live conflict
-                # acquire authority from local receipt ordering.
+                # These are accepted, untimed observations of the same
+                # verified property. Preserve the last local receipt only
+                # for history; equal receipts still require agreement.
+                # Timestamped packets and live conflicts gain no authority.
                 latest = max(history[key][1] for key in candidates)
                 candidates = [key for key in candidates if history[key][1] == latest]
             comparable = [values[key] for key in candidates]
