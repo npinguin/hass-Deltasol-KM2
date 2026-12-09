@@ -12885,7 +12885,12 @@ async def developer_smoke(directory, phase):
                 # Exercise the packaged activation-only EM1 branch, not merely
                 # the ordinary positively registered module. Observe the actual
                 # failed presence lookup and new live relay capability first.
+                # representative_refresh reloads the config entry; the
+                # pre-archive runtime has been unloaded and cannot grant reads.
+                runtime = entry.runtime_data
                 relay = vbus_owner(runtime)
+                assert not runtime.closing and not relay.closing
+                assert relay.last_update_success, relay.last_exception
                 assert Peer.presence_lookup
                 lookups = Peer.unresolved_presence_lookups
                 previous = relay.data.observation_times[EM_UID]
@@ -12895,7 +12900,11 @@ async def developer_smoke(directory, phase):
                     async with asyncio.timeout(30):
                         while True:
                             await relay.async_refresh()
-                            assert relay.last_update_success
+                            assert entry.runtime_data is runtime
+                            assert relay.last_update_success, (
+                                relay.last_exception,
+                                relay.api.parameter_transport_health(),
+                            )
                             cap = relay.data.capabilities.get(EM_UID)
                             if (
                                 Peer.unresolved_presence_lookups > lookups
