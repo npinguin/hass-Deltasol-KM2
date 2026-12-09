@@ -1490,7 +1490,9 @@ async def async_get_config_entry_diagnostics(hass, entry):
     runtime = entry.runtime_data
     telemetry = runtime.coordinator
     relay = runtime.vbus_coordinator
-    registry_rows = er.async_entries_for_config_entry(er.async_get(hass), entry.entry_id)
+    registry_rows = er.async_entries_for_config_entry(
+        er.async_get(hass), entry.entry_id
+    )
     registered_controls = {
         (row.entity_id.split(".", 1)[0], row.unique_id): row.entity_id
         for row in registry_rows
