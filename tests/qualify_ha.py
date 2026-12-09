@@ -10608,7 +10608,7 @@ async def native_failed_action_recovery(
             if logical_key == "M1_R1":
                 capability = relay.data.known_relays[EM_UID]
                 if capability.registration_source == "activation_and_observed_module":
-                    assert hass.states.get(entity_id).state == "unavailable"
+                    require_stale_module_admission(hass, entity_id, relay, EM_UID)
                     rejected = (Peer.writes, Peer.saves, Peer.bulk_saves)
                     try:
                         await hass.services.async_call(
@@ -10619,7 +10619,7 @@ async def native_failed_action_recovery(
                         )
                     except HomeAssistantError:
                         pass
-                    assert hass.states.get(entity_id).state == "unavailable"
+                    require_stale_module_admission(hass, entity_id, relay, EM_UID)
                     assert (Peer.writes, Peer.saves, Peer.bulk_saves) == rejected
                     assert peer_mode() == 4
                     # Renew just the independent direct module packet; all
@@ -11321,6 +11321,17 @@ async def paired_control_recovery(hass, entry, registry, cohort):
         assert (Peer.writes, Peer.saves, Peer.bulk_saves) == mutations
 
 
+def require_stale_module_admission(hass, entity_id, relay, uid):
+    """HA omits extra attributes for unavailable entities; verify native admission."""
+    state = hass.states.get(entity_id)
+    assert state is not None and state.state == "unavailable", state
+    cap = relay.data.known_relays[uid]
+    assert cap.registration_source == "activation_and_observed_module", cap
+    assert relay.telemetry.last_update_success
+    assert not relay.telemetry.has_action_identity(cap), cap
+    assert relay.command_binding(uid) is None, state
+
+
 async def native_priority_control_recovery(hass, entry, registry, uid):
     """One native relay family: override, loss, verified recovery and action."""
     assert uid in (MAIN_R1_UID, EM_UID)
@@ -11398,6 +11409,11 @@ async def native_priority_control_recovery(hass, entry, registry, uid):
             relay.data.known_relays[uid].registration_source
             == "activation_and_observed_module"
         )
+        assert direct_presence == (uid == EM_UID), (
+            uid,
+            relay.data.known_relays[uid],
+            Peer.presence_lookup,
+        )
         failure_count = 3 if uid == MAIN_R1_UID else 1
 
         async def renew_direct_module():
@@ -11457,9 +11473,7 @@ async def native_priority_control_recovery(hass, entry, registry, uid):
             assert set(telemetry.data) == telemetry.stale_http_keys
             verify_cadence()
             if direct_presence:
-                native = hass.states.get(manual)
-                assert native.state == "unavailable", native
-                assert not native.attributes["command_identity_current"], native
+                require_stale_module_admission(hass, manual, relay, uid)
             make_relay_observations_due(relay)
             await hass.async_add_executor_job(api.close_parameter_connection)
             baseline = api.parameter_transport_health()
@@ -11566,9 +11580,7 @@ async def native_priority_control_recovery(hass, entry, registry, uid):
                 # required by activation-only registration must be proven.
                 # Never turn the stale-only negative case into live authority.
                 if direct_presence:
-                    native = hass.states.get(manual)
-                    assert native.state == "unavailable", native
-                    assert not native.attributes["command_identity_current"], native
+                    require_stale_module_admission(hass, manual, relay, uid)
                     assert (Peer.writes, Peer.saves, Peer.bulk_saves) == mutations
                     try:
                         async with asyncio.timeout_at(deadline):
@@ -12870,9 +12882,38 @@ async def developer_smoke(directory, phase):
             elif phase == "smoke-archive-stored":
                 await representative_refresh(hass, entry, registry, directory, button)
                 prepared = developer_capture_boundary("smoke-monitoring-stored")
-                # Exercise the exact full-archive EM1 fault and held-capture
-                # shutdown before Ready, not only the small-fixture reload.
-                await native_priority_control_recovery(hass, entry, registry, EM_UID)
+                # Exercise the packaged activation-only EM1 branch, not merely
+                # the ordinary positively registered module. Observe the actual
+                # failed presence lookup and new live relay capability first.
+                relay = vbus_owner(runtime)
+                assert Peer.presence_lookup
+                lookups = Peer.unresolved_presence_lookups
+                previous = relay.data.observation_times[EM_UID]
+                Peer.presence_lookup = False
+                try:
+                    make_relay_observations_due(relay)
+                    async with asyncio.timeout(30):
+                        while True:
+                            await relay.async_refresh()
+                            assert relay.last_update_success
+                            cap = relay.data.capabilities.get(EM_UID)
+                            if (
+                                Peer.unresolved_presence_lookups > lookups
+                                and cap
+                                and cap.registration_source
+                                == "activation_and_observed_module"
+                                and relay.data.observation_times[EM_UID] > previous
+                            ):
+                                break
+                            await asyncio.sleep(0.1)
+                    flags = relay.data.module_flags["M1"]
+                    assert flags["Modul1_Vorhanden"].status == "not_resolved", flags
+                    assert flags["Modul1_Aktiviert"].value == 1, flags
+                    await native_priority_control_recovery(
+                        hass, entry, registry, EM_UID
+                    )
+                finally:
+                    Peer.presence_lookup = True
                 with qualification_capture_filter():
                     marker = await native_active_capture_shutdown(
                         hass,
