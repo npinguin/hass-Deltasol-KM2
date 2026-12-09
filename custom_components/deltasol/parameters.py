@@ -2565,6 +2565,62 @@ def _read_settings(
                 )
             )
         return {}
+    # Resolve large competing type layouts before expanding their ordinary
+    # properties. Only read-only discovery may discard a positively excluded
+    # variant; independent actions still verify the complete original layout.
+    variants = {}
+    for setting in contracts:
+        variants.setdefault(setting.name, []).append(setting)
+    selectors = {}
+    competing = {}
+    if reasons is not None and requested is None:
+        for name, candidates in variants.items():
+            guards = {setting.installed_by for setting in candidates}
+            if len(guards) < 2 or None in guards:
+                continue
+            layout = {(guard.name, guard.index) for guard in guards}
+            if len(layout) != 1 or any(setting.owner_relay for setting in candidates):
+                continue
+            if len({key for setting in candidates for key in setting.expected}) <= (
+                SETTINGS_PER_GRANT
+            ):
+                continue
+            key, index = next(iter(layout))
+            selectors[key] = index
+            competing[name] = key
+    selected_types = {}
+    pruned = {}
+    if selectors:
+        observed_types = session.read_parameter_observations(
+            profile.address,
+            selectors,
+            changeset,
+            expected=selectors,
+            schema=None if schema_verified else profile.schema_index,
+        )
+        schema_verified = True
+        selected_types = _observed_values(observed_types, selectors)
+        for name, key in competing.items():
+            if type(selected_types.get(key)) is not int:
+                continue
+            matching = [
+                setting
+                for setting in variants[name]
+                if setting.installed_by.matches(selected_types)
+            ]
+            if matching and len(matching) < len(variants[name]):
+                pruned[name] = matching
+        if pruned:
+            settings = [
+                setting
+                for setting in settings
+                if setting.name not in pruned or setting in pruned[setting.name]
+            ]
+            expected = {
+                name: index
+                for setting in settings
+                for name, index in setting.expected.items()
+            }
     # Only an explicitly verified anchor in this same read-only grant
     # may replace the duplicate Schema check. All hashes and values still
     # receive their live changeset checks; actions never use this shortcut.
@@ -2576,6 +2632,13 @@ def _read_settings(
         schema=None if schema_verified else profile.schema_index,
     )
     values = _observed_values(observed, expected)
+    changed_types = {
+        competing[name]
+        for name in pruned
+        if values.get(competing[name]) != selected_types[competing[name]]
+    }
+    for key in changed_types:
+        values.pop(key, None)
     # The first phase verified the exact live Schema in this grant.
     # Later read-only phases retain their own live changeset and semantic
     # index checks. Independent actions continue to verify Schema each time.
@@ -2710,14 +2773,13 @@ def _read_settings(
             "Configuration conditional constraint rejected"
         )
     if reasons is not None:
-        variants = {}
-        for setting in contracts:
-            variants.setdefault(setting.name, []).append(setting)
         inactive = inactive_contracts(
             contracts, values, inactive_relays=inactive_relays
         )
         for name, candidates in variants.items():
-            if name in inactive:
+            if competing.get(name) in changed_types:
+                reasons[name] = "requirements_not_confirmed"
+            elif name in inactive:
                 reasons[name] = "inactive"
             elif (row := observed.get(name)) is not None and (
                 row.status == "layout_mismatch"
