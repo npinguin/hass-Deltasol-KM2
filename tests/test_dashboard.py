@@ -9,7 +9,6 @@ import re
 import sys
 import types
 import unittest
-from copy import copy
 from math import isclose
 from pathlib import Path
 from types import SimpleNamespace
@@ -21,6 +20,17 @@ PATH = (
     / "deltasol"
     / "dashboard.py"
 )
+
+
+# Use the same ordinary module imports as the existing discovery source tests.
+# Only HA-bound dashboard functions need the isolated source-level namespace.
+package = types.ModuleType("_deltasol_dashboard_tests")
+package.__path__ = [str(PATH.parent)]
+sys.modules[package.__name__] = package
+configuration = importlib.import_module(f"{package.__name__}.configuration")
+diagnostics = importlib.import_module(f"{package.__name__}.diagnostics")
+parameters = importlib.import_module(f"{package.__name__}.parameters")
+bx_plus = importlib.import_module(f"{package.__name__}.bx_plus")
 
 
 class DashboardTests(unittest.TestCase):
@@ -58,7 +68,8 @@ class DashboardTests(unittest.TestCase):
             "OBSERVED_MODES": {0: "Off", 1: "Min", 2: "Auto", 3: "Max", 4: "On"},
             "HomeAssistantError": ValueError,
             "isclose": isclose,
-            "copy": copy,
+            "is_operating_control": configuration.is_operating_control,
+            "capability_device_key": configuration.capability_device_key,
             "re": re,
             "base64": base64,
             "gzip": gzip,
@@ -69,22 +80,6 @@ class DashboardTests(unittest.TestCase):
             for node in tree.body
             if isinstance(node, ast.FunctionDef) and node.name in functions
         ]
-        contract_path = PATH.with_name("configuration.py")
-        contract_tree = ast.parse(contract_path.read_text(encoding="utf-8"))
-        tree.body.extend(
-            node
-            for node in contract_tree.body
-            if isinstance(node, ast.FunctionDef)
-            and node.name in ("is_operating_control", "capability_device_key")
-        )
-        diagnostics = ast.parse(
-            PATH.with_name("diagnostics.py").read_text(encoding="utf-8")
-        )
-        tree.body.extend(
-            node
-            for node in diagnostics.body
-            if isinstance(node, ast.FunctionDef) and node.name == "snapshot_capture"
-        )
         exec(compile(tree, str(PATH), "exec"), cls.ns)  # noqa: S102
 
     def test_diagnostics_snapshot_retains_coherent_capture_without_copying_catalogue(
@@ -96,7 +91,7 @@ class DashboardTests(unittest.TestCase):
             status="running",
             last_failure={"phase": "acquire"},
         )
-        snapshot = self.ns["snapshot_capture"](capture)
+        snapshot = diagnostics.snapshot_capture(capture)
         capture.results["Schema"] = (1, 43)
         capture.results["New"] = (2, 1)
         capture.last_failure["phase"] = "release"
@@ -105,6 +100,383 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(snapshot.last_failure, {"phase": "acquire"})
         self.assertEqual(snapshot.status, "running")
         self.assertIs(snapshot.catalog, capture.catalog)
+
+    def test_native_hardware_discovery_does_not_promote_historical_registration(self):
+        project = diagnostics.controller_discovery_summary
+        details = {"serial": "gateway"}
+        current = {
+            "00_0010_7112_0100__000_2_0": SimpleNamespace(
+                bus_src="Controller", product_details=details
+            ),
+            "00_7112_6651_0100__000_4_0": SimpleNamespace(
+                bus_src="Module", product_details=details
+            ),
+        }
+        inventory = parameters.device_inventory(current)
+        profile, controller = parameters.find_profile(inventory)
+        snapshot = parameters.RelayDiscovery(
+            profile,
+            {},
+            {"controller": "supported", "M1": "supported"},
+            controller=controller,
+            changeset=profile.configuration_changeset,
+        )
+        telemetry = SimpleNamespace(
+            observed_inventory=inventory,
+            historical_data=current,
+            last_update_success=True,
+            data=current,
+            capability_identities={},
+            unobserved_module_keys=set(),
+            stale_http_keys=set(),
+        )
+        relay = SimpleNamespace(data=snapshot, last_update_success=True)
+        runtime = SimpleNamespace(coordinator=telemetry, vbus_coordinator=relay)
+        telemetry.api = SimpleNamespace(product_details=details)
+        inventory_summary = diagnostics.native_source_inventory
+        self.assertEqual(len(inventory_summary(telemetry)), 2)
+        self.assertEqual(inventory_summary(telemetry)[0]["status"], "source_observed")
+        self.assertEqual(
+            inventory_summary(telemetry)[0]["routes"][0]["protocol"], "0x10"
+        )
+        self.assertEqual(
+            inventory_summary(telemetry)[0]["routes"][0]["destination_address"],
+            "0x7112",
+        )
+        wire_route = {
+            "source_address": "0x7112",
+            "destination_address": "0x0010",
+            "protocol": "0x10",
+            "command": "0x0100",
+        }
+        telemetry.api.gateway_discovery = {
+            "status": "observed",
+            "product": "dl3",
+            "channels": [0, 3],
+            "channel_observations": {
+                str(channel): {
+                    "status": "traffic_observed",
+                    "observed_at": "2026-12-07T00:00:00+00:00",
+                    "routes": [wire_route],
+                }
+                for channel in (0, 3)
+            },
+        }
+        joined = {
+            (row["channel"], row["address"]): row
+            for row in inventory_summary(telemetry)
+        }
+        same = joined[("0x00", "0x7112")]
+        self.assertEqual(same["status"], "source_observed")
+        self.assertEqual(
+            same["routes"][0]["wire_evidence"]["source"], "selected_dl3_channel"
+        )
+        other = joined[("0x03", "0x7112")]
+        self.assertEqual(other["status"], "wire_only")
+        self.assertEqual(other["eligible_current_fields"], 0)
+        self.assertEqual(other["routes"][0]["status"], "wire_only")
+        telemetry.last_update_success = False
+        self.assertNotIn(
+            "0x03", {row["channel"] for row in inventory_summary(telemetry)}
+        )
+        telemetry.last_update_success = True
+        telemetry.api.gateway_discovery = {}
+        telemetry.passive_observation = {
+            "channel": 0,
+            "channel_evidence": "default_data_mode",
+            "source": "dedicated_passive_socket",
+            "topology": [
+                {**wire_route, "channel": 0, "receipt_age_seconds": 2},
+                {**wire_route, "channel": 3, "receipt_age_seconds": 1},
+            ],
+        }
+        matched = next(
+            row["routes"][0]["wire_evidence"]
+            for row in inventory_summary(telemetry)
+            if row["address"] == "0x7112"
+        )
+        self.assertEqual(matched["receipt_age_at_comparison_seconds"], 2)
+        self.assertNotIn("observed_at", matched)
+        self.assertEqual(len(inventory_summary(telemetry)), 2)
+        telemetry.passive_observation = {}
+        telemetry.stale_http_keys = set(current)
+        self.assertTrue(
+            all(
+                row["status"] == "reported_not_fresh"
+                for row in inventory_summary(telemetry)
+            )
+        )
+        telemetry.stale_http_keys.clear()
+        observed = project(runtime, controller)
+        self.assertEqual(observed["profile_status"], "verified_layout")
+        self.assertEqual(observed["protocol_capability"]["status"], "not_confirmed")
+        from dataclasses import replace
+        from datetime import UTC, datetime
+
+        stamp = datetime(2026, 12, 7, tzinfo=UTC)
+        relay.data = replace(snapshot, protocol_capability=(0xAE, stamp))
+        capability = project(runtime, controller)["protocol_capability"]
+        self.assertEqual(capability["flags"], "0x000000AE")
+        self.assertIs(capability["bulk_transactions_advertised"], True)
+        self.assertEqual(capability["observed_at"], stamp.isoformat())
+        relay.data = replace(snapshot, protocol_capability=(0, stamp))
+        self.assertIs(
+            project(runtime, controller)["protocol_capability"][
+                "bulk_transactions_advertised"
+            ],
+            False,
+        )
+        relay.data = replace(snapshot, protocol_capability=(None, stamp))
+        self.assertEqual(
+            project(runtime, controller)["protocol_capability"]["status"], "no_response"
+        )
+        self.assertIsNone(
+            project(runtime, controller)["protocol_capability"][
+                "bulk_transactions_advertised"
+            ]
+        )
+        relay.data = replace(
+            snapshot,
+            output_roles={
+                "virtual/R1": (
+                    parameters.ParameterObservation(2517, 0x103, "read"),
+                    stamp,
+                ),
+                "controller/R1": (
+                    parameters.ParameterObservation(1971, 2, "read"),
+                    stamp,
+                ),
+                "analog/A1": (
+                    parameters.ParameterObservation(2602, 0, "read"),
+                    stamp,
+                ),
+            },
+        )
+        projected = project(runtime, controller)
+        outputs = projected["output_registry"]
+        self.assertEqual(projected["input_catalog_status"], "not_confirmed")
+        coverage = projected["hardware_coverage"]
+        self.assertEqual(coverage["status"], "partial")
+        self.assertEqual(
+            coverage["outputs"],
+            {"expected": 49, "attempted": 3, "read": 3, "unresolved": 0, "pending": 46},
+        )
+        self.assertEqual(coverage["modules"]["expected"], 10)
+        self.assertEqual(coverage["modules"]["pending"], 10)
+        self.assertEqual(coverage["inputs"]["definitions_expected"], 279)
+        self.assertEqual(coverage["inputs"]["expected"], 134)
+        self.assertEqual(coverage["inputs"]["pending"], 134)
+        self.assertEqual(
+            projected["groups"]["controller"]["ports"]["output/R1"][
+                "native_output_slot"
+            ],
+            "controller/R1",
+        )
+        self.assertEqual(len(outputs), 49)
+        self.assertEqual(outputs["virtual/R1"]["assignment_status"], "assigned_role")
+        self.assertEqual(outputs["virtual/R1"]["role"], 3)
+        self.assertEqual(outputs["virtual/R1"]["instance"], 1)
+        self.assertEqual(outputs["virtual/R1"]["observed_at"], stamp.isoformat())
+        self.assertIsNone(outputs["virtual/R1"]["physical_address"])
+        self.assertEqual(outputs["controller/R1"]["physical_address"], "0x7112")
+        self.assertEqual(outputs["controller/R1"]["physical_port"], "output/R1")
+        self.assertEqual(outputs["analog/A1"]["assignment_status"], "role_unclassified")
+        self.assertEqual(outputs["analog/A1"]["physical_address"], "0x7112")
+        self.assertEqual(outputs["analog/A1"]["physical_port"], "output/A")
+        self.assertEqual(outputs["analog/A2"]["physical_port"], "output/B")
+        self.assertIsNone(outputs["analog/A3"]["physical_address"])
+        self.assertIsNone(outputs["M3/R1"]["physical_address"])
+        self.assertEqual(outputs["virtual/R6"]["status"], "not_confirmed")
+        self.assertEqual(
+            projected["groups"]["controller"]["virtual_port_inventory"], "partial"
+        )
+        self.assertIsNone(projected["groups"]["M1"]["virtual_port_inventory"])
+        relay.data = replace(
+            relay.data,
+            input_catalog_status="catalog_verified",
+            input_layout={
+                "Sensor_Regler_S1_Wert_C": (
+                    "controller/S1",
+                    225,
+                    ("controller", "input/S1"),
+                    "TemperatureCelsiusSensor",
+                    None,
+                ),
+                "Sensor_Regler_S1_Type": (
+                    "controller/S1",
+                    227,
+                    ("controller", "input/S1"),
+                    "InputType",
+                    {},
+                ),
+                "Sensor_Virtuell_Hk1_Moeglich": (
+                    "virtual/Hk1",
+                    1697,
+                    None,
+                    "Boolean",
+                    {0: "not_possible", 1: "possible"},
+                ),
+                "Sensor_Virtuell_Hk1_Status": (
+                    "virtual/Hk1",
+                    1698,
+                    None,
+                    "WfX_Status",
+                    {},
+                ),
+            },
+            input_roles={
+                "Sensor_Regler_S1_Type": (
+                    parameters.ParameterObservation(227, 3, "read"),
+                    stamp,
+                ),
+                "Sensor_Virtuell_Hk1_Moeglich": (
+                    parameters.ParameterObservation(1697, 1, "read"),
+                    stamp,
+                ),
+                "Sensor_Virtuell_Hk1_Status": (
+                    parameters.ParameterObservation(1698, 99, "read"),
+                    stamp,
+                ),
+            },
+        )
+        inputs = project(runtime, controller)
+        coverage = inputs["hardware_coverage"]
+        self.assertEqual(coverage["status"], "partial")
+        self.assertEqual(coverage["inputs"]["definitions_verified"], 4)
+        self.assertEqual(coverage["inputs"]["read_candidates_verified"], 3)
+        self.assertEqual(coverage["inputs"]["read"], 3)
+        self.assertEqual(coverage["inputs"]["pending"], 131)
+        self.assertEqual(
+            inputs["groups"]["controller"]["virtual_port_inventory"], "partial"
+        )
+        self.assertEqual(
+            inputs["groups"]["controller"]["ports"]["input/S1"]["native_input_slot"],
+            "controller/S1",
+        )
+        configured = inputs["input_registry"]["controller/S1"]["definitions"][
+            "Sensor_Regler_S1_Type"
+        ]
+        self.assertEqual(configured["raw_value"], 3)
+        self.assertEqual(configured["type_status"], "type_unclassified")
+        virtual = inputs["input_registry"]["virtual/Hk1"]
+        self.assertIsNone(virtual["physical_port"])
+        self.assertEqual(
+            virtual["definitions"]["Sensor_Virtuell_Hk1_Moeglich"][
+                "availability_status"
+            ],
+            "possible",
+        )
+        self.assertEqual(
+            virtual["definitions"]["Sensor_Virtuell_Hk1_Status"]["raw_value"], 99
+        )
+        # A mismatched index or refused read is evidence of an attempt, not a
+        # confirmed value, even if a stale raw value is present.
+        relay.data = replace(
+            relay.data,
+            output_roles={
+                **relay.data.output_roles,
+                "virtual/R1": (
+                    parameters.ParameterObservation(2518, 0x103, "read"),
+                    stamp,
+                ),
+                "analog/A1": (
+                    parameters.ParameterObservation(2602, 0, "refused"),
+                    stamp,
+                ),
+            },
+        )
+        invalid = project(runtime, controller)
+        self.assertEqual(
+            invalid["output_registry"]["virtual/R1"]["status"], "layout_mismatch"
+        )
+        self.assertIsNone(invalid["output_registry"]["analog/A1"]["raw_role"])
+        self.assertEqual(invalid["hardware_coverage"]["outputs"]["read"], 1)
+        self.assertEqual(invalid["hardware_coverage"]["outputs"]["unresolved"], 2)
+        relay.data = replace(relay.data, input_catalog_status="catalog_unavailable")
+        retained = project(runtime, controller)["input_registry"]["controller/S1"][
+            "definitions"
+        ]["Sensor_Regler_S1_Type"]
+        self.assertEqual(retained["evidence"], "historical")
+        self.assertEqual(retained["observed_at"], stamp.isoformat())
+        coverage = project(runtime, controller)["hardware_coverage"]
+        self.assertEqual(coverage["inputs"]["definitions_verified"], 0)
+        self.assertEqual(coverage["inputs"]["attempted"], 0)
+        self.assertEqual(coverage["inputs"]["pending"], 134)
+        self.assertEqual(
+            project(runtime, controller)["groups"]["controller"][
+                "virtual_port_inventory"
+            ],
+            "partial",
+        )
+        relay.last_update_success = False
+        self.assertEqual(
+            project(runtime, controller)["hardware_coverage"]["status"], "not_confirmed"
+        )
+        self.assertEqual(
+            project(runtime, controller)["output_registry"]["virtual/R1"]["status"],
+            "not_confirmed",
+        )
+        relay.last_update_success = True
+        relay.data = snapshot
+        registry = observed["module_registry"]
+        self.assertEqual(set(registry), {"M1", "M2", "M3", "M4", "M5"})
+        self.assertEqual(registry["M1"]["physical_address"], "0x6651")
+        self.assertEqual(registry["M3"]["source_status"], "mapping_unconfirmed")
+        self.assertIsNone(registry["M3"]["physical_address"])
+        self.assertEqual(
+            registry["M3"]["flags"]["Modul3_Aktiviert"]["status"], "not_confirmed"
+        )
+        self.assertEqual(
+            observed["groups"]["controller"]["profile_port_limits"][
+                "temperature_inputs"
+            ],
+            8,
+        )
+        self.assertEqual(observed["groups"]["M1"]["registration_status"], "supported")
+        ports = observed["groups"]["controller"]["ports"]
+        self.assertEqual(len(ports), 19)
+        self.assertEqual(
+            ports["input/S9"]["declared_kind"], "configurable_impulse_input"
+        )
+        self.assertEqual(ports["input/S9"]["observation_status"], "not_confirmed")
+        self.assertEqual(
+            observed["groups"]["controller"]["virtual_port_inventory"], "not_confirmed"
+        )
+        module_key = "00_7112_6651_0100__000_4_0"
+        telemetry.capability_identities = {
+            module_key: controller.key_for_address(0x6651) + "/input/S1/resistance"
+        }
+        observed = project(runtime, controller)
+        port = observed["groups"]["M1"]["ports"]["input/S1"]
+        self.assertEqual(port["properties"], {"resistance": "reported_current"})
+        self.assertEqual(port["observation_status"], "reported_current")
+        telemetry.stale_http_keys.add(module_key)
+        self.assertEqual(
+            project(runtime, controller)["groups"]["M1"]["ports"]["input/S1"][
+                "observation_status"
+            ],
+            "reported_cached",
+        )
+        telemetry.stale_http_keys.clear()
+        telemetry.observed_inventory = {controller: inventory[controller]}
+        missing = project(runtime, controller)
+        self.assertEqual(
+            missing["groups"]["M1"]["source_status"],
+            "previously_observed_unavailable",
+        )
+        self.assertEqual(
+            missing["groups"]["M1"]["registration_status"], "not_confirmed"
+        )
+        self.assertEqual(
+            missing["groups"]["M1"]["ports"]["input/S1"]["observation_status"],
+            "source_unavailable",
+        )
+        relay.last_update_success = False
+        self.assertIsNone(project(runtime, controller)["changeset"])
+        telemetry.last_update_success = False
+        self.assertEqual(
+            project(runtime, controller), {"status": "controller_unavailable"}
+        )
 
     def test_historical_sensor_projects_only_to_unique_visible_physical_owner(self):
         project = self.ns["canonical_dashboard_device"]
@@ -713,16 +1085,12 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(evidence(None), {})
 
     def test_every_static_profile_contract_has_an_authorized_dashboard_depth(self):
-        package = types.ModuleType("_deltasol_dashboard_profile")
-        package.__path__ = [str(PATH.parent)]
-        sys.modules[package.__name__] = package
-        profile = importlib.import_module(f"{package.__name__}.bx_plus")
         admin = SimpleNamespace(
             is_admin=True, permissions=SimpleNamespace(check_entity=lambda *_: True)
         )
         resident = SimpleNamespace(is_admin=False, permissions=admin.permissions)
         access = self.ns["capability_access"]
-        for setting in profile.SETTINGS:
+        for setting in bx_plus.SETTINGS:
             with self.subTest(parameter=setting.name, kind=setting.kind):
                 row = SimpleNamespace(
                     entity_id=f"{setting.kind}.native", entity_category="config"

@@ -81,6 +81,14 @@ class VBusError(Exception):
     """VBus operation failed."""
 
 
+class VBusGatewayError(VBusError):
+    """Fixed command-mode failure without exposing the remote reply."""
+
+    def __init__(self, status, message):
+        super().__init__(message)
+        self.status = status
+
+
 class VBusTransientError(VBusError):
     """Recoverable transport failure; only read-only callers may retry."""
 
@@ -240,19 +248,24 @@ class Packet:
 
 @dataclass(frozen=True)
 class Telegram:
-    """Validated VBus 3.0 telegram; no implied semantic mapping."""
+    """Validated VBus 3.x telegram; no implied semantic mapping."""
 
     destination: int
     source: int
     command: int
     payload: bytes
+    protocol: int = 0x30
 
     def encode(self):
         """Serialize a telegram for offline codec parity; no bus access."""
+        if self.protocol not in (0x30, 0x31):
+            raise VBusError("Invalid VBus telegram protocol")
         if len(self.payload) != 7 * ((self.command >> 5) & 3):
             raise VBusError("Invalid VBus telegram payload length")
         header = _wire_header(
-            struct.pack("<HHBB", self.destination, self.source, 0x30, self.command)
+            struct.pack(
+                "<HHBB", self.destination, self.source, self.protocol, self.command
+            )
         )
         return b"\xaa" + _with_checksum(header) + _encode_payload(self.payload, 7)
 
@@ -262,7 +275,7 @@ class Telegram:
         if (
             len(header) != 8
             or header[0] != 0xAA
-            or header[5] != 0x30
+            or header[5] not in (0x30, 0x31)
             or not _checked(header[1:])
         ):
             raise VBusError("Invalid VBus telegram header")
@@ -273,8 +286,8 @@ class Telegram:
         """Decode every seven-byte payload group."""
         if len(frame) != cls.size(frame[:8]):
             raise VBusError("Invalid VBus telegram length")
-        destination, source, _, command = struct.unpack("<HHBB", frame[1:7])
-        return cls(destination, source, command, _decode_payload(frame, 8, 7))
+        destination, source, protocol, command = struct.unpack("<HHBB", frame[1:7])
+        return cls(destination, source, command, _decode_payload(frame, 8, 7), protocol)
 
 
 def parameter_hash(name):
@@ -297,6 +310,7 @@ class VBusSession:
         self._frame_started_at = None
         self._origins = []
         self._reader = None
+        self._on_activity = None
         self._reader_condition = Condition()
         self._reader_stopping = False
         self._reader_error = None
@@ -354,10 +368,11 @@ class VBusSession:
         self.acquisition_stats = None
         self._acquiring = False
 
-    def start_reader(self):
-        """Start the sole socket reader after the buffered gateway handshake."""
+    def start_reader(self, on_activity=None):
+        """Start the sole reader; optional notification carries no semantic state."""
         if self._reader is not None:
             raise RuntimeError("VBus reader already started")
+        self._on_activity = on_activity
         self.connection.settimeout(READER_SOCKET_TIMEOUT)
         self._origins = [self._received_at] * len(self.buffer)
         self._reader = Thread(target=self._read_forever, name="resol-vbus-reader")
@@ -384,11 +399,16 @@ class VBusSession:
                 with condition:
                     if self._reader_stopping:
                         return
+                    previous_count = self._broadcast_count
                     frame = self._extract_live_frame()
                     while frame is not None:
                         self._dispatch_frame(frame)
                         frame = self._extract_live_frame()
+                    received = self._broadcast_count != previous_count
                     condition.notify_all()
+                # Signal outside the transport condition, once per decoded batch.
+                if received and self._on_activity is not None:
+                    self._on_activity()
                 try:
                     data = self.connection.recv(4096)
                 except TimeoutError:
@@ -407,6 +427,9 @@ class VBusSession:
             with condition:
                 self._reader_error = error
                 condition.notify_all()
+        finally:
+            if self._on_activity is not None:
+                self._on_activity()
 
     def _capture_chunk(self, direction, data, at):
         # Only binary DATA-mode traffic in an explicit admin test, never PASS.
@@ -436,7 +459,7 @@ class VBusSession:
                     if isinstance(frame, Datagram)
                     else 0x10
                     if isinstance(frame, Packet)
-                    else 0x30
+                    else frame.protocol
                 ),
                 "command": frame.command,
                 "index": frame.index if isinstance(frame, Datagram) else None,
@@ -544,7 +567,7 @@ class VBusSession:
                 row.pop("value", None)
             return result
 
-    def broadcast_snapshot(self):
+    def broadcast_snapshot(self, *, include_routes=False):
         """Read bounded live wire evidence without taking a grant or event."""
         with self._reader_condition:
             if (
@@ -553,11 +576,31 @@ class VBusSession:
                 or self._reader_stopping
             ):
                 return None
-            return (
+            snapshot = (
                 self._broadcast_count,
                 self._broadcast_evictions,
                 tuple(self._broadcast_packets.values()),
             )
+            if not include_routes:
+                return snapshot
+            # Reuse the sanitized, bounded receive trace. Never export payloads,
+            # parameter values or transmit evidence as observed device routes.
+            routes = {}
+            for row in self._wire_trace:
+                if (
+                    row["direction"] != "rx"
+                    or row["protocol"] == 0x10
+                    or row["receipt"] is None
+                ):
+                    continue
+                route = (
+                    row["source"],
+                    row["destination"],
+                    row["protocol"],
+                    row["command"],
+                )
+                routes[route] = row["receipt"]
+            return (*snapshot, tuple((*route, at) for route, at in routes.items()))
 
     def prepare_for_grant(self):
         """Check the retained socket; do not drain or reset its reader."""
@@ -656,7 +699,7 @@ class VBusSession:
             self.acquisition_stats["received_bytes"] += len(data)
         return data
 
-    def _line(self, deadline):
+    def _command_line(self, deadline):
         while b"\n" not in self.buffer:
             self.buffer.extend(self._receive(deadline))
             if len(self.buffer) > 4096:
@@ -664,22 +707,107 @@ class VBusSession:
         end = self.buffer.index(10) + 1
         line = bytes(self.buffer[:end])
         del self.buffer[:end]
+        return line
+
+    def _line(self, deadline, *, rejection="command_rejected"):
+        line = self._command_line(deadline)
         if not line.startswith(b"+"):
-            raise VBusError("VBus gateway rejected connection or credentials")
+            raise VBusGatewayError(
+                rejection if line.startswith(b"-") else "invalid_response",
+                "VBus gateway rejected connection or credentials",
+            )
+
+    def _authenticate_command(self, password, deadline):
+        if not password or "\r" in password or "\n" in password:
+            raise VBusError("Invalid VBus password")
+        self._line(deadline)
+        self.connection.sendall(b"PASS " + password.encode("utf-8") + b"\r\n")
+        self._line(deadline, rejection="authentication_denied")
+
+    def discover_channels(self, password):
+        """Read DL3 command-mode inventory without entering DATA or a grant."""
+        deadline = monotonic() + 3
+        self._authenticate_command(password, deadline)
+        self.connection.sendall(b"CHANNELLIST\r\n")
+        channels = set()
+        while True:
+            line = self._command_line(deadline)
+            if line.startswith(b"+"):
+                return tuple(sorted(channels))
+            if line.startswith(b"-"):
+                raise VBusGatewayError(
+                    "command_rejected", "Invalid or rejected DL3 channel list"
+                )
+            number, separator, _label = line[1:].partition(b":")
+            if (
+                not line.startswith(b"*")
+                or not separator
+                or not 1 <= len(number) <= 3
+                or not number.isdigit()
+                or not 0 <= int(number) <= 255
+                or int(number) in channels
+                or len(channels) >= 6
+            ):
+                raise VBusGatewayError(
+                    "invalid_response", "Invalid or rejected DL3 channel list"
+                )
+            # The native label can contain user text; retain only the channel ID.
+            channels.add(int(number))
 
     def authenticate(self, password, *, post_data_crlf=False):
         """Authenticate with the local VBus gateway and enter data mode."""
-        if not password or "\r" in password or "\n" in password:
-            raise VBusError("Invalid VBus password")
         deadline = monotonic() + 5
-        self._line(deadline)
-        self.connection.sendall(b"PASS " + password.encode("utf-8") + b"\r\n")
-        self._line(deadline)
+        self._authenticate_command(password, deadline)
+        self._enter_data_mode(deadline, post_data_crlf=post_data_crlf)
+
+    def _enter_data_mode(self, deadline, *, post_data_crlf=False):
         self.connection.sendall(b"DATA\r\n")
         self._line(deadline)
         if post_data_crlf:
             # RPT 2.02 Dl2VBusConnection sends an empty line after +DATA.
             self.connection.sendall(b"\r\n")
+
+    def observe_dl3_channel(self, password, channel):
+        """Select one advertised DL3 channel; never send a binary command."""
+        if type(channel) is not int or not 0 <= channel <= 255:
+            raise VBusError("Invalid DL3 channel")
+        deadline = monotonic() + 3
+        self._authenticate_command(password, deadline)
+        self.connection.sendall(f"CHANNEL {channel}\r\n".encode("ascii"))
+        self._line(deadline)
+        self._enter_data_mode(deadline)
+        # DATA is irreversible. This dedicated, bounded observation connection
+        # closes after the sample; neither a grant nor a reader thread is needed.
+        deadline = monotonic() + 1.5
+        routes = set()
+        count = 0
+        while count < 32:
+            try:
+                frame = self._next_live_frame(deadline)
+            except TimeoutError:
+                break
+            protocol = (
+                0x10
+                if isinstance(frame, Packet)
+                else 0x20
+                if isinstance(frame, Datagram)
+                else frame.protocol
+            )
+            routes.add((frame.source, frame.destination, protocol, frame.command))
+            count += 1
+        return {
+            "status": "traffic_observed" if count else "selected_no_traffic",
+            "frame_count": count,
+            "routes": [
+                {
+                    "source_address": f"0x{source:04X}",
+                    "destination_address": f"0x{destination:04X}",
+                    "protocol": f"0x{protocol:02X}",
+                    "command": f"0x{command:04X}",
+                }
+                for source, destination, protocol, command in sorted(routes)
+            ],
+        }
 
     def _datagram_matches(self, predicate, frame):
         if isinstance(frame, Datagram):
@@ -757,8 +885,16 @@ class VBusSession:
         replies=(0x0100,),
         acquisition=False,
         master_contact=False,
+        capability_probe=False,
     ):
         """Correlate replies; only established read requests may retransmit."""
+        if capability_probe and (
+            command != 0x1300
+            or replies != (0x1301,)
+            or self._master_address is None
+            or self._target_address != address
+        ):
+            raise VBusError("Optional capability probe requires an owned grant")
         self._initial_changeset = None
         if (
             not acquisition
@@ -781,7 +917,9 @@ class VBusSession:
         # The offer window is not a reusable grant. The initial changeset
         # request is sent once; a missed response requires passive recovery.
         timeouts = (
-            (POST_WRITE_READ_RESPONSE_SECONDS,)
+            (0.5,)
+            if capability_probe
+            else (POST_WRITE_READ_RESPONSE_SECONDS,)
             if self.post_write_recovery and read_only
             else (0.5,)
             if acquisition or master_contact
@@ -854,6 +992,14 @@ class VBusSession:
                     )
                     if timed_out and attempt + 1 < len(timeouts):
                         continue
+                    if timed_out and capability_probe:
+                        # A late 1301 might satisfy another capability request.
+                        # Store only a correlation key, not a received frame.
+                        # Existing prepare_for_grant retires this reply epoch.
+                        self._ambiguous_replies.append(
+                            Datagram(SELF_ADDRESS, address, 0x1301)
+                        )
+                        return None
                     raise VBusTransientError(
                         "VBus parameter response failed",
                         "response",
@@ -895,9 +1041,12 @@ class VBusSession:
             cache[key] = index
         return index
 
-    def read_capabilities(self, address):
+    def read_capabilities(self, address, *, optional=False):
         """Read controller capability flags (MIT getCaps1, RESOL RPT 2.02)."""
-        return self.request(address, 0x1300, replies=(0x1301,)).value
+        reply = self.request(
+            address, 0x1300, replies=(0x1301,), capability_probe=optional
+        )
+        return reply.value if reply is not None else None
 
     def read(self, address, index, *, subindex=0):
         """Read one correlated 32-bit parameter word.
@@ -942,7 +1091,7 @@ class VBusSession:
             if len(self.buffer) < 6:
                 return None
             version = self.buffer[5]
-            if version in (0x10, 0x30):
+            if version in (0x10, 0x30, 0x31):
                 kind, header_size = (Packet, 10) if version == 0x10 else (Telegram, 8)
                 if len(self.buffer) < header_size:
                     return None
@@ -1460,9 +1609,27 @@ class VBusSession:
         return dict(wanted)
 
 
+def read_gateway_channels(host, password):
+    """One bounded DL3 command connection; never send binary VBus traffic."""
+    with socket.create_connection((host, VBUS_PORT), timeout=2) as connection:
+        return VBusSession(connection).discover_channels(password)
+
+
+def read_gateway_channel(host, password, channel):
+    """Bounded independent DL3 observation; no binary transmit path."""
+    with socket.create_connection((host, VBUS_PORT), timeout=2) as connection:
+        return VBusSession(connection).observe_dl3_channel(password, channel)
+
+
 @contextmanager
 def open_vbus(
-    host, password, *, continuous=True, test_route=None, post_data_crlf=False
+    host,
+    password,
+    *,
+    continuous=True,
+    test_route=None,
+    post_data_crlf=False,
+    on_activity=None,
 ):
     """Open a fresh, local VBus session independent of HTTP sensor polling."""
     try:
@@ -1480,7 +1647,7 @@ def open_vbus(
         if test_route is not None:
             session.begin_test_trace(*test_route)
         if continuous:
-            session.start_reader()
+            session.start_reader(on_activity)
         try:
             yield session
         finally:
@@ -1488,7 +1655,9 @@ def open_vbus(
 
 
 @contextmanager
-def open_passive_vbus(host, password, *, trace=False, test_route=None, broadcast=False):
+def open_passive_vbus(
+    host, password, *, trace=False, test_route=None, broadcast=False, on_activity=None
+):
     """Expose receive-only access to the existing decoder, never a VBus writer.
 
     A continuous production reader exposes the existing bounded route snapshot.
@@ -1496,7 +1665,11 @@ def open_passive_vbus(host, password, *, trace=False, test_route=None, broadcast
     packet consumer remains available. Each socket has exactly one reader.
     """
     with open_vbus(
-        host, password, continuous=trace or broadcast, test_route=test_route
+        host,
+        password,
+        continuous=trace or broadcast,
+        test_route=test_route,
+        on_activity=on_activity if broadcast and not trace else None,
     ) as session:
         if trace:
             yield lambda: session.wire_diagnostics(include_test=True)

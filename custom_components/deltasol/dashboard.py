@@ -364,12 +364,19 @@ def telemetry_evidence(state):
         r"[0-9A-Fa-f]{4}/[0-9A-Fa-f]{8}/[A-Za-z0-9_]+/[0-9]+", mapping
     ):
         return {"telemetry_source": "vbus", "telemetry_parameter_mapping": mapping}
-    if attrs.get("source") != "http":
+    if attrs.get("source") == "vbus_passive":
+        if not mapping.startswith("broadcast/"):
+            return {}
+        mapping = mapping.removeprefix("broadcast/")
+    elif attrs.get("source") != "http":
         return {}
     packet, separator, field = mapping.partition("__")
     if not separator or not re.fullmatch(r"[0-9A-Fa-f_]+", packet + field):
         return {}
-    return {"telemetry_packet": packet, "telemetry_field": field}
+    evidence = {"telemetry_packet": packet, "telemetry_field": field}
+    if attrs.get("source") == "vbus_passive":
+        evidence["telemetry_source"] = "vbus_passive"
+    return evidence
 
 
 def device_belongs_to_entry(device, entry_id):

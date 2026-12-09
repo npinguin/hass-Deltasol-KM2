@@ -186,6 +186,90 @@ class CommunicationDiagnosticsTests(unittest.TestCase):
 
 
 class HttpTimingTests(unittest.TestCase):
+    def test_priority_recovery_accepts_only_independent_http_policy(self):
+        from qualify_ha import verify_healthy_http_policy
+
+        now = datetime(2026, 12, 9, tzinfo=UTC)
+        timing = discovery.HttpTiming(minimum_interval=60, periodic=False)
+        owner = SimpleNamespace(
+            http_timing=timing,
+            data={"source": True},
+            last_update_success=True,
+            http_recovery_reason=None,
+            http_timing_evidence=lambda data: ("gateway", 3, 0),
+            update_interval=timedelta(seconds=60),
+        )
+
+        def native():
+            return SimpleNamespace(
+                state="connected",
+                attributes={
+                    "desired_poll_interval_seconds": 60,
+                    "effective_poll_interval_seconds": (
+                        owner.update_interval.total_seconds()
+                    ),
+                    "recovery_reason": owner.http_recovery_reason,
+                    "timing_status": timing.status,
+                    "last_verified_at": (
+                        timing.latest["finished_at"] if timing.latest else None
+                    ),
+                },
+            )
+
+        def verify(basis, interval):
+            evidence = verify_healthy_http_policy(owner, native(), 60)
+            self.assertEqual(evidence["basis"], basis)
+            self.assertEqual(evidence["effective"], interval)
+
+        def poll(spacing, renewed, age=0):
+            nonlocal now
+            now += timedelta(seconds=spacing)
+            timing.observe(
+                "gateway",
+                3,
+                {"compared_packets": 3, "renewed_packets": renewed},
+                spacing,
+                0.1,
+                age,
+                now,
+            )
+            owner.update_interval = timedelta(seconds=timing.interval("gateway"))
+
+        verify("provisional", 60)
+        self.assertTrue(timing.start("gateway", 3, now, duration=0.1))
+        verify("trial", 60)
+        poll(60, 0, 55)
+        verify("trial", 120)
+        # One early post-write renewal is not a comparable 120-second sample.
+        poll(1, 3)
+        verify("trial", 120)
+        for spacing in (120, 120, 138, 138):
+            poll(spacing, 3)
+        verify("verified", 138)
+        for interval in (5, 60, 137, 301):
+            with (
+                self.subTest(interval=interval),
+                patch.object(owner, "update_interval", timedelta(seconds=interval)),
+                self.assertRaises(AssertionError),
+            ):
+                verify_healthy_http_policy(owner, native(), 60)
+        with (
+            patch.object(
+                owner, "http_recovery_reason", "controller_identity_unconfirmed"
+            ),
+            self.assertRaises(AssertionError),
+        ):
+            verify_healthy_http_policy(owner, native(), 60)
+        with (
+            patch.dict(timing.latest["samples"][-1], {"passed": False}),
+            self.assertRaises(AssertionError),
+        ):
+            verify_healthy_http_policy(owner, native(), 60)
+        wrong = native()
+        wrong.attributes["effective_poll_interval_seconds"] = 60
+        with self.assertRaises(AssertionError):
+            verify_healthy_http_policy(owner, wrong, 60)
+
     def test_http_calibration_admission_has_no_vbus_dependency(self):
         path = (
             Path(__file__).resolve().parents[1]
@@ -2015,6 +2099,7 @@ class StartupCommissioningTests(unittest.IsolatedAsyncioTestCase):
             selector_coverage={"pending": 0},
             inventory_cursor=None,
             inventory_pending=None,
+            hardware_pending=False,
             operational_deadline=MagicMock(return_value=30),
         )
         interval = namespace["_next_refresh_interval"]
@@ -4701,9 +4786,148 @@ class DiscoveryTests(unittest.TestCase):
         )
 
     @unittest.skipUnless(os.environ.get("RPT_ARCHIVE"), "real archive not provided")
+    def test_complete_native_hardware_rotation_uses_each_first_pass_word_once(self):
+        parameters = importlib.import_module(f"{PACKAGE}.parameters")
+        parsed = catalog.load_catalog(os.environ["RPT_ARCHIVE"])
+        profile = parameters.PROFILES[0]
+        inputs = {
+            name: row[1]
+            for name, row in profile.native_input_registry(parsed).items()
+            if row[4] is not None
+        }
+        outputs = {
+            name: index
+            for name, index, _, _ in profile.native_output_registry().values()
+        }
+        expected = inputs | outputs
+        self.assertEqual((len(inputs), len(outputs), len(expected)), (134, 49, 183))
+        observed = set()
+        session = MagicMock(post_write_recovery=False)
+        refused = "Sensor_Virtuell_Hk1_Status"
+
+        def read(_address, names, _changeset, **_kwargs):
+            self.assertLessEqual(len(names), parameters.HARDWARE_ROLES_PER_REFRESH)
+            self.assertFalse(observed.intersection(names))
+            self.assertEqual(names, {name: expected[name] for name in names})
+            observed.update(names)
+            return {
+                name: vbus.ParameterObservation(
+                    index,
+                    None if name == refused else 0,
+                    "read_refused" if name == refused else "read",
+                )
+                for name, index in names.items()
+            }
+
+        session.read_parameter_observations.side_effect = read
+        snapshot = None
+        for _ in range(ceil(len(expected) / parameters.HARDWARE_ROLES_PER_REFRESH)):
+            hardware = parameters.read_hardware_registry(
+                session, profile, profile.configuration_changeset, parsed, snapshot
+            )
+            snapshot = parameters.RelayDiscovery(profile, {}, {}, **hardware)
+        self.assertEqual(observed, expected.keys())
+        self.assertEqual(len(snapshot.input_roles), 134)
+        self.assertEqual(len(snapshot.output_roles), 49)
+        self.assertEqual(snapshot.input_roles[refused][0].status, "read_refused")
+        self.assertEqual(session.read_parameter_observations.call_count, 31)
+        session.write_verified.assert_not_called()
+
+        # The same complete inventory must be visible to native HA. An
+        # unresolved virtual word must not be reported as a verified value.
+        endpoints = {
+            "00_0010_7112_0100__000_2_0": SimpleNamespace(
+                bus_src="Controller", product_details={"serial": "gateway"}
+            )
+        }
+        inventory = parameters.device_inventory(endpoints)
+        _, controller = parameters.find_profile(inventory)
+        snapshot = replace(
+            snapshot, controller=controller, changeset=profile.configuration_changeset
+        )
+        relay = SimpleNamespace(data=snapshot, last_update_success=True)
+        runtime = SimpleNamespace(
+            coordinator=SimpleNamespace(
+                observed_inventory=inventory,
+                historical_data=endpoints,
+                last_update_success=True,
+                data=endpoints,
+                capability_identities={},
+                unobserved_module_keys=set(),
+                stale_http_keys=set(),
+            ),
+            vbus_coordinator=relay,
+        )
+        report = diagnostics.controller_discovery_summary(runtime, controller)
+        self.assertEqual(
+            report["groups"]["controller"]["virtual_port_inventory"], "unresolved"
+        )
+        self.assertEqual(report["hardware_coverage"]["inputs"]["pending"], 0)
+        self.assertEqual(report["hardware_coverage"]["outputs"]["pending"], 0)
+        _, stamp = snapshot.input_roles[refused]
+        relay.data = replace(
+            snapshot,
+            input_roles={
+                **snapshot.input_roles,
+                refused: (vbus.ParameterObservation(inputs[refused], 7, "read"), stamp),
+            },
+        )
+        report = diagnostics.controller_discovery_summary(runtime, controller)
+        self.assertEqual(
+            report["groups"]["controller"]["virtual_port_inventory"], "observed"
+        )
+        relay.last_update_success = False
+        report = diagnostics.controller_discovery_summary(runtime, controller)
+        self.assertEqual(
+            report["groups"]["controller"]["virtual_port_inventory"], "not_confirmed"
+        )
+
+        # Completion is not a permanent monitoring stop; the next turn renews
+        # only its selected observations, preserving all other timestamps.
+        observed.clear()
+        renewed = parameters.read_hardware_registry(
+            session, profile, profile.configuration_changeset, parsed, snapshot
+        )
+        self.assertEqual(len(observed), 6)
+        for name, record in snapshot.input_roles.items():
+            if name not in observed:
+                self.assertEqual(renewed["input_roles"][name], record)
+        for slot, record in snapshot.output_roles.items():
+            if profile.native_output_registry()[slot][0] not in observed:
+                self.assertEqual(renewed["output_roles"][slot], record)
+        session.write_verified.assert_not_called()
+
+    @unittest.skipUnless(os.environ.get("RPT_ARCHIVE"), "real archive not provided")
     def test_exact_vendor_archive(self):
         parsed = catalog.load_catalog(os.environ["RPT_ARCHIVE"])
         self.assertEqual(parsed.digest, catalog.BX_PLUS_SHA256)
+        inputs = bx_plus.bx_plus_input_registry(parsed)
+        self.assertEqual(len(inputs), 279)
+        self.assertEqual(len({row[0] for row in inputs.values()}), 66)
+        self.assertEqual(sum(row[4] is not None for row in inputs.values()), 134)
+        self.assertEqual(
+            inputs["Sensor_Virtuell_Hk1_Moeglich"][:3], ("virtual/Hk1", 1697, None)
+        )
+        self.assertEqual(
+            inputs["Sensor_Virtuell_Fv7_Status"][:3], ("virtual/Fv7", 1919, None)
+        )
+        self.assertEqual(inputs["Sensor_Regler_S1_Type"][1], 227)
+        self.assertEqual(inputs["Sensor_Regler_S1_Type"][4][3], "Pt1000")
+        self.assertEqual(inputs["Sensor_Virtuell_Fv7_Status"][4][7], "OK")
+        for native, physical in ((13, 9), (19, 11), (20, 12)):
+            self.assertEqual(
+                inputs[f"Sensor_Regler_S{native}_Wert_C"][2],
+                ("controller", f"input/S{physical}"),
+            )
+        self.assertIsNone(inputs["Sensor_Regler_S9_Wert_C"][2])
+        self.assertIsNone(inputs["Sensor_Regler_S11_Wert_C"][2])
+        self.assertEqual(
+            inputs["SensorEinstrahlung_Regler_S16_Type"][2],
+            ("controller", "input/S10"),
+        )
+        self.assertEqual(inputs["SensorGrundfosDigital_Regler_S19_Type"][4][1], "VFD")
+        self.assertEqual(inputs["SensorVolumenstrom_Regler_S13_Status"][4][7], "OK")
+        self.assertNotIn("Sensor_Virtuell_S1_Type", inputs)
         definitions = {d.name: d for d in parsed.definitions}
         self.assertGreater(len(definitions), 7000)
         self.assertEqual(definitions["Schema"].index, 86)
@@ -4791,6 +5015,13 @@ class DiscoveryTests(unittest.TestCase):
                     ["temperature_scalar", "temperature_proxy"],
                     key,
                 )
+                if address == 0x7112 and number == 8:
+                    self.assertEqual(
+                        candidates[0][1], (("Sensor_Regler_S13_Wert_C", 429),)
+                    )
+                    self.assertEqual(
+                        candidates[1][1][-1], ("Sensor_Regler_S13_Wert", 428)
+                    )
         endpoint = SimpleNamespace(
             product_details={"serial": "fixture"}, bus_src="Controller", unit="°C"
         )
@@ -4919,9 +5150,9 @@ class DiscoveryTests(unittest.TestCase):
             (0x7112, "028_4_0", "l/h", (647,)),
             (0x7112, "032_4_0", "l/h", (660,)),
             (0x7112, "036_2_0", "bar", (711,)),
-            (0x7112, "038_2_0", "bar", (722,)),
-            (0x7112, "020_2_0", "°C", (395, 396, 531, 532)),
-            (0x7112, "022_2_0", "°C", (412, 413, 548, 549)),
+            (0x7112, "038_2_0", "bar", (722, 711)),
+            (0x7112, "020_2_0", "°C", (531, 532)),
+            (0x7112, "022_2_0", "°C", (548, 549)),
             (0x7112, "040_1_0", "%", (1972,)),
             (0x7E61, "012_1_0", "%", (2168,)),
             (0x7E62, "012_1_0", "%", (2238,)),

@@ -11,7 +11,7 @@ from dataclasses import dataclass, replace
 from dataclasses import field as dataclass_field
 from datetime import UTC, datetime, timedelta
 from math import ceil, isfinite
-from threading import Event
+from threading import Event, Lock
 from time import monotonic
 from uuid import uuid4
 
@@ -235,6 +235,14 @@ async def async_setup_entry(
     try:
         return await _async_setup_coordinator(hass, config_entry, coordinator)
     except BaseException:
+        runtime = getattr(config_entry, "runtime_data", None)
+        if runtime and runtime.coordinator is coordinator:
+            runtime.closing = True
+            coordinator.stop_passive_publication()
+            task = runtime.passive_catalog_task
+            if task is not None and not task.done():
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
         await run_parameter_job(hass, coordinator.api.close_http_connection)
         raise
 
@@ -338,6 +346,11 @@ async def _async_setup_coordinator(hass, config_entry, coordinator):
     # Completed native polls, not setup, own the actual calibration windows.
     await _async_restore_observations(hass, runtime, telemetry_only=True)
     coordinator.prepare_http_timing(runtime)
+    # Start receive-only observation before native platform registration can
+    # schedule active parameter discovery. Initial HTTP identity and route
+    # evidence are still mandatory; neither optional task blocks HA setup.
+    coordinator.schedule_passive_connection()
+    coordinator.schedule_passive_catalog()
     if runtime.vbus_coordinator:
         config_entry.async_on_unload(
             coordinator.async_add_listener(
@@ -355,11 +368,6 @@ async def _async_setup_coordinator(hass, config_entry, coordinator):
         runtime.dashboard_registered = True
     if runtime.vbus_coordinator:
         runtime.checkpoint_error = "checkpoint_waiting_for_controller"
-        runtime.passive_catalog_task = config_entry.async_create_background_task(
-            hass,
-            coordinator.async_prepare_passive_observation(),
-            "deltasol_passive_catalog",
-        )
         runtime.parameter_start_task = config_entry.async_create_background_task(
             hass,
             _async_start_parameters(hass, config_entry, runtime),
@@ -514,6 +522,7 @@ async def async_unload_entry(
     # Unload platforms and return result
     runtime = config_entry.runtime_data
     runtime.closing = True
+    runtime.coordinator.stop_passive_publication()
     if runtime.passive_catalog_task and not runtime.passive_catalog_task.done():
         runtime.passive_catalog_task.cancel()
         await asyncio.gather(runtime.passive_catalog_task, return_exceptions=True)
@@ -1497,12 +1506,14 @@ def measurement_value(endpoint, target_unit):
 
 
 def select_equivalent_sensor_routes(
-    current, groups, stale, fallback=(), *, allow_cached=False
+    current, groups, stale, fallback=(), *, allow_cached=False, history=None
 ):
     """Choose one observation per proven equivalent native property.
 
     Temperature routes compare in Celsius; spelling-only aliases keep their
-    exact reported unit. Unknown packet timing cannot resolve conflicting values.
+    exact reported unit. Unknown packet timing cannot resolve live conflicts.
+    Ordered receipts of valid untimed observations select last-known history
+    only, never physical sample order or authority.
     """
     selected = {}
     for group in dict.fromkeys(groups.values()):
@@ -1530,6 +1541,17 @@ def select_equivalent_sensor_routes(
                 candidates = [
                     key for key in candidates if current[key].packet_at == latest
                 ]
+            elif (
+                history is not None
+                and all(stamp is None for stamp in stamps)
+                and all(key in history and history[key][1] for key in candidates)
+            ):
+                # These are accepted, untimed observations of the same
+                # verified property. Preserve the last local receipt only
+                # for history; equal receipts still require agreement.
+                # Timestamped packets and live conflicts gain no authority.
+                latest = max(history[key][1] for key in candidates)
+                candidates = [key for key in candidates if history[key][1] == latest]
             comparable = [values[key] for key in candidates]
             if all(type(value) in (int, float) for value in comparable):
                 agrees = max(comparable) - min(comparable) <= 1e-9
@@ -1663,27 +1685,45 @@ def telemetry_fallback_candidates(previous, current, stale, controller):
     historical = {key: endpoint for key, (endpoint, _) in previous.items()}
     known = {**historical, **current}
     groups = {}
+    native_routes = {}
     for key, endpoint in historical.items():
         binding = profile.telemetry_binding(key, endpoint, controller)
-        if binding and 0x7131 <= binding[0] <= 0x7137:
+        route = http_field_identity(key, endpoint)
+        if (
+            binding
+            and route is not None
+            and profile.telemetry_route_role is not None
+            and profile.telemetry_route_role(binding, route[0].address) == "heat_meter"
+        ):
             groups.setdefault(binding, []).append(key)
+            native_routes.setdefault(route, set()).add(binding)
+    if not groups:
+        return tuple(sorted(set(candidates)))
+
+    # Reuse exact route and binding evidence across all meter properties.
+    # Current metadata wins over historical metadata, including conflicts.
+    related_routes = {binding: set(keys) for binding, keys in groups.items()}
+    bindings = {}
+    for key, endpoint in known.items():
+        route = http_field_identity(key, endpoint)
+        binding = profile.telemetry_binding(key, endpoint, controller)
+        bindings[key] = binding
+        for related in native_routes.get(route, ()):
+            related_routes[related].add(key)
+        if binding in related_routes:
+            related_routes[binding].add(key)
+
+    equivalent = None
     for binding, keys in groups.items():
         owner = find_device(fresh_inventory, binding[0])
         if owner is None or owner.serial != controller.serial:
             continue
         # A conflicting current route must not be hidden by an alternative.
-        routes = set(keys)
-        native_routes = {http_field_identity(key, historical[key]) for key in keys}
-        for key, endpoint in known.items():
-            if (
-                http_field_identity(key, endpoint) in native_routes
-                or profile.telemetry_binding(key, endpoint, controller) == binding
-            ):
-                routes.add(key)
+        routes = related_routes[binding]
         if any(
             key in current
             and (
-                profile.telemetry_binding(key, current[key], controller) != binding
+                bindings[key] != binding
                 or current[key].bus_dest != historical.get(key, current[key]).bus_dest
                 or (
                     type(current[key].value) in (int, float)
@@ -1696,7 +1736,8 @@ def telemetry_fallback_candidates(previous, current, stale, controller):
         # Only exact spellings of a single route are interchangeable. A
         # different native route claiming the property needs separate proof.
         if len(routes) > 1:
-            equivalent = equivalent_packet_groups(known)
+            if equivalent is None:
+                equivalent = equivalent_packet_groups(known)
             if set(equivalent.get(keys[0], ())) != routes:
                 continue
         candidates.append(min(keys))
@@ -1858,11 +1899,18 @@ def current_telemetry(previous, current, *, clock_candidates=None, rebased=None)
                     else:
                         next_candidates[key] = (stamp, snapshot)
                         continue
-                elif order == 0 and (
-                    getattr(prior, "parameter_mapping", None)
-                    or measurement_value(endpoint, prior.unit) != prior.value
-                ):
-                    continue
+                elif order == 0:
+                    mapping = getattr(prior, "parameter_mapping", None)
+                    # A passive sample and an HTTP packet can differ without
+                    # conflicting HTTP clock evidence. Keep the raw HTTP route.
+                    passive = isinstance(mapping, str) and mapping.startswith(
+                        "broadcast/"
+                    )
+                    if not passive and (
+                        mapping
+                        or measurement_value(endpoint, prior.unit) != prior.value
+                    ):
+                        continue
         valid[key] = endpoint
     if clock_candidates is not None:
         clock_candidates.clear()
@@ -1896,8 +1944,14 @@ def stale_packet_keys(previous, current, received_at, *, verified_interval=0):
             and prior[0].bus_src == endpoint.bus_src
             and prior[0].bus_dest == endpoint.bus_dest
             and packet_observation_order(prior[0], endpoint) == 0
-            and received_at - prior[1] > maximum_age
+            and (
+                received_at - prior[1] > maximum_age
+                or str(getattr(prior[0], "parameter_mapping", "")).startswith(
+                    "broadcast/"
+                )
+            )
         ):
+            # A newer passive receipt never renews the independent HTTP packet.
             stale.add(key)
     return stale
 
@@ -2026,6 +2080,22 @@ def reconcile_telemetry(
     return observations
 
 
+def passive_route_index(data, serial, excluded):
+    """Index the current exact routes for one comparison, not a second store."""
+    index = {}
+    for key, endpoint in data.items():
+        identity = http_field_identity(key, endpoint)
+        if identity is None or key in excluded:
+            continue
+        device, (destination, protocol, command, field_id) = identity
+        if device.serial != serial:
+            continue
+        route = (device.channel, device.address, destination, protocol, command)
+        fields = index.setdefault(route, {})
+        fields.setdefault(field_id, []).append((key, endpoint))
+    return index
+
+
 class DeltasolTelemetryCoordinator(DataUpdateCoordinator):
     """Own canonical telemetry, source reconciliation and publication."""
 
@@ -2054,7 +2124,16 @@ class DeltasolTelemetryCoordinator(DataUpdateCoordinator):
         self.telemetry_observations = {}
         self.source_routes = {}
         self._passive_catalog = None
+        self._passive_catalog_status = "not_started"
+        self._passive_catalog_attempts = 0
+        self._passive_catalog_retry_at = 0
         self._passive_connection_task = None
+        self._passive_receipts = {}
+        self._passive_expiry_handle = None
+        self._passive_notification_lock = Lock()
+        self._passive_notification_pending = False
+        self._passive_publish_handle = None
+        self._http_refresh_active = False
         self.passive_observation = {"status": "not_started"}
         # Live alternative-route authority is never restored from checkpoint.
         self.fallback_keys = set()
@@ -2316,9 +2395,55 @@ class DeltasolTelemetryCoordinator(DataUpdateCoordinator):
             if key not in stale and key not in self.unobserved_module_keys
         }
 
+    def _has_current_module_presence(self, capability):
+        """Require direct module evidence, independent of measurement renewal."""
+        device = capability.device
+        if device in device_inventory(self.action_telemetry):
+            return True
+        # The existing KM2 reader can independently establish direct presence
+        # when the bulk gateway packet is cached. It never replaces a missing
+        # or conflicting current HTTP identity, or authorizes a write itself.
+        api = getattr(self, "api", None)
+        if (
+            api is None
+            or not api.dedicated_passive_stream
+            or device.channel != 0
+            or (api.product_details or {}).get("serial") != device.serial
+            or find_device(self.observed_inventory, device.address) != device
+        ):
+            return False
+        routes = set()
+        for key in self.observed_inventory[device]:
+            endpoint = self.data[key]
+            identity = http_field_identity(key, endpoint)
+            if identity is not None and identity[0] == device:
+                destination, protocol, command, _field = identity[1]
+                if protocol == 0x10 and command == 0x0100:
+                    routes.add((destination, command))
+        if not routes:
+            return False
+        snapshot = api.passive_broadcast_snapshot()
+        if snapshot is None:
+            return False
+        _, _, packets, _ = snapshot
+        now = monotonic()
+        return any(
+            packet.source == device.address
+            and (packet.destination, packet.command) in routes
+            and received is not None
+            and 0 <= now - received < 2 * MIN_SCAN_INTERVAL
+            for packet, received, _ in packets
+        )
+
     def action_binding(self, capability):
         """Stable identity for the existing live VBus contract check."""
         if not self.last_update_success:
+            return None
+        if getattr(
+            capability, "registration_source", None
+        ) == "activation_and_observed_module" and not self._has_current_module_presence(
+            capability
+        ):
             return None
         return identity_telemetry(
             self.data,
@@ -2375,8 +2500,12 @@ class DeltasolTelemetryCoordinator(DataUpdateCoordinator):
         )
 
     async def async_action_telemetry(self, capability, *, refresh=False):
-        """Use established binding; never wait for an unrelated fresh packet."""
-        if refresh:
+        """Revalidate the independent source only when registration depends on it."""
+        if refresh or (
+            self.last_update_success
+            and getattr(capability, "registration_source", None)
+            == "activation_and_observed_module"
+        ):
             await self.async_refresh()
         binding = self.action_binding(capability)
         if binding is None:
@@ -2390,70 +2519,391 @@ class DeltasolTelemetryCoordinator(DataUpdateCoordinator):
             lambda: load_packet_catalog(path, acquire=True)
         )
 
-    def schedule_passive_connection(self):
-        """Use existing telemetry demand, never delay HTTP or a parameter grant."""
-        task = self._passive_connection_task
+    def _gateway_probe_allowed(self):
+        """Optional capability evidence must not compete with recovery/calibration."""
         if (
             not self._http_timing_allowed()
-            or (task is not None and not task.done())
-            or (not self.api.dedicated_passive_stream and task is None)
+            or not self.api.gateway_discovery_pending
+            or self.http_timing.active
+            or self.http_recovery_reason
+        ):
+            return False
+        runtime = self._http_runtime
+        relay = runtime.vbus_coordinator
+        return not (
+            runtime.performance_test.active
+            or (relay and (relay._post_write is not None or relay._control_recovery))
+        )
+
+    def schedule_passive_connection(self, *, gateway_probe=False):
+        """Reuse one existing background task, never another poller."""
+        task = self._passive_connection_task
+        if not self._http_timing_allowed() or (task is not None and not task.done()):
+            return
+        passive = self.api.dedicated_passive_stream or (
+            task is not None and self.api.supports_parameter_access
+        )
+        probe = gateway_probe and self._gateway_probe_allowed()
+        if not passive and not probe:
+            return
+        if passive:
+            performance = self._http_runtime.performance_test
+            retain = (
+                self.api.parameter_timing().get("connection_retention")
+                == "until_fault_or_unload"
+            )
+            if performance.keep_connected != retain:
+                if performance.active:
+                    performance.finish("context_changed", datetime.now(UTC))
+                performance.keep_connected = retain
+                self.api.configure_parameter_timing(None)
+
+        async def maintain():
+            if passive:
+                await run_parameter_job(
+                    self.hass,
+                    self.api.refresh_passive_connection,
+                    self.notify_passive_activity,
+                )
+                # Buffered frames may have arrived before the socket was attached.
+                self.notify_passive_activity()
+            # A pending action or calibration may have started while connecting.
+            if probe and self._gateway_probe_allowed():
+                await self.hass.async_add_executor_job(
+                    self.api.discover_gateway_capabilities
+                )
+
+        self._passive_connection_task = self.hass.async_create_task(maintain())
+
+    def schedule_passive_catalog(self):
+        """Reuse the entry's bootstrap task on successful HTTP recovery."""
+        if (
+            not self._http_timing_allowed()
+            or not self.api.product
+            or not self.api.supports_parameter_access
+            or self._passive_catalog is not None
+            or self._passive_catalog_status == "rejected"
+            or self._passive_catalog_attempts >= 3
+            or monotonic() < self._passive_catalog_retry_at
         ):
             return
-        performance = self._http_runtime.performance_test
-        retain = (
-            self.api.parameter_timing().get("connection_retention")
-            == "until_fault_or_unload"
-        )
-        if performance.keep_connected != retain:
-            if performance.active:
-                performance.finish("context_changed", datetime.now(UTC))
-            performance.keep_connected = retain
-            self.api.configure_parameter_timing(None)
-        self._passive_connection_task = self.hass.async_create_task(
-            run_parameter_job(self.hass, self.api.refresh_passive_connection)
-        )
+        runtime = self._http_runtime
+        task = runtime.passive_catalog_task
+        if task is not None and not task.done():
+            return
+        entry = self.hass.config_entries.async_get_entry(self.entry_id)
+        if entry is not None:
+            runtime.passive_catalog_task = entry.async_create_background_task(
+                self.hass,
+                self.async_prepare_passive_observation(),
+                "deltasol_discovery_bootstrap",
+            )
 
     async def async_prepare_passive_observation(self):
-        """Acquire the pinned metadata once, independently of parameter startup."""
-        self.schedule_passive_connection()
-        self.passive_observation = {"status": "loading_catalog"}
+        """Acquire the pinned VSF independently of the observer and active owner."""
+        if not self._http_timing_allowed():
+            return
+        self._passive_catalog_attempts += 1
+        self._passive_catalog_status = "loading"
+        self.passive_observation["catalogue_status"] = self._passive_catalog_status
         try:
-            self._passive_catalog = await self.async_passive_catalog()
+            catalog = await self.async_passive_catalog()
+        except (CatalogMissing, CatalogUnavailable):
+            self._passive_catalog_status = "unavailable"
+            self._passive_catalog_retry_at = (
+                monotonic()
+                + DISCOVERY_START_RETRY_SECONDS * self._passive_catalog_attempts
+            )
         except CatalogError:
-            self.passive_observation = {"status": "catalog_unavailable"}
+            self._passive_catalog_status = "rejected"
         else:
-            self.passive_observation = {"status": "waiting_for_broadcast"}
+            if not self._http_timing_allowed():
+                return
+            self._passive_catalog = catalog
+            self._passive_catalog_status = "verified"
+        if not self._http_timing_allowed():
+            return
+        self.passive_observation["catalogue_status"] = self._passive_catalog_status
+        self.passive_observation["catalogue_available"] = (
+            self._passive_catalog is not None
+        )
+        self.async_update_listeners()
+        if self.api.dedicated_passive_stream:
+            self.notify_passive_activity()
+
+    def notify_passive_activity(self):
+        """Reader-thread wakeup only; coalesce bursts before entering HA's loop."""
+        with self._passive_notification_lock:
+            if self._passive_notification_pending:
+                return
+            self._passive_notification_pending = True
+        try:
+            self.hass.loop.call_soon_threadsafe(self._schedule_passive_publication)
+        except RuntimeError:
+            # The HA loop may already be closed during transport teardown.
+            self._release_passive_notification()
+
+    def _release_passive_notification(self):
+        with self._passive_notification_lock:
+            self._passive_notification_pending = False
+
+    @callback
+    def _schedule_passive_publication(self):
+        if not self._http_timing_allowed():
+            self._release_passive_notification()
+            return
+        self._passive_publish_handle = self.hass.loop.call_later(
+            1, self._publish_passive_activity
+        )
+
+    @callback
+    def _publish_passive_activity(self):
+        """Use the same canonical selector as a completed HTTP refresh."""
+        self._passive_publish_handle = None
+        # Release before taking the snapshot: arrivals during the comparison
+        # can schedule the next turn without losing the latest reader evidence.
+        self._release_passive_notification()
+        if (
+            not self._http_timing_allowed()
+            or self._http_refresh_active
+            or not self.last_update_success
+        ):
+            return
+
+        def topology_signature():
+            observation = self.passive_observation
+            return (
+                observation.get("status"),
+                observation.get("source"),
+                observation.get("catalogue_status"),
+                frozenset(
+                    (
+                        row["channel"],
+                        row["source_address"],
+                        row["destination_address"],
+                        row["protocol"],
+                        row["command"],
+                        row["device_match"],
+                        row["device_label"],
+                    )
+                    for row in observation.get("topology", ())
+                ),
+            )
+
+        previous = self.telemetry_observations
+        selected = frozenset(self.passive_keys)
+        topology = topology_signature()
+        self.compare_passive_broadcasts(self.data or {})
+        if (
+            self.telemetry_observations is not previous
+            or selected != self.passive_keys
+            or topology != topology_signature()
+        ):
+            self.async_update_listeners()
+
+    def stop_passive_publication(self):
+        """Cancel local callbacks before transport shutdown."""
+        if self._passive_publish_handle is not None:
+            self._passive_publish_handle.cancel()
+            self._passive_publish_handle = None
+        self._release_passive_notification()
+        self.clear_passive_selection()
+
+    @property
+    def passive_keys(self):
+        """Runtime selection only, never restored from checkpoint."""
+        return self._passive_receipts.keys()
+
+    @property
+    def alternative_keys(self):
+        return self.fallback_keys | self.passive_keys
+
+    def clear_passive_selection(self):
+        """Withdraw live broadcast selection while retaining actual history."""
+        if self._passive_expiry_handle is not None:
+            self._passive_expiry_handle.cancel()
+            self._passive_expiry_handle = None
+        self._passive_receipts.clear()
+        if "selected_sensor_fields" in self.passive_observation:
+            self.passive_observation.update(
+                selected_sensor_fields=0, live_authority=False
+            )
+
+    def _schedule_passive_expiry(self):
+        if self._passive_expiry_handle is not None:
+            self._passive_expiry_handle.cancel()
+            self._passive_expiry_handle = None
+        if self._passive_receipts:
+            deadline = min(at for at, _ in self._passive_receipts.values())
+            delay = max(0, deadline + 2 * MIN_SCAN_INTERVAL - monotonic())
+            self._passive_expiry_handle = self.hass.loop.call_later(
+                delay, self.expire_passive_selection
+            )
+
+    def expire_passive_selection(self):
+        """Local authority expiry, not a network poll."""
+        self._passive_expiry_handle = None
+        now = monotonic()
+        expired = {
+            key
+            for key, (at, _) in self._passive_receipts.items()
+            if now - at >= 2 * MIN_SCAN_INTERVAL
+        }
+        for key in expired:
+            self._passive_receipts.pop(key)
+        self.passive_observation.update(
+            selected_sensor_fields=len(self._passive_receipts),
+            live_authority=bool(self._passive_receipts),
+        )
+        self._schedule_passive_expiry()
+        if expired and self._http_timing_allowed():
+            self.async_update_listeners()
+
+    def select_passive_observations(self, data, candidates, now):
+        """Use directly bound recent sensor broadcasts, not action evidence."""
+        if not self.api.dedicated_passive_stream or not self._http_timing_allowed():
+            self.clear_passive_selection()
+            return 0
+        profile, controller = find_profile(device_inventory(data))
+        if not profile or not controller or not profile.telemetry_binding:
+            self.clear_passive_selection()
+            return 0
+        observations = dict(self.telemetry_observations)
+        selected = {}
+        changed = False
+        for key, (candidate, at) in candidates.items():
+            endpoint = data.get(key)
+            age = now - at
+            if (
+                endpoint is None
+                or not 0 <= age < 2 * MIN_SCAN_INTERVAL
+                or key in self.unobserved_module_keys
+                or not profile.telemetry_binding(key, endpoint, controller)
+                or http_field_identity(key, endpoint)
+                != http_field_identity(key, candidate)
+            ):
+                continue
+            mapping = f"broadcast/{key}"
+            prior = observations.get(key)
+            earlier = self._passive_receipts.get(key)
+            if earlier is not None and at <= earlier[0]:
+                if (
+                    at == earlier[0]
+                    and prior is not None
+                    and prior[0].parameter_mapping == mapping
+                    and prior[1] == earlier[1]
+                ):
+                    selected[key] = earlier
+                # A repeated frame cannot displace a newer HTTP observation.
+                continue
+            stamp = datetime.now(UTC) - timedelta(seconds=age)
+            if prior is not None and stamp <= prior[1]:
+                # Callback processing order is not receipt order. In
+                # particular, a delayed wire callback cannot undo a GET.
+                continue
+            observations[key] = (
+                candidate._replace(parameter_mapping=mapping),
+                stamp,
+            )
+            selected[key] = (at, stamp)
+            changed = True
+        self._passive_receipts = selected
+        self.fallback_keys.difference_update(selected)
+        if changed:
+            self.telemetry_observations = observations
+        self._schedule_passive_expiry()
+        return len(selected)
 
     def compare_passive_broadcasts(self, data):
-        """Compare real ingress against exact current HTTP routes without writes.
-
-        Receipt age is not measurement age; value equality alone is not proof
-        of synchronized samples. This records parity evidence, not authority.
-        """
-        if self._passive_catalog is None:
+        """Compare ingress and select exact recent sensor routes, never writes."""
+        if not self.api.supports_parameter_access:
+            self.clear_passive_selection()
             return
         snapshot = self.api.passive_broadcast_snapshot()
         serial = (self.api.product_details or {}).get("serial")
         if snapshot is None or not serial:
-            self.passive_observation = {"status": "stream_unavailable"}
+            self.clear_passive_selection()
+            if (
+                self._passive_catalog is not None
+                or "topology" in self.passive_observation
+            ):
+                self.passive_observation = {
+                    "status": "stream_unavailable",
+                    "catalogue_status": self._passive_catalog_status,
+                    "catalogue_available": self._passive_catalog is not None,
+                }
             return
-        count, evictions, packets = snapshot
+        count, evictions, packets, other_routes = snapshot
+        reader_source = (
+            "dedicated_passive_socket"
+            if self.api.dedicated_passive_stream
+            else "shared_active_socket"
+        )
+        receipt_times = [at for _, at, _ in packets if at is not None]
+        receipt_times.extend(at for _, _, _, _, at in other_routes)
+        latest_receipt = max(receipt_times, default=None)
+        previous = self.passive_observation
+        previous_receipt = (
+            previous.get("last_wire_receipt_monotonic")
+            if previous.get("source") == reader_source
+            else None
+        )
+        receipt_renewal = (
+            "not_observed"
+            if latest_receipt is None
+            else "first_observation"
+            if previous_receipt is None
+            else "renewed"
+            if latest_receipt > previous_receipt
+            else "not_renewed"
+        )
         matched = set()
         equal = set()
         different = set()
         ages = []
+        topology = []
+        wire_candidates = {}
+        routes = (
+            passive_route_index(data, serial, self.unobserved_module_keys)
+            if self._passive_catalog is not None
+            else {}
+        )
         now = monotonic()
         for packet, received_at, _sequence in packets:
             if received_at is None:
                 continue
+            match, label = (
+                self._passive_catalog.device_name(packet.source, packet.destination)
+                if self._passive_catalog is not None
+                else ("catalog_unavailable", None)
+            )
+            # Project the existing bounded reader inventory. No second cache,
+            # identity registration or assertion of installed hardware.
+            topology.append(
+                {
+                    "channel": 0,
+                    "source_address": f"0x{packet.source:04X}",
+                    "destination_address": f"0x{packet.destination:04X}",
+                    "protocol": "0x10",
+                    "evidence": "decoded_packet",
+                    "command": f"0x{packet.command:04X}",
+                    "device_match": match,
+                    "device_label": label,
+                    "receipt_age_seconds": max(0, now - received_at),
+                }
+            )
+            if self._passive_catalog is None:
+                continue
             candidates = self.passive_packet_candidates(
-                self._passive_catalog, packet, 0, serial, data=data
+                self._passive_catalog, packet, 0, serial, data=data, routes=routes
             )
             if not candidates:
                 continue
             ages.append(max(0, now - received_at))
             for key, candidate in candidates.items():
                 matched.add(key)
+                if packet.destination == 0x0010 and packet.command == 0x0100:
+                    wire_candidates[key] = (candidate, received_at)
                 current = measurement_value(data[key], candidate.unit)
                 if current is None:
                     continue
@@ -2461,23 +2911,51 @@ class DeltasolTelemetryCoordinator(DataUpdateCoordinator):
                     equal.add(key)
                 else:
                     different.add(key)
+        for source, destination, protocol, command, received_at in other_routes:
+            topology.append(
+                {
+                    "channel": 0,
+                    "source_address": f"0x{source:04X}",
+                    "destination_address": f"0x{destination:04X}",
+                    "protocol": f"0x{protocol:02X}",
+                    "command": f"0x{command:04X}",
+                    "evidence": "recent_wire_trace",
+                    "device_match": "semantic_mapping_unconfirmed",
+                    "device_label": None,
+                    "receipt_age_seconds": max(0, now - received_at),
+                }
+            )
         relevant = {
             key
             for key, endpoint in data.items()
             if key not in self.unobserved_module_keys
             and http_field_identity(key, endpoint) is not None
         }
+        selected_count = self.select_passive_observations(data, wire_candidates, now)
         self.passive_observation = {
-            "status": "observing" if packets else "waiting_for_broadcast",
-            "source": (
-                "dedicated_passive_socket"
-                if self.api.dedicated_passive_stream
-                else "shared_active_socket"
+            "status": (
+                "waiting_for_broadcast"
+                if not topology
+                else "observed_no_renewal"
+                if receipt_renewal == "not_renewed"
+                else "observing"
+            ),
+            "source": reader_source,
+            # Receipt progression between comparisons, not sample freshness.
+            "receipt_renewal": receipt_renewal,
+            "last_wire_receipt_monotonic": latest_receipt,
+            "newest_wire_receipt_seconds": (
+                max(0, now - latest_receipt) if latest_receipt is not None else None
             ),
             "channel": 0,
+            "channel_evidence": "default_data_mode",
+            "observed_wire_protocols": sorted({row["protocol"] for row in topology}),
             "packet_count": count,
             "route_count": len(packets),
             "route_evictions": evictions,
+            "topology": topology,
+            "catalogue_status": self._passive_catalog_status,
+            "catalogue_available": self._passive_catalog is not None,
             "matched_field_count": len(matched),
             "relevant_http_field_count": len(relevant),
             "equal_value_count": len(equal),
@@ -2485,11 +2963,13 @@ class DeltasolTelemetryCoordinator(DataUpdateCoordinator):
             "oldest_matched_receipt_seconds": max(ages, default=None),
             "newest_matched_receipt_seconds": min(ages, default=None),
             "comparison": "not_time_synchronized",
-            "live_authority": False,
+            "selected_sensor_fields": selected_count,
+            "live_authority": bool(selected_count),
+            "command_authority": False,
         }
 
     def passive_packet_candidates(
-        self, catalog, packet, channel, gateway_serial, *, data=None
+        self, catalog, packet, channel, gateway_serial, *, data=None, routes=None
     ):
         """Bind decoded fields to existing exact routes for source parity.
 
@@ -2504,45 +2984,44 @@ class DeltasolTelemetryCoordinator(DataUpdateCoordinator):
             or not gateway_serial
         ):
             return {}
-        fields = {
-            field.field_id: (field, value)
-            for field, value in catalog.decode_fields(packet)
-        }
-        if not fields:
+        if routes is None:
+            routes = passive_route_index(
+                self.data or {} if data is None else data,
+                gateway_serial,
+                self.unobserved_module_keys,
+            )
+        matches = routes.get(
+            (channel, packet.source, packet.destination, 0x10, packet.command), {}
+        )
+        if not matches:
             return {}
-        matches = {}
-        for key, endpoint in (self.data or {} if data is None else data).items():
-            identity = http_field_identity(key, endpoint)
-            if identity is None or key in self.unobserved_module_keys:
-                continue
-            device, (destination, protocol, command, field_id) = identity
-            if (
-                device.serial == gateway_serial
-                and device.channel == channel
-                and device.address == packet.source
-                and (destination, protocol, command)
-                == (packet.destination, 0x10, packet.command)
-                and field_id in fields
-            ):
-                matches.setdefault(field_id, []).append((key, endpoint))
-
         candidates = {}
-        for field_id, routes in matches.items():
-            if len(routes) != 1:
+        for field, value in catalog.decode_fields(packet):
+            bindings = matches.get(field.field_id, ())
+            if len(bindings) != 1:
                 continue
-            key, endpoint = routes[0]
-            field, value = fields[field_id]
+            key, endpoint = bindings[0]
             if field.unit_code is None or field.unit_text is None:
                 continue
+            typed = endpoint
+            if endpoint.value is None:
+                prior = getattr(self, "telemetry_observations", {}).get(key)
+                if (
+                    prior
+                    and prior[0].unit == endpoint.unit
+                    and http_field_identity(key, prior[0])
+                    == http_field_identity(key, endpoint)
+                ):
+                    typed = prior[0]
             if field.type_id == 5:
                 # The native specification uses seconds since 2001-01-01.
-                if not isinstance(endpoint.value, datetime):
+                if not isinstance(typed.value, datetime):
                     continue
                 try:
                     value = datetime(2001, 1, 1, tzinfo=UTC) + timedelta(seconds=value)
                 except (OverflowError, ValueError):
                     continue
-            elif field.type_id not in (1, 3, 4) or type(endpoint.value) not in (
+            elif field.type_id not in (1, 3, 4) or type(typed.value) not in (
                 int,
                 float,
             ):
@@ -2621,6 +3100,7 @@ class DeltasolTelemetryCoordinator(DataUpdateCoordinator):
                     self.packet_clock_candidates.pop(key)
                 )
         if aliases:
+            self.clear_passive_selection()
             self._inventory_source = None
             self._module_groups_data = None
 
@@ -2637,6 +3117,8 @@ class DeltasolTelemetryCoordinator(DataUpdateCoordinator):
         stamp = datetime.now(UTC)
         observations = dict(self.telemetry_observations)
         for key, (name, index, value, unit) in decoded.items():
+            if key in getattr(self, "passive_keys", ()):
+                continue
             prior = observations[key][0]
             value = measurement_value(
                 prior._replace(value=value, unit=unit), prior.unit
@@ -2679,15 +3161,16 @@ class DeltasolTelemetryCoordinator(DataUpdateCoordinator):
 
     def _refresh_telemetry_projection(self):
         """Derive source selection and identities once per existing snapshot."""
+        alternatives = getattr(self, "alternative_keys", self.fallback_keys)
         if (
             self._module_groups_data is self.data
             and self._module_groups_observations is self.telemetry_observations
             and self._projection_success == self.last_update_success
-            and self._projection_fallback == self.fallback_keys
+            and self._projection_fallback == alternatives
             and self._projection_stale == self.stale_http_keys
         ):
             return
-        fallback = frozenset(self.fallback_keys)
+        fallback = frozenset(alternatives)
         stale = frozenset(self.stale_http_keys)
         current = self.data or {} if self.last_update_success else {}
         historical = self.historical_data
@@ -2707,11 +3190,21 @@ class DeltasolTelemetryCoordinator(DataUpdateCoordinator):
             self._module_route_presence = module_route_presence(current, historical)
             self._projection_structure = structure
             self._structure_revision += 1
+        passive = getattr(self, "passive_keys", ())
+        selected_current = (
+            {**current, **{key: historical[key] for key in passive if key in current}}
+            if passive
+            else current
+        )
         self._equivalent_routes = select_equivalent_sensor_routes(
-            current, self._equivalent_groups, stale, fallback, allow_cached=True
+            selected_current,
+            self._equivalent_groups,
+            stale.difference(passive),
+            fallback,
+            allow_cached=True,
         )
         self._equivalent_history_routes = select_equivalent_sensor_routes(
-            historical, self._history_groups, ()
+            historical, self._history_groups, (), history=self.telemetry_observations
         )
         self._module_groups_data = self.data
         self._module_groups_observations = self.telemetry_observations
@@ -2765,6 +3258,7 @@ class DeltasolTelemetryCoordinator(DataUpdateCoordinator):
         self._http_started = started
         error = None
         completed = False
+        self._http_refresh_active = True
         try:
             data = await self._async_fetch_snapshot()
         except TimeoutError:
@@ -2781,14 +3275,19 @@ class DeltasolTelemetryCoordinator(DataUpdateCoordinator):
             self.compare_passive_broadcasts(data or {})
             return data
         finally:
+            self._http_refresh_active = False
             if error is not None:
-                if self._passive_catalog is not None:
-                    self.passive_observation = {"status": "http_identity_unavailable"}
+                self.clear_passive_selection()
+                if self.api.supports_parameter_access:
+                    self.passive_observation = {
+                        "status": "http_identity_unavailable",
+                        "catalogue_status": self._passive_catalog_status,
+                        "catalogue_available": self._passive_catalog is not None,
+                    }
                 stats["failed_polls"] += 1
                 stats["last_error"] = error
                 stats["comparable_poll_windows"] = 0
             if error is not None or completed:
-                self.schedule_passive_connection()
                 duration = round(monotonic() - started, 3)
                 stats["last_duration_seconds"] = duration
                 stats["maximum_duration_seconds"] = max(
@@ -2803,6 +3302,10 @@ class DeltasolTelemetryCoordinator(DataUpdateCoordinator):
                 self._observe_http_timing(data)
             elif error is not None:
                 self._stop_http_timing_on_failure()
+            if error is not None or completed:
+                self.schedule_passive_connection(gateway_probe=completed)
+            if completed:
+                self.schedule_passive_catalog()
 
     async def _async_fetch_snapshot(self):
         """Fetch data through the existing single HTTP poller."""
@@ -3207,6 +3710,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             result.selector_coverage["pending"] > 0
             or result.inventory_cursor is not None
             or result.inventory_pending is not None
+            or result.hardware_pending
         ):
             # Finish the admitted bounded inventory rotation, without
             # postponing an earlier operating observation deadline.
@@ -3689,7 +4193,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
         )
         missing = {}
         for key in candidates:
-            if key in suppressed:
+            if key in suppressed or key in getattr(telemetry, "passive_keys", ()):
                 continue
             endpoint = telemetry.telemetry_observations[key][0]
             binding = telemetry_read_plan(
@@ -4195,6 +4699,16 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             self._observations_restored = True
 
     async def _async_update_data(self):
+        def disabled_settings(snapshot):
+            return disabled_static_setting_names(
+                snapshot,
+                er.async_entries_for_config_entry(
+                    er.async_get(self.hass), self.telemetry.entry_id
+                ),
+                dr.async_get(self.hass),
+                self.telemetry.entry_id,
+            )
+
         # The explicitly enabled isolation test admits bootstrap once, then
         # only foreground commands. A failed or invalidated state is never
         # promoted to live authority simply by returning retained data.
@@ -4316,6 +4830,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                     pass
             previous = self.data
             identity = find_profile(self.telemetry.observed_inventory)[1]
+            same_owner = previous is not None and previous.controller == identity
             if previous and previous.controller and identity is None:
                 # Missing or ambiguous evidence cannot authorize a command,
                 # but it is not proof that the original owner was replaced.
@@ -4352,7 +4867,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             scope = None
             optional_scope = None
             skip_discovery = False
-            if previous and previous.controller == identity:
+            if same_owner:
                 if self.initial_refresh:
                     # Restore read priority only after matching the live owner.
                     # Loading history alone must not block HTTP-outage fallback.
@@ -4379,7 +4894,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                     requested_names.clear()
                     requested_owners.clear()
             recovery = self._pending_relay_recovery.copy()
-            if previous and previous.controller == identity and len(recovery) > 1:
+            if same_owner and len(recovery) > 1:
                 recovery = previous.recovery_relay_batch(
                     recovery, self.telemetry.observed_inventory
                 )
@@ -4390,7 +4905,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                 self._control_recovery = False
             recovering_controls = False
             restoring_controls = False
-            if previous and previous.controller == identity and recovery:
+            if same_owner and recovery:
                 # An uncertain action is recovered before any broad scan. Do not
                 # restore unrelated stale capabilities from the old snapshot.
                 recovering_controls = True
@@ -4404,9 +4919,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                 self._pending_relay_recovery.update(recovery)
                 names = set()
                 owners = set()
-            elif (
-                previous and previous.controller == identity and self._control_recovery
-            ):
+            elif same_owner and self._control_recovery:
                 # The first verified relay read is already available. Restore
                 # other installed relays and their operating context before inventory.
                 recovering_controls = True
@@ -4419,7 +4932,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                     relays=True,
                     control_recovery=True,
                 )
-            elif previous and was_current and previous.controller == identity:
+            elif same_owner and was_current:
                 # Use bounded inventory turns for a verified VBus owner even
                 # after inventory invalidation, so optional work can progress.
                 timed = bool(test.live_timing_context)
@@ -4441,14 +4954,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                     # optional alphabetic inventory rotation. The existing
                     # scoped planner still verifies every live contract.
                     restoring_controls = True
-                    disabled = disabled_static_setting_names(
-                        previous,
-                        er.async_entries_for_config_entry(
-                            er.async_get(self.hass), self.telemetry.entry_id
-                        ),
-                        dr.async_get(self.hass),
-                        self.telemetry.entry_id,
-                    )
+                    disabled = disabled_settings(previous)
                     scope = RefreshScope(
                         names=frozenset(restored_names - disabled),
                         monitoring_disabled=disabled,
@@ -4496,22 +5002,17 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                                 http_failed=False,
                             )[1]
                         )
-                    rotate = (
-                        full_due
+                    inventory_admitted = (
+                        (full_due or previous.hardware_pending)
                         and not reserve
                         and not self._capture_waiting
                         and not (self.api.parameter_transport_health() or {}).get(
                             "post_write_recovery", False
                         )
                     )
-                    disabled = disabled_static_setting_names(
-                        previous,
-                        er.async_entries_for_config_entry(
-                            er.async_get(self.hass), self.telemetry.entry_id
-                        ),
-                        dr.async_get(self.hass),
-                        self.telemetry.entry_id,
-                    )
+                    rotate = full_due and inventory_admitted
+                    hardware_only = inventory_admitted and not full_due
+                    disabled = disabled_settings(previous)
                     resumed = {
                         name
                         for name, reason in previous.property_reasons.items()
@@ -4553,6 +5054,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                             )
                         ),
                         rotate_inventory=rotate,
+                        hardware_only=hardware_only,
                         monitoring_disabled=disabled,
                         routine=True,
                     )
@@ -4561,6 +5063,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                         and not scope.relays
                         and not scope.objects
                         and not scope.rotate_inventory
+                        and not scope.hardware_only
                         and not any(
                             cap.setting.name in disabled
                             for cap in previous.configuration.values()
@@ -4574,12 +5077,15 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             )
             if scope and scope.routine:
                 if not fallback_first and (
-                    scope.rotate_inventory or (scope.objects and not retry_names)
+                    scope.rotate_inventory
+                    or scope.hardware_only
+                    or (scope.objects and not retry_names)
                 ):
                     optional_scope = RefreshScope(
                         objects=scope.objects if not retry_names else frozenset(),
                         relays=scope.relays and not due.relays,
                         rotate_inventory=scope.rotate_inventory,
+                        hardware_only=scope.hardware_only,
                         monitoring_disabled=scope.monitoring_disabled,
                         routine=True,
                     )
@@ -4655,9 +5161,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                     self._lock,
                     guard=guard,
                     initial=self.initial_refresh,
-                    interrupt_on_failure=bool(
-                        previous and previous.controller == identity
-                    ),
+                    interrupt_on_failure=same_owner,
                     configuration_hints=self._configuration_hints(),
                     catalog=self._configuration_catalog(),
                     previous=baseline,
@@ -4716,14 +5220,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                     guard()
                     health = self.api.parameter_transport_health() or {}
                     if not health.get("consecutive_transport_failures", 0):
-                        disabled = disabled_static_setting_names(
-                            result,
-                            er.async_entries_for_config_entry(
-                                er.async_get(self.hass), self.telemetry.entry_id
-                            ),
-                            dr.async_get(self.hass),
-                            self.telemetry.entry_id,
-                        )
+                        disabled = disabled_settings(result)
                         due = result.due_scope(
                             datetime.now(UTC),
                             self._operational_refresh_interval(),
@@ -4850,6 +5347,11 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                     self._last_full_attempt = monotonic()
                 if getattr(self, "_pending_relay_actions", None):
                     self._reconcile_relay_actions(result)
+                scoped_demand = bool(
+                    scope
+                    and not scope.routine
+                    and (requested_names or requested_owners)
+                )
                 if scope and scope.recovery_relays:
                     # Do not consume an uncertain relay demand on an empty
                     # or partially successful read. Positive removal is final.
@@ -4875,11 +5377,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                     ):
                         self._control_recovery = False
                     self.update_interval = self._recovery_interval()
-                elif (
-                    scope
-                    and not scope.routine
-                    and (requested_names or requested_owners)
-                ):
+                elif scoped_demand:
                     # The scoped read may return partial results rather than
                     # raise. Retain the exact unverified demand, not the write.
                     self._pending_names.difference_update(requested_names)
@@ -4906,36 +5404,22 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                         )
                     ):
                         self._pending_weekly_owners.update(requested_owners)
+                if not (scope and scope.recovery_relays):
+                    # A partial refresh may publish completed observations
+                    # while a later grant fails. Recover controls before scans.
                     health = self.api.parameter_transport_health() or {}
+                    restoring = recovering_controls and not scoped_demand
                     if health.get("consecutive_transport_failures", 0):
                         self._prioritize_control_recovery()
-                        return result
-                    if recovering_controls:
+                        if not restoring:
+                            return result
+                    elif recovering_controls:
+                        # Known missing controls are now P1 restoration,
+                        # not P0 commands.
                         self._control_recovery = False
                     self.update_interval = (
                         self._recovery_interval()
-                        if self.has_priority_control_work()
-                        else self._next_refresh_interval(result)
-                    )
-                elif recovering_controls:
-                    health = self.api.parameter_transport_health() or {}
-                    if health.get("consecutive_transport_failures", 0):
-                        self._prioritize_control_recovery()
-                    else:
-                        # Known missing controls are now P1 restoration
-                        # work derived from retained evidence, not P0 commands.
-                        self._control_recovery = False
-                    self.update_interval = self._recovery_interval()
-                else:
-                    # A partial routine refresh can report completed observations
-                    # while a later grant failed. Recover controls before scans.
-                    health = self.api.parameter_transport_health() or {}
-                    if health.get("consecutive_transport_failures", 0):
-                        self._prioritize_control_recovery()
-                        return result
-                    self.update_interval = (
-                        self._recovery_interval()
-                        if self.has_priority_control_work()
+                        if restoring or self.has_priority_control_work()
                         else self._next_refresh_interval(result)
                     )
                 if getattr(self.runtime, "command_only", False) and not (
@@ -5311,15 +5795,14 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                         VBusError("Configuration outcome uncertain"),
                     )
                 raise
-            except ConfigurationConstraintRejected:
+            except ConfigurationConstraintRejected as error:
                 # No command was sent and the bus was released. Revalidate
                 # the rejected property's inputs and its dependent controls,
                 # rather than declaring the whole controller unavailable.
-                dependents, _, owners = self.data.affected_configuration(
-                    capability.setting.name
+                snapshot, names, owners = self.data.after_rejected_configuration(
+                    capability, inactive=error.inactive
                 )
-                names = dependents | set(capability.setting.expected)
-                self._publish_action(self.data.invalidate_configuration(names))
+                self._publish_action(snapshot)
                 await self._async_confirm_action_dependencies(
                     names, owners, mutation_verified=False
                 )
@@ -6000,10 +6483,16 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             # mutation's unrelated HTTP renewal or bypass live authority.
             try:
                 live = await self.telemetry.async_action_telemetry(capability)
-            except HomeAssistantError:
+            except HomeAssistantError as error:
                 if not self.closing and not self.runtime.closing:
-                    self._pending_relay_recovery.add(unique_id)
-                    self._request_control_recovery(scoped=True)
+                    if (
+                        capability.registration_source
+                        == "activation_and_observed_module"
+                    ):
+                        self._invalidate_uncertain_control(unique_id, capability, error)
+                    else:
+                        self._pending_relay_recovery.add(unique_id)
+                        self._request_control_recovery(scoped=True)
                 raise
             if self.closing:
                 raise HomeAssistantError("Relay capability is unavailable")

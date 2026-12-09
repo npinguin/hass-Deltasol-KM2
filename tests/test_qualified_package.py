@@ -16,7 +16,6 @@ from qualify_ha import (
     QUALIFICATION_PEER_FIELDS,
     InventoryRefreshTimeout,
     Peer,
-    accepted_predecessor_timeout,
     paired_performance,
     qualification_peer_state,
     restore_qualification_peer,
@@ -45,31 +44,6 @@ def predecessor_timeout_evidence():
 
 
 class PackageProofTests(unittest.TestCase):
-    def test_predecessor_timeout_exception_is_narrow_and_explicit(self):
-        evidence = predecessor_timeout_evidence()
-        self.assertTrue(accepted_predecessor_timeout(evidence, True))
-        self.assertFalse(accepted_predecessor_timeout(evidence, False))
-        for field, value in (
-            ("changed_indices", (1,)),
-            ("sessions_since_request", 0),
-            ("live_controls", 183),
-            ("known_controls", 185),
-            ("inventory_cursor", None),
-            ("last_full_attempt", None),
-            ("selectors", {"pending": 1}),
-            ("failed_objects", ("object",)),
-            ("pending_names", ["control"]),
-            ("pending_weekly_owners", ["weekly"]),
-        ):
-            with self.subTest(field=field):
-                self.assertFalse(
-                    accepted_predecessor_timeout({**evidence, field: value}, True)
-                )
-        for field in evidence["transport"]:
-            failed = deepcopy(evidence)
-            failed["transport"][field] = 1
-            self.assertFalse(accepted_predecessor_timeout(failed, True))
-
     def test_upgrade_boundary_preserves_observed_peer_and_rejects_wrong_phase(self):
         original = {
             name: deepcopy(getattr(Peer, name)) for name in QUALIFICATION_PEER_FIELDS
@@ -189,40 +163,22 @@ class PackageProofTests(unittest.TestCase):
 
 
 class PairedPerformanceTests(unittest.IsolatedAsyncioTestCase):
-    async def test_timeout_preserves_failure_and_requires_independent_recovery(self):
-        async def observe_recovery(owner, _expected):
-            owner.last_update_success = True
-
-        for authorized, recovered in ((False, False), (True, False), (True, True)):
+    async def test_complete_archive_is_required_even_with_old_waiver_environment(self):
+        for timeout in (False, True):
             with (
-                self.subTest(authorized=authorized, recovered=recovered),
+                self.subTest(timeout=timeout),
                 tempfile.TemporaryDirectory() as directory,
                 patch.dict(
                     os.environ,
-                    {
-                        "DELTASOL_ACCEPT_PREDECESSOR_INVENTORY_TIMEOUT": str(
-                            authorized
-                        ).lower()
-                    },
+                    {"DELTASOL_ACCEPT_PREDECESSOR_INVENTORY_TIMEOUT": "true"},
                 ),
             ):
                 evidence = predecessor_timeout_evidence()
                 controls = {f"control-{index}": None for index in range(184)}
-                snapshot = SimpleNamespace(
-                    capabilities={},
-                    configuration=controls,
-                    controller="controller",
-                    changeset=1,
-                )
                 relay = SimpleNamespace(
-                    data=snapshot,
-                    last_update_success=False,
+                    data=SimpleNamespace(capabilities={}, configuration=controls),
+                    last_update_success=True,
                     _configuration_catalog=Mock(),
-                    api=SimpleNamespace(
-                        parameter_transport_health=Mock(
-                            return_value=evidence["transport"]
-                        )
-                    ),
                 )
                 runtime = SimpleNamespace(
                     auto_start_task=None,
@@ -237,14 +193,8 @@ class PairedPerformanceTests(unittest.IsolatedAsyncioTestCase):
                 hass = SimpleNamespace(async_block_till_done=AsyncMock())
                 refresh = AsyncMock(
                     side_effect=InventoryRefreshTimeout("deadline", evidence)
-                )
-
-                recovery = AsyncMock(
-                    side_effect=(
-                        observe_recovery
-                        if recovered
-                        else AssertionError("Native recovery failed")
-                    )
+                    if timeout
+                    else None
                 )
                 counters = {"grants": 0}
                 output = Path(directory) / "performance-cold.json"
@@ -255,36 +205,30 @@ class PairedPerformanceTests(unittest.IsolatedAsyncioTestCase):
                         return_value=["Schema"],
                     ),
                     patch("qualify_ha.refresh_external_inventory", refresh),
-                    patch("qualify_ha.await_native_control_recovery", recovery),
+                    patch(
+                        "qualify_ha.await_native_control_recovery", AsyncMock()
+                    ) as recovery,
                     patch("qualify_ha.performance_counters", return_value=counters),
                     patch("qualify_ha.operational_ids", return_value=set(controls)),
                     patch.multiple(
                         Peer, writes=0, saves=0, bulk_saves=0, cadence_trace=None
                     ),
                 ):
-                    if not authorized:
-                        with self.assertRaises(InventoryRefreshTimeout):
+                    if timeout:
+                        with self.assertRaises(InventoryRefreshTimeout) as raised:
                             await paired_performance(
                                 hass, entry, Path(directory), "cold", 0, counters, 0
                             )
-                    elif not recovered:
-                        with self.assertRaisesRegex(
-                            AssertionError, "Native recovery failed"
-                        ):
-                            await paired_performance(
-                                hass, entry, Path(directory), "cold", 0, counters, 0
-                            )
+                        self.assertEqual(raised.exception.args[1], evidence)
                     else:
                         await paired_performance(
                             hass, entry, Path(directory), "cold", 0, counters, 0
                         )
+                    recovery.assert_not_awaited()
+                    self.assertIsNone(Peer.cadence_trace)
                 refresh.assert_awaited_once_with(relay)
-                self.assertEqual(recovery.await_count, int(authorized))
-                if authorized:
-                    recovery.assert_awaited_once_with(relay, set(controls))
-                self.assertEqual(output.exists(), authorized and recovered)
+                self.assertEqual(output.exists(), not timeout)
                 if output.exists():
                     proof = json.loads(output.read_text(encoding="utf-8"))
-                    self.assertEqual(proof["archive_status"], "deadline_exceeded")
-                    self.assertEqual(proof["archive_timeout"]["live_controls"], 184)
-                    self.assertEqual(proof["post_timeout_recovery"]["controls"], 184)
+                    self.assertEqual(proof["archive_status"], "complete")
+                    self.assertEqual(len(proof["controls"]), 184)

@@ -39,6 +39,7 @@ from .const import DOMAIN
 from .deltasolapi import DeltasolEndpoint
 from .diagnostics import (
     ERROR_CODES,
+    controller_discovery_summary,
     http_communication_summary,
     performance_summary,
     vbus_communication_summary,
@@ -648,6 +649,16 @@ class DiscoveryStatusSensor(DiscoverySensor):
 
     def __init__(self, entry, controller):
         super().__init__(entry, controller, "status")
+        self.controller = controller
+
+    async def async_added_to_hass(self):
+        await super().async_added_to_hass()
+        self.async_on_remove(
+            self.runtime.coordinator.async_add_listener(self.async_write_ha_state)
+        )
+        relay = self.runtime.vbus_coordinator
+        if relay:
+            self.async_on_remove(relay.async_add_listener(self.async_write_ha_state))
 
     @property
     def native_value(self):
@@ -663,11 +674,16 @@ class DiscoveryStatusSensor(DiscoverySensor):
     @property
     def extra_state_attributes(self):
         capture = self.runtime.capture
+        hardware = controller_discovery_summary(self.runtime, self.controller)
         if not capture:
-            return {"checkpoint_error": self.runtime.checkpoint_error}
+            return {
+                "checkpoint_error": self.runtime.checkpoint_error,
+                "hardware_discovery": hardware,
+            }
         return {
             **capture.summary(),
             "checkpoint_error": self.runtime.checkpoint_error,
+            "hardware_discovery": hardware,
             "last_error": ERROR_CODES.get(capture.error, "parameter_error")
             if capture.error
             else None,
@@ -845,7 +861,11 @@ class DeltasolSensor(CoordinatorEntity, SensorEntity):
             self.coordinator, "equivalent_sensor_identity_groups", {}
         ):
             return None
-        if self.data_key in getattr(self.coordinator, "fallback_keys", ()):
+        if self.data_key in getattr(
+            self.coordinator,
+            "alternative_keys",
+            getattr(self.coordinator, "fallback_keys", ()),
+        ):
             return self.data_key
         if not self.coordinator.last_update_success:
             return None
@@ -856,17 +876,31 @@ class DeltasolSensor(CoordinatorEntity, SensorEntity):
     @property
     def _live_endpoint(self):
         key = self._live_key
-        if key in getattr(self.coordinator, "fallback_keys", ()):
+        if key in getattr(
+            self.coordinator,
+            "alternative_keys",
+            getattr(self.coordinator, "fallback_keys", ()),
+        ):
             return self.coordinator.telemetry_observations.get(key, (None, None))[0]
         return (self.coordinator.data or {}).get(key) if key else None
 
     @property
     def available(self):
+        """Measurements expose last-known state; freshness is not availability."""
+        return True
+
+    @property
+    def _live_available(self):
         """Only a valid current field or verified alternative is live."""
         return (
             (
                 self.coordinator.last_update_success
-                or self._live_key in getattr(self.coordinator, "fallback_keys", ())
+                or self._live_key
+                in getattr(
+                    self.coordinator,
+                    "alternative_keys",
+                    getattr(self.coordinator, "fallback_keys", ()),
+                )
             )
             and (endpoint := self._live_endpoint) is not None
             and endpoint.product_details["serial"]
@@ -890,24 +924,62 @@ class DeltasolSensor(CoordinatorEntity, SensorEntity):
     @property
     def _observation_key(self):
         """Use one source for retained value, timestamp and provenance."""
-        if self.available:
+        if self._live_available:
             return self._live_key
-        return (
-            self.coordinator.equivalent_sensor_history_routes.get(self.data_key)
-            or self.data_key
+        # A proven group with no common historical observation is unresolved.
+        # Do not silently give its aliases different individual route values.
+        return self.coordinator.equivalent_sensor_history_routes.get(
+            self.data_key, self.data_key
         )
+
+    @property
+    def _display_historical(self):
+        if not self._live_available:
+            return True
+        key = self._observation_key
+        prior = self.coordinator.telemetry_observations.get(key)
+        # A cached HTTP packet cannot displace a newer verified VBus value.
+        return bool(
+            prior
+            and getattr(prior[0], "parameter_mapping", None)
+            and not getattr(self._live_endpoint, "parameter_mapping", None)
+        )
+
+    @property
+    def _display_endpoint(self):
+        if not self._display_historical:
+            return self._live_endpoint
+        prior = self.coordinator.telemetry_observations.get(self._observation_key)
+        if not prior:
+            return None
+        endpoint = prior[0]
+        if (
+            endpoint.product_details["serial"]
+            != self._endpoint.product_details["serial"]
+        ):
+            return None
+        if (
+            endpoint.bus_src != self._endpoint.bus_src
+            or endpoint.bus_dest != self._endpoint.bus_dest
+        ):
+            key = self._observation_key
+            equivalent = self.coordinator.equivalent_sensor_history_routes.get(
+                self.data_key
+            )
+            if key != equivalent and key not in getattr(
+                self.coordinator, "equivalent_sensor_groups", {}
+            ).get(self.data_key, ()):
+                return None
+        return endpoint
 
     @property
     def _last_updated(self):
         observation = self.coordinator.telemetry_observations.get(self._observation_key)
-        if observation and measurement_value(observation[0], self._unit) is not None:
-            if (
-                self.available
-                and not getattr(self._live_endpoint, "parameter_mapping", None)
-                and getattr(observation[0], "parameter_mapping", None)
-            ):
-                # A retained VBus read is not the receipt time of cached HTTP.
-                return None
+        if (
+            observation
+            and self._display_endpoint is not None
+            and measurement_value(observation[0], self._unit) is not None
+        ):
             return observation[1]
         return None
 
@@ -918,10 +990,9 @@ class DeltasolSensor(CoordinatorEntity, SensorEntity):
 
     @property
     def native_value(self):
-        """Return the current measurement, never substitute a saved value."""
-        if not self.available:
-            return None
-        return self._value_from_endpoint(self._live_endpoint)
+        """Return the last valid observation; native attributes expose quality."""
+        endpoint = self._display_endpoint
+        return self._value_from_endpoint(endpoint) if endpoint is not None else None
 
     def _value_from_endpoint(self, endpoint):
         value = measurement_value(endpoint, self._unit)
@@ -997,15 +1068,12 @@ class DeltasolSensor(CoordinatorEntity, SensorEntity):
     def extra_state_attributes(self) -> Mapping[str, Any] | None:
         """Return the state attributes of this device."""
         stamp = self._last_updated
-        available = self.available
+        available = self._live_available and not self._display_historical
         # The HTTP adapter already owns the native packet/field identity.
         # Receipt of a gateway snapshot does not prove the controller's
         # capture time. Keep this evidence distinct from measurement age.
         key = self._observation_key
-        observed, observed_stamp = self.coordinator.telemetry_observations.get(
-            key, (None, None)
-        )
-        endpoint = self._live_endpoint if available else observed
+        endpoint = self._display_endpoint
         mapping = getattr(endpoint, "parameter_mapping", None)
         cached = (
             available
@@ -1015,7 +1083,13 @@ class DeltasolSensor(CoordinatorEntity, SensorEntity):
         packet = getattr(endpoint, "packet_at", None)
         snapshot = getattr(endpoint, "snapshot_at", None)
         attr = {
-            "source": "vbus" if mapping else "http",
+            "source": (
+                "vbus_passive"
+                if isinstance(mapping, str) and mapping.startswith("broadcast/")
+                else "vbus"
+                if mapping
+                else "http"
+            ),
             "source_mapping": mapping
             or getattr(self.coordinator, "source_routes", {}).get(key, key),
             "property_identity": http_property_identity(self.data_key, self._endpoint),
@@ -1033,35 +1107,26 @@ class DeltasolSensor(CoordinatorEntity, SensorEntity):
             "freshness": (
                 "cached"
                 if cached
+                else "recent_wire_receipt"
+                if available
+                and isinstance(mapping, str)
+                and mapping.startswith("broadcast/")
                 else "unknown"
                 if available
                 else "stale_last_known"
                 if stamp
-                else "unavailable"
+                else "unknown"
             ),
         }
         if stamp is not None:
             attr["Last Updated"] = stamp
-        retained_mapping = getattr(observed, "parameter_mapping", None)
-        if (
-            available
-            and not mapping
-            and retained_mapping
-            and observed_stamp is not None
-        ):
-            # Cached HTTP can be displayable without renewing the verified
-            # VBus observation. Keep its value, provenance and time together.
-            attr.update(
-                last_observed_value=self._value_from_endpoint(observed),
-                last_observed_at=observed_stamp.isoformat(),
-                last_observed_source="vbus",
-                last_observed_source_mapping=retained_mapping,
-            )
         if not available:
             presence = getattr(self.coordinator, "module_route_presence", {}).get(
                 self.data_key
             )
-            if presence == "previously_observed_unavailable":
+            if key is None:
+                attr["Measurement status"] = "equivalent_source_unavailable"
+            elif presence == "previously_observed_unavailable":
                 attr["Measurement status"] = presence
             elif presence == "not_observed" or self.data_key in getattr(
                 self.coordinator, "unobserved_module_keys", ()

@@ -869,7 +869,7 @@ const MODE_LABELS={"nl":{"AND":"EN","Activated":"Geactiveerd","Auto":"Auto","Ave
 const DAYS=["Mo","Di","Mi","Do","Fr","Sa","So"];
 const SECTIONS = ["overview","solar","heating","hot_water","outputs","energy","settings","engineering","diagnostics"];
 const escape = value => String(value ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
-const style = " :host{display:block;color:var(--primary-text-color);background:var(--primary-background-color);min-height:100%;font:inherit}*{box-sizing:border-box}main{max-width:1440px;margin:auto;padding:clamp(12px,3vw,32px)}header{display:flex;gap:12px;align-items:center;flex-wrap:wrap}h1{font-size:1.8rem;margin:0}h2{font-size:1.1rem;margin:0 0 12px}h3{font-size:1rem;margin:0 0 6px}p{line-height:1.45}nav{display:flex;gap:6px;flex-wrap:wrap;border-bottom:1px solid var(--divider-color);padding:12px 0;margin:10px 0 18px}button,input,select{font:inherit;color:inherit;background:var(--card-background-color);border:1px solid var(--divider-color);border-radius:8px;padding:9px;max-width:100%}button{cursor:pointer;min-height:40px}button:disabled{opacity:.5;cursor:not-allowed}button.active,button.primary{background:var(--primary-color);color:var(--text-primary-color,#fff);border-color:transparent}button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid var(--primary-color);outline-offset:2px}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,320px),1fr));gap:14px}.card{padding:16px;border:1px solid var(--divider-color);border-radius:14px;background:var(--card-background-color);min-width:0}.line{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding:10px 0;border-bottom:1px solid var(--divider-color)}.line:last-child{border:0}.inspect{padding:0;border:0;background:none;text-align:left;min-height:32px;color:var(--primary-color);overflow-wrap:anywhere}.inspect .value{display:block;color:var(--primary-text-color)}.inspect .value.warning{color:var(--warning-color,#aa6b00)}.inspect:hover{text-decoration:underline}.brand{width:64px;height:64px;object-fit:contain;flex:none}.ha-menu{width:44px;height:44px;min-height:44px;flex:none;border-radius:50%;display:grid;place-items:center;padding:0;background:transparent}.ha-menu svg{width:24px;height:24px;pointer-events:none}.value{font-weight:600;overflow-wrap:anywhere}.muted,small{color:var(--secondary-text-color)}.warning{color:var(--warning-color,#aa6b00)}.actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap}.grow{flex:1}.toolbar{margin:12px 0;display:flex;gap:8px;align-items:center;flex-wrap:wrap}.technical{overflow:auto;max-height:65vh}pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:.85rem}.notice{padding:10px 0;min-height:1.8em}.interval{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:8px 0}.interval input{max-width:135px}table{width:100%;border-collapse:collapse;text-align:left;font-size:.85rem}th,td{padding:8px;border-bottom:1px solid var(--divider-color);overflow-wrap:anywhere}a{color:var(--primary-color)}@media(max-width:520px){main{padding:12px}nav button{font-size:.9rem;padding:8px}.card{padding:12px}.line{align-items:flex-start}.actions{width:100%}header select{width:100%}}";
+const style = " :host{display:block;color:var(--primary-text-color);background:var(--primary-background-color);min-height:100%;font:inherit}*{box-sizing:border-box}main{max-width:1440px;margin:auto;padding:clamp(12px,3vw,32px)}header{display:flex;gap:12px;align-items:center;flex-wrap:wrap}h1{font-size:1.8rem;margin:0}h2{font-size:1.1rem;margin:0 0 12px}h3{font-size:1rem;margin:0 0 6px}p{line-height:1.45}nav{display:flex;gap:6px;flex-wrap:wrap;border-bottom:1px solid var(--divider-color);padding:12px 0;margin:10px 0 18px}button,input,select{font:inherit;color:inherit;background:var(--card-background-color);border:1px solid var(--divider-color);border-radius:8px;padding:9px;max-width:100%}button{cursor:pointer;min-height:40px}button:disabled{opacity:.5;cursor:not-allowed}button.active,button.primary{background:var(--primary-color);color:var(--text-primary-color,#fff);border-color:transparent}button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid var(--primary-color);outline-offset:2px}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,320px),1fr));gap:14px;align-items:start}.card{padding:16px;border:1px solid var(--divider-color);border-radius:14px;background:var(--card-background-color);min-width:0}.line{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding:10px 0;border-bottom:1px solid var(--divider-color)}.line:last-child{border:0}.inspect{padding:0;border:0;background:none;text-align:left;min-height:32px;color:var(--primary-color);overflow-wrap:anywhere}.inspect .value{display:block;color:var(--primary-text-color)}.inspect .value.warning{color:var(--warning-color,#aa6b00)}.inspect:hover{text-decoration:underline}.brand{width:64px;height:64px;object-fit:contain;flex:none}.ha-menu{width:44px;height:44px;min-height:44px;flex:none;border-radius:50%;display:grid;place-items:center;padding:0;background:transparent}.ha-menu svg{width:24px;height:24px;pointer-events:none}.value{font-weight:600;overflow-wrap:anywhere}.muted,small{color:var(--secondary-text-color)}.warning{color:var(--warning-color,#aa6b00)}.actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap}.grow{flex:1}.toolbar{margin:12px 0;display:flex;gap:8px;align-items:center;flex-wrap:wrap}.technical{overflow:auto;max-height:65vh}pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:.85rem}.notice{padding:8px 0}.notice:empty{display:none}.entity-row{border:0;padding:6px 0}.entity-row .grow{min-width:0}.entity-row .inspect{min-height:0}.relay-group{padding:12px 0}.relay-group+.relay-group{border-top:1px solid var(--divider-color)}.relay-group:last-child{padding-bottom:0}.relay-group h3{margin:0 0 4px}.subtle-note{font-size:.85rem;color:var(--secondary-text-color);margin:8px 0}.attention-list{margin:8px 0 14px}.interval{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:8px 0}.interval input{max-width:135px}table{width:100%;border-collapse:collapse;text-align:left;font-size:.85rem}th,td{padding:8px;border-bottom:1px solid var(--divider-color);overflow-wrap:anywhere}a{color:var(--primary-color)}@media(max-width:520px){main{padding:12px}nav button{font-size:.9rem;padding:8px}.card{padding:12px}.line{align-items:flex-start}.actions{width:100%}header select{width:100%}}";
 class ResolDashboard extends HTMLElement {
   constructor() {
     super();
@@ -1137,12 +1137,14 @@ class ResolDashboard extends HTMLElement {
     }
     const unit=state.attributes.unit_of_measurement;
     const numeric=unit&&String(state.state).trim()!==""&&Number.isFinite(Number(state.state));
-    return (row.kind==="select"||row.kind==="switch"?this.optionLabel(row.kind==="switch"?(state.state==="on"?"On":"Off"):state.state):numeric?this.formatNumber(Number(state.state)):state.state)+(unit?" "+unit:"");
+    const displayed=(row.kind==="select"||row.kind==="switch"?this.optionLabel(row.kind==="switch"?(state.state==="on"?"On":"Off"):state.state):numeric?this.formatNumber(Number(state.state)):state.state)+(unit?" "+unit:"");
+    const freshness=state.attributes.freshness;
+    return row.kind==="sensor"&&["stale_last_known","cached"].includes(freshness)?displayed+" · "+this.t("last_known"):displayed;
   }
   valid(row){return this.status(row)==="available";}
   status(row){
     const state=this.state(row);
-    if(state?.state==="unknown")return "unknown";
+    if(state?.state==="unknown")return row.kind==="sensor"?(state.attributes?.["Measurement status"]||"unknown"):"unknown";
     if(state&&state.state!=="unavailable")return "available";
     const reason=state?.attributes?.["Measurement status"]||state?.attributes?.observation_quality||row.availability;
     return reason&&!["available","unknown"].includes(reason)?reason:"unavailable";
@@ -1150,10 +1152,8 @@ class ResolDashboard extends HTMLElement {
   canControl(row){const state=this.state(row);return Boolean(row?.control&&state&&state.state!=="unavailable");}
   allowed(row){return this.canControl(row)&&!this.pending;}
   actionHint(row){
-    const action=this.actions?.get(this.context);
-    if(action?.pending&&action.id===row.entity_id)return '<small role="status">'+escape(this.t("working")+(action.requested?" · "+action.requested:""))+'</small>';
     const recovery=this.state(row)?.attributes?.relay_recovery;
-    return recovery?'<small>'+escape(this.t(recovery.outcome)+" · "+this.optionLabel(recovery.mode)+" · "+new Date(recovery.observed_at).toLocaleString(this._hass?.language))+'</small>':"";
+    return recovery?'<small>'+escape(this.t(recovery.outcome)+" · "+this.optionLabel(recovery.mode))+'</small>':"";
   }
   control(row,buttonLabel="apply"){
     const id=escape(row.entity_id), state=this.state(row), attrs=state?.attributes||{},disabled=this.allowed(row)?"":"disabled";
@@ -1173,18 +1173,71 @@ class ResolDashboard extends HTMLElement {
   entityLink(row,body="",label=this.capabilityLabel(row)){
     return '<button class="inspect" title="'+escape(this.t("inspect")+": "+row.entity_id)+'" aria-label="'+escape(this.t("inspect")+": "+label)+'" data-inspect="'+escape(row.entity_id)+'">'+escape(label)+body+'</button>';
   }
-  detail(row,control){
-    const state=this.state(row),status=this.status(row);
+  hardwareDiscoveryDetails(row,hardware){
+    // Native HA attributes are the only source of these discovery facts.
+    const line=(label,raw)=>'<div class="line"><span>'+escape(this.t(label))+'</span><strong>'+escape(raw==null?this.t("not_confirmed"):typeof raw==="number"?this.formatNumber(raw):this.t(String(raw)))+'</strong></div>';
+    const fields=(value,labels)=>Object.entries(labels).map(([key,label])=>line(label,value[key])).join("");
+    const inventory=(value)=>Object.entries(value||{}).map(([key,status])=>line(key,status)).join("");
+    let content=fields(hardware,{status:"Discovery status",profile:"Controller profile",profile_status:"Layout status",channel:"Bus channel",address:"Source address",changeset:"Changeset",observed_at:"Last observation"});
+    if(hardware.protocol_capability)content+='<h3>'+escape(this.t("Controller protocol capability"))+'</h3>'+fields(hardware.protocol_capability,{parameter_protocol:"Parameter protocol",status:"Capability evidence",flags:"Advertised flags",bulk_transactions_advertised:"Bulk transactions advertised",observed_at:"Last observation"});
+    if(hardware.hardware_coverage){
+      const coverage=hardware.hardware_coverage;
+      content+='<h3>'+escape(this.t("Hardware inventory coverage"))+'</h3>'+line("Observation status",coverage.status);
+      for(const registry of ["modules","outputs","inputs"]){
+        const record=coverage[registry];
+        if(!record)continue;
+        content+='<h4>'+escape(this.t(registry))+'</h4>'+fields(record,{expected:"Expected",attempted:"Attempted",read:"read",unresolved:"Unresolved",pending:"Pending"});
+        if(registry==="inputs")content+=fields(record,{definitions_expected:"Expected definitions",definitions_verified:"Verified definitions",read_candidates_verified:"Verified read candidates"});
+      }
+    }
+    if(Object.keys(hardware.selector_coverage||{}).length)content+='<h3>'+escape(this.t("Selector coverage"))+'</h3>'+inventory(hardware.selector_coverage);
+    if(Object.keys(hardware.module_registry||{}).length){
+      content+='<h3>'+escape(this.t("Native module registry"))+'</h3>';
+      for(const [slot,record] of Object.entries(hardware.module_registry)){
+        content+='<h4>'+escape(slot)+'</h4>'+fields(record,{physical_address:"Mapped physical address",source_status:"Physical source",observed_at:"Last observation"})+Object.entries(record.flags||{}).map(([name,flag])=>line(name+" / "+flag.index,this.t(String(flag.status??"not_confirmed"))+" · "+String(flag.value??this.t("not_confirmed")))).join("");
+      }
+    }
+    if(Object.keys(hardware.output_registry||{}).length){
+      const outputGroups={};
+      for(const [slot,record] of Object.entries(hardware.output_registry)){
+        (outputGroups[slot.split("/")[0]]??=[]).push([slot,record]);
+      }
+      content+='<h3>'+escape(this.t("Native output registry"))+'</h3>';
+      for(const [group,slots] of Object.entries(outputGroups)){
+        const read=slots.filter(([,record])=>record.status==="read").length;
+        content+='<details data-disclosure="'+escape(JSON.stringify(["native-output-registry",row.entity_id,group]))+'"><summary>'+escape(group+" · "+read+"/"+slots.length+" "+this.t("read"))+'</summary>'+slots.map(([slot,record])=>'<h4>'+escape(slot)+'</h4>'+fields(record,{parameter:"Native parameter",index:"Reference index",status:"Observation status",raw_role:"Raw role",assignment_status:"Assignment status",role:"Role",instance:"Instance",physical_address:"Mapped physical address",physical_port:"Mapped physical port",source_status:"Physical source",observed_at:"Last observation"})).join("")+'</details>';
+      }
+    }
+    if(hardware.input_catalog_status){
+      content+='<h3>'+escape(this.t("Native input registry"))+'</h3>'+line("Catalogue status",hardware.input_catalog_status);
+      const groups={};
+      for(const [slot,record] of Object.entries(hardware.input_registry||{})){
+        (groups[slot.split("/")[0]]??=[]).push([slot,record]);
+      }
+      for(const [group,slots] of Object.entries(groups)){
+        content+='<details data-disclosure="'+escape(JSON.stringify(["native-input-registry",row.entity_id,group]))+'"><summary>'+escape(group+" · "+slots.length)+'</summary>'+slots.map(([slot,record])=>'<h4>'+escape(slot)+'</h4>'+fields(record,{physical_port:"Mapped physical port",source_status:"Physical source"})+Object.entries(record.definitions||{}).map(([name,value])=>line(name,value.status)+fields(value,{index:"Reference index",type:"Native type",raw_value:"Raw value",configured_type:"Configured type",type_status:"Type status",decoded_value:"Decoded value",availability_status:"Native possibility",evidence:"Evidence",observed_at:"Last observation"})).join("")).join("")+'</details>';
+      }
+    }
+    for(const [name,group] of Object.entries(hardware.groups||{})){
+      content+='<h3>'+escape(name+" / "+group.address)+'</h3>'+fields(group,{source_status:"Source presence",registration_status:"Registration status",relay_slots:"Relay slots"});
+      if(Object.keys(group.profile_port_limits||{}).length)content+='<h4>'+escape(this.t("Profile port limits"))+'</h4>'+inventory(group.profile_port_limits);
+      if(Object.keys(group.ports||{}).length)content+='<h4>'+escape(this.t("Hardware ports"))+'</h4>'+Object.entries(group.ports).map(([name,port])=>line(name,port.observation_status)+line("Declared kind",port.declared_kind)+inventory(port.properties)+(port.native_input_slot?line("Native input registry",port.native_input_slot):"")+(port.native_output_slot?line("Native output registry",port.native_output_slot):"")+(port.relay_configuration?fields(port.relay_configuration,{status:"Relay configuration",observed_at:"Last observation",speed_control:"Speed control",registration_source:"Registration source"}):"")).join("");
+      if(group.virtual_port_inventory)content+=line("Virtual port inventory",group.virtual_port_inventory);
+      if(Object.keys(group.registration_evidence||{}).length)content+='<h4>'+escape(this.t("Registration evidence"))+'</h4>'+Object.entries(group.registration_evidence).map(([key,evidence])=>'<div class="line"><span>'+escape(key+" / "+(evidence.index??this.t("not_confirmed")))+'</span><strong>'+escape(this.t(String(evidence.status??"not_confirmed"))+" · "+String(evidence.value??this.t("not_confirmed")))+'</strong></div>').join("");
+    }
+    return '<details data-disclosure="'+escape(JSON.stringify(["hardware-discovery",row.entity_id]))+'"><summary>'+escape(this.t("Hardware discovery"))+'</summary>'+content+'</details>';
+  }
+  detail(row,control,label=this.capabilityLabel(row)){
+    const state=this.state(row),status=this.status(row),attrs=state?.attributes||{};
+    const technical=this.tab==="engineering";
     const historical=!this.valid(row)&&row.last_observed_at&&row.last_observed_value!=null&&!(row.return_auto_only&&state?.state==="unknown");
     const previous=historical?(typeof row.last_observed_value==="number"?this.formatNumber(row.last_observed_value):row.kind==="switch"?this.optionLabel(row.last_observed_value?"On":"Off"):this.optionLabel(row.last_observed_value))+(row.last_observed_unit?" "+row.last_observed_unit:""):"";
-    const retained=historical&&["unknown","unavailable","telemetry_unavailable","parameter_unavailable","packet_stale","field_missing","previously_observed_unavailable"].includes(status);
-    const reason=!retained&&status&&!(["available","inactive","unavailable","unknown","module_not_observed","input_unconfirmed","previously_observed_unavailable"].includes(status))?this.t(status):"";
-    const attrs=state?.attributes||{};
-    const limits=control&&row.kind==="number"&&Number.isFinite(attrs.min)&&Number.isFinite(attrs.max)?'<small style="display:block">'+escape(this.t("range_limits")+": "+attrs.min+" – "+attrs.max+(attrs.unit_of_measurement?" "+attrs.unit_of_measurement:"")+(Number.isFinite(attrs.step)?" · "+this.t("increment")+" "+attrs.step:""))+'</small>':"";
-    const access=control&&["number","select","switch","text"].includes(row.kind)&&!row.control&&this.valid(row)?'<small>'+escape(this.t("not_writable"))+'</small>':"";
+    const nativeReason=attrs["Measurement status"];
+    const fault=nativeReason==="sensor_fault"||status==="sensor_fault"||status==="requirements_not_confirmed";
+    const reason=fault?this.t(nativeReason||status):technical&&status!=="available"?this.t(nativeReason||status):"";
     const liveValue=row.kind==="sensor"&&row.depth==="status"&&this.valid(row)?' data-live-value="'+escape(row.entity_id)+'"':"";
-    const evidence=this.tab==="engineering"?'<details data-disclosure="'+escape(JSON.stringify(["source",row.entity_id]))+'"><summary>'+escape(this.t("source"))+'</summary><pre>'+escape(JSON.stringify({entity_id:row.entity_id,parameter:row.parameter,index:row.reference_index,source_address:row.source_address,controller_address:row.controller_address,references:row.live_reference_context,telemetry_packet:row.telemetry_packet,telemetry_field:row.telemetry_field,telemetry_source:row.telemetry_source,telemetry_parameter_mapping:row.telemetry_parameter_mapping,availability:status},null,2))+'</pre></details>':"";
-    return '<div class="line"><div class="grow">'+this.entityLink(row,'<span class="value'+(retained?" muted":this.valid(row)||["inactive","module_not_observed","input_unconfirmed"].includes(status)?"":" warning")+'"'+liveValue+'>'+escape(retained?this.t("last_known")+": "+previous:this.value(row))+'</span>')+(reason?'<small class="'+(["module_not_observed","input_unconfirmed"].includes(status)?"muted":"warning")+'">'+escape(reason)+'</small>':"")+(historical&&!retained?'<div class="muted">'+escape(this.t("last_known")+": "+previous)+'</div>':"")+(historical?'<small style="display:block">'+escape(this.t("last_observed"))+': '+escape(new Date(row.last_observed_at).toLocaleString(this._hass?.language))+'</small>':'<small data-observed="'+escape(row.entity_id)+'" hidden></small>')+limits+access+this.actionHint(row)+evidence+'</div><div class="actions">'+(control?this.control(row):"")+'</div></div>';
+    const evidence=technical?'<details data-disclosure="'+escape(JSON.stringify(["source",row.entity_id]))+'"><summary>'+escape(this.t("source"))+'</summary><pre>'+escape(JSON.stringify({entity_id:row.entity_id,parameter:row.parameter,index:row.reference_index,source_address:row.source_address,controller_address:row.controller_address,references:row.live_reference_context,telemetry_packet:row.telemetry_packet,telemetry_field:row.telemetry_field,telemetry_source:row.telemetry_source,telemetry_parameter_mapping:row.telemetry_parameter_mapping,property_identity:attrs.property_identity,capability_identity:attrs.capability_identity,freshness:attrs.freshness,availability:status},null,2))+'</pre></details>':"";
+    return '<div class="line entity-row"><div class="grow">'+this.entityLink(row,'<span class="value"'+liveValue+'>'+escape(this.value(row))+'</span>',label)+(historical?'<small>'+escape(this.t("last_known")+": "+previous)+'</small>':"")+(reason?'<small class="'+(fault?"warning":"muted")+'">'+escape(reason)+'</small>':"")+(technical?'<small data-observed="'+escape(row.entity_id)+'" hidden></small>':"")+this.actionHint(row)+evidence+(technical&&attrs.hardware_discovery?this.hardwareDiscoveryDetails(row,attrs.hardware_discovery):"")+'</div><div class="actions">'+(control?this.control(row):"")+'</div></div>';
   }
   visibleRows(asset,tab=this.tab){
     // Keep unconfirmed, unnamed inputs in object details and Engineering.
@@ -1223,6 +1276,7 @@ class ResolDashboard extends HTMLElement {
         if(row.role==="relay_mode"&&this.valid(row)&&this.state(row)?.state!=="Auto")reason="override";
         else if(row.role==="attention"&&this.valid(row)&&this.state(row)?.state==="on")reason="alarm_action";
         else if(!this.valid(row))reason=this.status(row);
+        else if(row.kind==="sensor"&&this.state(row)?.attributes?.["Measurement status"]==="sensor_fault")reason="sensor_fault";
         else continue;
         if(reason==="inactive"||reason==="module_not_observed"||reason==="input_unconfirmed"&&!row.renamed)continue;
         if(["parameter_unavailable","telemetry_unavailable","packet_stale","field_missing","previously_observed_unavailable"].includes(reason)||(reason==="unknown"&&row.last_observed_at)){
@@ -1241,24 +1295,14 @@ class ResolDashboard extends HTMLElement {
   }
   attentionView(){
     const items=this.attentionItems();
-    if(!items.length)return '<section class="card"><h2>'+escape(this.t("attention_title"))+'</h2><p class="muted">'+escape(this.t("all_clear"))+'</p></section>';
-    return '<section class="card"><h2>'+escape(this.t("attention_title"))+'</h2>'+items.map(item=>'<div class="line"><div class="grow"><strong class="warning">'+escape(item.asset?this.objectTitle(item.asset)+(item.reason==="override"?" · "+this.t("override"):""):this.t(item.reason))+'</strong>'+(item.rows.length?'<div>'+escape(([...new Set(item.rows.map(row=>this.capabilityLabel(row)))].slice(0,3).join(", ")+(item.rows.length>3?" (+"+(item.rows.length-3)+")":"")))+'</div>':"")+'<p class="muted">'+escape(this.t(item.action))+'</p></div>'+(item.asset&&this.object!==item.asset.id?'<button data-source-object="'+escape(item.asset.id)+'">'+escape(this.t("view_object"))+'</button>':"")+'</div>').join("")+'</section>';
-  }
-  routineControls(){
-    const assets=(this.current()?.objects||[]).filter(asset=>!this.object||asset.id===this.object);
-    const rows=assets.flatMap(asset=>asset.capabilities.filter(row=>row.depth==="controls"&&this.canControl(row)&&(this.tab==="overview"||row.section===this.tab)).map(row=>({asset,row})));
-    return rows.sort((a,b)=>(b.row.priority||0)-(a.row.priority||0)||String(a.asset.name).localeCompare(String(b.asset.name)));
-  }
-  routineView(){
-    const items=this.routineControls();
     if(!items.length)return "";
-    return '<section class="card"><h2>'+escape(this.t("routine_controls"))+'</h2>'+items.map(({asset,row})=>'<div><small>'+escape(this.objectTitle(asset))+'</small>'+this.detail(row,true)+'</div>').join("")+'</section>';
+    return '<section class="attention-list"><h2>'+escape(this.t("attention_title"))+'</h2>'+items.map(item=>'<div class="line"><div class="grow"><strong class="warning">'+escape((item.asset?this.objectTitle(item.asset)+" · ":"")+this.t(item.reason))+'</strong>'+(item.rows.length?'<div>'+escape(([...new Set(item.rows.map(row=>this.capabilityLabel(row)))].slice(0,3).join(", ")+(item.rows.length>3?" (+"+(item.rows.length-3)+")":"")))+'</div>':"")+(item.reason==="override"?'<small>'+escape(this.t("override_help"))+'</small>':"")+'</div>'+(item.asset&&this.object!==item.asset.id?'<button data-source-object="'+escape(item.asset.id)+'">'+escape(this.t("view_object"))+'</button>':"")+'</div>').join("")+'</section>';
   }
   summary(){
     const h=this.current()?.health;
     if(!h)return "";
     if(this.tab!=="engineering"){
-      return '<section class="card" aria-label="'+escape(this.t("summary"))+'"><h2>'+escape(this.t("summary"))+'</h2><strong class="'+(h.telemetry?"":"warning")+'">'+escape(this.t(h.telemetry?"telemetry_ok":"telemetry_bad"))+'</strong>'+(h.generic_controller?'<p class="muted">'+escape(this.t("generic_controller"))+'</p>':"")+(h.refresh_incomplete&&!h.refresh_failed?'<p class="muted">'+escape(this.t("refresh_pending"))+'</p>':"")+'</section>';
+      return '<p class="subtle-note" aria-label="'+escape(this.t("summary"))+'">'+escape(this.t(h.telemetry?"telemetry_ok":"telemetry_bad"))+'</p>';
     }
     const rows=this.rows().filter(row=>!["engineering","diagnostics"].includes(row.depth)&&!["input_unconfirmed","module_not_observed"].includes(this.status(row)));
     const available=rows.filter(row=>this.valid(row)).length;
@@ -1323,27 +1367,19 @@ class ResolDashboard extends HTMLElement {
     const byPriority=(a,b)=>(b.priority||0)-(a.priority||0)||String(a.name).localeCompare(String(b.name));
     const measurements=rows.filter(row=>row.depth==="status").sort(byPriority);
     const controls=rows.filter(row=>row.depth==="controls").sort(byPriority);
-    const activity=rows.filter(row=>row.role==="configured_activity"&&row.depth!=="controls");
+    const activity=rows.filter(row=>row.role==="configured_activity"&&row.depth!=="controls"&&row.depth!=="status");
     const preferences=rows.filter(row=>row.depth==="settings"&&!row.schedule&&row.role!=="configured_activity");
-    const energy=row=>row.section==="energy"||["energy","power"].includes(row.role);
-    const groups=this.tab==="energy"?[
-      ["energy_measurements",measurements.filter(energy)],
-      ["controls",controls],["status",activity],["preferences",preferences]
-    ]:[
-      ["controls",controls],["measurements",compact?measurements.slice(0,3):measurements],
-      ["status",activity],["preferences",preferences]
-    ];
-    if(this.tab==="solar")groups.unshift(...groups.splice(1,1));
-    return groups.filter(([,items])=>items.length).map(([key,items])=>key==="preferences"?'<details data-disclosure="'+escape(JSON.stringify(["preferences",...items.map(row=>row.entity_id)]))+'"><summary>'+escape(this.t("preferences"))+'</summary>'+items.map(row=>this.detail(row,false)).join("")+'</details>':'<h3 style="margin-top:18px">'+escape(this.t(key))+'</h3>'+items.map(row=>this.detail(row,key==="controls")).join("")).join("");
+    const facts=this.tab==="energy"?measurements.filter(row=>row.section==="energy"||["energy","power"].includes(row.role)):compact?measurements.slice(0,3):measurements;
+    return [...facts,...controls,...activity].map(row=>this.detail(row,row.depth==="controls")).join("")+(preferences.length?'<details data-disclosure="'+escape(JSON.stringify(["preferences",...preferences.map(row=>row.entity_id)]))+'"><summary>'+escape(this.t("preferences"))+'</summary>'+preferences.map(row=>this.detail(row,false)).join("")+'</details>':"");
   }
   domainTask(){
-    if(this.tab==="outputs")return '<section class="card"><h2>'+escape(this.t("outputs"))+'</h2><p>'+escape(this.t("override_help"))+'</p></section>';
+    if(this.tab==="outputs")return '<p class="subtle-note">'+escape(this.t("override_help"))+'</p>';
     if(!["solar","heating","hot_water","energy"].includes(this.tab))return "";
     const assets=this.objectsForTab().filter(asset=>!this.object||asset.id===this.object);
     const rows=assets.flatMap(asset=>this.visibleRows(asset));
     const energy=rows.some(row=>row.depth==="status"&&["energy","power"].includes(row.role)&&this.valid(row));
     const otherSources=(this.current()?.objects||[]).some(asset=>asset.capabilities.some(row=>row.depth==="status"&&row.section==="overview"));
-    return '<section class="card"><h2>'+escape(this.t(this.tab))+'</h2><p>'+escape(this.t(this.tab+"_task"))+'</p>'+(this.tab==="energy"&&!energy?'<p class="muted">'+escape(this.t("no_energy_measurement"))+'</p>':"")+(otherSources?'<button data-all-sources>'+escape(this.t("source_measurements"))+'</button>':"")+'</section>'+this.attentionView();
+    return (this.tab==="energy"&&!energy?'<p class="subtle-note">'+escape(this.t("no_energy_measurement"))+'</p>':"")+(otherSources?'<div class="toolbar"><button data-all-sources>'+escape(this.t("source_measurements"))+'</button></div>':"");
   }
   outputRows(rows){
     const groups=new Map();
@@ -1354,7 +1390,9 @@ class ResolDashboard extends HTMLElement {
     }
     return [...groups].sort(([a],[b])=>(a||0)-(b||0)).map(([number,items])=>{
       const modes=items.filter(row=>row.role==="relay_mode"),speeds=items.filter(row=>row.role==="actual_speed");
-      return '<section><h3>R'+escape(number??"?")+'</h3>'+modes.map(row=>'<small>'+escape(this.t("relay_mode"))+'</small>'+this.detail(row,true)).join("")+speeds.map(row=>'<small>'+escape(this.t("actual_speed"))+'</small>'+this.detail(row,false)).join("")+(!speeds.length?'<small>'+escape(this.t("actual_unconfirmed"))+'</small>':"")+'</section>';
+      const named=[...speeds,...modes].find(row=>row.renamed);
+      const label=(row,kind,peers)=>peers.length===1&&(row===named||!row.renamed)?this.t(kind):this.capabilityLabel(row);
+      return '<section class="relay-group"><h3>R'+escape(number??"?")+(named?" · "+escape(this.capabilityLabel(named)):"")+'</h3>'+modes.map(row=>this.detail(row,true,label(row,"relay_mode",modes))).join("")+speeds.map(row=>this.detail(row,false,label(row,"actual_speed",speeds))).join("")+items.filter(row=>!modes.includes(row)&&!speeds.includes(row)).map(row=>this.detail(row,row.depth!=="status")).join("")+(!speeds.length?'<small>'+escape(this.t("actual_unconfirmed"))+'</small>':"")+'</section>';
     }).join("");
   }
   changesView(){
@@ -1539,6 +1577,24 @@ class ResolDashboard extends HTMLElement {
         let technical=metric(a,"Previous verified polling","previous_verified_interval_seconds"," s")+[["Minimum polling (0 = automatic)","desired_poll_interval_seconds"," s"],["Actual request spacing","last_spacing_seconds"," s"],["Last response","last_duration_seconds"," s"],["Maximum response","maximum_duration_seconds"," s"],["Successful polls","successful_polls"],["Failed polls","failed_polls"],["Last successful poll","last_success_at"],["Last error","last_error"],["Recovery reason","recovery_reason"],["Reported fields","reported_field_count"],["Relevant fields","relevant_field_count"],["Unobserved module fields","unobserved_module_field_count"],["Cached relevant fields","cached_relevant_field_count"],["Maximum reported packet age","maximum_reported_packet_age_seconds"," s"],["Recommended polling","recommended_poll_interval_seconds"," s"],["Recommendation evidence","recommendation_status"],["Comparable normal polling windows","comparable_poll_windows"]].map(([label,key,unit])=>metric(a,label,key,unit)).join("");
         if(a.renewal_evidence)technical+=line("Sampled packets",a.renewal_evidence.compared_packets)+line("Renewed packets",a.renewal_evidence.renewed_packets)+line("Minimum sampled timestamp advance",a.renewal_evidence.minimum_advance_seconds," s")+line("Maximum sampled timestamp advance",a.renewal_evidence.maximum_advance_seconds," s");
         if(Object.keys(a.module_presence||{}).length)technical+='<h3>'+escape(this.t("Module presence"))+'</h3>'+Object.entries(a.module_presence).map(([address,status])=>line(address,status)).join("");
+        const gateway=a.gateway_discovery||{};
+        if(gateway.status){
+          body+=metric(gateway,"Gateway discovery","status");
+          technical+=metric(gateway,"Product","product")+metric(gateway,"Firmware","firmware");
+          technical+=metric(gateway,"Specification revision known","specification_revision_known");
+          technical+=Object.entries(gateway.licensed_features||{}).map(([name,licensed])=>line(name,licensed==null?null:licensed?"licensed":"not_licensed")).join("");
+          if(Array.isArray(gateway.channels)){
+            technical+=line("Reported channels",gateway.channels.length?gateway.channels.join(", "):"none_reported")+metric(gateway,"Channel evidence","channel_evidence")+dateLine("Observed at",gateway.observed_at);
+            for(const channel of gateway.channels){
+              const evidence=gateway.channel_observations?.[String(channel)];
+              technical+=line(this.t("Bus channel")+" "+channel,evidence?.status||"not_confirmed");
+              if(evidence)technical+=metric(evidence,"Observed frames","frame_count")+dateLine("Observed at",evidence.observed_at)+(evidence.routes||[]).map(route=>line([route.source_address,route.destination_address,route.protocol,route.command].join(" / "),"traffic_observed")).join("");
+            }
+          }
+        }
+        if(Array.isArray(a.native_source_inventory)&&a.native_source_inventory.length){
+          technical+='<h3>'+escape(this.t("Native source inventory"))+'</h3>'+a.native_source_inventory.map(source=>line(source.channel+" / "+source.address,source.status)+line("Reported fields",source.reported_fields)+line("Eligible current fields",source.eligible_current_fields)+line("Observed wire routes",source.wire_route_count)+(source.routes||[]).map(route=>line([route.destination_address,route.protocol,route.command].join(" / "),route.status)+line("Eligible current fields",route.eligible_current_fields)+(route.wire_evidence?line("Wire source",route.wire_evidence.source)+dateLine("Observed at",route.wire_evidence.observed_at)+metric(route.wire_evidence,"Receipt age at comparison","receipt_age_at_comparison_seconds"," s"):"")).join("")).join("");
+        }
         body+=details(row,calibration,"Calibration")+details(row,rateDetails(a)+technical);
       }else if(row.role==="vbus_communication"){
         body+=rates(a);
@@ -1554,6 +1610,10 @@ class ResolDashboard extends HTMLElement {
         if(passive.status){
           body+=metric(passive,"Passive telemetry","status");
           technical+=metric(passive,"Passive source","source")+metric(passive,"Observed packets","packet_count")+metric(passive,"Observed packet routes","route_count")+metric(passive,"Matched fields","matched_field_count")+metric(passive,"Relevant HTTP fields","relevant_http_field_count")+metric(passive,"Equal sampled values","equal_value_count")+metric(passive,"Different sampled values","different_value_count")+metric(passive,"Oldest matched receipt","oldest_matched_receipt_seconds"," s")+metric(passive,"Newest matched receipt","newest_matched_receipt_seconds"," s");
+          technical+=metric(passive,"Packet catalogue available","catalogue_available")+metric(passive,"Live sensor authority","live_authority")+metric(passive,"Selected sensor fields","selected_sensor_fields")+metric(passive,"Command authority","command_authority")+metric(passive,"Route evictions","route_evictions")+metric(passive,"Channel evidence","channel_evidence")+line("Observed wire protocols",(passive.observed_wire_protocols||[]).join(", "))+metric(passive,"Receipt renewal","receipt_renewal")+metric(passive,"Newest wire receipt","newest_wire_receipt_seconds"," s");
+          if(Array.isArray(passive.topology)&&passive.topology.length){
+            technical+='<h3>'+escape(this.t("Passive topology"))+'</h3>'+passive.topology.map(route=>line([route.channel,route.source_address,route.destination_address,route.protocol,route.command].join(" / "),route.device_label||route.device_match)+line("Evidence",route.evidence)+line("Receipt age",route.receipt_age_seconds," s")).join("");
+          }
         }
         technical+=metric(load,"Effective communication load","target_percent"," %")+metric(a,"Connection reuse","connection_reuse_percent"," %");
         if(a.post_write_recovery)technical+=dateLine("Last write release",a.post_write_recovery.released_at)+dateLine("Renewal completed",a.post_write_recovery.finished_at);
@@ -1592,11 +1652,11 @@ class ResolDashboard extends HTMLElement {
       const available=monitored.filter(row=>this.valid(row)).length;
       const technical=this.tab==="engineering";
       const header='<div class="toolbar"><div class="grow"><h2>'+escape(this.objectTitle(asset))+'</h2>'+(technical?'<small>'+available+' / '+monitored.length+' '+escape(this.t("available"))+'</small>':"")+'</div>'+(this.object?"":'<button data-object="'+escape(asset.id)+'">'+escape(this.t("details"))+'</button>')+'</div>';
-      const measurementMissing=!technical&&this.tab!=="settings"&&asset.object_kind&&!rows.some(row=>row.depth==="status"&&this.valid(row));
-      const measurementNotice=measurementMissing?'<p class="muted">'+escape(this.t("unconfirmed"))+'</p>':"";
+
+      const measurementNotice=asset.object_kind&&!["settings","engineering","outputs"].includes(this.tab)&&!rows.some(row=>row.depth==="status")?'<p class="subtle-note">'+escape(this.t("unconfirmed"))+'</p>':"";
       if(this.tab==="overview"&&!this.object){
-        const prominent=this.prominentRows(rows);
-        return '<article class="card">'+header+measurementNotice+prominent.map(row=>this.detail(row,false)).join("")+(!prominent.length&&!measurementNotice?'<p class="muted">'+escape(this.t("unconfirmed"))+'</p>':"")+(available!==monitored.length?'<p class="warning">'+escape(this.t("not_confirmed"))+'</p>':"")+'</article>';
+        const prominent=[...new Set([...this.prominentRows(rows),...rows.filter(row=>row.depth==="controls")])];
+        return '<article class="card">'+header+measurementNotice+prominent.map(row=>this.detail(row,row.depth==="controls")).join("")+'</article>';
       }
       const ordinary=this.tab!=="settings"&&this.tab!=="engineering"&&this.tab!=="outputs";
       const settingsLink=ordinary&&this.current()?.settings&&asset.capabilities.some(row=>row.depth==="settings"||row.linked_program)?'<button data-object-settings="'+escape(asset.id)+'">'+escape(this.t("domain_settings"))+'</button>':"";
@@ -1671,10 +1731,9 @@ class ResolDashboard extends HTMLElement {
     const view=JSON.stringify([this.context,this.tab,this.object]);
     const sameView=this.renderedView===view;
     const installation=this.current(), tabs=this.tabs(), assets=this.objectsForTab();
-    const count=this.attentionItems().length;
     const options=this.installations.map(item=>'<option value="'+escape(item.id)+'" '+(item.id===this.context?"selected":"")+'>'+escape(item.name)+'</option>').join("");
     const objects=assets.map(asset=>'<option value="'+escape(asset.id)+'" '+(asset.id===this.object?"selected":"")+'>'+escape(this.objectTitle(asset))+'</option>').join("");
-    const markup='<style>'+style+'</style><main><header>'+(!this._hass?.kioskMode?'<button type="button" class="ha-menu" data-ha-menu aria-label="'+escape(this.t("ha_menu"))+'" title="'+escape(this.t("ha_menu"))+'"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 6-6 6 6 6"/></svg></button>':"")+(this.brandUrl?'<img class="brand" alt="" src="'+escape(this.brandUrl)+'">':"")+'<h1 class="grow">RESOL</h1><select id="installation" aria-label="'+escape(this.t("installation"))+'">'+options+'</select><button data-refresh>'+escape(this.t("refresh"))+'</button></header><nav aria-label="'+escape(this.t("navigation"))+'">'+tabs.map(tab=>'<button data-tab="'+tab+'" class="'+(this.tab===tab?"active":"")+'" aria-current="'+(this.tab===tab?"page":"false")+'">'+escape(this.t(tab))+'</button>').join("")+'</nav><div role="status" aria-live="polite" class="notice">'+escape(this.feedback())+'</div>'+(!this.loaded?'<p>'+escape(this.t("loading"))+'</p>':!installation?'<p>'+escape(this.t("empty"))+'</p>':'<div class="toolbar"><select id="object" aria-label="'+escape(this.t("choose"))+'"><option value="">'+escape(this.t("all"))+'</option>'+objects+'</select>'+(this.tab==="overview"?'<span class="'+(count?"warning":"muted")+'">'+escape(count?this.t("attention")+": "+count:this.t("status"))+'</span>':"")+'</div>'+(this.tab==="settings"?'<section class="card"><h2>'+escape(this.t("configure"))+'</h2><p>'+escape(this.t("configure_help"))+'</p><p class="muted">'+escape(this.t("unsupported"))+'</p><a href="/config/integrations/integration/deltasol">'+escape(this.t("configure"))+'</a></section>':"")+(this.tab==="engineering"?this.summary()+this.engineeringView():"")+(this.tab==="overview"?this.summary()+this.attentionView()+(!this.object?this.routineView():""):"")+this.domainTask()+(this.tab==="settings"?this.changesView():"")+this.cards()+(this.tab==="settings"?this.weekView():this.object&&this.tab!=="engineering"?this.weekView(false):""))+(this.editor?this.editorView():"")+'</main>';
+    const markup='<style>'+style+'</style><main><header>'+(!this._hass?.kioskMode?'<button type="button" class="ha-menu" data-ha-menu aria-label="'+escape(this.t("ha_menu"))+'" title="'+escape(this.t("ha_menu"))+'"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 6-6 6 6 6"/></svg></button>':"")+(this.brandUrl?'<img class="brand" alt="" src="'+escape(this.brandUrl)+'">':"")+'<h1 class="grow">RESOL</h1><select id="installation" aria-label="'+escape(this.t("installation"))+'">'+options+'</select><button data-refresh>'+escape(this.t("refresh"))+'</button></header><nav aria-label="'+escape(this.t("navigation"))+'">'+tabs.map(tab=>'<button data-tab="'+tab+'" class="'+(this.tab===tab?"active":"")+'" aria-current="'+(this.tab===tab?"page":"false")+'">'+escape(this.t(tab))+'</button>').join("")+'</nav><div role="status" aria-live="polite" class="notice">'+escape(this.feedback())+'</div>'+(!this.loaded?'<p>'+escape(this.t("loading"))+'</p>':!installation?'<p>'+escape(this.t("empty"))+'</p>':'<div class="toolbar"><select id="object" aria-label="'+escape(this.t("choose"))+'"><option value="">'+escape(this.t("all"))+'</option>'+objects+'</select>'+'</div>'+(this.tab==="settings"?'<div class="toolbar"><a href="/config/integrations/integration/deltasol">'+escape(this.t("configure"))+'</a></div>':"")+(this.tab==="engineering"?this.summary()+this.engineeringView():"")+(this.tab==="overview"?this.summary()+this.attentionView():"")+this.domainTask()+(this.tab==="settings"?this.changesView():"")+this.cards()+(this.tab==="settings"?this.weekView():this.object&&this.tab!=="engineering"?this.weekView(false):""))+(this.editor?this.editorView():"")+'</main>';
     // Only the text of valid native read-only measurements is dynamic.
     // Availability, warnings, controls and permissions stay in the structure.
     const structure=markup.replace(/(<span class="value" data-live-value="[^"]*">)[^<]*(<\/span>)/g,"$1$2");

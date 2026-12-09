@@ -6,6 +6,7 @@ import sys
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from threading import Event
 from time import monotonic
 from unittest.mock import MagicMock, Mock, patch
 
@@ -104,14 +105,22 @@ class VBusTests(unittest.TestCase):
         telegram_three = bytes.fromhex(
             "aa2211443330772e000c1824303c48000354606c7804101c70472834404c5864707f6c"
         )
+        telegram31_wire = bytes.fromhex("aa7177112031251060182b040000000454")
         datagram_wire = bytes.fromhex("aa362335332034433353300332630851")
         expected = (
             vbus.Packet(0x2336, 0x3335, 0x4334, bytes(range(0, 208, 4))),
             vbus.Telegram(0x7771, 0x2011, 0x25, bytes.fromhex("6018ab04000000")),
             vbus.Telegram(0x1122, 0x3344, 0x77, bytes(range(0, 252, 12))),
+            vbus.Telegram(0x7771, 0x2011, 0x25, bytes.fromhex("6018ab04000000"), 0x31),
             vbus.Datagram(0x2336, 0x3335, 0x4334, 0x5333, 0x63328330),
         )
-        wire = packet_wire + telegram_wire + telegram_three + datagram_wire
+        wire = (
+            packet_wire
+            + telegram_wire
+            + telegram_three
+            + telegram31_wire
+            + datagram_wire
+        )
         for split in range(len(wire) + 1):
             with self.subTest(split=split):
                 conn = Mock()
@@ -126,7 +135,13 @@ class VBusTests(unittest.TestCase):
                 self.assertFalse(session.buffer)
         self.assertEqual(
             tuple(frame.encode() for frame in expected),
-            (packet_wire, telegram_wire, telegram_three, datagram_wire),
+            (
+                packet_wire,
+                telegram_wire,
+                telegram_three,
+                telegram31_wire,
+                datagram_wire,
+            ),
         )
 
     def test_packet_and_telegram_encoder_reject_invalid_wire_data(self):
@@ -136,20 +151,25 @@ class VBusTests(unittest.TestCase):
             vbus.Packet(0x7180, 0x20, 0x0100, b""),
             vbus.Telegram(ADDRESS, 0x20, 0x25, b""),
             vbus.Telegram(ADDRESS, 0x20, 0x80, b""),
+            vbus.Telegram(ADDRESS, 0x20, 0x04, b"", 0x32),
         ):
             with self.subTest(frame=frame), self.assertRaises(vbus.VBusError):
                 frame.encode()
 
     def test_telegram_does_not_confirm_release_or_active_reply(self):
-        telegram = bytes.fromhex("aa7177112030251160182b040000000454")
-        conn = Mock()
-        conn.recv.side_effect = [telegram + response(0x0100, 10, 7)]
-        session = vbus.VBusSession(conn)
-        self.assertEqual(session.read(ADDRESS, 10), 7)
-        conn.recv.side_effect = [telegram, TimeoutError()]
-        with self.assertRaises(TimeoutError):
-            session._wait_for_master(0x2011, 1)
-        self.assertIsNone(session.release_confirmation)
+        for telegram in (
+            bytes.fromhex("aa7177112030251160182b040000000454"),
+            bytes.fromhex("aa7177112031251060182b040000000454"),
+        ):
+            with self.subTest(protocol=telegram[5]):
+                conn = Mock()
+                conn.recv.side_effect = [telegram + response(0x0100, 10, 7)]
+                session = vbus.VBusSession(conn)
+                self.assertEqual(session.read(ADDRESS, 10), 7)
+                conn.recv.side_effect = [telegram, TimeoutError()]
+                with self.assertRaises(TimeoutError):
+                    session._wait_for_master(0x2011, 1)
+                self.assertIsNone(session.release_confirmation)
 
     def test_independent_sockets_observe_ten_consecutive_control_cycles(self):
         # Real local sockets, independent scripted peer, no gateway claims.
@@ -524,6 +544,35 @@ class VBusTests(unittest.TestCase):
             finally:
                 session.stop_reader()
 
+    def test_reader_activity_signals_snapshot_and_stream_loss_without_writes(self):
+        active, peer = socket.socketpair()
+        session = vbus.VBusSession(active)
+        signal = Event()
+        snapshots = []
+
+        def observe():
+            # A consumer can obtain evidence from the existing snapshot API.
+            snapshots.append(session.broadcast_snapshot())
+            signal.set()
+
+        with active, peer:
+            session.start_reader(observe)
+            try:
+                packet = vbus.Packet(0x10, ADDRESS, 0x100, b"\x01\x02\x03\x04")
+                peer.sendall(packet.encode())
+                self.assertTrue(signal.wait(2))
+                self.assertEqual(snapshots[-1][2][0][0], packet)
+                signal.clear()
+                peer.shutdown(socket.SHUT_WR)
+                self.assertTrue(signal.wait(2))
+                self.assertIsNone(snapshots[-1])
+                self.assertEqual(session.mutation_requests, 0)
+                peer.settimeout(0.1)
+                with self.assertRaises(TimeoutError):
+                    peer.recv(1)
+            finally:
+                session.stop_reader()
+
     def test_shared_reader_broadcast_snapshot_survives_active_consumption(self):
         active, peer = socket.socketpair()
         session = vbus.VBusSession(active)
@@ -548,6 +597,28 @@ class VBusTests(unittest.TestCase):
                 self.assertEqual(len(rows), 1)
                 self.assertEqual(rows[0][0], second)
                 self.assertEqual(rows[0][2], 3)
+                # Same socket, valid non-packet protocol evidence is independent
+                # of the active waiter and never enters the packet value map.
+                telegram = vbus.Telegram(0x10, ADDRESS, 0x20, b"\x00" * 7)
+                telegram31 = vbus.Telegram(0x10, ADDRESS, 0x20, b"\x00" * 7, 0x31)
+                peer.sendall(telegram.encode() + telegram31.encode())
+                with session._reader_condition:
+                    self.assertTrue(
+                        session._reader_condition.wait_for(
+                            lambda: session._sequence == 5, timeout=2
+                        )
+                    )
+                evidence = session.broadcast_snapshot(include_routes=True)
+                self.assertEqual(evidence[:3], (count, evictions, rows))
+                self.assertEqual(
+                    {route[:4] for route in evidence[3]},
+                    {
+                        (ADDRESS, 0x20, 0x20, 0x0500),
+                        (ADDRESS, 0x10, 0x30, 0x20),
+                        (ADDRESS, 0x10, 0x31, 0x20),
+                    },
+                )
+                self.assertTrue(all(route[4] is not None for route in evidence[3]))
                 session.reset_operation_metrics()
                 self.assertEqual(session.broadcast_snapshot()[2], rows)
                 self.assertEqual(session.mutation_requests, 0)
@@ -597,6 +668,31 @@ class VBusTests(unittest.TestCase):
                 future.result(timeout=3)
             finally:
                 session.stop_reader()
+
+    def test_optional_capability_probe_is_single_and_does_not_authorize_mutation(self):
+        conn = Mock()
+        session = vbus.VBusSession(conn)
+        with self.assertRaises(vbus.VBusError):
+            session.read_capabilities(ADDRESS, optional=True)
+        conn.sendall.assert_not_called()
+        session._master_address = session._target_address = ADDRESS
+        conn.recv.side_effect = [response(0x1301, value=0xAE), TimeoutError()]
+        self.assertEqual(session.read_capabilities(ADDRESS, optional=True), 0xAE)
+        self.assertIsNone(session.read_capabilities(ADDRESS, optional=True))
+        self.assertEqual(
+            [
+                vbus.Datagram.decode(call.args[0]).command
+                for call in conn.sendall.call_args_list
+            ],
+            [0x1300, 0x1300],
+        )
+        self.assertEqual(session.mutation_requests, 0)
+        # A late capability reply cannot satisfy the writer's mandatory query.
+        with self.assertRaises(vbus.VBusTransientError):
+            session.read_capabilities(ADDRESS)
+        with self.assertRaises(vbus.VBusTransientError):
+            session.prepare_for_grant()
+        self.assertEqual(conn.sendall.call_count, 2)
 
     def test_read_only_mapping_reuse_does_not_cache_values_or_cross_grants(self):
         session = vbus.VBusSession(Mock())
@@ -1671,6 +1767,126 @@ class VBusTests(unittest.TestCase):
                 self.assertEqual(
                     [call.args[0] for call in conn.sendall.call_args_list], expected
                 )
+
+    def test_dl3_channel_list_is_fragmented_read_only_and_sanitized(self):
+        conn = Mock()
+        conn.recv.side_effect = [
+            b"+HELLO\r\n",
+            b"+OK\r\n",
+            b"*3:private ",
+            b"label\r\n*1:other\r\n+OK\r\n",
+        ]
+        self.assertEqual(vbus.VBusSession(conn).discover_channels("test"), (1, 3))
+        self.assertEqual(
+            [call.args[0] for call in conn.sendall.call_args_list],
+            [b"PASS test\r\n", b"CHANNELLIST\r\n"],
+        )
+
+    def test_dl3_channel_list_empty_rejected_or_malformed(self):
+        for reply, accepted in (
+            (b"+OK\r\n", True),
+            (b"-DENIED\r\n", False),
+            (b"*1:a\r\n*1:b\r\n+OK\r\n", False),
+            (b"*256:a\r\n+OK\r\n", False),
+            (b"*x:a\r\n+OK\r\n", False),
+            (b"*1\r\n+OK\r\n", False),
+            (b"".join(f"*{n}:a\r\n".encode() for n in range(7)), False),
+        ):
+            with self.subTest(reply=reply):
+                conn = Mock()
+                conn.recv.side_effect = [b"+HELLO\r\n", b"+OK\r\n", reply]
+                session = vbus.VBusSession(conn)
+                if accepted:
+                    self.assertEqual(session.discover_channels("test"), ())
+                else:
+                    with self.assertRaises(vbus.VBusGatewayError) as error:
+                        session.discover_channels("test")
+                    expected = (
+                        "command_rejected"
+                        if reply.startswith(b"-")
+                        else "invalid_response"
+                    )
+                    self.assertEqual(error.exception.status, expected)
+                self.assertEqual(conn.sendall.call_count, 2)
+
+    def test_dl3_channel_list_requires_final_ack_and_live_connection(self):
+        for failure in (b"", TimeoutError()):
+            with self.subTest(failure=failure):
+                conn = Mock()
+                conn.recv.side_effect = [
+                    b"+HELLO\r\n",
+                    b"+OK\r\n",
+                    b"*1:a\r\n",
+                    failure,
+                ]
+                with self.assertRaises((vbus.VBusTransientError, TimeoutError)):
+                    vbus.VBusSession(conn).discover_channels("test")
+                self.assertEqual(conn.sendall.call_count, 2)
+
+    def test_dl3_selected_channel_decodes_mixed_routes_without_binary_send(self):
+        conn = Mock()
+        packet = vbus.Packet(0x10, ADDRESS, 0x100, b"\x00" * 4).encode()
+        datagram = vbus.Datagram(0x20, ADDRESS, 0x500).encode()
+        telegram = vbus.Telegram(0x10, ADDRESS, 0, b"", 0x31).encode()
+        conn.recv.side_effect = [
+            b"+HELLO\r\n",
+            b"+OK\r\n",
+            b"+OK\r\n",
+            b"+DATA\r\n" + packet[:8],
+            packet[8:] + datagram + telegram,
+            TimeoutError(),
+        ]
+        result = vbus.VBusSession(conn).observe_dl3_channel("test", 3)
+        self.assertEqual(result["status"], "traffic_observed")
+        self.assertEqual(result["frame_count"], 3)
+        self.assertEqual(
+            {route["protocol"] for route in result["routes"]},
+            {"0x10", "0x20", "0x31"},
+        )
+        self.assertEqual(
+            [call.args[0] for call in conn.sendall.call_args_list],
+            [b"PASS test\r\n", b"CHANNEL 3\r\n", b"DATA\r\n"],
+        )
+
+    def test_dl3_selected_channel_quiet_or_rejected(self):
+        conn = Mock()
+        conn.recv.side_effect = [
+            b"+HELLO\r\n",
+            b"+OK\r\n",
+            b"+OK\r\n",
+            b"+DATA\r\n",
+            TimeoutError(),
+        ]
+        result = vbus.VBusSession(conn).observe_dl3_channel("test", 1)
+        self.assertEqual(
+            result, {"status": "selected_no_traffic", "frame_count": 0, "routes": []}
+        )
+        conn.reset_mock()
+        conn.recv.side_effect = [b"+HELLO\r\n", b"+OK\r\n", b"-DENIED\r\n"]
+        with self.assertRaises(vbus.VBusGatewayError) as error:
+            vbus.VBusSession(conn).observe_dl3_channel("test", 3)
+        self.assertEqual(error.exception.status, "command_rejected")
+        self.assertEqual(
+            [call.args[0] for call in conn.sendall.call_args_list],
+            [b"PASS test\r\n", b"CHANNEL 3\r\n"],
+        )
+
+    def test_dl3_channel_list_never_queries_after_denied_password(self):
+        conn = Mock()
+        conn.recv.side_effect = [b"+HELLO\r\n", b"-DENIED\r\n"]
+        with self.assertRaises(vbus.VBusGatewayError) as error:
+            vbus.VBusSession(conn).discover_channels("test")
+        self.assertEqual(error.exception.status, "authentication_denied")
+        conn.sendall.assert_called_once_with(b"PASS test\r\n")
+
+    def test_malformed_handshake_is_not_authentication_denial(self):
+        conn = Mock()
+        conn.recv.side_effect = [b"+HELLO\r\n", b"private malformed reply\r\n"]
+        with self.assertRaises(vbus.VBusGatewayError) as error:
+            vbus.VBusSession(conn).discover_channels("test")
+        self.assertEqual(error.exception.status, "invalid_response")
+        self.assertNotIn("private", str(error.exception))
+        conn.sendall.assert_called_once_with(b"PASS test\r\n")
 
     def test_authentication_rejection(self):
         conn = Mock()

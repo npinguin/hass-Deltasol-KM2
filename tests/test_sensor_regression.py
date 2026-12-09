@@ -5,23 +5,35 @@ do not require a running Home Assistant instance.
 """
 
 import ast
+import asyncio
+import importlib
 import json
 import logging
 import re
+import sys
+import types
 import unittest
 from collections import namedtuple
 from datetime import UTC, date, datetime, timedelta
 from math import isfinite
 from pathlib import Path
-from threading import RLock
+from threading import Lock, RLock
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock, patch
 
 SENSOR_SOURCE = (
     Path(__file__).resolve().parents[1] / "custom_components" / "deltasol" / "sensor.py"
 )
 INITIAL_TIME = datetime(2026, 1, 1, tzinfo=UTC)
 UPDATE_TIME = datetime(2026, 1, 2, tzinfo=UTC)
+
+# Use real controller-neutral contracts and profile semantics. Only the
+# HA-dependent source tests below still require an isolated namespace.
+package = types.ModuleType("_deltasol_sensor_tests")
+package.__path__ = [str(SENSOR_SOURCE.parent)]
+sys.modules[package.__name__] = package
+configuration = importlib.import_module(f"{package.__name__}.configuration")
+parameters = importlib.import_module(f"{package.__name__}.parameters")
 
 
 class SensorDeviceClass:
@@ -47,6 +59,9 @@ def load_sensor_properties():
     )
     methods = {
         "available",
+        "_live_available",
+        "_display_historical",
+        "_display_endpoint",
         "_live_endpoint",
         "_live_key",
         "_observation_key",
@@ -124,6 +139,7 @@ def load_sensor_properties():
             "http_recovery_reason",
             "http_renewal_evidence",
             "reconcile_telemetry",
+            "passive_route_index",
         )
     ]
     exec(  # noqa: S102
@@ -132,26 +148,10 @@ def load_sensor_properties():
         ),
         namespace,
     )
-    parameter_tree = ast.parse(
-        SENSOR_SOURCE.with_name("parameters.py").read_text(encoding="utf-8")
-    )
-    config_tree = ast.parse(
-        SENSOR_SOURCE.with_name("configuration.py").read_text(encoding="utf-8")
-    )
-    profile_tree = ast.parse(
-        SENSOR_SOURCE.with_name("bx_plus.py").read_text(encoding="utf-8")
-    )
-    from dataclasses import dataclass
-
-    namespace["dataclass"] = dataclass
-    native_nodes = [
-        node
-        for node in (*config_tree.body, *profile_tree.body, *parameter_tree.body)
-        if (isinstance(node, ast.ClassDef) and node.name == "DeviceIdentity")
-        or (
-            isinstance(node, ast.FunctionDef)
-            and node.name
-            in (
+    namespace.update(
+        {
+            name: getattr(parameters, name)
+            for name in (
                 "http_field_identity",
                 "http_route_alias",
                 "http_property_identity",
@@ -162,36 +162,14 @@ def load_sensor_properties():
                 "module_source_status",
                 "module_route_presence",
                 "unobserved_module_routes",
-                "bx_plus_telemetry_binding",
                 "module_temperature_groups",
                 "device_inventory",
                 "find_device",
                 "find_profile",
             )
-        )
-    ]
-    exec(  # noqa: S102
-        compile(
-            ast.Module(body=native_nodes, type_ignores=[]), str(SENSOR_SOURCE), "exec"
-        ),
-        namespace,
+        }
     )
-    namespace["PROFILES"] = (
-        SimpleNamespace(
-            address=0x7112, telemetry_binding=namespace["bx_plus_telemetry_binding"]
-        ),
-    )
-    operating = next(
-        node
-        for node in config_tree.body
-        if isinstance(node, ast.FunctionDef) and node.name == "is_operating_control"
-    )
-    exec(  # noqa: S102
-        compile(
-            ast.Module(body=[operating], type_ignores=[]), str(SENSOR_SOURCE), "exec"
-        ),
-        namespace,
-    )
+    namespace["is_operating_control"] = configuration.is_operating_control
     # Only our checked-in sensor.py methods are executed in this test harness.
     exec(  # noqa: S102
         compile(
@@ -368,6 +346,19 @@ class TelemetryContinuityTests(unittest.TestCase):
         self.assertIsNone(result[key].snapshot_at)
         self.assertEqual(result[key].http_packet_at, INITIAL_TIME)
         self.assertEqual(owner.data[key], endpoint)
+        identity = namespace["http_field_identity"]
+        count = Mock(wraps=identity)
+        namespace["http_field_identity"] = count
+        index = namespace["passive_route_index"](
+            owner.data, "gateway", owner.unobserved_module_keys
+        )
+        self.assertEqual(count.call_count, len(owner.data))
+        count.reset_mock()
+        self.assertEqual(
+            candidates(owner, catalog, packet, 0, "gateway", routes=index), result
+        )
+        count.assert_not_called()
+        namespace["http_field_identity"] = identity
         self.assertEqual(candidates(owner, catalog, packet, 0, "other"), {})
         owner.unobserved_module_keys.add(key)
         self.assertEqual(candidates(owner, catalog, packet, 0, "gateway"), {})
@@ -397,23 +388,37 @@ class TelemetryContinuityTests(unittest.TestCase):
         )
         endpoint = namedtuple("Endpoint", "value unit")
         data = {"a": endpoint(20, "W"), "b": endpoint(30, "W")}
+        packet = SimpleNamespace(source=0x7112, destination=0x10, command=0x100)
         owner = SimpleNamespace(
-            _passive_catalog=object(),
+            passive_observation={"status": "not_started"},
+            _passive_catalog_status="verified",
+            _passive_catalog=SimpleNamespace(
+                device_name=Mock(return_value=("matched", "BX Plus"))
+            ),
             api=SimpleNamespace(
                 product_details={"serial": "gateway"},
+                supports_parameter_access=True,
                 dedicated_passive_stream=True,
                 passive_broadcast_snapshot=Mock(
-                    return_value=(2, 0, (("packet", 95.0, 2),))
+                    return_value=(
+                        2,
+                        0,
+                        ((packet, 95.0, 2),),
+                        ((0x7112, 0x20, 0x20, 0x0500, 99.0),),
+                    )
                 ),
             ),
             passive_packet_candidates=Mock(
                 return_value={"a": endpoint(20, "W"), "b": endpoint(35, "W")}
             ),
+            select_passive_observations=Mock(return_value=0),
+            clear_passive_selection=Mock(),
             unobserved_module_keys=set(),
             telemetry_observations={"old": "retained"},
             fallback_keys={"old"},
         )
         namespace["http_field_identity"] = lambda key, endpoint: ("device", key)
+        namespace["passive_route_index"] = Mock(return_value={})
         namespace["measurement_value"] = lambda endpoint, unit: endpoint.value
         compare = namespace["compare_passive_broadcasts"]
         compare(owner, data)
@@ -423,17 +428,332 @@ class TelemetryContinuityTests(unittest.TestCase):
         self.assertEqual(result["equal_value_count"], 1)
         self.assertEqual(result["different_value_count"], 1)
         self.assertEqual(result["oldest_matched_receipt_seconds"], 5)
+        self.assertEqual(result["observed_wire_protocols"], ["0x10", "0x20"])
+        self.assertEqual(result["topology"][0]["device_label"], "BX Plus")
+        self.assertEqual(result["topology"][1]["evidence"], "recent_wire_trace")
+        self.assertEqual(result["topology"][1]["receipt_age_seconds"], 1)
+        self.assertEqual(result["receipt_renewal"], "first_observation")
+        self.assertEqual(result["newest_wire_receipt_seconds"], 1)
         self.assertFalse(result["live_authority"])
         self.assertEqual(data["b"].value, 30)
         self.assertEqual(owner.telemetry_observations, {"old": "retained"})
         self.assertEqual(owner.fallback_keys, {"old"})
+        namespace["monotonic"] = lambda: 110.0
+        compare(owner, data)
+        self.assertEqual(owner.passive_observation["status"], "observed_no_renewal")
+        self.assertEqual(owner.passive_observation["receipt_renewal"], "not_renewed")
+        self.assertEqual(owner.passive_observation["newest_wire_receipt_seconds"], 11)
+        owner.api.passive_broadcast_snapshot.return_value = (
+            3,
+            0,
+            ((packet, 109.0, 3),),
+            ((0x7112, 0x20, 0x31, 0x0500, 109.0),),
+        )
+        compare(owner, data)
+        self.assertEqual(owner.passive_observation["receipt_renewal"], "renewed")
+        self.assertEqual(
+            owner.passive_observation["observed_wire_protocols"], ["0x10", "0x31"]
+        )
+        self.assertFalse(owner.passive_observation["live_authority"])
         owner.api.dedicated_passive_stream = False
         compare(owner, data)
         self.assertEqual(owner.passive_observation["source"], "shared_active_socket")
         self.assertFalse(owner.passive_observation["live_authority"])
         owner.api.passive_broadcast_snapshot.return_value = None
         compare(owner, data)
-        self.assertEqual(owner.passive_observation, {"status": "stream_unavailable"})
+        self.assertEqual(
+            owner.passive_observation,
+            {
+                "status": "stream_unavailable",
+                "catalogue_status": "verified",
+                "catalogue_available": True,
+            },
+        )
+
+    def test_passive_activity_coalesces_and_publishes_only_canonical_changes(self):
+        _, reconcile = load_sensor_properties()
+        namespace = reconcile.__globals__
+        path = SENSOR_SOURCE.with_name("__init__.py")
+        methods = [
+            node
+            for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
+            if isinstance(node, ast.FunctionDef)
+            and node.name
+            in (
+                "notify_passive_activity",
+                "_release_passive_notification",
+                "_schedule_passive_publication",
+                "_publish_passive_activity",
+                "stop_passive_publication",
+            )
+        ]
+        exec(  # noqa: S102
+            compile(ast.Module(body=methods, type_ignores=[]), str(path), "exec"),
+            namespace,
+        )
+        loop = Mock()
+        owner = SimpleNamespace(
+            hass=SimpleNamespace(loop=loop),
+            _passive_notification_lock=Lock(),
+            _passive_notification_pending=False,
+            _passive_publish_handle=None,
+            _http_refresh_active=False,
+            _http_timing_allowed=Mock(return_value=True),
+            last_update_success=True,
+            telemetry_observations={"sensor": "old"},
+            passive_observation={"status": "waiting_for_broadcast"},
+            passive_keys=set(),
+            data={"sensor": "http"},
+            compare_passive_broadcasts=Mock(),
+            async_update_listeners=Mock(),
+            clear_passive_selection=Mock(),
+        )
+        for method in methods:
+            setattr(owner, method.name, namespace[method.name].__get__(owner))
+
+        for _ in range(50):
+            owner.notify_passive_activity()
+        loop.call_soon_threadsafe.assert_called_once_with(
+            owner._schedule_passive_publication
+        )
+        owner._schedule_passive_publication()
+        loop.call_later.assert_called_once_with(1, owner._publish_passive_activity)
+        owner._publish_passive_activity()
+        owner.compare_passive_broadcasts.assert_called_once_with(owner.data)
+        owner.async_update_listeners.assert_not_called()
+        self.assertFalse(owner._passive_notification_pending)
+
+        def publish(data):
+            owner.telemetry_observations = {"sensor": "wire"}
+            owner.passive_keys.add("sensor")
+
+        owner.compare_passive_broadcasts.side_effect = publish
+        owner.notify_passive_activity()
+        owner._schedule_passive_publication()
+        owner._publish_passive_activity()
+        self.assertEqual(owner.telemetry_observations["sensor"], "wire")
+        self.assertEqual(owner.data["sensor"], "http")
+        owner.async_update_listeners.assert_called_once()
+
+        owner._http_refresh_active = True
+        owner.notify_passive_activity()
+        owner._schedule_passive_publication()
+        owner._publish_passive_activity()
+        self.assertEqual(owner.compare_passive_broadcasts.call_count, 2)
+        owner._http_refresh_active = False
+        owner.compare_passive_broadcasts.side_effect = lambda data: (
+            owner.passive_keys.clear()
+        )
+        owner.notify_passive_activity()
+        owner._schedule_passive_publication()
+        owner._publish_passive_activity()
+        self.assertFalse(owner.passive_keys)
+        self.assertEqual(owner.async_update_listeners.call_count, 2)
+        owner.notify_passive_activity()
+        owner._schedule_passive_publication()
+        owner._http_timing_allowed.return_value = False
+        owner.stop_passive_publication()
+        loop.call_later.return_value.cancel.assert_called_once()
+        owner.clear_passive_selection.assert_called_once()
+        owner._schedule_passive_publication()
+        owner._publish_passive_activity()
+        self.assertEqual(owner.compare_passive_broadcasts.call_count, 3)
+
+        # A wire-only route becomes visible in native diagnostics even when
+        # no physical sensor value or selection changes.
+        owner._http_timing_allowed.return_value = True
+        route = {
+            "channel": 0,
+            "source_address": "0x7112",
+            "destination_address": "0x0010",
+            "protocol": "0x31",
+            "command": "0x0001",
+            "device_match": "semantic_mapping_unconfirmed",
+            "device_label": None,
+        }
+        owner.compare_passive_broadcasts.side_effect = lambda data: (
+            owner.passive_observation.update(topology=[route])
+        )
+        owner._publish_passive_activity()
+        self.assertEqual(owner.async_update_listeners.call_count, 3)
+        # Receipt age alone is not a new topology or value.
+        route["receipt_age_seconds"] = 2
+        owner._publish_passive_activity()
+        self.assertEqual(owner.async_update_listeners.call_count, 3)
+
+    def test_passive_catalogue_retry_is_bounded_and_independent(self):
+        _, reconcile = load_sensor_properties()
+        namespace = reconcile.__globals__
+        path = SENSOR_SOURCE.with_name("__init__.py")
+        methods = [
+            node
+            for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+            and node.name
+            in ("schedule_passive_catalog", "async_prepare_passive_observation")
+        ]
+
+        class CatalogError(Exception):
+            pass
+
+        class CatalogMissing(CatalogError):
+            pass
+
+        class CatalogUnavailable(CatalogError):
+            pass
+
+        clock = [0]
+        namespace.update(
+            CatalogError=CatalogError,
+            CatalogMissing=CatalogMissing,
+            CatalogUnavailable=CatalogUnavailable,
+            DISCOVERY_START_RETRY_SECONDS=60,
+            monotonic=lambda: clock[0],
+        )
+        exec(  # noqa: S102
+            compile(ast.Module(body=methods, type_ignores=[]), str(path), "exec"),
+            namespace,
+        )
+        catalog = object()
+
+        async def exercise():
+            def create_task(hass, coroutine, name):
+                return asyncio.create_task(coroutine, name=name)
+
+            entry = SimpleNamespace(
+                async_create_background_task=Mock(side_effect=create_task)
+            )
+            runtime = SimpleNamespace(passive_catalog_task=None)
+            owner = SimpleNamespace(
+                hass=SimpleNamespace(
+                    config_entries=SimpleNamespace(
+                        async_get_entry=Mock(return_value=entry)
+                    )
+                ),
+                entry_id="test",
+                api=SimpleNamespace(
+                    product="km2",
+                    supports_parameter_access=True,
+                    dedicated_passive_stream=True,
+                ),
+                _http_runtime=runtime,
+                _http_timing_allowed=Mock(return_value=True),
+                _passive_catalog=None,
+                _passive_catalog_status="not_started",
+                _passive_catalog_attempts=0,
+                _passive_catalog_retry_at=0,
+                passive_observation={"status": "observing", "topology": ["retained"]},
+                async_passive_catalog=AsyncMock(
+                    side_effect=(CatalogUnavailable(), catalog)
+                ),
+                async_update_listeners=Mock(),
+                notify_passive_activity=Mock(),
+            )
+            for method in methods:
+                setattr(owner, method.name, namespace[method.name].__get__(owner))
+            owner.schedule_passive_catalog()
+            pending = runtime.passive_catalog_task
+            owner.schedule_passive_catalog()
+            self.assertIs(runtime.passive_catalog_task, pending)
+            await pending
+            self.assertEqual(owner._passive_catalog_status, "unavailable")
+            self.assertEqual(owner.passive_observation["topology"], ["retained"])
+            owner.schedule_passive_catalog()
+            self.assertEqual(entry.async_create_background_task.call_count, 1)
+            clock[0] = 60
+            owner.schedule_passive_catalog()
+            await runtime.passive_catalog_task
+            self.assertIs(owner._passive_catalog, catalog)
+            self.assertTrue(owner.passive_observation["catalogue_available"])
+            owner.schedule_passive_catalog()
+            self.assertEqual(owner.async_passive_catalog.await_count, 2)
+
+            # An invalid pinned catalogue is not repeatedly downloaded.
+            owner._passive_catalog = None
+            owner._passive_catalog_status = "not_started"
+            owner._passive_catalog_attempts = 0
+            owner.async_passive_catalog.side_effect = CatalogError()
+            owner.schedule_passive_catalog()
+            await runtime.passive_catalog_task
+            self.assertEqual(owner._passive_catalog_status, "rejected")
+            clock[0] = 600
+            owner.schedule_passive_catalog()
+            self.assertEqual(owner.async_passive_catalog.await_count, 3)
+
+            # Closing the existing owner never admits another acquisition.
+            owner._passive_catalog_status = "not_started"
+            owner._http_timing_allowed.return_value = False
+            owner.schedule_passive_catalog()
+            self.assertEqual(owner.async_passive_catalog.await_count, 3)
+
+        asyncio.run(exercise())
+
+    def test_selected_passive_receipt_uses_canonical_history_and_expires(self):
+        _, reconcile = load_sensor_properties()
+        namespace = reconcile.__globals__
+        path = SENSOR_SOURCE.with_name("__init__.py")
+        methods = [
+            node
+            for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
+            if isinstance(node, ast.FunctionDef)
+            and node.name in ("select_passive_observations", "expire_passive_selection")
+        ]
+        exec(  # noqa: S102
+            compile(ast.Module(body=methods, type_ignores=[]), str(path), "exec"),
+            namespace,
+        )
+        key = "00_0010_7112_0100__000_2_0"
+        endpoint = namedtuple(
+            "Endpoint", "value unit parameter_mapping product_details bus_src bus_dest"
+        )(20, "°C", None, {"serial": "gateway"}, "BX Plus", "Datalogger")
+        data = {key: endpoint}
+        owner = SimpleNamespace(
+            api=SimpleNamespace(dedicated_passive_stream=True),
+            _http_timing_allowed=Mock(return_value=True),
+            clear_passive_selection=Mock(),
+            _schedule_passive_expiry=Mock(),
+            async_update_listeners=Mock(),
+            _passive_receipts={},
+            _passive_expiry_handle=None,
+            passive_observation={},
+            telemetry_observations={key: (endpoint, INITIAL_TIME)},
+            fallback_keys={key},
+            unobserved_module_keys=set(),
+        )
+        profile = SimpleNamespace(
+            telemetry_binding=Mock(return_value=(0x7112, "input/S1/temperature"))
+        )
+        namespace.update(
+            datetime=datetime,
+            UTC=UTC,
+            find_profile=lambda inventory: (profile, "controller"),
+            device_inventory=lambda data: data,
+            http_field_identity=lambda key, endpoint: (
+                key,
+                endpoint.product_details["serial"],
+            ),
+            monotonic=lambda: 105.0,
+        )
+        select = namespace["select_passive_observations"]
+        candidate = endpoint._replace(value=22)
+        self.assertEqual(select(owner, data, {key: (candidate, 95.0)}, 100.0), 1)
+        selected = owner.telemetry_observations[key]
+        self.assertEqual(selected[0].value, 22)
+        self.assertEqual(selected[0].parameter_mapping, "broadcast/" + key)
+        self.assertFalse(owner.fallback_keys)
+        self.assertEqual(data[key].value, 20)
+        self.assertEqual(select(owner, data, {key: (candidate, 95.0)}, 101.0), 1)
+        self.assertEqual(owner.telemetry_observations[key], selected)
+        namespace["expire_passive_selection"](owner)
+        self.assertFalse(owner._passive_receipts)
+        self.assertEqual(owner.telemetry_observations[key], selected)
+        owner.async_update_listeners.assert_called_once()
+        self.assertEqual(select(owner, data, {key: (candidate, 95.0)}, 105.0), 0)
+        self.assertEqual(select(owner, data, {key: (candidate, 106.0)}, 105.0), 0)
+        self.assertEqual(select(owner, data, {key: (candidate, 105.0)}, 106.0), 1)
+        owner.api.dedicated_passive_stream = False
+        self.assertEqual(select(owner, data, {key: (candidate, 106.0)}, 107.0), 0)
+        owner.clear_passive_selection.assert_called_once()
 
     def test_unresolved_measurement_retry_is_bounded_and_exact(self):
         _, reconcile = load_sensor_properties()
@@ -893,26 +1213,17 @@ class TelemetryContinuityTests(unittest.TestCase):
 
     def test_registered_route_alias_reuses_only_exact_native_owner(self):
         tree = ast.parse(SENSOR_SOURCE.with_name("__init__.py").read_text())
-        parameter_tree = ast.parse(SENSOR_SOURCE.with_name("parameters.py").read_text())
-        config_tree = ast.parse(SENSOR_SOURCE.with_name("configuration.py").read_text())
-        from dataclasses import dataclass
-
         nodes = [
-            node
-            for node in (*config_tree.body, *parameter_tree.body)
-            if (isinstance(node, ast.ClassDef) and node.name == "DeviceIdentity")
-            or (
-                isinstance(node, ast.FunctionDef)
-                and node.name in ("http_field_identity", "http_route_alias")
-            )
-        ]
-        nodes.extend(
             node
             for node in tree.body
             if isinstance(node, ast.FunctionDef)
             and node.name == "registered_route_aliases"
-        )
-        ns = {"dataclass": dataclass, "DOMAIN": "deltasol"}
+        ]
+        ns = {
+            "DOMAIN": "deltasol",
+            "http_field_identity": configuration.http_field_identity,
+            "http_route_alias": parameters.http_route_alias,
+        }
         exec(  # noqa: S102
             compile(ast.Module(body=nodes, type_ignores=[]), "<routes>", "exec"),
             ns,
@@ -1725,7 +2036,12 @@ class DeltasolSensorRegressionTests(unittest.TestCase):
                     key: endpoint
                     for key, (endpoint, _) in self.telemetry_observations.items()
                 }
-                return select_routes(history, getattr(self, "history_groups", {}), ())
+                return select_routes(
+                    history,
+                    getattr(self, "history_groups", {}),
+                    (),
+                    history=self.telemetry_observations,
+                )
 
         sensor.coordinator = Telemetry(
             last_update_success=success,
@@ -1780,12 +2096,13 @@ class DeltasolSensorRegressionTests(unittest.TestCase):
         sensor._handle_coordinator_update = notify
         return sensor
 
-    def test_wrong_packet_destination_is_unavailable(self):
+    def test_wrong_packet_destination_cannot_replace_retained_value(self):
         sensor = self.make_sensor(
             {"vbus-field-1": SimpleNamespace(value=42, bus_dest="other")}
         )
-        self.assertFalse(sensor.available)
-        self.assertIsNone(sensor.native_value)
+        self.assertTrue(sensor.available)
+        self.assertEqual(sensor.native_value, 14)
+        self.assertEqual(sensor.extra_state_attributes["freshness"], "stale_last_known")
 
     def test_module_temperature_alias_keeps_historical_entity_and_provenance(self):
         sensor = self.make_sensor({}, unit="°C")
@@ -1837,7 +2154,8 @@ class DeltasolSensorRegressionTests(unittest.TestCase):
         coordinator.data[original] = SimpleNamespace(
             **{**vars(sensor._endpoint), "value": 41}
         )
-        self.assertFalse(sensor.available)
+        self.assertTrue(sensor.available)
+        self.assertFalse(sensor._live_available)
         coordinator.data[original] = SimpleNamespace(
             **{**vars(sensor._endpoint), "value": 103.28, "unit": "°F"}
         )
@@ -1846,8 +2164,10 @@ class DeltasolSensorRegressionTests(unittest.TestCase):
         coordinator.data[original] = SimpleNamespace(
             **{**vars(sensor._endpoint), "value": 41, "packet_at": None}
         )
-        self.assertFalse(sensor.available)
-        self.assertFalse(other.available)
+        self.assertTrue(sensor.available)
+        self.assertTrue(other.available)
+        self.assertFalse(sensor._live_available)
+        self.assertFalse(other._live_available)
         coordinator.data.pop(original)
         coordinator.data.clear()
         fallback = SimpleNamespace(
@@ -1869,11 +2189,11 @@ class DeltasolSensorRegressionTests(unittest.TestCase):
         coordinator.equivalent_sensor_groups.clear()
         coordinator.equivalent_sensor_identity_groups = coordinator.history_groups
         # An aggregate packet alone cannot make a retained module live.
-        self.assertFalse(sensor.available)
-        self.assertFalse(other.available)
+        self.assertFalse(sensor._live_available)
+        self.assertFalse(other._live_available)
         coordinator.last_update_success = False
-        self.assertFalse(sensor.available)
-        self.assertIsNone(sensor.native_value)
+        self.assertTrue(sensor.available)
+        self.assertEqual(sensor.native_value, 39.6)
         self.assertEqual(sensor._last_updated, UPDATE_TIME)
         self.assertEqual(sensor._last_observed_value, 39.6)
         attrs = sensor.extra_state_attributes
@@ -1882,6 +2202,109 @@ class DeltasolSensorRegressionTests(unittest.TestCase):
         self.assertEqual(attrs["freshness"], "stale_last_known")
         self.assertAlmostEqual(other._last_observed_value, 103.28)
         self.assertEqual(other._last_updated, sensor._last_updated)
+
+    def test_module_loss_retains_later_untimed_http_after_parameter_read(self):
+        sensor = self.make_sensor({}, unit="°C")
+        direct = "00_0010_7E61_0100__000_2_0"
+        aggregate = "00_0010_7113_0100__000_2_0"
+        sensor.data_key = direct
+        parameter = SimpleNamespace(
+            value=38.1,
+            unit="°C",
+            product_details={"serial": "gateway"},
+            bus_src="Module1",
+            bus_dest="Broadcast",
+            packet_at=None,
+            parameter_mapping="7112/2734DABC/Sensor_Modul1_S1_Wert_C/920",
+        )
+        http = SimpleNamespace(
+            **{
+                **vars(parameter),
+                "value": 40.0,
+                "bus_src": "Modules",
+                "parameter_mapping": None,
+            }
+        )
+        sensor._endpoint = parameter
+        owner = sensor.coordinator
+        groups = dict.fromkeys((direct, aggregate), (direct, aggregate))
+        owner.equivalent_sensor_groups = groups
+        owner.history_groups = groups
+        owner.equivalent_sensor_identity_groups = groups
+        owner.telemetry_observations = {
+            direct: (parameter, INITIAL_TIME),
+            aggregate: (http, UPDATE_TIME),
+        }
+        owner.data = {aggregate: http}
+        alias = self.make_sensor({}, unit="°C")
+        alias.coordinator = owner
+        alias.data_key = aggregate
+        alias._endpoint = http
+        self.assertEqual(sensor.native_value, 40)
+        self.assertEqual(alias.native_value, 40)
+
+        # Loss of the actual physical module withdraws live eligibility,
+        # not the accepted aggregate observation or its original timestamp.
+        owner.data = {}
+        owner.equivalent_sensor_groups = {}
+        for entity in (sensor, alias):
+            self.assertFalse(entity._live_available)
+            self.assertEqual(entity.native_value, 40)
+            self.assertEqual(entity._last_updated, UPDATE_TIME)
+            self.assertEqual(entity.extra_state_attributes["source"], "http")
+            self.assertEqual(entity.extra_state_attributes["source_mapping"], aggregate)
+            self.assertEqual(
+                entity.extra_state_attributes["freshness"], "stale_last_known"
+            )
+
+        select = self.reconcile.__globals__["select_equivalent_sensor_routes"]
+        candidates = {direct: parameter, aggregate: http}
+        # Current conflicts and equal historical receipts remain unresolved.
+        self.assertIsNone(select(candidates, groups, ())[direct])
+        tied = dict.fromkeys((direct, aggregate), UPDATE_TIME)
+        history = {key: (row, tied[key]) for key, row in candidates.items()}
+        self.assertIsNone(select(candidates, groups, (), history=history)[direct])
+        # A subsequently verified parameter read is the last-known receipt.
+        history[direct] = (parameter, UPDATE_TIME + timedelta(seconds=1))
+        self.assertEqual(
+            select(candidates, groups, (), history=history)[direct], direct
+        )
+        # A timestamped packet does not gain preference from receipt alone.
+        http.packet_at = INITIAL_TIME
+        history[aggregate] = (http, UPDATE_TIME + timedelta(seconds=2))
+        self.assertIsNone(select(candidates, groups, (), history=history)[direct])
+
+        # HTTP-to-HTTP and verified passive-to-HTTP switches use the same
+        # retained receipt ordering, not a special active-parameter exception.
+        http.packet_at = None
+        for mapping in (None, "broadcast/7112/0100"):
+            with self.subTest(mapping=mapping):
+                parameter.parameter_mapping = mapping
+                owner.telemetry_observations = {
+                    direct: (parameter, INITIAL_TIME),
+                    aggregate: (http, UPDATE_TIME),
+                }
+                for entity in (sensor, alias):
+                    self.assertEqual(entity.native_value, 40)
+                    self.assertEqual(entity._last_updated, UPDATE_TIME)
+                    self.assertEqual(entity.extra_state_attributes["source"], "http")
+                self.assertIsNone(select(candidates, groups, ())[direct])
+
+        # The unresolved common selection must not fall through to two
+        # different per-route values. Raw historical evidence remains intact.
+        owner.telemetry_observations = {
+            direct: (parameter, UPDATE_TIME),
+            aggregate: (http, UPDATE_TIME),
+        }
+        for entity in (sensor, alias):
+            self.assertIsNone(entity.native_value)
+            self.assertIsNone(entity._last_updated)
+            self.assertEqual(
+                entity.extra_state_attributes["Measurement status"],
+                "equivalent_source_unavailable",
+            )
+        self.assertEqual(owner.telemetry_observations[direct][0].value, 38.1)
+        self.assertEqual(owner.telemetry_observations[aggregate][0].value, 40)
 
     def test_exact_packet_spellings_share_observation_not_destination(self):
         ns = self.reconcile.__globals__
@@ -1984,22 +2407,17 @@ class DeltasolSensorRegressionTests(unittest.TestCase):
         sensor.coordinator.last_update_success = True
         sensor.coordinator.fallback_keys.clear()
         self.assertTrue(sensor.available)
-        self.assertEqual(sensor.native_value, 14)
+        self.assertEqual(sensor.native_value, 23.4)
         attrs = sensor.extra_state_attributes
-        self.assertEqual(attrs["source"], "http")
-        self.assertEqual(attrs["freshness"], "cached")
-        self.assertIsNone(attrs["observed_at"])
-        self.assertEqual(sensor._last_observed_value, 23.4)
-        self.assertEqual(attrs["last_observed_value"], 23.4)
-        self.assertEqual(attrs["last_observed_at"], UPDATE_TIME.isoformat())
-        self.assertEqual(attrs["last_observed_source"], "vbus")
-        self.assertEqual(
-            attrs["last_observed_source_mapping"], endpoint.parameter_mapping
-        )
+        self.assertEqual(attrs["source"], "vbus")
+        self.assertEqual(attrs["freshness"], "stale_last_known")
+        self.assertEqual(attrs["observed_at"], UPDATE_TIME.isoformat())
+        self.assertEqual(attrs["source_mapping"], endpoint.parameter_mapping)
         # Historical restoration alone must not grant live fallback authority.
         sensor.coordinator.last_update_success = False
-        self.assertFalse(sensor.available)
-        self.assertIsNone(sensor.native_value)
+        self.assertTrue(sensor.available)
+        self.assertFalse(sensor._live_available)
+        self.assertEqual(sensor.native_value, 23.4)
         attrs = sensor.extra_state_attributes
         self.assertEqual(attrs["source"], "vbus")
         self.assertEqual(attrs["observed_at"], UPDATE_TIME.isoformat())
@@ -2196,6 +2614,54 @@ class DeltasolSensorRegressionTests(unittest.TestCase):
             plan(previous, {**live, alternate: conflict}, set(), controller), ()
         )
 
+    def test_hqm_fallback_resolves_known_bindings_once_per_planning_turn(self):
+        ns = self.reconcile.__globals__
+        controller_key = "00_0010_7112_0100__000_2_0"
+        energy = "00_0010_7131_0100__000_4_0"
+        power = "00_0010_7131_0100__004_4_0"
+        volume = "00_0010_7131_0100__016_4_0"
+
+        def endpoint(name, unit, value, source):
+            return SimpleNamespace(
+                name=name,
+                unit=unit,
+                value=value,
+                product_details={"serial": "gateway"},
+                bus_src=source,
+                bus_dest="Broadcast",
+            )
+
+        live = {
+            controller_key: endpoint("S1", "°C", 42, "Controller"),
+            energy: endpoint("Energy", "Wh", 2000, "HQM"),
+        }
+        previous = {
+            energy: (live[energy], INITIAL_TIME),
+            power: (endpoint("Power", "W", 1000, "HQM"), INITIAL_TIME),
+            volume: (endpoint("Volume", "L", 10, "HQM"), INITIAL_TIME),
+        }
+        profile, controller = parameters.find_profile(parameters.device_inventory(live))
+        binding = Mock(wraps=profile.telemetry_binding)
+        measured = SimpleNamespace(
+            telemetry_binding=binding,
+            telemetry_route_role=profile.telemetry_route_role,
+        )
+        with patch.dict(ns, {"find_profile": lambda _: (measured, controller)}):
+            plan = ns["telemetry_fallback_candidates"]
+            self.assertEqual(plan(previous, live, set(), controller), (power, volume))
+            self.assertEqual(binding.call_count, len(previous) + len(previous | live))
+            binding.reset_mock()
+            alternate = "00_0010_7131_10_0100__004_4_0"
+            conflict = endpoint("Power", "bar", 1, "HQM")
+            self.assertEqual(
+                plan(previous, {**live, alternate: conflict}, set(), controller),
+                (volume,),
+            )
+            self.assertEqual(
+                binding.call_count,
+                len(previous) + len(previous | live | {alternate: conflict}),
+            )
+
     def test_disabled_temperature_demand_respects_all_native_aliases(self):
         suppress = self.reconcile.__globals__["disabled_temperature_routes"]
         direct = "00_0010_7E61_0100__000_2_0"
@@ -2306,9 +2772,10 @@ class DeltasolSensorRegressionTests(unittest.TestCase):
         rows[0].device_id = None
         self.assertEqual(suppress(snapshot, rows, devices, "entry"), set())
 
-    def test_missing_field_is_unavailable_without_exception(self):
+    def test_missing_field_without_observation_is_unknown(self):
         sensor = self.make_sensor({})
-        self.assertFalse(sensor.available)
+        sensor.coordinator.telemetry_observations.clear()
+        self.assertTrue(sensor.available)
         self.assertIsNone(sensor.native_value)
         self.assertIsNone(sensor.device_class)
 
@@ -2324,7 +2791,8 @@ class DeltasolSensorRegressionTests(unittest.TestCase):
 
     def test_empty_string_returns_none(self):
         sensor = self.make_sensor({"vbus-field-1": SimpleNamespace(value="")})
-        self.assertFalse(sensor.available)
+        sensor.coordinator.telemetry_observations.clear()
+        self.assertTrue(sensor.available)
         self.assertIsNone(sensor.native_value)
 
     def test_time_minutes_are_formatted_as_hh_mm(self):
@@ -2344,7 +2812,7 @@ class DeltasolSensorRegressionTests(unittest.TestCase):
     def test_datetime_class_is_stable_while_field_missing(self):
         timestamp = datetime(2026, 1, 1, tzinfo=UTC)
         sensor = self.make_sensor({}, initial_value=timestamp)
-        self.assertFalse(sensor.available)
+        self.assertTrue(sensor.available)
         self.assertEqual(sensor.device_class, SensorDeviceClass.DATE)
 
     def test_missing_update_preserves_last_seen_and_recovers(self):
@@ -2359,7 +2827,7 @@ class DeltasolSensorRegressionTests(unittest.TestCase):
         self.assertEqual(sensor._last_updated, UPDATE_TIME)
         self.assertEqual(len(sensor.state_writes), 2)
 
-    def test_last_observed_value_is_not_a_live_measurement(self):
+    def test_last_observed_value_remains_readable_without_live_authority(self):
         sensor = self.make_sensor(
             {"vbus-field-1": SimpleNamespace(value=0, unit="°C")}, unit="°C"
         )
@@ -2367,8 +2835,9 @@ class DeltasolSensorRegressionTests(unittest.TestCase):
         self.assertEqual(sensor.native_value, 0)
         sensor.coordinator.data = {}
         sensor._handle_coordinator_update()
-        self.assertFalse(sensor.available)
-        self.assertIsNone(sensor.native_value)
+        self.assertTrue(sensor.available)
+        self.assertFalse(sensor._live_available)
+        self.assertEqual(sensor.native_value, 0)
         attrs = sensor.extra_state_attributes
         self.assertEqual(attrs["last_observed_value"], 0)
         self.assertEqual(attrs["last_observed_at"], UPDATE_TIME.isoformat())
@@ -2409,25 +2878,26 @@ class DeltasolSensorRegressionTests(unittest.TestCase):
         self.assertEqual(attrs["freshness"], "stale_last_known")
         self.assertEqual(attrs["observed_at"], UPDATE_TIME.isoformat())
         self.assertIsNone(attrs["captured_at"])
-        self.assertIsNone(sensor.native_value)
+        self.assertEqual(sensor.native_value, 0)
         sensor.coordinator.telemetry_observations.clear()
         attrs = sensor.extra_state_attributes
-        self.assertEqual(attrs["freshness"], "unavailable")
+        self.assertEqual(attrs["freshness"], "unknown")
         self.assertIsNone(attrs["observed_at"])
         self.assertNotIn("observation_age_seconds", attrs)
 
-    def test_failed_poll_does_not_expose_cached_value(self):
+    def test_failed_poll_retains_last_valid_value(self):
         sensor = self.make_sensor(
             {"vbus-field-1": SimpleNamespace(value=7)}, success=False
         )
-        self.assertFalse(sensor.available)
-        self.assertIsNone(sensor.native_value)
+        self.assertTrue(sensor.available)
+        self.assertFalse(sensor._live_available)
+        self.assertEqual(sensor.native_value, 14)
         sensor._handle_coordinator_update()
         self.assertEqual(sensor._last_updated, INITIAL_TIME)
 
     def test_date_class_is_stable_while_field_missing(self):
         sensor = self.make_sensor({}, initial_value=date(2026, 1, 1))
-        self.assertFalse(sensor.available)
+        self.assertTrue(sensor.available)
         self.assertEqual(sensor.device_class, SensorDeviceClass.DATE)
 
     def test_temperature_class_is_stable_while_field_missing(self):
@@ -2468,7 +2938,7 @@ class DeltasolSensorRegressionTests(unittest.TestCase):
         self.assertEqual(sensor.native_value, 2000)
         self.assertEqual(sensor.native_unit_of_measurement, "W")
 
-    def test_incompatible_or_invalid_measurement_is_unavailable_and_recovers(self):
+    def test_invalid_measurement_preserves_last_valid_value_and_recovers(self):
         sensor = self.make_sensor({}, unit="°C")
         for value, unit in (
             (3, "bar"),
@@ -2483,8 +2953,9 @@ class DeltasolSensorRegressionTests(unittest.TestCase):
                     "vbus-field-1": SimpleNamespace(value=value, unit=unit)
                 }
                 sensor._handle_coordinator_update()
-                self.assertFalse(sensor.available)
-                self.assertIsNone(sensor.native_value)
+                self.assertTrue(sensor.available)
+                self.assertFalse(sensor._live_available)
+                self.assertEqual(sensor.native_value, 14)
                 self.assertEqual(sensor._last_updated, INITIAL_TIME)
                 self.assertEqual(
                     sensor.extra_state_attributes["Measurement status"], "unit_mismatch"
@@ -2504,8 +2975,9 @@ class DeltasolSensorRegressionTests(unittest.TestCase):
                     "vbus-field-1": SimpleNamespace(value=value, unit="°C")
                 }
                 sensor._handle_coordinator_update()
-                self.assertFalse(sensor.available)
-                self.assertIsNone(sensor.native_value)
+                self.assertTrue(sensor.available)
+                self.assertFalse(sensor._live_available)
+                self.assertEqual(sensor.native_value, 42)
                 self.assertEqual(sensor._last_observed_value, 42)
                 self.assertEqual(sensor._last_updated, INITIAL_TIME)
                 self.assertEqual(
@@ -2523,7 +2995,7 @@ class DeltasolSensorRegressionTests(unittest.TestCase):
             "vbus-field-1": SimpleNamespace(value=888.8, unit="°C")
         }
         sensor._handle_coordinator_update()
-        self.assertFalse(sensor.available)
+        self.assertTrue(sensor.available)
         self.assertIsNone(sensor.native_value)
         self.assertIsNone(sensor._last_updated)
         self.assertIsNone(sensor._last_observed_value)
@@ -2551,8 +3023,8 @@ class DeltasolSensorRegressionTests(unittest.TestCase):
 
     def test_none_data_is_handled(self):
         sensor = self.make_sensor(None)
-        self.assertFalse(sensor.available)
-        self.assertIsNone(sensor.native_value)
+        self.assertTrue(sensor.available)
+        self.assertEqual(sensor.native_value, 14)
 
 
 if __name__ == "__main__":

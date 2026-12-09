@@ -223,12 +223,12 @@ jobs:
 
   test-and-lint:
     name: Regression and native HA (Python ${{ matrix.python-version }})
-    needs: [reuse, source-lint, qualify-package]
+    needs: [reuse, source-lint, validate-hassfest, validate-hacs]
     if: >-
-      !cancelled() && needs.source-lint.result == 'success' &&
-      (needs.qualify-package.result == 'success' ||
-      (github.event_name == 'pull_request' && github.event.pull_request.draft) ||
-      (github.event_name == 'push' && !startsWith(github.event.head_commit.message, 'release:'))) &&
+      !cancelled() && needs.reuse.result == 'success' &&
+      needs.source-lint.result == 'success' &&
+      needs.validate-hassfest.result == 'success' &&
+      needs.validate-hacs.result == 'success' &&
       needs.reuse.outputs.verified != 'true' &&
       needs.reuse.outputs.source_verified != 'true' &&
       needs.reuse.outputs.native_verified != 'true' &&
@@ -335,10 +335,21 @@ jobs:
       (needs.reuse.outputs.source_verified == 'true' ||
       (needs.source-lint.result == 'success' &&
       needs.validate-hassfest.result == 'success' && needs.validate-hacs.result == 'success')) &&
-      ((github.event_name == 'pull_request' && !github.event.pull_request.draft) ||
+      (needs.test-and-lint.result == 'success' ||
+      needs.reuse.outputs.native_verified == 'true' ||
+      needs.reuse.outputs.source_verified == 'true') &&
+      github.event.action != 'converted_to_draft' &&
+      ((github.event_name == 'pull_request' &&
+      (!github.event.pull_request.draft ||
+      (github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.pull_request.head.ref == 'work' &&
+      github.event.pull_request.base.ref == 'dev' &&
+      startsWith(github.event.pull_request.title, 'release: DeltaSol ') &&
+      endsWith(github.event.pull_request.title, ' TEST') &&
+      !endsWith(github.event.pull_request.title, ' BASIC TEST')))) ||
       (github.event_name == 'push' && github.ref == 'refs/heads/dev' &&
       startsWith(github.event.head_commit.message, 'release:')))
-    needs: [reuse, source-lint, validate-hassfest, validate-hacs]
+    needs: [reuse, source-lint, validate-hassfest, validate-hacs, test-and-lint]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     outputs:
@@ -396,6 +407,9 @@ jobs:
         run: |
           bash tests/qualify_phase.sh prepare
           bash tests/qualify_phase.sh communication
+      - name: Explain developer lifecycle scope
+        if: github.event_name == 'pull_request' && github.event.pull_request.draft
+        run: echo 'Draft full TEST validation — no qualification seal or publication.' >> "$GITHUB_STEP_SUMMARY"
       # Only integration ZIPs and provenance; never redistribute the vendor archive.
       - uses: actions/upload-artifact@v4
         with:
@@ -408,6 +422,8 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  # Full TEST Draft candidates exercise the same native semantic and persisted
+  # lifecycle journeys before Ready. No qualification receipt is issued in Draft.
   qualify-lifecycle:
     name: Exact packaged install, upgrade, restart and rollback
     needs: [reuse, qualify-package, test-and-lint]
@@ -515,13 +531,9 @@ jobs:
           B="$Q/performance/baseline"
           test -s "$B/performance-cold.json"
           test -s "$B/performance-restored.json"
-          comparison=complete
-          if jq -es 'any(.[]; .archive_status == "deadline_exceeded")' \
-            "$B/performance-cold.json" "$B/performance-restored.json" >/dev/null; then
-            comparison=predecessor_timeout_accepted
-            echo "Predecessor full archive deadline exceeded; owner-authorized TEST exception. No completion-cost comparison." >> "$GITHUB_STEP_SUMMARY"
-          fi
-          echo "archive_comparison=$comparison" >> "$GITHUB_OUTPUT"
+          jq -es 'length == 2 and all(.[]; .archive_status == "complete")' \
+            "$B/performance-cold.json" "$B/performance-restored.json" >/dev/null
+          echo "archive_comparison=complete" >> "$GITHUB_OUTPUT"
           cp "$Q/source-tree" "$Q/inputs.sha256" "$B/"
           echo "artifact_name=qualification-predecessor-performance-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@v4
@@ -592,21 +604,17 @@ jobs:
               )
               assert set(old["controls"]) <= set(new["controls"])
               assert new["archive_status"] == "complete", new
-              assert old["archive_status"] in ("complete", "deadline_exceeded"), old
+              assert old["archive_status"] == "complete", old
               comparison = {"phase": phase, "pacing": new["pacing"],
-                            "predecessor_archive_status": old["archive_status"],
-                            "predecessor_archive_timeout": old["archive_timeout"]}
+                            "predecessor_archive_status": old["archive_status"]}
               for stage in ("startup", "capture_ready", "archive", "initialized"):
                   comparison[stage] = {
                       "baseline": old[stage],
                       "candidate": new[stage],
-                      "reduction": (
-                          None if old["archive_status"] == "deadline_exceeded"
-                          and stage in ("archive", "initialized") else {
-                              key: 1 - new[stage][key] / value if value else None
-                              for key, value in old[stage].items()
-                          }
-                      ),
+                      "reduction": {
+                          key: 1 - new[stage][key] / value if value else None
+                          for key, value in old[stage].items()
+                      },
                   }
               if phase == "restored":
                   assert old["cadence"]["ids"] == new["cadence"]["ids"]
@@ -700,10 +708,7 @@ jobs:
           set -euo pipefail
           Q="$RUNNER_TEMP/deltasol-qualification"
           (cd "$Q" && sha256sum deltasol.zip > deltasol.zip.sha256)
-          case "$ARCHIVE_COMPARISON" in
-            complete|predecessor_timeout_accepted) ;;
-            *) exit 1 ;;
-          esac
+          test "$ARCHIVE_COMPARISON" = complete
           if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
             git fetch --no-tags origin "$PR_BASE" "$PR_HEAD"
             tree=$(git rev-parse HEAD^{tree})
@@ -927,10 +932,6 @@ jobs:
             RELEASE_NOTES="$(printf '%s\n\n%s' 'Basic Validation TEST: source regressions and exact package integrity passed. Full native Home Assistant lifecycle, comparative performance, upgrade/rollback execution and physical acceptance NOT RUN for this version. Install only for owner-authorized field testing; retain the preceding release for rollback.' "$RELEASE_NOTES")"
           elif [[ -z "$RELEASE_NOTES" ]]; then
             RELEASE_NOTES="Qualified DeltaSol $VERSION TEST. Isolated Home Assistant install, upgrade, restart and rollback passed; physical installation acceptance is separate."
-          fi
-
-          if [[ "$(jq -r '.archive_comparison // "complete"' "$Q/proof.json")" == predecessor_timeout_accepted ]]; then
-            RELEASE_NOTES="$(printf '%s\n\n%s' "$RELEASE_NOTES" 'TEST limitation: the published predecessor did not complete the full inventory scan within the comparison deadline. Owner accepted that baseline limitation for this TEST. Candidate lifecycle, communication and performance gates remain mandatory; complete predecessor archive timing comparison is unavailable. Physical acceptance remains separate.')"
           fi
 
           gh release create "$VERSION" "$PACKAGE" \

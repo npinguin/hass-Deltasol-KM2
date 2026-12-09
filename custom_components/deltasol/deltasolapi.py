@@ -10,6 +10,7 @@ import re
 from collections import namedtuple
 from contextlib import nullcontext
 from threading import RLock
+from time import monotonic
 
 import requests
 from homeassistant.exceptions import IntegrationError
@@ -21,7 +22,7 @@ from .parameters import (
     telemetry_parameter_candidates,
     temperature_binding,
 )
-from .vbus import VBusError
+from .vbus import VBusError, VBusGatewayError, VBusTransientError
 
 _LOGGER = logging.getLogger(__name__)
 HTTP_TIMEOUT = (5, 15)
@@ -57,6 +58,7 @@ class DeltasolApi:
         self.api_key = api_key
         self.product = None
         self.product_details = None
+        self._gateway_discovery = None
         self._http_lock = RLock()
         self._http_session = None
         self._http_closed = False
@@ -311,6 +313,7 @@ class DeltasolApi:
             return self.__parse_data(response)
         except IntegrationError:
             self.product = None
+            self._gateway_discovery = None
             raise
         except (
             RequestException,
@@ -323,6 +326,7 @@ class DeltasolApi:
             # Preserve the verified identity, but re-detect after communication
             # or malformed-response failure before accepting another snapshot.
             self.product = None
+            self._gateway_discovery = None
             raise IntegrationError("RESOL HTTP telemetry request failed") from None
 
     @property
@@ -336,9 +340,9 @@ class DeltasolApi:
         """The verified gateway transport policy, not measurement authority."""
         return self._parameters is not None and self._parameters.fresh_grants
 
-    def refresh_passive_connection(self):
+    def refresh_passive_connection(self, on_activity=None):
         if self._parameters:
-            self._parameters.refresh_passive_connection()
+            self._parameters.refresh_passive_connection(on_activity)
 
     def close_passive_connection(self):
         if self._parameters:
@@ -347,7 +351,7 @@ class DeltasolApi:
     def passive_broadcast_snapshot(self):
         """Observe the selected reader; never complete an active request."""
         if self.supports_parameter_access:
-            return self._parameters.broadcast_snapshot()
+            return self._parameters.broadcast_snapshot(include_routes=True)
         return None
 
     def begin_protocol_test(self):
@@ -412,6 +416,7 @@ class DeltasolApi:
         *,
         progressive=False,
         interrupt_on_failure=False,
+        bootstrap=False,
     ):
         """Expose the existing owner's read-only grant sequence to HA."""
         if not self.supports_parameter_access:
@@ -424,6 +429,7 @@ class DeltasolApi:
             scope,
             progressive=progressive,
             interrupt_on_failure=interrupt_on_failure,
+            bootstrap=bootstrap,
         )
         return result
 
@@ -567,60 +573,280 @@ class DeltasolApi:
                 telemetry, capability, kind, commands, reuse, passive, stop, result
             )
 
-    def fetch_data_km2(self):
-        """Use the existing KM2 batch RPC endpoints and per-poll login."""
+    def _km2_rpc(self, method, params, *, timeout=HTTP_TIMEOUT):
+        """Reuse the existing authenticated RPC envelope validation."""
         url = f"http://{self.host}:{self.port}/cgi-bin/resol-webservice"
+        payload = [{"id": "1", "jsonrpc": "2.0", "method": method, "params": params}]
+        try:
+            response = self._http_request("POST", url, json=payload, timeout=timeout)
+        except RequestException:
+            raise IntegrationError("RESOL HTTP request failed") from None
+        if response.status_code in (401, 403):
+            raise IntegrationError("RESOL HTTP authentication failed")
+        try:
+            response.raise_for_status()
+        except RequestException:
+            raise IntegrationError("RESOL HTTP request failed") from None
+        try:
+            rows = response.json()
+        except ValueError:
+            raise IntegrationError("RESOL HTTP response invalid") from None
+        if (
+            not isinstance(rows, list)
+            or len(rows) != 1
+            or not isinstance(rows[0], dict)
+        ):
+            raise IntegrationError("RESOL HTTP response invalid")
+        row = rows[0]
+        # Older KM2 firmware may omit optional envelope fields.
+        if ("id" in row and str(row["id"]) != "1") or (
+            "jsonrpc" in row and row["jsonrpc"] != "2.0"
+        ):
+            raise IntegrationError("RESOL HTTP response invalid")
+        if row.get("error") is not None:
+            raise IntegrationError(
+                "RESOL HTTP authentication failed"
+                if method == "login"
+                else "RESOL HTTP RPC request rejected"
+            )
+        if not isinstance(row.get("result"), dict):
+            raise IntegrationError("RESOL HTTP response invalid")
+        return row["result"]
 
-        def rpc(method, params):
-            payload = [
-                {"id": "1", "jsonrpc": "2.0", "method": method, "params": params}
-            ]
-            try:
-                response = self._http_request(
-                    "POST", url, json=payload, timeout=HTTP_TIMEOUT
-                )
-            except RequestException:
-                raise IntegrationError("RESOL HTTP request failed") from None
-            if response.status_code in (401, 403):
-                raise IntegrationError("RESOL HTTP authentication failed")
-            try:
-                response.raise_for_status()
-            except RequestException:
-                raise IntegrationError("RESOL HTTP request failed") from None
-            try:
-                rows = response.json()
-            except ValueError:
-                raise IntegrationError("RESOL HTTP response invalid") from None
-            if (
-                not isinstance(rows, list)
-                or len(rows) != 1
-                or not isinstance(rows[0], dict)
-            ):
-                raise IntegrationError("RESOL HTTP response invalid")
-            row = rows[0]
-            # Older KM2 firmware may omit optional envelope fields.
-            if ("id" in row and str(row["id"]) != "1") or (
-                "jsonrpc" in row and row["jsonrpc"] != "2.0"
-            ):
-                raise IntegrationError("RESOL HTTP response invalid")
-            if row.get("error") is not None:
-                raise IntegrationError(
-                    "RESOL HTTP authentication failed"
-                    if method == "login"
-                    else "RESOL HTTP RPC request rejected"
-                )
-            if not isinstance(row.get("result"), dict):
-                raise IntegrationError("RESOL HTTP response invalid")
-            return row["result"]
-
+    def _km2_login(self, *, timeout=HTTP_TIMEOUT):
         if not self.username or not self.password:
             raise IntegrationError("RESOL HTTP authentication failed")
-        auth_id = rpc(
-            "login", {"username": self.username, "password": self.password}
+        auth_id = self._km2_rpc(
+            "login",
+            {"username": self.username, "password": self.password},
+            timeout=timeout,
         ).get("authId")
         if not isinstance(auth_id, str) or not auth_id:
             raise IntegrationError("RESOL HTTP authentication failed")
-        return rpc("dataGetCurrentData", {"authId": auth_id})
+        return auth_id
+
+    @property
+    def supports_gateway_discovery(self):
+        """Probe only documented gateway-specific discovery contracts."""
+        return (
+            self.product == "km2"
+            and (self.product_details or {}).get("version") == "2.0.8"
+        ) or (self.product == "dl3" and self._parameters is not None)
+
+    def _gateway_revision(self):
+        details = self.product_details or {}
+        return (
+            self.product,
+            details.get("serial"),
+            details.get("version"),
+            details.get("build"),
+        )
+
+    @staticmethod
+    def _pending_dl3_channels(result):
+        observed = result.get("channel_observations", {})
+        return [
+            channel
+            for channel in result.get("channels", ())
+            if str(channel) not in observed
+            or (
+                observed[str(channel)]["status"]
+                in ("unavailable", "selected_no_traffic")
+                and observed[str(channel)]["attempts"] < 3
+            )
+        ]
+
+    @property
+    def gateway_discovery_pending(self):
+        if not self.supports_gateway_discovery:
+            return False
+        observation = self._gateway_discovery
+        if observation is None or observation[0] != self._gateway_revision():
+            return True
+        _, result, attempts, retry_at = observation
+        if self.product == "dl3" and result["status"] == "observed":
+            return monotonic() >= retry_at and bool(self._pending_dl3_channels(result))
+        retryable = ("partial", "unavailable")
+        if self.product == "km2":
+            # Preserve the existing bounded optional RPC recovery policy.
+            retryable += (
+                "authentication_denied",
+                "command_rejected",
+                "invalid_response",
+            )
+        return (
+            result["status"] in retryable and attempts < 3 and monotonic() >= retry_at
+        )
+
+    @property
+    def gateway_discovery(self):
+        """Sanitized evidence from this verified gateway revision, never authority."""
+        observation = self._gateway_discovery
+        if self.product is None:
+            return {"status": "identity_unavailable"}
+        if not self.supports_gateway_discovery:
+            return {"status": "unsupported_or_unverified"}
+        if observation is None or observation[0] != self._gateway_revision():
+            return {"status": "not_probed"}
+        result = observation[1]
+        if self.product == "dl3":
+            firmware = (self.product_details or {}).get("version")
+            return {
+                "status": result["status"],
+                "product": self.product,
+                "firmware": firmware
+                if isinstance(firmware, str)
+                and re.fullmatch(r"[0-9]{1,5}(\.[0-9]{1,5}){0,4}", firmware)
+                else None,
+                "channels": result.get("channels"),
+                "channel_evidence": (
+                    "dl3_command_list" if "channels" in result else None
+                ),
+                "observed_at": result.get("observed_at"),
+                "channel_observations": {
+                    channel: {
+                        **record,
+                        "routes": [dict(route) for route in record.get("routes", ())],
+                    }
+                    for channel, record in result.get(
+                        "channel_observations", {}
+                    ).items()
+                },
+            }
+        return {
+            "status": result["status"],
+            "product": self.product,
+            "firmware": "2.0.8",
+            "specification_revision_known": result.get("vsf_cache_id") is not None,
+            "licensed_features": dict(result.get("licensed_features", {})),
+        }
+
+    def discover_gateway_capabilities(self):
+        """One optional bootstrap read on the existing HTTP owner, no polling."""
+        # Optional discovery must never queue behind a live poll or command.
+        if not self._http_lock.acquire(blocking=False):
+            return
+        try:
+            if self._http_closed or not self.gateway_discovery_pending:
+                return
+            revision = self._gateway_revision()
+            observation = self._gateway_discovery
+            attempts = (
+                observation[2] + 1
+                if observation is not None and observation[0] == revision
+                else 1
+            )
+            result = {"status": "unavailable"}
+            if self.product == "dl3":
+                if (
+                    observation is not None
+                    and observation[0] == revision
+                    and observation[1]["status"] == "observed"
+                ):
+                    result = dict(observation[1])
+                    records = dict(result.get("channel_observations", {}))
+                    # Finish each first turn before retrying quiet or failed ones.
+                    channel = min(
+                        self._pending_dl3_channels(result),
+                        key=lambda candidate: (
+                            records.get(str(candidate), {}).get("attempts", 0),
+                            candidate,
+                        ),
+                    )
+                    record = {"status": "unavailable"}
+                    try:
+                        record = self._parameters.gateway_channel(channel)
+                    except (OSError, VBusTransientError):
+                        pass
+                    except VBusGatewayError as error:
+                        record["status"] = error.status
+                    except VBusError:
+                        record["status"] = "invalid_response"
+                    records[str(channel)] = {
+                        **record,
+                        "attempts": records.get(str(channel), {}).get("attempts", 0)
+                        + 1,
+                        "observed_at": datetime.datetime.now(datetime.UTC).isoformat(),
+                    }
+                    result["channel_observations"] = records
+                    self._gateway_discovery = (
+                        revision,
+                        result,
+                        observation[2],
+                        monotonic() + 60,
+                    )
+                    return
+                try:
+                    channels = self._parameters.gateway_channels()
+                except (OSError, VBusTransientError):
+                    pass
+                except VBusGatewayError as error:
+                    result["status"] = error.status
+                except VBusError:
+                    result["status"] = "invalid_response"
+                else:
+                    result = {
+                        "status": "observed",
+                        "channels": list(channels),
+                        "observed_at": datetime.datetime.now(datetime.UTC).isoformat(),
+                    }
+                self._gateway_discovery = (
+                    revision,
+                    result,
+                    attempts,
+                    monotonic() + 60 * attempts,
+                )
+                return
+            try:
+                # The optional RPCs must not inherit the ordinary poll timeout.
+                timeout = (1, 2)
+                auth = {"authId": self._km2_login(timeout=timeout)}
+                state = self._km2_rpc("deviceGetState", auth, timeout=timeout)
+                serial = state.get("serial")
+                if type(serial) not in (str, int) or str(serial) != revision[1]:
+                    result["status"] = "identity_unconfirmed"
+                else:
+                    cache_id = state.get("vsf1CacheId")
+                    if type(cache_id) in (str, int) and re.fullmatch(
+                        r"[A-Za-z0-9._-]{1,64}", str(cache_id)
+                    ):
+                        result["vsf_cache_id"] = str(cache_id)
+                    result["status"] = "partial"
+                    features = self._km2_rpc(
+                        "licensesGetFeatures", auth, timeout=timeout
+                    )
+                    result["licensed_features"] = {
+                        name: features.get(f"de.resol.{name}")
+                        if type(features.get(f"de.resol.{name}")) is bool
+                        else None
+                        for name in ("modbus", "bacnet", "logging", "vpn", "vbus2")
+                    }
+                    if result.get("vsf_cache_id") is not None and all(
+                        value is not None
+                        for value in result["licensed_features"].values()
+                    ):
+                        result["status"] = "observed"
+            except IntegrationError as error:
+                # Only integration-defined outcomes leave the RPC boundary.
+                # Preserve positive partial evidence and the existing retry budget.
+                result["status"] = {
+                    "RESOL HTTP authentication failed": "authentication_denied",
+                    "RESOL HTTP RPC request rejected": "command_rejected",
+                    "RESOL HTTP response invalid": "invalid_response",
+                }.get(str(error), result["status"])
+            self._gateway_discovery = (
+                revision,
+                result,
+                attempts,
+                monotonic() + 60 * attempts,
+            )
+        finally:
+            self._http_lock.release()
+
+    def fetch_data_km2(self):
+        """Use the existing KM2 batch RPC endpoints and per-poll login."""
+        auth_id = self._km2_login()
+        return self._km2_rpc("dataGetCurrentData", {"authId": auth_id})
 
     def fetch_data_dlx(self):
         _LOGGER.debug("Retrieving data from dlx")

@@ -7,7 +7,7 @@ from hashlib import sha256
 from math import isfinite
 from types import SimpleNamespace
 
-from .configuration import capability_device_key
+from .configuration import ActorReferences, capability_device_key
 from .const import CONF_VBUS_PASSWORD, DOMAIN
 from .discovery import compare_captures
 from .parameters import (
@@ -17,6 +17,7 @@ from .parameters import (
     find_profile,
     http_field_identity,
     module_source_status,
+    profile_group_for_device,
     telemetry_parameter_candidates,
     temperature_binding,
     temperature_proxy_codec_proven,
@@ -52,6 +53,593 @@ def module_presence(current, historical):
             inventory, previous, controller, address
         )
         for address in sorted(addresses)
+    }
+
+
+def native_source_inventory(telemetry):
+    """Reconcile exact HTTP and wire routes; never promote wire sample authority."""
+    serial = (telemetry.api.product_details or {}).get("serial")
+    if not serial:
+        return []
+    current = telemetry.observed_inventory if telemetry.last_update_success else {}
+    historical = device_inventory(telemetry.historical_data)
+    groups = {}
+    for inventory, live in ((historical, False), (current, True)):
+        for device, keys in inventory.items():
+            if device.serial != serial:
+                continue
+            row = groups.setdefault(
+                (device.channel, device.address),
+                {"live": {}, "historical": {}, "wire": {}},
+            )
+            row["live" if live else "historical"][device] = set(keys)
+
+    def add_wire(channel, route, evidence):
+        if type(channel) is not int or not 0 <= channel <= 255:
+            return
+        try:
+            address, destination, protocol, command = (
+                int(route[field], 16)
+                for field in (
+                    "source_address",
+                    "destination_address",
+                    "protocol",
+                    "command",
+                )
+            )
+        except (KeyError, TypeError, ValueError):
+            return
+        if protocol not in (0x10, 0x20, 0x30, 0x31) or not all(
+            0 <= value <= 0xFFFF for value in (address, destination, command)
+        ):
+            return
+        row = groups.setdefault(
+            (channel, address), {"live": {}, "historical": {}, "wire": {}}
+        )
+        row["wire"][(destination, protocol, command)] = evidence
+
+    if telemetry.last_update_success:
+        gateway = getattr(telemetry.api, "gateway_discovery", {}) or {}
+        if gateway.get("product") == "dl3" and gateway.get("status") == "observed":
+            samples = gateway.get("channel_observations", {})
+            for channel in gateway.get("channels") or ():
+                sample = samples.get(str(channel), {})
+                if sample.get("status") != "traffic_observed":
+                    continue
+                for route in sample.get("routes", ()):
+                    add_wire(
+                        channel,
+                        route,
+                        {
+                            "source": "selected_dl3_channel",
+                            "observed_at": sample.get("observed_at"),
+                        },
+                    )
+        else:
+            passive = getattr(telemetry, "passive_observation", {})
+            if passive.get("channel_evidence") == "default_data_mode":
+                for route in passive.get("topology", ()):
+                    if route.get("channel") != passive.get("channel"):
+                        continue
+                    add_wire(
+                        route["channel"],
+                        route,
+                        {
+                            "source": passive.get("source"),
+                            "evidence": route.get("evidence"),
+                            "receipt_age_at_comparison_seconds": route.get(
+                                "receipt_age_seconds"
+                            ),
+                        },
+                    )
+    result = []
+    for (channel, address), group in sorted(groups.items()):
+        live = group["live"]
+        keys = set().union(*live.values()) if live else set()
+        eligible = keys - telemetry.stale_http_keys - telemetry.unobserved_module_keys
+        routes = {}
+        for role, sources in (("historical", group["historical"]), ("live", live)):
+            for device, source_keys in sources.items():
+                for key in source_keys:
+                    endpoint = (
+                        (telemetry.data or {}).get(key)
+                        if role == "live"
+                        else (telemetry.historical_data or {}).get(key)
+                    )
+                    identity = http_field_identity(key, endpoint) if endpoint else None
+                    if identity is None or identity[0] != device:
+                        continue
+                    destination, protocol, command, _field = identity[1]
+                    route = routes.setdefault(
+                        (destination, protocol, command),
+                        {"historical": set(), "live": set()},
+                    )
+                    route[role].add(key)
+        for route_key in group["wire"]:
+            routes.setdefault(route_key, {"historical": set(), "live": set()})
+        result.append(
+            {
+                "channel": f"0x{channel:02X}",
+                "address": f"0x{address:04X}",
+                "status": (
+                    "ambiguous"
+                    if len(live) > 1
+                    else "source_observed"
+                    if eligible
+                    else "reported_not_fresh"
+                    if live
+                    else "previously_observed_unavailable"
+                    if group["historical"]
+                    else "wire_only"
+                ),
+                "reported_fields": len(keys),
+                "wire_route_count": len(group["wire"]),
+                "eligible_current_fields": len(eligible) if len(live) == 1 else 0,
+                "routes": [
+                    {
+                        "destination_address": f"0x{destination:04X}",
+                        "protocol": f"0x{protocol:02X}",
+                        "command": f"0x{command:04X}",
+                        "status": (
+                            "ambiguous"
+                            if len(live) > 1 and route["live"]
+                            else "source_observed"
+                            if route["live"] & eligible
+                            else "reported_not_fresh"
+                            if route["live"]
+                            else "previously_observed_unavailable"
+                            if route["historical"]
+                            else "wire_only"
+                        ),
+                        "wire_evidence": group["wire"].get(
+                            (destination, protocol, command)
+                        ),
+                        "reported_fields": len(route["live"]),
+                        "eligible_current_fields": (
+                            len(route["live"] & eligible) if len(live) == 1 else 0
+                        ),
+                    }
+                    for (destination, protocol, command), route in sorted(
+                        routes.items()
+                    )
+                ],
+            }
+        )
+    return result
+
+
+def controller_discovery_summary(runtime, target):
+    """Project existing native hardware evidence; do not discover or grant."""
+    telemetry = runtime.coordinator
+    inventory = telemetry.observed_inventory if telemetry.last_update_success else {}
+    profile, controller = find_profile(inventory)
+    relay = runtime.vbus_coordinator
+    snapshot = relay.data if relay else None
+    if controller != target or controller is None or profile is None:
+        return {"status": "controller_unavailable"}
+    current = bool(
+        snapshot
+        and relay.last_update_success
+        and snapshot.controller == controller
+        and snapshot.profile == profile
+    )
+    protocol_capability = (
+        snapshot.protocol_capability
+        if current and snapshot.changeset == profile.configuration_changeset
+        else None
+    )
+    flags, stamp = protocol_capability or (None, None)
+    # Only the existing writer's 0x08 BVT flag has a verified meaning here.
+    # Raw remaining bits are evidence, not inferred capability names.
+    valid_flags = type(flags) is int and -(2**31) <= flags < 2**31
+    protocol = {
+        "parameter_protocol": "0x20" if current else None,
+        "status": (
+            "observed"
+            if valid_flags
+            else "no_response"
+            if protocol_capability is not None and flags is None
+            else "invalid_response"
+            if protocol_capability is not None
+            else "not_confirmed"
+        ),
+        "flags": f"0x{flags & 0xFFFFFFFF:08X}" if valid_flags else None,
+        "bulk_transactions_advertised": bool(flags & 0x08) if valid_flags else None,
+        "observed_at": stamp.isoformat() if stamp is not None else None,
+    }
+    previous = device_inventory(telemetry.historical_data)
+    source_status = {
+        group.key: module_source_status(inventory, previous, controller, group.address)
+        for group in profile.groups
+    }
+    # Existing semantic identity map is the sole meaning of a reported I/O.
+    # A missing property is unconfirmed, not necessarily physically absent.
+    observed_io = {group.address: {} for group in profile.groups}
+    for key, identity in telemetry.capability_identities.items():
+        if key not in (telemetry.data or {}) or key in telemetry.unobserved_module_keys:
+            continue
+        for address, properties in observed_io.items():
+            prefix = controller.key_for_address(address) + "/"
+            if not identity.startswith(prefix):
+                continue
+            name = identity.removeprefix(prefix)
+            if name.startswith(("input/", "output/")):
+                quality = (
+                    "reported_cached"
+                    if key in telemetry.stale_http_keys
+                    else "reported_current"
+                )
+                if properties.get(name) != "reported_current":
+                    properties[name] = quality
+
+    def read_evidence(row, index, lower, upper):
+        if row is None:
+            return "not_confirmed", None
+        if row.index is not None and row.index != index:
+            return "layout_mismatch", None
+        if row.status != "read":
+            return row.status, None
+        if row.index != index:
+            return "layout_mismatch", None
+        if type(row.value) is not int or not lower <= row.value <= upper:
+            return "invalid_value", None
+        return "read", row.value
+
+    output_registry = {}
+    exact_layout = current and snapshot.changeset == profile.configuration_changeset
+    if profile.native_output_registry:
+        for slot, (
+            name,
+            index,
+            group_key,
+            port,
+        ) in profile.native_output_registry().items():
+            evidence = snapshot.output_roles.get(slot) if exact_layout else None
+            row, stamp = evidence or (None, None)
+            status, raw = read_evidence(row, index, 0, 0xFFFF)
+            valid = raw is not None
+            assigned = ActorReferences.assigned_role(raw)
+            group = next(
+                (group for group in profile.groups if group.key == group_key), None
+            )
+            output_registry[slot] = {
+                "parameter": name,
+                "index": index,
+                "status": status,
+                "raw_role": raw,
+                "assignment_status": (
+                    "assigned_role"
+                    if assigned
+                    else "role_unclassified"
+                    if valid
+                    else "not_confirmed"
+                ),
+                "role": raw & 0xFF if assigned else None,
+                "instance": raw >> 8 if assigned else None,
+                "observed_at": stamp.isoformat() if stamp else None,
+                "physical_group": group_key,
+                "physical_port": port,
+                "physical_address": f"0x{group.address:04X}" if group else None,
+                "source_status": (
+                    source_status[group_key]
+                    if group
+                    else "virtual_slot"
+                    if slot.startswith("virtual/")
+                    else "mapping_unconfirmed"
+                ),
+            }
+
+    input_registry = {}
+    input_catalog_status = (
+        snapshot.input_catalog_status if exact_layout else "not_confirmed"
+    )
+    if exact_layout:
+        for name, (
+            slot,
+            index,
+            physical,
+            kind,
+            options,
+        ) in snapshot.input_layout.items():
+            entry = input_registry.setdefault(
+                slot,
+                {
+                    "source_status": (
+                        "virtual_slot"
+                        if slot.startswith("virtual/")
+                        else "mapping_unconfirmed"
+                    ),
+                    "physical_group": None,
+                    "physical_port": None,
+                    "definitions": {},
+                },
+            )
+            if physical is not None:
+                group, port = physical
+                entry["physical_group"] = group
+                entry["physical_port"] = port
+                entry["source_status"] = source_status[group]
+            evidence = snapshot.input_roles.get(name)
+            row, stamp = evidence or (None, None)
+            lower, upper = (
+                (0, 1) if name.endswith("_Moeglich") else (-(2**31), 2**31 - 1)
+            )
+            status, raw = read_evidence(row, index, lower, upper)
+            decoded = options.get(raw) if options is not None else None
+            entry["definitions"][name] = {
+                "index": index,
+                "type": kind,
+                "status": (
+                    "catalog_declared" if options is None and row is None else status
+                ),
+                "raw_value": raw,
+                "decoded_value": decoded,
+                "configured_type": decoded if name.endswith("_Type") else None,
+                "type_status": (
+                    "configured_type_observed"
+                    if name.endswith("_Type") and decoded is not None
+                    else "type_unclassified"
+                    if name.endswith("_Type") and raw is not None
+                    else "not_confirmed"
+                ),
+                "availability_status": (
+                    decoded if name.endswith("_Moeglich") else None
+                ),
+                "observed_at": stamp.isoformat() if stamp else None,
+                "evidence": (
+                    "historical"
+                    if input_catalog_status != "catalog_verified" and evidence
+                    else "catalog_verified"
+                    if input_catalog_status == "catalog_verified"
+                    else "catalog_unavailable"
+                ),
+            }
+
+    def group_details(group):
+        source = source_status[group.key]
+        limits, declared = (
+            profile.hardware_layout(group.address, len(group.indices))
+            if profile.hardware_layout
+            else ({}, {})
+        )
+        properties = observed_io[group.address] if source == "source_observed" else {}
+        ports = {
+            name: {"declared_kind": kind, "properties": {}}
+            for name, kind in declared.items()
+        }
+        for name, quality in properties.items():
+            port, _, field = name.rpartition("/")
+            ports.setdefault(port, {"declared_kind": None, "properties": {}})[
+                "properties"
+            ][field] = quality
+        if current and source == "source_observed":
+            for uid, cap in snapshot.capabilities.items():
+                if (
+                    cap.group != group
+                    or cap.controller != controller
+                    or cap.changeset != snapshot.changeset
+                    or not cap.matches(inventory)
+                ):
+                    continue
+                port = f"output/R{cap.number}"
+                if port not in ports:
+                    continue
+                observed_at = snapshot.observation_times.get(uid, snapshot.observed_at)
+                ports[port]["relay_configuration"] = {
+                    "status": "observed" if observed_at else "timestamp_unconfirmed",
+                    "observed_at": observed_at.isoformat() if observed_at else None,
+                    "speed_control": cap.speed_control,
+                    "registration_source": cap.registration_source,
+                }
+        for slot, record in output_registry.items():
+            if record["physical_group"] == group.key:
+                port = ports.get(record["physical_port"])
+                if port is not None:
+                    port["native_output_slot"] = slot
+        for slot, record in input_registry.items():
+            if record["physical_group"] == group.key:
+                port = ports.get(record["physical_port"])
+                if port is not None:
+                    port["native_input_slot"] = slot
+        for port in ports.values():
+            port["observation_status"] = (
+                "source_unavailable"
+                if source != "source_observed"
+                else "reported_current"
+                if "reported_current" in port["properties"].values()
+                else "reported_cached"
+                if port["properties"]
+                else "configuration_observed"
+                if port.get("relay_configuration", {}).get("status") == "observed"
+                else "configuration_timestamp_unconfirmed"
+                if "relay_configuration" in port
+                else "not_confirmed"
+            )
+        return {
+            "address": f"0x{group.address:04X}",
+            "source_status": source,
+            "registration_status": (
+                snapshot.group_status.get(group.key, "not_confirmed")
+                if current and source == "source_observed"
+                else "not_confirmed"
+            ),
+            "relay_slots": len(group.indices),
+            "profile_port_limits": limits,
+            "reported_io_properties": properties,
+            "ports": ports,
+            "virtual_port_inventory": (
+                virtual_status if group.address == profile.address else None
+            ),
+            "registration_evidence": {
+                name: {
+                    "status": observation.status,
+                    "index": observation.index,
+                    "value": observation.value,
+                }
+                for name, observation in (
+                    snapshot.module_flags.get(group.key, {}).items()
+                    if current and source == "source_observed"
+                    else ()
+                )
+            },
+        }
+
+    # Registry slots do not imply physical addresses or supported control groups.
+    module_registry = {}
+    for slot, expected_flags in profile.module_registry.items():
+        group = next((group for group in profile.groups if group.key == slot), None)
+        observed = snapshot.module_flags.get(slot, {}) if exact_layout else {}
+        stamp = snapshot.module_flag_times.get(slot) if exact_layout else None
+        flags = {}
+        for name, index in expected_flags:
+            status, value = read_evidence(observed.get(name), index, 0, 1)
+            flags[name] = {"index": index, "status": status, "value": value}
+        module_registry[slot] = {
+            "physical_address": f"0x{group.address:04X}" if group else None,
+            "source_status": source_status[group.key]
+            if group
+            else "mapping_unconfirmed",
+            "observed_at": stamp.isoformat() if stamp else None,
+            "flags": flags,
+        }
+
+    def coverage(expected, records):
+        """Count actual dated attempts, never declarations or retained authority."""
+        attempted = [
+            status
+            for status, stamp in records
+            if stamp is not None and status not in ("not_confirmed", "catalog_declared")
+        ]
+        read = attempted.count("read")
+        return {
+            "expected": expected,
+            "attempted": len(attempted),
+            "read": read,
+            "unresolved": len(attempted) - read,
+            "pending": (
+                max(0, expected - len(attempted)) if expected is not None else None
+            ),
+        }
+
+    module_coverage = coverage(
+        sum(len(flags) for flags in profile.module_registry.values()),
+        (
+            (flag["status"], record["observed_at"])
+            for record in module_registry.values()
+            for flag in record["flags"].values()
+        ),
+    )
+    output_coverage = coverage(
+        len(output_registry),
+        (
+            (record["status"], record["observed_at"])
+            for record in output_registry.values()
+        ),
+    )
+    verified_input = exact_layout and input_catalog_status == "catalog_verified"
+    input_layout = snapshot.input_layout if verified_input else {}
+    input_coverage = coverage(
+        profile.native_input_read_count,
+        (
+            (definition["status"], definition["observed_at"])
+            for entry in input_registry.values()
+            for name, definition in entry["definitions"].items()
+            if name in input_layout and input_layout[name][4] is not None
+        ),
+    )
+    input_coverage.update(
+        definitions_expected=profile.native_input_definition_count,
+        definitions_verified=len(input_layout),
+        read_candidates_verified=sum(
+            row[4] is not None for row in input_layout.values()
+        ),
+    )
+    complete_input_layout = (
+        verified_input
+        and input_coverage["definitions_expected"]
+        == input_coverage["definitions_verified"]
+        and input_coverage["expected"] == input_coverage["read_candidates_verified"]
+    )
+    registries = (module_coverage, output_coverage, input_coverage)
+    registry_status = (
+        "not_confirmed"
+        if not exact_layout or input_coverage["expected"] is None
+        else "partial"
+        if (
+            not complete_input_layout
+            or any(row["expected"] != row["attempted"] for row in registries)
+        )
+        else "unresolved"
+        if any(row["unresolved"] for row in registries)
+        else "observed"
+    )
+
+    # Virtual ports are controller-owned native slots, not physical devices.
+    # Derive their status from the same registry observations and catalogue
+    # coverage; an incomplete catalogue cannot establish complete inventory.
+    virtual_records = [
+        record
+        for slot, record in output_registry.items()
+        if slot.startswith("virtual/")
+    ]
+    virtual_records.extend(
+        input_registry[row[0]]["definitions"][name]
+        for name, row in input_layout.items()
+        if row[0].startswith("virtual/") and row[4] is not None
+    )
+    virtual = coverage(
+        len(virtual_records),
+        ((record["status"], record["observed_at"]) for record in virtual_records),
+    )
+    virtual_status = (
+        "not_confirmed"
+        if not exact_layout or not virtual["attempted"]
+        else "partial"
+        if not complete_input_layout or virtual["pending"]
+        else "unresolved"
+        if virtual["unresolved"]
+        else "observed"
+    )
+
+    return {
+        "status": (
+            "snapshot_observed"
+            if current and not snapshot.incomplete
+            else "partial"
+            if current
+            else "registration_unconfirmed"
+        ),
+        "profile": profile.name,
+        "profile_status": (
+            "verified_layout"
+            if current and snapshot.changeset == profile.configuration_changeset
+            else "not_confirmed"
+        ),
+        "channel": f"0x{controller.channel:02X}",
+        "address": f"0x{controller.address:04X}",
+        "changeset": (
+            f"{snapshot.changeset & 0xFFFFFFFF:08X}"
+            if current and snapshot.changeset is not None
+            else None
+        ),
+        "observed_at": (
+            snapshot.observed_at.isoformat()
+            if current and snapshot.observed_at is not None
+            else None
+        ),
+        "selector_coverage": snapshot.selector_coverage if current else {},
+        "hardware_coverage": {
+            "status": registry_status,
+            "modules": module_coverage,
+            "outputs": output_coverage,
+            "inputs": input_coverage,
+        },
+        "protocol_capability": protocol,
+        "module_registry": module_registry,
+        "output_registry": output_registry,
+        "input_catalog_status": input_catalog_status,
+        "input_registry": input_registry,
+        "groups": {group.key: group_details(group) for group in profile.groups},
     }
 
 
@@ -125,6 +713,8 @@ def http_communication_summary(telemetry):
         "average_duration_seconds": (
             round(stats["total_duration_seconds"] / completed, 3) if completed else None
         ),
+        "gateway_discovery": telemetry.api.gateway_discovery,
+        "native_source_inventory": native_source_inventory(telemetry),
         "reported_field_count": len(telemetry.data or {}),
         "unobserved_module_field_count": len(telemetry.unobserved_module_keys),
         "module_presence": module_presence(
@@ -420,6 +1010,7 @@ def snapshot_telemetry(telemetry):
         last_update_success=telemetry.last_update_success,
         telemetry_observations=dict(telemetry.telemetry_observations),
         fallback_keys=frozenset(telemetry.fallback_keys),
+        passive_keys=frozenset(getattr(telemetry, "passive_keys", ())),
         stale_http_keys=frozenset(telemetry.stale_http_keys),
         http_packet_times=dict(telemetry.http_packet_times),
         equivalent_sensor_routes=dict(telemetry.equivalent_sensor_routes),
@@ -492,8 +1083,9 @@ def telemetry_field_inventory(telemetry, discovery, capture, catalogue_identity)
             )
             continue
         fallback = key in telemetry.fallback_keys and previous is not None
+        passive = key in getattr(telemetry, "passive_keys", ()) and previous is not None
         stale = key in telemetry.stale_http_keys
-        observed = previous if fallback else endpoint
+        observed = previous if fallback or passive else endpoint
         value = observed.value
         unit = observed.unit
         if isinstance(unit, str) and unit.casefold() in ("ω", "ohm", "ohms"):
@@ -554,6 +1146,8 @@ def telemetry_field_inventory(telemetry, discovery, capture, catalogue_identity)
                 else "module_not_observed"
                 if presence == "not_observed"
                 or key in getattr(telemetry, "unobserved_module_keys", ())
+                else "vbus_passive"
+                if passive
                 else "vbus_fallback"
                 if fallback
                 else "http_stale"
@@ -922,11 +1516,7 @@ async def async_get_config_entry_diagnostics(hass, entry):
     for device, keys in sorted(
         inventory.items(), key=lambda item: (item[0].channel, item[0].address)
     ):
-        group = (
-            next((g for g in profile.groups if g.address == device.address), None)
-            if profile
-            else None
-        )
+        group = profile_group_for_device(profile, controller, inventory, device)
         devices.append(
             {
                 "channel": f"{device.channel:02X}",
@@ -1088,6 +1678,7 @@ async def async_get_config_entry_diagnostics(hass, entry):
             if api.product in ("km2", "dl2plus", "dl2", "dl3")
             else None,
             "firmware": safe_version((api.product_details or {}).get("version")),
+            "discovery": api.gateway_discovery,
         },
         "telemetry": {
             "available": telemetry.last_update_success,
@@ -1109,6 +1700,7 @@ async def async_get_config_entry_diagnostics(hass, entry):
             if telemetry.last_update_success
             else 0,
             "fallback_field_count": len(telemetry.fallback_keys),
+            "passive_field_count": len(getattr(telemetry, "passive_keys", ())),
             "missing_sensor_count": len(
                 telemetry.telemetry_observations.keys() - (telemetry.data or {}).keys()
             )
