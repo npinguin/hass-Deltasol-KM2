@@ -9207,7 +9207,11 @@ async def native_temperature_fallback(hass, entry, registry):
         await hass.async_block_till_done()
         assert float(hass.states.get(entity).state) == 39
         alias = registry.async_get(historical.entity_id)
-        assert alias.hidden_by == er.RegistryEntryHider.INTEGRATION
+        assert alias.hidden_by is None
+        assert alias.options["deltasol"]["canonical_alias_of"] == (
+            registry.async_get(entity).unique_id
+        )
+        assert not alias.options["deltasol"].get("canonical_hidden")
         assert alias.disabled_by is None and alias.name == "Historical input"
         assert alias.device_id == historical.device_id == old_transport.id
         assert dr.async_get(hass).async_get(old_transport.id)
@@ -9254,10 +9258,8 @@ async def native_temperature_fallback(hass, entry, registry):
         assert hass.states.get(entity).attributes["source"] == "http"
         assert float(hass.states.get(alias.entity_id).state) == 40
         assert hass.states.get(alias.entity_id).attributes["source"] == "http"
-        assert (
-            registry.async_get(alias.entity_id).hidden_by
-            == er.RegistryEntryHider.INTEGRATION
-        )
+        assert registry.async_get(alias.entity_id).hidden_by is None
+        assert registry.async_get(alias.entity_id).name == "Historical input"
         before = Peer.module_temperature_reads
         await relay.async_refresh()
         assert Peer.module_temperature_reads == before

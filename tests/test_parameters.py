@@ -6695,6 +6695,69 @@ class ParameterTests(unittest.TestCase):
         self.assertEqual(next(iter(recovered.values())).setting, second)
         self.session.write_verified.assert_not_called()
 
+    def test_arrangement_activity_prunes_actual_bx_plus_type_layout(self):
+        profile = parameters.PROFILES[0]
+        self.session.read.return_value = profile.configuration_changeset
+        inventory = parameters.device_inventory(telemetry())
+        controller = parameters.find_device(inventory, profile.address)
+
+        for slot in (3, 4):
+            root = f"Anlage_Wf{slot}"
+            name = root + "_Aktiviert_Modus"
+            variants = tuple(
+                setting
+                for setting in bx_plus.BX_PLUS_ACTIVITY_SETTINGS
+                if setting.name == name
+            )
+            expected = {
+                key: index
+                for setting in variants
+                for key, index in setting.expected.items()
+            }
+            self.assertGreater(len(expected), parameters.SETTINGS_PER_GRANT)
+            self.values.update({key: (index, 0) for key, index in expected.items()})
+            for kind in (1, 2, 3):
+                with self.subTest(slot=slot, kind=kind):
+                    selector = root + "_Type"
+                    self.values[selector] = (expected[selector], kind)
+                    self.values[name] = (expected[name], 1)
+                    self.session.read_parameter_observations.reset_mock()
+                    full = parameters._read_settings(
+                        self.session,
+                        profile,
+                        profile.configuration_changeset,
+                        variants,
+                        controller,
+                        inventory,
+                    )
+                    before = sum(
+                        len(call.args[1])
+                        for call in self.session.read_parameter_observations.call_args_list
+                    )
+                    self.session.read_parameter_observations.reset_mock()
+                    reduced = parameters._read_settings(
+                        self.session,
+                        profile,
+                        profile.configuration_changeset,
+                        variants,
+                        controller,
+                        inventory,
+                        reasons={},
+                    )
+                    after = sum(
+                        len(call.args[1])
+                        for call in self.session.read_parameter_observations.call_args_list
+                    )
+                    self.assertEqual(full, reduced)
+                    self.assertEqual(len(reduced), 1)
+                    self.assertLess(after, before)
+                    print(
+                        f"NATIVE_ACTIVITY_LAYOUT {root} type={kind} "
+                        f"semantic_names_before={before} after={after}",
+                        flush=True,
+                    )
+        self.session.write_verified.assert_not_called()
+
     def test_shared_property_dependencies_fill_existing_grant(self):
         c = parameters_configuration
         shared = tuple(c.Dependency(f"Shared_{i}", 400 + i, (1,)) for i in range(19))
