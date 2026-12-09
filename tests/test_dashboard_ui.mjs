@@ -270,6 +270,7 @@ test("Diagnostics distinguishes completed VBus attempts from applied timing",()=
   asset.capabilities.push({entity_id:"sensor.bus",depth:"diagnostics",section:"diagnostics",kind:"sensor",role:"vbus_communication"},{entity_id:"sensor.calibration",depth:"diagnostics",section:"diagnostics",kind:"sensor",role:"vbus_performance"});
   p._hass.states["sensor.bus"]={state:"connected",attributes:{effective_timing:{communication_load:{observed_percent:18,target_percent:50,maximum_percent:50,benchmark_percent:2.26},operational_target_seconds:24,coordinator_refresh_seconds:5}}};
   p._hass.states["sensor.calibration"]={state:"idle",attributes:{commissioning_status:"retained_profile",last_recalibration_result:"stopped",last_recalibration_at:"2026-12-04T15:00:00+00:00",last_verified_at:"2026-12-03T15:00:00+00:00",last_recalibration_applied:false}};
+  p._hass.states["sensor.calibration"].attributes.latest={status:"complete",maximum_verified_batch:1,stages:{"1":{passed:3,samples:3,mean_seconds:2.5,failed_sessions:0,release_failures:0,max_http_stale_before:95,max_http_stale_after:95}}};
   p.tab="diagnostics";
   for(const language of ["nl","fr","en","de","it"]){
     p._hass.language=language;
@@ -278,7 +279,11 @@ test("Diagnostics distinguishes completed VBus attempts from applied timing",()=
     assert.match(rendered,/50/);
     assert.ok(rendered.includes(`>${new Intl.NumberFormat(language).format(2.26)} %<`));
     assert.match(rendered,/24/);
+    assert.ok(rendered.includes(p.t("Max stale HTTP fields (before / after)")));
+    assert.ok(rendered.includes(">95 / 95<"));
   }
+  delete p._hass.states["sensor.calibration"].attributes.latest.stages["1"].max_http_stale_before;
+  assert.ok(!p.diagnosticsView().includes(">undefined / 95<"));
 });
 test("weekly preview carries authoritative baseline to native action",async()=>{
   const p=model(true,true);
