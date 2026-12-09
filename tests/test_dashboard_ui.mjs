@@ -754,13 +754,13 @@ test("functional views expose existing preferences directly with native permissi
   assert.ok(!p.cards().includes("data-input"));
 });
 
-test("selected native function co-locates its existing cross-section capabilities",()=>{
+test("native function cards co-locate existing cross-section capabilities in list and detail",()=>{
   const p=model(true,true),asset=p.current().objects[0];
   Object.assign(asset,{name:"Function 1",object_kind:"solid_fuel",object_number:1});
   asset.capabilities.push({entity_id:"number.limit",name:"Limit",depth:"settings",section:"overview",kind:"number",control:true});
   p._hass.states["number.limit"]={state:"50",attributes:{min:0,max:100,step:1}};
   p.tab="heating";
-  assert.ok(!p.cards().includes('data-input="number.limit"'));
+  assert.ok(p.cards().includes('data-input="number.limit"'));
   p.object=asset.id;
   assert.ok(p.cards().includes('data-inspect="sensor.temperature"'));
   assert.ok(p.cards().includes('data-input="select.heating"'));
@@ -771,6 +771,43 @@ test("selected native function co-locates its existing cross-section capabilitie
   assert.ok(!p.cards().includes('data-input="number.limit"'));
   assert.ok(!p.objectsForTab("hot_water").includes(asset));
   assert.ok(!p.objectsForTab("energy").includes(asset));
+});
+
+test("all logical kinds share complete function sections without guessed sensor links",()=>{
+  const p=model(true,true),asset=p.current().objects[0];
+  asset.name="RESOL Arrangement function 1";asset.object_number=1;
+  asset.relations=[{kind:"sensor_reference",number:3,resolution:"native_reference_only"}];
+  for(let n=0;n<6;n++){
+    const id="sensor.extra"+n;
+    asset.capabilities.push({entity_id:id,depth:"status",section:"overview",kind:"sensor"});
+    p._hass.states[id]={state:String(20+n),attributes:{unit_of_measurement:"°C"}};
+  }
+  asset.capabilities.push({entity_id:"number.limit",name:"Limit",depth:"settings",section:"overview",kind:"number",control:true});
+  p._hass.states["number.limit"]={state:"50",attributes:{min:0,max:100,step:1}};
+  for(const kind of ["solid_fuel","function","circuit","heating_function","solar_function","store","collector","meter"]){
+    asset.object_kind=kind;
+    for(const tab of ["overview","heating"]){
+      p.tab=tab;p.object="";
+      const html=p.cards();
+      assert.ok(html.includes('class="card function-card"'),kind);
+      const headings=["measurements","outputs_operation","configuration"].map(key=>html.indexOf("<h3>"+p.t(key).replace(/&/g,"&amp;")+"</h3>"));
+      assert.ok(headings[0]>=0&&headings[1]>headings[0]&&headings[2]>headings[1],kind+" missing or misordered headings: "+headings);
+      assert.ok(html.includes('data-inspect="sensor.extra5"'),kind+" truncated measurements");
+      assert.ok(html.includes('data-input="number.limit"'),kind+" missing setting");
+      assert.ok(html.includes(p.t("native_reference_only")));
+      assert.ok(!html.includes('data-inspect="button.discovery"'));
+      assert.equal((html.match(/data-inspect="sensor.temperature"/g)||[]).length,1);
+    }
+  }
+  for(const lang of ["en","nl","fr","de","it"]){
+    p._hass.language=lang;
+    assert.notEqual(p.t("outputs_operation"),"outputs_operation");
+    assert.notEqual(p.t("configuration"),"configuration");
+  }
+  p.row("number.limit").control=false;
+  assert.ok(p.cards().includes('data-inspect="number.limit"'));
+  assert.ok(!p.cards().includes('data-input="number.limit"'));
+  p.tab="hot_water";assert.ok(!p.cards().includes('data-inspect="number.limit"'));
 });
 
 test("native meter, solar and controller preferences localize without changing their native identity",()=>{
