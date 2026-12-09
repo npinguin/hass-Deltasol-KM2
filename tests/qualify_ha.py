@@ -1037,8 +1037,14 @@ class VBusHandler(socketserver.StreamRequestHandler):
                     Peer.module_temperature_reads += 1
                 if index in (17279, 17280, 17283, 17284, 17291, 17292, 17315, 17346):
                     Peer.hqm_reads += 1
-                value = peer_scalar(index)
                 refused = index == 225 and Peer.temperature_refused
+                try:
+                    value = peer_scalar(index)
+                except KeyError:
+                    # An unmapped peer index is a correlated read refusal, not
+                    # a socket failure or an invented successful zero value.
+                    value = 0
+                    refused = True
                 fault = Peer.refuse_after_save
                 if fault is not None and index == fault[0] and Peer.saves >= fault[1]:
                     if fault[2]:
