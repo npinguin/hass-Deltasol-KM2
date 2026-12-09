@@ -1506,12 +1506,14 @@ def measurement_value(endpoint, target_unit):
 
 
 def select_equivalent_sensor_routes(
-    current, groups, stale, fallback=(), *, allow_cached=False
+    current, groups, stale, fallback=(), *, allow_cached=False, history=None
 ):
     """Choose one observation per proven equivalent native property.
 
     Temperature routes compare in Celsius; spelling-only aliases keep their
-    exact reported unit. Unknown packet timing cannot resolve conflicting values.
+    exact reported unit. Unknown packet timing cannot resolve live conflicts.
+    Ordered receipts of untimed HTTP and verified parameter observations
+    select last-known history only, never physical sample order or authority.
     """
     selected = {}
     for group in dict.fromkeys(groups.values()):
@@ -1539,6 +1541,27 @@ def select_equivalent_sensor_routes(
                 candidates = [
                     key for key in candidates if current[key].packet_at == latest
                 ]
+            elif (
+                history is not None
+                and all(stamp is None for stamp in stamps)
+                and any(
+                    (mapping := getattr(current[key], "parameter_mapping", None))
+                    and not mapping.startswith("broadcast/")
+                    for key in candidates
+                )
+                and any(
+                    not getattr(current[key], "parameter_mapping", None)
+                    for key in candidates
+                )
+                and all(key in history and history[key][1] for key in candidates)
+            ):
+                # A verified active read and a subsequent accepted untimed
+                # HTTP sample (or vice versa) are sequential observations.
+                # Preserve the last receipt only for unavailable history.
+                # Do not let a timestamped cached packet or live conflict
+                # acquire authority from local receipt ordering.
+                latest = max(history[key][1] for key in candidates)
+                candidates = [key for key in candidates if history[key][1] == latest]
             comparable = [values[key] for key in candidates]
             if all(type(value) in (int, float) for value in comparable):
                 agrees = max(comparable) - min(comparable) <= 1e-9
@@ -3191,7 +3214,7 @@ class DeltasolTelemetryCoordinator(DataUpdateCoordinator):
             allow_cached=True,
         )
         self._equivalent_history_routes = select_equivalent_sensor_routes(
-            historical, self._history_groups, ()
+            historical, self._history_groups, (), history=self.telemetry_observations
         )
         self._module_groups_data = self.data
         self._module_groups_observations = self.telemetry_observations

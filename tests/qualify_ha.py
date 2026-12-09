@@ -9149,8 +9149,13 @@ async def native_temperature_fallback(hass, entry, registry):
         await telemetry.async_refresh()
         await relay.async_refresh()
         assert Peer.module_temperature_reads == before
-        assert float(hass.states.get(entity).state) == 40
-        assert hass.states.get(entity).attributes["freshness"] == "stale_last_known"
+        # Both registered projections retain the same previously accepted
+        # HTTP observation after physical source loss, not an earlier VBus read.
+        for projection in (entity, alias.entity_id):
+            state = hass.states.get(projection)
+            assert float(state.state) == 40, (projection, state.state, state.attributes)
+            assert state.attributes["freshness"] == "stale_last_known"
+            assert state.attributes["source"] == "http"
         http_diagnostic = registry.async_get_entity_id(
             "sensor", "deltasol", f"{entry.entry_id}_http_communication"
         )

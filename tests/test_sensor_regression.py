@@ -2036,7 +2036,12 @@ class DeltasolSensorRegressionTests(unittest.TestCase):
                     key: endpoint
                     for key, (endpoint, _) in self.telemetry_observations.items()
                 }
-                return select_routes(history, getattr(self, "history_groups", {}), ())
+                return select_routes(
+                    history,
+                    getattr(self, "history_groups", {}),
+                    (),
+                    history=self.telemetry_observations,
+                )
 
         sensor.coordinator = Telemetry(
             last_update_success=success,
@@ -2197,6 +2202,77 @@ class DeltasolSensorRegressionTests(unittest.TestCase):
         self.assertEqual(attrs["freshness"], "stale_last_known")
         self.assertAlmostEqual(other._last_observed_value, 103.28)
         self.assertEqual(other._last_updated, sensor._last_updated)
+
+    def test_module_loss_retains_later_untimed_http_after_parameter_read(self):
+        sensor = self.make_sensor({}, unit="°C")
+        direct = "00_0010_7E61_0100__000_2_0"
+        aggregate = "00_0010_7113_0100__000_2_0"
+        sensor.data_key = direct
+        parameter = SimpleNamespace(
+            value=38.1,
+            unit="°C",
+            product_details={"serial": "gateway"},
+            bus_src="Module1",
+            bus_dest="Broadcast",
+            packet_at=None,
+            parameter_mapping="7112/2734DABC/Sensor_Modul1_S1_Wert_C/920",
+        )
+        http = SimpleNamespace(
+            **{
+                **vars(parameter),
+                "value": 40.0,
+                "bus_src": "Modules",
+                "parameter_mapping": None,
+            }
+        )
+        sensor._endpoint = parameter
+        owner = sensor.coordinator
+        groups = dict.fromkeys((direct, aggregate), (direct, aggregate))
+        owner.equivalent_sensor_groups = groups
+        owner.history_groups = groups
+        owner.equivalent_sensor_identity_groups = groups
+        owner.telemetry_observations = {
+            direct: (parameter, INITIAL_TIME),
+            aggregate: (http, UPDATE_TIME),
+        }
+        owner.data = {aggregate: http}
+        alias = self.make_sensor({}, unit="°C")
+        alias.coordinator = owner
+        alias.data_key = aggregate
+        alias._endpoint = http
+        self.assertEqual(sensor.native_value, 40)
+        self.assertEqual(alias.native_value, 40)
+
+        # Loss of the actual physical module withdraws live eligibility,
+        # not the accepted aggregate observation or its original timestamp.
+        owner.data = {}
+        owner.equivalent_sensor_groups = {}
+        for entity in (sensor, alias):
+            self.assertFalse(entity._live_available)
+            self.assertEqual(entity.native_value, 40)
+            self.assertEqual(entity._last_updated, UPDATE_TIME)
+            self.assertEqual(entity.extra_state_attributes["source"], "http")
+            self.assertEqual(entity.extra_state_attributes["source_mapping"], aggregate)
+            self.assertEqual(
+                entity.extra_state_attributes["freshness"], "stale_last_known"
+            )
+
+        select = self.reconcile.__globals__["select_equivalent_sensor_routes"]
+        candidates = {direct: parameter, aggregate: http}
+        # Current conflicts and equal historical receipts remain unresolved.
+        self.assertIsNone(select(candidates, groups, ())[direct])
+        tied = dict.fromkeys((direct, aggregate), UPDATE_TIME)
+        history = {key: (row, tied[key]) for key, row in candidates.items()}
+        self.assertIsNone(select(candidates, groups, (), history=history)[direct])
+        # A subsequently verified parameter read is the last-known receipt.
+        history[direct] = (parameter, UPDATE_TIME + timedelta(seconds=1))
+        self.assertEqual(
+            select(candidates, groups, (), history=history)[direct], direct
+        )
+        # A timestamped packet does not gain preference from receipt alone.
+        http.packet_at = INITIAL_TIME
+        history[aggregate] = (http, UPDATE_TIME + timedelta(seconds=2))
+        self.assertIsNone(select(candidates, groups, (), history=history)[direct])
 
     def test_exact_packet_spellings_share_observation_not_destination(self):
         ns = self.reconcile.__globals__
