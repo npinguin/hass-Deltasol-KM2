@@ -951,6 +951,22 @@ class RelayDiscovery:
     input_catalog_status: str = "not_confirmed"
 
     @property
+    def pending_module_registry(self):
+        """Exact module pairs without a complete dated observation."""
+        if (
+            self.profile is None
+            or self.controller is None
+            or self.changeset != self.profile.configuration_changeset
+        ):
+            return {}
+        return {
+            slot: flags
+            for slot, flags in self.profile.module_registry.items()
+            if self.module_flag_times.get(slot) is None
+            or any(name not in self.module_flags.get(slot, {}) for name, _ in flags)
+        }
+
+    @property
     def hardware_pending(self):
         """Unattempted compatible hardware evidence, not command authority."""
         profile = self.profile
@@ -960,6 +976,8 @@ class RelayDiscovery:
             or self.changeset != profile.configuration_changeset
         ):
             return False
+        if self.pending_module_registry:
+            return True
         if profile.native_output_registry and (
             profile.native_output_registry().keys() - self.output_roles.keys()
         ):
@@ -1779,7 +1797,9 @@ FAILED_OBJECTS_PER_REFRESH = 1
 HARDWARE_ROLES_PER_REFRESH = 6
 
 
-def read_hardware_registry(session, profile, changeset, catalog, previous=None):
+def read_hardware_registry(
+    session, profile, changeset, catalog, previous=None, *, pending_only=False
+):
     """One bounded read-only hardware turn in the existing discovery grant."""
     result = {
         "output_roles": {},
@@ -1835,6 +1855,8 @@ def read_hardware_registry(session, profile, changeset, catalog, previous=None):
     pending_inputs = inputs.keys() - result["input_roles"].keys()
     pending_outputs = outputs.keys() - result["output_roles"].keys()
     if not pending_inputs and not pending_outputs:
+        if pending_only:
+            return result
         # Once the first pass completes, keep the ordinary periodic rotation.
         pending_inputs, pending_outputs = inputs.keys(), outputs.keys()
 
@@ -4076,26 +4098,11 @@ class RelayParameters:
                 if (setting.owner_address or profile.address) in physical_owners
             )
 
-        def read_relays(session, changeset, *, include_registry=False):
-            capabilities = {}
-            status = {}
-            module_flags = {}
-            observed_groups = []
-            registry = (
-                profile.module_registry
-                if include_registry and changeset == profile.configuration_changeset
-                else {}
-            )
+        def read_registration(session, changeset, registry, physical_flags=()):
             flags = dict(
                 pair for slot_flags in registry.values() for pair in slot_flags
             )
-            for group in profile.groups:
-                device = find_device(inventory, group.address)
-                if device is None or device.serial != controller.serial:
-                    status[group.key] = "not_observed_or_ambiguous"
-                    continue
-                observed_groups.append((group, device))
-                flags.update(group.flags)
+            flags.update(physical_flags)
             observations = (
                 session.read_parameter_observations(
                     profile.address, flags, changeset, expected=flags
@@ -4103,10 +4110,27 @@ class RelayParameters:
                 if flags
                 else {}
             )
-            for slot, expected_flags in registry.items():
-                _, module_flags[slot] = _module_flag_evidence(
-                    expected_flags, observations
-                )
+            return observations, {
+                slot: _module_flag_evidence(expected, observations)[1]
+                for slot, expected in registry.items()
+            }
+
+        def read_relays(session, changeset, *, registry=None):
+            capabilities = {}
+            status = {}
+            observed_groups = []
+            for group in profile.groups:
+                device = find_device(inventory, group.address)
+                if device is None or device.serial != controller.serial:
+                    status[group.key] = "not_observed_or_ambiguous"
+                    continue
+                observed_groups.append((group, device))
+            observations, module_flags = read_registration(
+                session,
+                changeset,
+                registry or {},
+                (flag for group, _ in observed_groups for flag in group.flags),
+            )
             confirmed = []
             expected = {}
             for group, device in observed_groups:
@@ -4338,19 +4362,35 @@ class RelayParameters:
             module_flags = previous.module_flags
             flag_times = previous.module_flag_times
             relay_stamp = None
+            registry = {}
+            if (
+                (scope.rotate_inventory or scope.hardware_only)
+                and not scope.control_recovery
+                and session is not None
+                and not session.post_write_recovery
+                and changeset == profile.configuration_changeset
+                and previous.profile == profile
+            ):
+                registry = previous.pending_module_registry
+                if (
+                    not registry
+                    and scope.rotate_inventory
+                    and previous.inventory_pending is None
+                    and (
+                        scope.relays
+                        or (
+                            previous.inventory_cursor is None
+                            and not previous.selector_coverage["pending"]
+                        )
+                    )
+                ):
+                    registry = profile.module_registry
+            observed_flags = {}
             if scope.relays:
                 capabilities, status, observed_flags = read_relays(
-                    session,
-                    changeset,
-                    include_registry=scope.rotate_inventory
-                    and not scope.control_recovery,
+                    session, changeset, registry=registry
                 )
                 relay_stamp = datetime.now(UTC)
-                module_flags = {**module_flags, **observed_flags}
-                flag_times = {
-                    **flag_times,
-                    **dict.fromkeys(observed_flags, relay_stamp),
-                }
                 # A local controller action can invalidate pump properties just
                 # like an HA action. Revalidate only its known dependencies.
                 old_relays = (
@@ -4369,6 +4409,16 @@ class RelayParameters:
                     )
                     names.update(dependents)
                     owner_names.update(affected_owners)
+            elif registry:
+                # A split P3 inventory turn must discover native registration
+                # even if no corresponding physical module or due relay exists.
+                _, observed_flags = read_registration(session, changeset, registry)
+            if observed_flags:
+                module_flags = {**module_flags, **observed_flags}
+                flag_times = {
+                    **flag_times,
+                    **dict.fromkeys(observed_flags, relay_stamp or datetime.now(UTC)),
+                }
             contracts = profile.settings_for(changeset, catalog)
             hints = {**(configuration_hints or {}), **previous.selector_hints}
             selector_hints = dict(previous.selector_hints)
@@ -4559,7 +4609,12 @@ class RelayParameters:
                 and not scope.control_recovery
             ):
                 hardware = read_hardware_registry(
-                    session, profile, changeset, catalog, previous
+                    session,
+                    profile,
+                    changeset,
+                    catalog,
+                    previous,
+                    pending_only=scope.hardware_only,
                 )
             snapshot = replace(
                 previous,
@@ -4640,7 +4695,11 @@ class RelayParameters:
             ):
                 raise VBusError("Unrecognized controller parameter layout")
             capabilities, status, module_flags = read_relays(
-                session, changeset, include_registry=True
+                session,
+                changeset,
+                registry=profile.module_registry
+                if changeset == profile.configuration_changeset
+                else {},
             )
             flag_stamp = datetime.now(UTC)
             contracts = profile.settings_for(changeset, catalog)

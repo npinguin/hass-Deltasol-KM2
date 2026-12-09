@@ -1580,6 +1580,74 @@ class ParameterTests(unittest.TestCase):
         self.assertEqual(len(calls[1].args[1]), 6)
         self.session.write_verified.assert_not_called()
 
+    def test_module_only_inventory_completes_after_io_without_relay_refresh(self):
+        self.session.read.return_value = 0x2734DABC
+        first = self.api.discover(telemetry())
+        for _ in range(8):
+            first = self.api.discover(telemetry(), previous=first)
+        self.assertFalse(first.hardware_pending)
+        previous = replace(
+            first,
+            module_flags={"M1": first.module_flags["M1"]},
+            module_flag_times={"M1": first.module_flag_times["M1"]},
+        )
+        self.assertTrue(previous.hardware_pending)
+        self.values.update(
+            {
+                "Modul2_Aktiviert": (197, 1),
+                "Modul2_Vorhanden": (199, 0),
+                "Modul3_Aktiviert": (203, 0),
+                "Modul3_Vorhanden": (205, 0),
+            }
+        )
+        self.session.read_parameter_observations.reset_mock()
+        result = self.api.discover(
+            telemetry(),
+            previous=previous,
+            scope=parameters.RefreshScope(hardware_only=True, routine=True),
+        )
+        self.assertFalse(result.hardware_pending)
+        self.assertEqual(set(result.module_flags), set(first.profile.module_registry))
+        self.assertEqual(set(result.module_flag_times), set(result.module_flags))
+        self.assertEqual(result.module_flags["M1"], previous.module_flags["M1"])
+        self.assertEqual(
+            result.module_flag_times["M1"], previous.module_flag_times["M1"]
+        )
+        self.assertEqual(result.module_flags["M2"]["Modul2_Aktiviert"].value, 1)
+        self.assertEqual(result.module_flags["M2"]["Modul2_Vorhanden"].value, 0)
+        self.assertEqual(
+            result.module_flags["M5"]["Modul5_Vorhanden"].status, "not_resolved"
+        )
+        self.assertEqual(result.output_roles, previous.output_roles)
+        self.assertEqual(result.input_roles, previous.input_roles)
+        self.assertEqual(result.capabilities, previous.capabilities)
+        self.assertEqual(result.configuration, previous.configuration)
+        self.assertEqual(result.observation_times, previous.observation_times)
+        self.assertEqual(result.inventory_cursor, previous.inventory_cursor)
+        calls = self.session.read_parameter_observations.call_args_list
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(calls[0].args[1], {"Schema": first.profile.schema_index})
+        self.assertEqual(
+            calls[1].args[1],
+            dict(
+                pair
+                for flags in previous.pending_module_registry.values()
+                for pair in flags
+            ),
+        )
+
+        # A later inventory turn reobserves registration without a relay turn.
+        self.values["Modul3_Aktiviert"] = (203, 1)
+        renewed = self.api.discover(
+            telemetry(),
+            previous=result,
+            scope=parameters.RefreshScope(rotate_inventory=True, routine=True),
+        )
+        self.assertEqual(renewed.module_flags["M3"]["Modul3_Aktiviert"].value, 1)
+        self.assertEqual(renewed.capabilities, result.capabilities)
+        self.assertEqual(renewed.group_status, result.group_status)
+        self.session.write_verified.assert_not_called()
+
     def test_native_input_registry_uses_catalogue_and_shared_read_budget(self):
         catalogue = importlib.import_module(f"{PACKAGE}.catalog")
         source = catalogue.CATALOG_SOURCES[0]
