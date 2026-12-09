@@ -13011,6 +13011,7 @@ async def developer_smoke(directory, phase):
             ]
             assert len(sensor_rows) == 1
             assert sensor_rows[0]["device_binding"] == "native_logical"
+            assert sensor_rows[0]["native_state"] == "value"
             assert sensor_rows[0]["capability"] == "00/7112/input/S1/temperature"
             assert "isolated-gateway" not in json.dumps(sensor_rows)
             Peer.temperature = (122.0, "°F")

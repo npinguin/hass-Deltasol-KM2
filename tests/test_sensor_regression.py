@@ -998,7 +998,8 @@ class TelemetryContinuityTests(unittest.TestCase):
                 config_entry_id=entry,
                 platform="deltasol",
                 device_id="original_device",
-                name="Original name",
+                name=None,
+                original_name="Original name",
                 disabled_by=None,
                 hidden_by=hidden,
                 created_at=created,
@@ -1058,7 +1059,8 @@ class TelemetryContinuityTests(unittest.TestCase):
         self.assertIsNone(registry_only.hidden_by)
         self.assertTrue(all(item.disabled_by is None for item in rows))
         self.assertTrue(all(item.device_id == "original_device" for item in rows))
-        self.assertTrue(all(item.name == "Original name" for item in rows))
+        self.assertTrue(all(item.name is None for item in rows))
+        self.assertTrue(all(item.original_name == "Original name" for item in rows))
         self.assertTrue(all(item.options["other"]["preserved"] for item in rows))
 
         registry.async_update_entity.reset_mock()
@@ -1068,7 +1070,19 @@ class TelemetryContinuityTests(unittest.TestCase):
         registry.async_update_entity_options.assert_not_called()
         self.assertIs(select(combined), primary)
 
+        # An existing integration-hidden alias with a custom name is restored.
+        aggregate.name = "User temperature"
+        reconcile(registry, groups)
+        self.assertIsNone(aggregate.hidden_by)
+        self.assertEqual(aggregate.name, "User temperature")
+        self.assertNotIn("canonical_hidden", aggregate.options["deltasol"])
+        self.assertEqual(aggregate.options["deltasol"]["canonical_alias_of"], "direct")
+        user_hidden.name = "User hidden temperature"
+        reconcile(registry, groups)
+        self.assertEqual(user_hidden.hidden_by, "user")
+
         # An explicit user unhide survives repeated reconciliation.
+        aggregate.name = None
         aggregate.hidden_by = None
         reconcile(registry, groups)
         self.assertIsNone(aggregate.hidden_by)
@@ -2269,9 +2283,27 @@ class DeltasolSensorRegressionTests(unittest.TestCase):
         self.assertEqual(
             select(candidates, groups, (), history=history)[direct], direct
         )
-        # A timestamped packet does not gain preference from receipt alone.
+        # Mixed clocks cannot resolve live conflicts. Accepted local receipts
+        # still support one retained observation for both aliases.
         http.packet_at = INITIAL_TIME
         history[aggregate] = (http, UPDATE_TIME + timedelta(seconds=2))
+        self.assertIsNone(select(candidates, groups, ())[direct])
+        self.assertEqual(
+            select(candidates, groups, (), history=history)[direct], aggregate
+        )
+        owner.telemetry_observations = history
+        for entity in (sensor, alias):
+            self.assertFalse(entity._live_available)
+            self.assertEqual(entity.native_value, 40)
+            self.assertEqual(entity._last_updated, history[aggregate][1])
+            self.assertEqual(
+                entity.extra_state_attributes["freshness"], "stale_last_known"
+            )
+        history[direct] = (parameter, UPDATE_TIME + timedelta(seconds=3))
+        self.assertEqual(
+            select(candidates, groups, (), history=history)[direct], direct
+        )
+        history[aggregate] = (http, history[direct][1])
         self.assertIsNone(select(candidates, groups, (), history=history)[direct])
 
         # HTTP-to-HTTP and verified passive-to-HTTP switches use the same

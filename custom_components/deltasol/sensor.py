@@ -171,7 +171,13 @@ def reconcile_sensor_presentation(registry, groups):
                 ):
                     registry.async_update_entity(row.entity_id, hidden_by=None)
             else:
-                if "canonical_alias_of" not in options and row.hidden_by is None:
+                if row.name is not None:
+                    if (
+                        updated.pop("canonical_hidden", False)
+                        and row.hidden_by == er.RegistryEntryHider.INTEGRATION
+                    ):
+                        registry.async_update_entity(row.entity_id, hidden_by=None)
+                elif "canonical_alias_of" not in options and row.hidden_by is None:
                     registry.async_update_entity(
                         row.entity_id, hidden_by=er.RegistryEntryHider.INTEGRATION
                     )

@@ -1512,8 +1512,8 @@ def select_equivalent_sensor_routes(
 
     Temperature routes compare in Celsius; spelling-only aliases keep their
     exact reported unit. Unknown packet timing cannot resolve live conflicts.
-    Ordered receipts of valid untimed observations select last-known history
-    only, never physical sample order or authority.
+    Ordered receipts of valid observations with incomparable packet times
+    select last-known history only, never physical sample order or authority.
     """
     selected = {}
     for group in dict.fromkeys(groups.values()):
@@ -1541,15 +1541,13 @@ def select_equivalent_sensor_routes(
                 candidates = [
                     key for key in candidates if current[key].packet_at == latest
                 ]
-            elif (
-                history is not None
-                and all(stamp is None for stamp in stamps)
-                and all(key in history and history[key][1] for key in candidates)
+            elif history is not None and all(
+                key in history and history[key][1] for key in candidates
             ):
-                # These are accepted, untimed observations of the same
-                # verified property. Preserve the last local receipt only
-                # for history; equal receipts still require agreement.
-                # Timestamped packets and live conflicts gain no authority.
+                # These are accepted observations of the same verified
+                # property, but their packet clocks cannot be compared.
+                # Preserve the last local receipt only for history; equal
+                # receipts still require agreement. No live authority.
                 latest = max(history[key][1] for key in candidates)
                 candidates = [key for key in candidates if history[key][1] == latest]
             comparable = [values[key] for key in candidates]

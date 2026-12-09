@@ -1267,7 +1267,14 @@ def telemetry_field_inventory(telemetry, discovery, capture, catalogue_identity)
     return fields
 
 
-def telemetry_registry_inventory(telemetry, rows, devices, entry_id):
+def native_state_status(state):
+    """Classify actual HA state without exporting identifiers or state values."""
+    if state is None:
+        return "not_loaded"
+    return state.state if state.state in ("unknown", "unavailable") else "value"
+
+
+def telemetry_registry_inventory(telemetry, rows, devices, entry_id, state_lookup=None):
     """Describe existing packet entities without publishing private identifiers."""
     serial = (telemetry.api.product_details or {}).get("serial")
     if not serial:
@@ -1338,6 +1345,9 @@ def telemetry_registry_inventory(telemetry, rows, devices, entry_id):
                 "capability": capability.removeprefix(f"{serial}/")
                 if capability
                 else None,
+                "native_state": native_state_status(state_lookup(row.entity_id))
+                if state_lookup is not None
+                else "not_sampled",
                 "raw_http_present": key in live,
                 "retained_observation": key in known,
                 "renamed": row.name is not None,
@@ -1480,6 +1490,21 @@ async def async_get_config_entry_diagnostics(hass, entry):
     runtime = entry.runtime_data
     telemetry = runtime.coordinator
     relay = runtime.vbus_coordinator
+    registry_rows = er.async_entries_for_config_entry(er.async_get(hass), entry.entry_id)
+    registered_controls = {
+        (row.entity_id.split(".", 1)[0], row.unique_id): row.entity_id
+        for row in registry_rows
+        if row.platform == DOMAIN
+    }
+
+    def control_state(kind, uid):
+        entity_id = registered_controls.get((kind, uid))
+        return (
+            native_state_status(hass.states.get(entity_id))
+            if entity_id is not None
+            else "not_registered"
+        )
+
     relay_actions = [
         {key: value for key, value in action.items() if key != "_target"}
         for action in getattr(relay, "recent_relay_actions", ())
@@ -1568,6 +1593,9 @@ async def async_get_config_entry_diagnostics(hass, entry):
                 )
                 valid = bool(current and live and binding)
                 relays[key] = {
+                    "native_state": control_state("select", cap.unique_id)
+                    if cap
+                    else "not_discovered",
                     "parameter": group.parameter(number, "Handbetrieb"),
                     "device_address": f"0x{group.address:04X}",
                     "status": "supported"
@@ -1655,6 +1683,9 @@ async def async_get_config_entry_diagnostics(hass, entry):
                 ),
                 "device_address": f"0x{capability.device.address:04X}",
                 "kind": capability.setting.kind,
+                "native_state": control_state(
+                    capability.setting.kind, capability.unique_id
+                ),
                 "write_access": "profile_verified" if valid else "not_confirmed",
                 "command_identity_current": binding is not None,
                 "storage_action": "save" if capability.setting.save else "volatile",
@@ -1709,9 +1740,10 @@ async def async_get_config_entry_diagnostics(hass, entry):
             "last_error": None if telemetry.last_update_success else "telemetry_error",
             "registered_fields": telemetry_registry_inventory(
                 telemetry,
-                er.async_entries_for_config_entry(er.async_get(hass), entry.entry_id),
+                registry_rows,
                 dr.async_get(hass),
                 entry.entry_id,
+                hass.states.get,
             ),
         },
         "parameter_access": {
