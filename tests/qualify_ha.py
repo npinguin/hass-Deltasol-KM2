@@ -2973,6 +2973,78 @@ async def native_generic_controller(
         Peer.secondary_timed = False
 
 
+def verify_http_profile(profile, minimum):
+    """Check the same independent completed poll windows in every journey."""
+    interval = profile["interval_seconds"]
+    samples = profile["samples"][-2:]
+    assert len(samples) == 2 and profile["route_count"] > 0, profile
+    assert interval >= max(1, minimum), profile
+    for sample in samples:
+        assert sample["passed"] and sample["interval"] == interval, sample
+        assert sample["renewed"] == sample["compared"] == profile["route_count"]
+        assert 0.8 * interval <= sample["spacing"] <= 1.5 * interval, sample
+        assert 0 <= sample["duration"] < 0.8 * interval, sample
+        assert 0 <= sample["maximum_age"] <= interval, sample
+    return interval
+
+
+def verify_healthy_http_policy(telemetry, native, minimum):
+    """Verify normal HTTP cadence without coupling it to VBus recovery."""
+    assert native is not None, "Missing native HTTP communication state"
+    attributes = native.attributes
+    timing = telemetry.http_timing
+    context, count, _ = telemetry.http_timing_evidence(telemetry.data or {})
+    effective = telemetry.update_interval.total_seconds()
+    expected = minimum or 5
+    basis = "provisional"
+    if timing.active and timing.context == context:
+        expected = timing.candidate
+        basis = "trial"
+    elif timing.latest and timing.latest["context"] == context:
+        expected = max(minimum, timing.latest["interval_seconds"])
+        basis = "verified"
+    evidence = {
+        "minimum": minimum,
+        "effective": effective,
+        "expected": expected,
+        "basis": basis,
+        "status": timing.status,
+        "recovery_reason": telemetry.http_recovery_reason,
+        "last_result": timing.last_result,
+        "samples": timing.samples,
+        "native_state": native.state,
+        "native": {
+            key: attributes.get(key)
+            for key in (
+                "desired_poll_interval_seconds",
+                "effective_poll_interval_seconds",
+                "recovery_reason",
+                "timing_status",
+                "last_verified_at",
+            )
+        },
+    }
+    assert telemetry.last_update_success, evidence
+    assert not telemetry.http_recovery_reason, evidence
+    assert timing.minimum_interval == minimum, evidence
+    assert native.state == "connected", evidence
+    assert attributes["recovery_reason"] is None, evidence
+    assert attributes["desired_poll_interval_seconds"] == minimum, evidence
+    assert attributes["effective_poll_interval_seconds"] == effective, evidence
+    assert attributes["timing_status"] == timing.status, evidence
+    assert max(1, minimum) <= effective <= timing.search_limit, evidence
+    assert effective == expected, evidence
+    if basis == "trial":
+        assert timing.status == "measuring" and timing.started and context, evidence
+        assert count == timing.route_count and count > 0, evidence
+    elif basis == "verified":
+        profile = timing.latest
+        assert profile["route_count"] == count and count > 0, evidence
+        assert attributes["last_verified_at"] == profile["finished_at"], evidence
+        verify_http_profile(profile, minimum)
+    return evidence
+
+
 async def await_http_profile(telemetry, previous=None):
     """Observe actual completed HTTP windows, not injected policy state."""
     timing = telemetry.http_timing
@@ -3000,16 +3072,7 @@ async def await_http_profile(telemetry, previous=None):
             },
         ) from error
     profile = timing.latest
-    interval = profile["interval_seconds"]
-    samples = profile["samples"][-2:]
-    assert len(samples) == 2 and profile["route_count"] > 0
-    assert interval >= max(1, timing.minimum_interval)
-    for sample in samples:
-        assert sample["passed"] and sample["interval"] == interval, sample
-        assert sample["renewed"] == sample["compared"] == profile["route_count"]
-        assert 0.8 * interval <= sample["spacing"] <= 1.5 * interval
-        assert 0 <= sample["duration"] < 0.8 * interval
-        assert 0 <= sample["maximum_age"] <= interval
+    interval = verify_http_profile(profile, timing.minimum_interval)
     assert telemetry.update_interval.total_seconds() == interval
     return profile
 
@@ -5510,7 +5573,17 @@ async def qualify(directory, phase):
                 "Min",
                 "Max",
             ]
-            assert Peer.writes == 0
+            # Verify persisted values as well as native identities on the
+            # actual predecessor. A rollback must not replay candidate writes.
+            assert Peer.settings[60] == 1 and Peer.settings[56] == 0
+            for key, expected in (("display", "°F"), ("daylight", "off")):
+                state = hass.states.get(identity[key])
+                assert state and state.state == expected, (
+                    key,
+                    expected,
+                    state,
+                )
+            assert (Peer.writes, Peer.saves, Peer.bulk_saves) == (0, 0, 0)
             return
 
         assert hass.states.get(select).state == "On"
@@ -11262,6 +11335,22 @@ async def native_priority_control_recovery(hass, entry, registry, uid):
     sibling = registry.async_get_entity_id("select", "deltasol", SELECT_UID)
     assert sibling
     previous_sibling = hass.states.get(sibling).state
+    http = registry.async_get_entity_id(
+        "sensor", "deltasol", f"{entry.entry_id}_http_communication"
+    )
+    assert http
+    minimum = entry.options.get("scan_interval", entry.data.get("scan_interval", 0))
+
+    def verify_cadence():
+        assert entry.runtime_data is runtime
+        assert runtime.coordinator is telemetry
+        evidence = verify_healthy_http_policy(
+            telemetry, hass.states.get(http), minimum
+        )
+        print(
+            "NATIVE_CONTRACT independent HTTP cadence " + json.dumps(evidence),
+            flush=True,
+        )
 
     async def set_mode(entity, option):
         await hass.services.async_call(
@@ -11306,7 +11395,6 @@ async def native_priority_control_recovery(hass, entry, registry, uid):
         armed = False
         original_packet = Peer.packet_timestamp
         original_snapshot = Peer.snapshot_timestamp
-        original_interval = telemetry._normal_http_interval or telemetry.update_interval
         failure_count = 3 if uid == MAIN_R1_UID else 1
 
         def observe_batches(*args, **kwargs):
@@ -11331,7 +11419,7 @@ async def native_priority_control_recovery(hass, entry, registry, uid):
             await telemetry.async_refresh()
             assert telemetry.last_update_success
             assert set(telemetry.data) == telemetry.stale_http_keys
-            assert telemetry.update_interval == original_interval
+            verify_cadence()
             make_relay_observations_due(relay)
             await hass.async_add_executor_job(api.close_parameter_connection)
             baseline = api.parameter_transport_health()
@@ -11484,7 +11572,7 @@ async def native_priority_control_recovery(hass, entry, registry, uid):
                 assert Peer.packet_timestamp > packet_before
                 assert Peer.writes == mutations[0] + 1
                 assert not telemetry.stale_http_keys
-                assert telemetry.update_interval == original_interval
+                verify_cadence()
                 print(
                     "NATIVE_CONTRACT priority control recovery PASS "
                     f"uid={uid} failures={failure_count} "

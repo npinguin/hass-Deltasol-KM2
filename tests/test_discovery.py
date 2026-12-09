@@ -186,6 +186,90 @@ class CommunicationDiagnosticsTests(unittest.TestCase):
 
 
 class HttpTimingTests(unittest.TestCase):
+    def test_priority_recovery_accepts_only_independent_http_policy(self):
+        from qualify_ha import verify_healthy_http_policy
+
+        now = datetime(2026, 12, 9, tzinfo=UTC)
+        timing = discovery.HttpTiming(minimum_interval=60, periodic=False)
+        owner = SimpleNamespace(
+            http_timing=timing,
+            data={"source": True},
+            last_update_success=True,
+            http_recovery_reason=None,
+            http_timing_evidence=lambda data: ("gateway", 3, 0),
+            update_interval=timedelta(seconds=60),
+        )
+
+        def native():
+            return SimpleNamespace(
+                state="connected",
+                attributes={
+                    "desired_poll_interval_seconds": 60,
+                    "effective_poll_interval_seconds": (
+                        owner.update_interval.total_seconds()
+                    ),
+                    "recovery_reason": owner.http_recovery_reason,
+                    "timing_status": timing.status,
+                    "last_verified_at": (
+                        timing.latest["finished_at"] if timing.latest else None
+                    ),
+                },
+            )
+
+        def verify(basis, interval):
+            evidence = verify_healthy_http_policy(owner, native(), 60)
+            self.assertEqual(evidence["basis"], basis)
+            self.assertEqual(evidence["effective"], interval)
+
+        def poll(spacing, renewed, age=0):
+            nonlocal now
+            now += timedelta(seconds=spacing)
+            timing.observe(
+                "gateway",
+                3,
+                {"compared_packets": 3, "renewed_packets": renewed},
+                spacing,
+                0.1,
+                age,
+                now,
+            )
+            owner.update_interval = timedelta(seconds=timing.interval("gateway"))
+
+        verify("provisional", 60)
+        self.assertTrue(timing.start("gateway", 3, now, duration=0.1))
+        verify("trial", 60)
+        poll(60, 0, 55)
+        verify("trial", 120)
+        # One early post-write renewal is not a comparable 120-second sample.
+        poll(1, 3)
+        verify("trial", 120)
+        for spacing in (120, 120, 138, 138):
+            poll(spacing, 3)
+        verify("verified", 138)
+        for interval in (5, 60, 137, 301):
+            with (
+                self.subTest(interval=interval),
+                patch.object(owner, "update_interval", timedelta(seconds=interval)),
+                self.assertRaises(AssertionError),
+            ):
+                verify_healthy_http_policy(owner, native(), 60)
+        with (
+            patch.object(
+                owner, "http_recovery_reason", "controller_identity_unconfirmed"
+            ),
+            self.assertRaises(AssertionError),
+        ):
+            verify_healthy_http_policy(owner, native(), 60)
+        with (
+            patch.dict(timing.latest["samples"][-1], {"passed": False}),
+            self.assertRaises(AssertionError),
+        ):
+            verify_healthy_http_policy(owner, native(), 60)
+        wrong = native()
+        wrong.attributes["effective_poll_interval_seconds"] = 60
+        with self.assertRaises(AssertionError):
+            verify_healthy_http_policy(owner, wrong, 60)
+
     def test_http_calibration_admission_has_no_vbus_dependency(self):
         path = (
             Path(__file__).resolve().parents[1]
