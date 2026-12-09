@@ -9150,8 +9150,6 @@ async def native_temperature_fallback(hass, entry, registry):
         )
         # Simulate a previously registered aggregate-route entity. Keep its
         # identity, device, custom name and usable state for old automations.
-        from homeassistant.helpers import entity_registry as er
-
         old_transport = dr.async_get(hass).async_get_or_create(
             config_entry_id=entry.entry_id,
             identifiers={("deltasol", "isolated-gateway_legacy_aggregate")},
