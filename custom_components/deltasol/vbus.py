@@ -1363,12 +1363,25 @@ class VBusSession:
         schema=None,
         packed=None,
         stable=None,
+        direct=(),
     ):
-        """Resolve and read known IDs; a refused value is not a bus outage.
+        """Read exact IDs or resolve names; refusal is not a bus outage.
 
         Caller owns the bus and bounds the batch. Transport or changeset
         failures invalidate the batch, not individual parameter capabilities.
         """
+        if direct and (
+            schema is None
+            or expected is None
+            or not set(direct).issubset(names)
+            or "Schema" in direct
+            or any(
+                type(expected.get(name)) is not int
+                or not 0 < expected[name] <= 65535
+                for name in direct
+            )
+        ):
+            raise VBusError("Conflicting configuration parameter layout")
         indices = {}
         if schema is not None:
             try:
@@ -1389,6 +1402,9 @@ class VBusSession:
             raise VBusError("Unverified read guard layout")
         for name in dict.fromkeys((*stable, *names)):
             if name in indices:
+                continue
+            if name in direct:
+                indices[name] = expected[name]
                 continue
             try:
                 indices[name] = self._resolve_observation(

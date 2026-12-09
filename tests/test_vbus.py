@@ -775,6 +775,67 @@ class VBusTests(unittest.TestCase):
         self.assertEqual(session.read_requests, 0)
         self.assertEqual(session.lookup_cache_hits, 0)
 
+
+    def test_verified_direct_index_reads_keep_live_schema_and_fallback(self):
+        connection = Mock()
+        connection.recv.return_value = b"".join(
+            (
+                response(0x1101, 86, vbus.parameter_hash("Schema")),
+                response(0x1101, 11, vbus.parameter_hash("Unknown")),
+                response(0x0100, 0, 123),
+                response(0x0100, 86, 1),
+                response(0x0100, 10, 7),
+                response(0x4300, 11),
+                response(0x0100, 0, 123),
+            )
+        )
+        session = vbus.VBusSession(connection)
+        names = {"Known": 10, "Unknown": 11}
+        result = session.read_parameter_observations(
+            ADDRESS, names, 123, expected=names, schema=86, direct={"Known"}
+        )
+        self.assertEqual(result["Known"], vbus.ParameterObservation(10, 7, "read"))
+        self.assertEqual(result["Unknown"].status, "read_refused")
+        self.assertEqual(session.lookup_requests, 2)
+        self.assertEqual(session.read_requests, 5)
+        sent = [vbus.Datagram.decode(c.args[0]) for c in connection.sendall.call_args_list]
+        self.assertEqual(
+            [packet.command for packet in sent], [0x1100, 0x1100] + [0x0300] * 5
+        )
+        self.assertEqual([packet.index for packet in sent[2:]], [0, 86, 10, 11, 0])
+
+    def test_direct_reads_stop_on_invalid_layout_or_changeset(self):
+        names = {"Known": 10}
+        for schema_index, changeset, refusal in (
+            (85, 123, False),
+            (86, 124, False),
+            (86, 123, True),
+        ):
+            with self.subTest(schema=schema_index, changeset=changeset, refusal=refusal):
+                session = vbus.VBusSession(Mock())
+                session.resolve = Mock(return_value=schema_index)
+
+                def read(address, index, *, refusal=refusal, changeset=changeset):
+                    if index == 86 and refusal:
+                        raise vbus.VBusReadRefused("Controller refused parameter read")
+                    return changeset if index == 0 else 1
+
+                session.read = Mock(side_effect=read)
+                with self.assertRaises(vbus.VBusError):
+                    session.read_parameter_observations(
+                        ADDRESS, names, 123, expected=names, schema=86, direct={"Known"}
+                    )
+                self.assertNotIn(
+                    10, [call.args[1] for call in session.read.call_args_list]
+                )
+        session = vbus.VBusSession(Mock())
+        session.resolve = Mock()
+        with self.assertRaises(vbus.VBusError):
+            session.read_parameter_observations(
+                ADDRESS, names, 123, expected=names, direct={"Known"}
+            )
+        session.resolve.assert_not_called()
+
     def test_read_only_mapping_cache_rejects_unverified_index(self):
         session = vbus.VBusSession(Mock())
         session.resolve = Mock(side_effect=[11, 10, 12])

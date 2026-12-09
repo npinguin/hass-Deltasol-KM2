@@ -10,6 +10,7 @@ import types
 import unittest
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from pathlib import Path
 from threading import Event, Thread
 from types import SimpleNamespace
@@ -7726,6 +7727,46 @@ class ParameterTests(unittest.TestCase):
         )
         self.assertEqual(result[NAME].status, "read")
 
+
+    def test_capture_owner_selects_only_verified_catalogue_indices(self):
+        catalogue = importlib.import_module(f"{PACKAGE}.catalog")
+        source = catalogue.source_for(0x7112, 0x2734DABC)
+        self.session.read.return_value = source.changeset
+        initial = self.api.discover(telemetry())
+        definition = catalogue.Definition(
+            "AutoSommerWinterzeit",
+            56,
+            "unspecified",
+            "Boolean",
+            {"type_chain": ["Boolean"], "rpt_storage": "preferences"},
+        )
+        self.values[definition.name] = (56, 1)
+        names = {definition.name: 56}
+        trusted = catalogue.Catalog(source.digest, (definition,), source)
+        unverified = replace(trusted, source=None)
+        for catalog, direct in ((trusted, {definition.name}), (unverified, set())):
+            result = self.api.read_configuration_batch(
+                telemetry(),
+                initial.controller,
+                names,
+                source.changeset,
+                catalog=catalog,
+            )
+            self.assertEqual(result[definition.name].value, 1)
+            call = self.session.read_parameter_observations.call_args
+            self.assertEqual(set(call.kwargs.get("direct", ())), direct)
+        self.session.read_parameter_observations.reset_mock()
+        with self.assertRaises(parameters.VBusError):
+            self.api.read_configuration_batch(
+                telemetry(),
+                initial.controller,
+                {definition.name: 57},
+                source.changeset,
+                catalog=trusted,
+            )
+        self.session.read_parameter_observations.assert_not_called()
+        self.session.write_verified.assert_not_called()
+
     def test_bx_plus_packet_mapping_distinguishes_owners_and_commands(self):
         endpoint = SimpleNamespace(
             product_details={"serial": "gateway"}, bus_src="Controller", unit="°C"
@@ -12724,6 +12765,7 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
             "VBusError": parameters.VBusError,
             "VBusTransientError": parameters.VBusTransientError,
             "run_parameter_job": read,
+            "partial": partial,
         }
         exec(  # noqa: S102
             compile(ast.Module(body=[method], type_ignores=[]), str(path), "exec"),
@@ -12777,7 +12819,9 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
             parameter_load_wait=Mock(return_value=0),
             read_configuration_batch=Mock(),
         )
-        capture = SimpleNamespace(controller="owner", changeset=1, packed_days={})
+        capture = SimpleNamespace(
+            controller="owner", changeset=1, packed_days={}, catalog=None
+        )
         read.return_value = {"value": 1}
         task = asyncio.create_task(
             namespace["_async_capture_grant"](coordinator, capture, {"value": 1})

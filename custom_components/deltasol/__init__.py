@@ -10,6 +10,7 @@ import logging
 from dataclasses import dataclass, replace
 from dataclasses import field as dataclass_field
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from math import ceil, isfinite
 from threading import Event, Lock
 from time import monotonic
@@ -5625,7 +5626,10 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                 try:
                     return await run_parameter_job(
                         self.hass,
-                        self.api.read_configuration_batch,
+                        partial(
+                            self.api.read_configuration_batch,
+                            catalog=capture.catalog,
+                        ),
                         self.telemetry.data,
                         capture.controller,
                         names,

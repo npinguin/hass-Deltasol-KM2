@@ -8,6 +8,7 @@ import struct
 import tempfile
 import xml.etree.ElementTree as ET
 import zipfile
+from collections import Counter
 from dataclasses import dataclass, field, replace
 from decimal import Decimal, InvalidOperation
 from functools import cached_property, lru_cache
@@ -399,6 +400,49 @@ class Catalog:
                 raise CatalogError("Conflicting parameter definitions")
             result[definition.name] = definition
         return result
+
+    @cached_property
+    def sensitive_indices(self):
+        return frozenset(
+            definition.index
+            for definition in self.definitions
+            if definition.index is not None and is_sensitive(definition)
+        )
+
+    @cached_property
+    def stored_index_names(self):
+        """Exact static IDs, never a cache of device observations."""
+        counts = Counter(definition.index for definition in self.definitions)
+        return frozenset(
+            definition.name
+            for definition in self.definitions
+            if definition.excluded is None
+            and not is_sensitive(definition)
+            and type(definition.index) is int
+            and 0 < definition.index <= 65535
+            and counts[definition.index] == 1
+            and definition.metadata.get("rpt_storage", definition.storage)
+            in ("preferences", "persistent")
+            and definition.metadata.get("type_chain")
+            and not definition.metadata.get("unresolved_base")
+        )
+
+    def verified_index_names(self, address, changeset, expected):
+        """Select stored reads only from the exact digest-bound layout."""
+        if self.source is None:
+            return frozenset()
+        if not self.matches(address, changeset):
+            raise CatalogError("Unrecognized controller parameter layout")
+        for name, index in expected.items():
+            definition = self.by_name.get(name)
+            if (
+                definition is None
+                or definition.index != index
+                or is_sensitive(definition)
+                or index in self.sensitive_indices
+            ):
+                raise CatalogError("Conflicting configuration parameter layout")
+        return (self.stored_index_names & expected.keys()) - {"Schema"}
 
 
 def _number(text):

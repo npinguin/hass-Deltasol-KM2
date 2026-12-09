@@ -1544,13 +1544,9 @@ class ConfigurationCapture:
             and ERROR_CODES.get(self.error) == "authentication"
         )
 
-    @cached_property
+    @property
     def sensitive_indices(self):
-        return {
-            d.index
-            for d in self.catalog.definitions
-            if d.index is not None and is_sensitive(d)
-        }
+        return self.catalog.sensitive_indices
 
     @cached_property
     def base_candidates(self):

@@ -3880,6 +3880,43 @@ class DiscoveryTests(unittest.TestCase):
                     catalog.download_catalog(path, source)
                 self.assertEqual(path.read_bytes(), raw)
 
+
+    def test_verified_stored_index_selection_preserves_unknown_and_sensitive(self):
+        source = catalog.CATALOG_SOURCES[0]
+        parsed = catalog.parse_menu(menu(), source.digest)
+        trusted = replace(parsed, source=source)
+        names = {"TemperatureLimit": 17, "UnknownType": 19}
+        self.assertEqual(
+            trusted.verified_index_names(source.address, source.changeset, names),
+            {"TemperatureLimit"},
+        )
+        self.assertFalse(
+            parsed.verified_index_names(source.address, source.changeset, names)
+        )
+        for address, changeset, expected in (
+            (source.address + 1, source.changeset, names),
+            (source.address, source.changeset + 1, names),
+            (source.address, source.changeset, {"TemperatureLimit": 19}),
+            (source.address, source.changeset, {"Password": 18}),
+        ):
+            with self.assertRaises(catalog.CatalogError):
+                trusted.verified_index_names(address, changeset, expected)
+        alias = replace(
+            trusted.by_name["TemperatureLimit"], name="OtherLimit", index=18
+        )
+        aliased = replace(trusted, definitions=(*trusted.definitions, alias))
+        with self.assertRaises(catalog.CatalogError):
+            aliased.verified_index_names(
+                source.address, source.changeset, {"OtherLimit": 18}
+            )
+        duplicate = replace(alias, index=17)
+        ambiguous = replace(trusted, definitions=(*trusted.definitions, duplicate))
+        self.assertFalse(
+            ambiguous.verified_index_names(
+                source.address, source.changeset, {"TemperatureLimit": 17}
+            )
+        )
+
     def test_normalized_catalogue_rejects_conflicting_definitions(self):
         first = catalog.Definition("Limit", 17, "unspecified", "Number", {})
         second = catalog.Definition("Limit", 18, "unspecified", "Number", {})

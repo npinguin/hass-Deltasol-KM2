@@ -5246,6 +5246,8 @@ class RelayParameters:
         packed=None,
         stable=None,
         probe_gap=None,
+        *,
+        catalog=None,
     ):
         """One bounded read batch using the existing session and identity gates."""
         inventory = device_inventory(telemetry)
@@ -5266,6 +5268,15 @@ class RelayParameters:
                     raise VBusError("Conflicting configuration parameter layout")
                 expected[name] = index
 
+        direct = ()
+        if catalog is not None:
+            try:
+                direct = catalog.verified_index_names(
+                    profile.address, changeset, expected
+                )
+            except CatalogError as error:
+                raise VBusError(str(error)) from error
+
         def read(session):
             return session.read_parameter_observations(
                 profile.address,
@@ -5275,6 +5286,7 @@ class RelayParameters:
                 schema=profile.schema_index,
                 packed=packed,
                 **({"stable": stable} if stable else {}),
+                **({"direct": direct} if direct else {}),
             )
 
         observations = self._read_only_session(
