@@ -2776,12 +2776,38 @@ class DiscoveryTests(unittest.TestCase):
         self.assertTrue(any(item["disabled"] for item in same))
         self.assertTrue(any(item["renamed"] for item in same))
         self.assertNotIn("private", json.dumps(records))
+        states = {
+            "sensor.private_name": SimpleNamespace(state="47.7"),
+            "sensor.private_scoped": SimpleNamespace(state="unavailable"),
+        }
+        sampled = diagnostics.telemetry_registry_inventory(
+            telemetry, rows, devices, "private-entry", states.get
+        )
+        self.assertEqual(
+            {row["native_state"] for row in sampled},
+            {"value", "unavailable", "not_loaded"},
+        )
+        self.assertNotIn("47.7", json.dumps(sampled))
+        self.assertNotIn("private", json.dumps(sampled))
         self.assertEqual(
             diagnostics.telemetry_registry_inventory(
                 telemetry, rows, devices, "private-entry"
             ),
             records,
         )
+
+    def test_native_state_status_is_privacy_safe(self):
+        diagnostics = importlib.import_module(f"{PACKAGE}.diagnostics")
+        self.assertEqual(diagnostics.native_state_status(None), "not_loaded")
+        for state, expected in (
+            ("47.7", "value"),
+            ("unknown", "unknown"),
+            ("unavailable", "unavailable"),
+            ("private-text", "value"),
+        ):
+            self.assertEqual(
+                diagnostics.native_state_status(SimpleNamespace(state=state)), expected
+            )
 
     def test_metadata_inheritance_and_redaction(self):
         parsed = catalog.parse_menu(menu(), "test")

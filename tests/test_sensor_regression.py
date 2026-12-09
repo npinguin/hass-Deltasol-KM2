@@ -998,7 +998,8 @@ class TelemetryContinuityTests(unittest.TestCase):
                 config_entry_id=entry,
                 platform="deltasol",
                 device_id="original_device",
-                name="Original name",
+                name=None,
+                original_name="Original name",
                 disabled_by=None,
                 hidden_by=hidden,
                 created_at=created,
@@ -1058,7 +1059,8 @@ class TelemetryContinuityTests(unittest.TestCase):
         self.assertIsNone(registry_only.hidden_by)
         self.assertTrue(all(item.disabled_by is None for item in rows))
         self.assertTrue(all(item.device_id == "original_device" for item in rows))
-        self.assertTrue(all(item.name == "Original name" for item in rows))
+        self.assertTrue(all(item.name is None for item in rows))
+        self.assertTrue(all(item.original_name == "Original name" for item in rows))
         self.assertTrue(all(item.options["other"]["preserved"] for item in rows))
 
         registry.async_update_entity.reset_mock()
@@ -1068,7 +1070,19 @@ class TelemetryContinuityTests(unittest.TestCase):
         registry.async_update_entity_options.assert_not_called()
         self.assertIs(select(combined), primary)
 
+        # An existing integration-hidden alias with a custom name is restored.
+        aggregate.name = "User temperature"
+        reconcile(registry, groups)
+        self.assertIsNone(aggregate.hidden_by)
+        self.assertEqual(aggregate.name, "User temperature")
+        self.assertNotIn("canonical_hidden", aggregate.options["deltasol"])
+        self.assertEqual(aggregate.options["deltasol"]["canonical_alias_of"], "direct")
+        user_hidden.name = "User hidden temperature"
+        reconcile(registry, groups)
+        self.assertEqual(user_hidden.hidden_by, "user")
+
         # An explicit user unhide survives repeated reconciliation.
+        aggregate.name = None
         aggregate.hidden_by = None
         reconcile(registry, groups)
         self.assertIsNone(aggregate.hidden_by)
@@ -2104,6 +2118,43 @@ class DeltasolSensorRegressionTests(unittest.TestCase):
         self.assertEqual(sensor.native_value, 14)
         self.assertEqual(sensor.extra_state_attributes["freshness"], "stale_last_known")
 
+    def test_unconfirmed_equivalent_inputs_do_not_report_source_conflict(self):
+        sensor = self.make_sensor({}, unit="°C", initial_value=999.9)
+        direct = "module"
+        aggregate = "controller"
+        groups = dict.fromkeys((direct, aggregate), (direct, aggregate))
+        sensor.data_key = direct
+        owner = sensor.coordinator
+        owner.equivalent_sensor_groups = groups
+        owner.equivalent_sensor_identity_groups = groups
+        owner.history_groups = groups
+        owner.telemetry_observations = {}
+        owner.data = {key: SimpleNamespace(value=999.9, unit="°C") for key in groups}
+        self.assertIsNone(sensor.native_value)
+        self.assertEqual(
+            sensor.extra_state_attributes["Measurement status"], "input_unconfirmed"
+        )
+        owner.data[direct].value = 47.6
+        owner.data[aggregate].value = 47.7
+        self.assertEqual(
+            sensor.extra_state_attributes["Measurement status"],
+            "equivalent_source_unavailable",
+        )
+        owner.data.clear()
+        owner.telemetry_observations = {
+            direct: (SimpleNamespace(value=47.6, unit="°C"), UPDATE_TIME),
+            aggregate: (SimpleNamespace(value=47.7, unit="°C"), UPDATE_TIME),
+        }
+        self.assertEqual(
+            sensor.extra_state_attributes["Measurement status"],
+            "equivalent_source_unavailable",
+        )
+        owner.module_route_presence = {direct: "previously_observed_unavailable"}
+        self.assertEqual(
+            sensor.extra_state_attributes["Measurement status"],
+            "previously_observed_unavailable",
+        )
+
     def test_module_temperature_alias_keeps_historical_entity_and_provenance(self):
         sensor = self.make_sensor({}, unit="°C")
         original = "00_0010_7E61_0100__000_2_0"
@@ -2269,9 +2320,27 @@ class DeltasolSensorRegressionTests(unittest.TestCase):
         self.assertEqual(
             select(candidates, groups, (), history=history)[direct], direct
         )
-        # A timestamped packet does not gain preference from receipt alone.
+        # Mixed clocks cannot resolve live conflicts. Accepted local receipts
+        # still support one retained observation for both aliases.
         http.packet_at = INITIAL_TIME
         history[aggregate] = (http, UPDATE_TIME + timedelta(seconds=2))
+        self.assertIsNone(select(candidates, groups, ())[direct])
+        self.assertEqual(
+            select(candidates, groups, (), history=history)[direct], aggregate
+        )
+        owner.telemetry_observations = history
+        for entity in (sensor, alias):
+            self.assertFalse(entity._live_available)
+            self.assertEqual(entity.native_value, 40)
+            self.assertEqual(entity._last_updated, history[aggregate][1])
+            self.assertEqual(
+                entity.extra_state_attributes["freshness"], "stale_last_known"
+            )
+        history[direct] = (parameter, UPDATE_TIME + timedelta(seconds=3))
+        self.assertEqual(
+            select(candidates, groups, (), history=history)[direct], direct
+        )
+        history[aggregate] = (http, history[direct][1])
         self.assertIsNone(select(candidates, groups, (), history=history)[direct])
 
         # HTTP-to-HTTP and verified passive-to-HTTP switches use the same
@@ -2305,6 +2374,41 @@ class DeltasolSensorRegressionTests(unittest.TestCase):
             )
         self.assertEqual(owner.telemetry_observations[direct][0].value, 38.1)
         self.assertEqual(owner.telemetry_observations[aggregate][0].value, 40)
+
+    def test_asynchronous_equivalent_passive_receipts_preserve_live_value(self):
+        select = self.reconcile.__globals__["select_equivalent_sensor_routes"]
+        direct = "module"
+        aggregate = "controller"
+        groups = dict.fromkeys((direct, aggregate), (direct, aggregate))
+        current = {
+            direct: SimpleNamespace(value=47.7, unit="°C", packet_at=None),
+            aggregate: SimpleNamespace(value=47.6, unit="°C", packet_at=None),
+        }
+        receipts = {direct: (10.0, INITIAL_TIME), aggregate: (13.0, UPDATE_TIME)}
+        self.assertIsNone(select(current, groups, ())[direct])
+        self.assertEqual(
+            select(current, groups, (), passive_receipts=receipts),
+            dict.fromkeys(groups, aggregate),
+        )
+        # Expiration removes live passive authority. A remaining exact wire
+        # observation can coexist with a different asynchronous HTTP sample.
+        receipts.pop(aggregate)
+        current[aggregate].packet_at = UPDATE_TIME
+        self.assertEqual(
+            select(current, groups, (), passive_receipts=receipts),
+            dict.fromkeys(groups, direct),
+        )
+        self.assertIsNone(select(current, groups, ())[direct])
+        receipts[aggregate] = receipts[direct]
+        current[aggregate].packet_at = None
+        self.assertIsNone(
+            select(current, groups, (), passive_receipts=receipts)[direct]
+        )
+        # Invalid data never outranks another admitted valid observation.
+        current[direct].value = None
+        self.assertEqual(
+            select(current, groups, (), passive_receipts=receipts)[direct], aggregate
+        )
 
     def test_exact_packet_spellings_share_observation_not_destination(self):
         ns = self.reconcile.__globals__

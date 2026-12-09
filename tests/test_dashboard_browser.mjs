@@ -118,8 +118,9 @@ function journey(){
     await until(()=>query('[data-live-value="sensor.temp"]')?.textContent==="43 °C","New native observation did not replace retained value");
     click('[data-tab="solar"]');
     check(root.textContent.includes("Solar store 1"),"Solar preference missing");
-    click('[data-object-settings="native"]');
-    check(root.querySelector('[data-input="number.solar"]'),"Solar owner control not reachable");
+    check(root.querySelector('[data-input="number.solar"]'),"Solar owner control must be inline");
+    check(!root.querySelector("[data-object-settings]"),"Unexpected mandatory Settings navigation");
+    check(active("solar"),"Inline parameter moved to another tab");
     click('[data-tab="hot_water"]');
     check(root.textContent.includes("Heating function 2"),"Hot water preference missing");
     check(!root.querySelector('[data-input="number.solar"]'),"Solar setting leaked into hot water");

@@ -212,24 +212,37 @@ def inherit_object_section(asset):
             row["section"] = section
 
 
-def project_assignments(observations, output_sources, engineering):
+def project_assignments(observations, output_sources, engineering, retained=()):
     """One read-only relation per native reference, with no new entity."""
     grouped = {}
     for kind, name, number in observations:
         grouped.setdefault((kind, name), set()).add(number)
+    historical = {}
+    for kind, name, number in retained:
+        historical.setdefault((kind, name), set()).add(number)
     result = []
-    for (kind, name), numbers in sorted(grouped.items()):
+    for (kind, name), numbers in sorted({**historical, **grouped}.items()):
         # Conflicting reads never resolve by registry order.
         if len(numbers) != 1:
             continue
         number = next(iter(numbers))
-        source = output_sources.get(number) if kind.startswith("relay_") else None
+        current = (kind, name) in grouped
+        source = None
+        if current and kind.startswith("relay_"):
+            source = output_sources.get(number)
         result.append(
             {
                 "kind": kind,
                 "number": number,
-                "source_object": source,
-                "resolution": "linked" if source else "native_reference_only",
+                "source_object": source[0] if source else None,
+                "source_output_number": source[1] if source else None,
+                "resolution": (
+                    "linked"
+                    if source
+                    else "native_reference_only"
+                    if current
+                    else "last_known"
+                ),
                 **({"parameter": name} if engineering else {}),
             }
         )
@@ -250,9 +263,10 @@ def relay_output_sources(relays, inventory, visible_devices):
         if len(matches) != 1:
             continue
         device = matches[0].device
-        ids = visible_devices.get(f"{device.serial}_{device.source}", set())
+        ids = visible_devices.get(f"vbus:{device.native_key}", set())
+        ids = ids | visible_devices.get(f"{device.serial}_{device.source}", set())
         if len(ids) == 1:
-            result[number] = next(iter(ids))
+            result[number] = (next(iter(ids)), matches[0].number)
     return result
 
 
@@ -438,6 +452,7 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
         )
         objects = {}
         assignments = {}
+        retained_assignments = {}
         visible_devices = {}
         observations = {}
         capability_identities = {}
@@ -758,6 +773,10 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
                 assignments.setdefault(device.id, set()).update(
                     cap.assignment_observations
                 )
+            elif setting and known:
+                retained_assignments.setdefault(device.id, set()).update(
+                    known.assignment_observations
+                )
             if kind and (
                 not asset["object_kind"]
                 or (confirmed and not asset["object_confirmed"])
@@ -869,7 +888,10 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
         for asset in objects.values():
             inherit_object_section(asset)
             asset["relations"] = project_assignments(
-                assignments.get(asset["id"], ()), output_sources, engineering
+                assignments.get(asset["id"], ()),
+                output_sources,
+                engineering,
+                retained_assignments.get(asset["id"], ()),
             )
         capture = entry.runtime_data.capture if engineering else None
         if objects:

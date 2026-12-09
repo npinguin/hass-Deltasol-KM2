@@ -171,7 +171,13 @@ def reconcile_sensor_presentation(registry, groups):
                 ):
                     registry.async_update_entity(row.entity_id, hidden_by=None)
             else:
-                if "canonical_alias_of" not in options and row.hidden_by is None:
+                if row.name is not None:
+                    if (
+                        updated.pop("canonical_hidden", False)
+                        and row.hidden_by == er.RegistryEntryHider.INTEGRATION
+                    ):
+                        registry.async_update_entity(row.entity_id, hidden_by=None)
+                elif "canonical_alias_of" not in options and row.hidden_by is None:
                     registry.async_update_entity(
                         row.entity_id, hidden_by=er.RegistryEntryHider.INTEGRATION
                     )
@@ -1124,14 +1130,37 @@ class DeltasolSensor(CoordinatorEntity, SensorEntity):
             presence = getattr(self.coordinator, "module_route_presence", {}).get(
                 self.data_key
             )
-            if key is None:
-                attr["Measurement status"] = "equivalent_source_unavailable"
-            elif presence == "previously_observed_unavailable":
+            if presence == "previously_observed_unavailable":
                 attr["Measurement status"] = presence
             elif presence == "not_observed" or self.data_key in getattr(
                 self.coordinator, "unobserved_module_keys", ()
             ):
                 attr["Measurement status"] = "module_not_observed"
+            elif key is None:
+                group = getattr(
+                    self.coordinator, "equivalent_sensor_identity_groups", {}
+                ).get(self.data_key, (self.data_key,))
+                unconfirmed = normalized_unit(self._unit) in (
+                    UnitOfTemperature.CELSIUS,
+                    UnitOfTemperature.FAHRENHEIT,
+                )
+                if unconfirmed:
+                    unconfirmed = not any(
+                        measurement_value(candidate, self._unit) is not None
+                        for alias in group
+                        for candidate in (
+                            (self.coordinator.data or {}).get(alias),
+                            self.coordinator.telemetry_observations.get(
+                                alias, (None, None)
+                            )[0],
+                        )
+                        if candidate is not None
+                    )
+                attr["Measurement status"] = (
+                    "input_unconfirmed"
+                    if unconfirmed
+                    else "equivalent_source_unavailable"
+                )
             elif stamp is None and normalized_unit(self._unit) in (
                 UnitOfTemperature.CELSIUS,
                 UnitOfTemperature.FAHRENHEIT,
