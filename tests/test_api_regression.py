@@ -202,7 +202,9 @@ class ParameterCaptureRoutingTests(unittest.TestCase):
         error = type("VBusError", (Exception,), {})
         namespace = {"VBusError": error}
         exec(  # noqa: S102
-            compile(ast.Module(body=[method], type_ignores=[]), str(API_SOURCE), "exec"),
+            compile(
+                ast.Module(body=[method], type_ignores=[]), str(API_SOURCE), "exec"
+            ),
             namespace,
         )
         owner = Mock()
