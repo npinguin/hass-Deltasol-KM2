@@ -2569,8 +2569,9 @@ def _read_settings(
     # properties. Only read-only discovery may discard a positively excluded
     # variant; independent actions still verify the complete original layout.
     variants = {}
-    for setting in contracts:
-        variants.setdefault(setting.name, []).append(setting)
+    if reasons is not None:
+        for setting in contracts:
+            variants.setdefault(setting.name, []).append(setting)
     selectors = {}
     competing = {}
     if reasons is not None and requested is None:
@@ -2581,9 +2582,8 @@ def _read_settings(
             layout = {(guard.name, guard.index) for guard in guards}
             if len(layout) != 1 or any(setting.owner_relay for setting in candidates):
                 continue
-            if len({key for setting in candidates for key in setting.expected}) <= (
-                SETTINGS_PER_GRANT
-            ):
+            names = {key for setting in candidates for key in setting.expected}
+            if len(names) <= SETTINGS_PER_GRANT:
                 continue
             key, index = next(iter(layout))
             selectors[key] = index

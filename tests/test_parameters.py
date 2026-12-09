@@ -6656,14 +6656,20 @@ class ParameterTests(unittest.TestCase):
         self.assertEqual(full, reduced)
         self.assertEqual(set(names), set(overlapping.expected))
 
-        for status in ("not_resolved", "read_refused", "layout_mismatch"):
-            def unavailable(address, names, changeset, **kwargs):
+        for status, index in (
+            ("not_resolved", None),
+            ("read_refused", 101),
+            ("layout_mismatch", 999),
+        ):
+
+            def unavailable(
+                address, names, changeset, *, status=status, index=index, **kwargs
+            ):
                 rows = self.observe_parameters(address, names, changeset, **kwargs)
                 if "Type" in rows:
-                    index = None if status == "not_resolved" else (
-                        999 if status == "layout_mismatch" else 101
+                    rows["Type"] = parameters.ParameterObservation(
+                        index, None, status
                     )
-                    rows["Type"] = parameters.ParameterObservation(index, None, status)
                 return rows
 
             self.session.read_parameter_observations.side_effect = unavailable
