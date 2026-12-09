@@ -6667,9 +6667,7 @@ class ParameterTests(unittest.TestCase):
             ):
                 rows = self.observe_parameters(address, names, changeset, **kwargs)
                 if "Type" in rows:
-                    rows["Type"] = parameters.ParameterObservation(
-                        index, None, status
-                    )
+                    rows["Type"] = parameters.ParameterObservation(index, None, status)
                 return rows
 
             self.session.read_parameter_observations.side_effect = unavailable
