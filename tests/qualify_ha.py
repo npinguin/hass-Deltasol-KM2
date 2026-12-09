@@ -12625,6 +12625,10 @@ async def developer_smoke(directory, phase):
                     await native_monitoring_lifecycle(hass, entry, registry)
                 async with asyncio.timeout(60):
                     await native_hqm_fallback(hass, entry, registry)
+                # Reuse the packaged fallback journey before Ready, including
+                # the retained equivalent module observation after source loss.
+                async with asyncio.timeout(120):
+                    await native_temperature_fallback(hass, entry, registry)
                 await native_passive_bootstrap(hass, entry, registry, directory)
                 assert await hass.config_entries.async_remove(entry.entry_id)
                 assert "resol" not in hass.data.get(DATA_PANELS, {})
