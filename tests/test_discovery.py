@@ -1859,6 +1859,27 @@ class VBusPerformanceTests(unittest.TestCase):
         self.assertIsNone(summary["last_verified_at"])
         self.assertEqual(summary["rejected_timing_at"], first)
 
+    def test_stage_summary_uses_verified_grants_and_separates_http_staleness(self):
+        diagnostics = importlib.import_module(f"{PACKAGE}.diagnostics")
+        test = discovery.VBusPerformanceTest()
+        test.request()
+        while test.due(self.now):
+            self.observe(test, test.plan(self.snapshot, self.inventory, self.now))
+        samples = test.latest["samples"]
+        samples[0]["http_current_before"] = 95
+        samples[0]["http_current_after"] = 95
+        samples[0]["http_stale_before"] = 95
+        samples[0]["http_stale_after"] = 95
+        self.assertTrue(discovery.verified_performance_sample(samples[0]))
+        samples[1]["release_failures"] = 1
+        self.assertEqual(samples[1]["status"], "passed")
+        self.assertFalse(discovery.verified_performance_sample(samples[1]))
+        stage = diagnostics.performance_summary(test)["latest"]["stages"]["1"]
+        self.assertEqual(stage["passed"], 2)
+        self.assertEqual(stage["samples"], 3)
+        self.assertEqual(stage["max_http_stale_before"], 95)
+        self.assertEqual(stage["max_http_stale_after"], 95)
+
     def test_comparison_requires_exact_workload_and_keeps_legacy_reports(self):
         test = discovery.VBusPerformanceTest(release_version="1.3.2")
 

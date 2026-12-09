@@ -9,7 +9,7 @@ from types import SimpleNamespace
 
 from .configuration import ActorReferences, capability_device_key
 from .const import CONF_VBUS_PASSWORD, DOMAIN
-from .discovery import compare_captures
+from .discovery import compare_captures, verified_performance_sample
 from .parameters import (
     OBSERVED_MODES,
     RelayDiscovery,
@@ -903,7 +903,9 @@ def performance_summary(test, timing=None):
             group = [sample for sample in samples if sample["requested"] == size]
             stages[str(size)] = {
                 "samples": len(group),
-                "passed": sum(sample["status"] == "passed" for sample in group),
+                "passed": sum(verified_performance_sample(sample) for sample in group),
+                "max_http_stale_before": max(s["http_stale_before"] for s in group),
+                "max_http_stale_after": max(s["http_stale_after"] for s in group),
                 "mean_seconds": round(
                     sum(sample["elapsed_seconds"] for sample in group) / len(group), 3
                 ),

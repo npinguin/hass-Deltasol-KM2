@@ -6585,6 +6585,179 @@ class ParameterTests(unittest.TestCase):
             batches = list(parameters.setting_batches((first, second, variant), 0x7112))
         self.assertEqual(batches, [(first, variant), (second,)])
 
+    def test_large_type_variants_read_only_expand_matching_layout(self):
+        c = parameters_configuration
+        first = c.Setting(
+            "Activity",
+            100,
+            "Activity",
+            "switch",
+            True,
+            installed_by=c.Dependency("Type", 101, (1,)),
+        )
+        extra = tuple(c.Dependency(f"Other_{i}", 400 + i, (1,)) for i in range(40))
+        second = replace(
+            first,
+            installed_by=c.Dependency("Type", 101, (2,)),
+            dependencies=extra,
+        )
+        settings = (first, second)
+        profile = parameters.PROFILES[0]
+        self.session.read.return_value = profile.configuration_changeset
+        inventory = parameters.device_inventory(telemetry())
+        controller = parameters.find_device(inventory, profile.address)
+        self.values.update({"Activity": (100, 1), "Type": (101, 1)})
+        self.values.update({dep.name: (dep.index, 1) for dep in extra})
+
+        def observe(reasons, candidates=settings):
+            self.session.read_parameter_observations.reset_mock()
+            result = parameters._read_settings(
+                self.session,
+                profile,
+                profile.configuration_changeset,
+                candidates,
+                controller,
+                inventory,
+                reasons=reasons,
+            )
+            names = [
+                name
+                for call in self.session.read_parameter_observations.call_args_list
+                for name in call.args[1]
+            ]
+            return result, names
+
+        full, all_names = observe(None)
+        reduced, names = observe({})
+        self.assertEqual(full, reduced)
+        self.assertEqual(len(reduced), 1)
+        self.assertEqual(set(names), {"Activity", "Type"})
+        self.assertEqual(len(names), 3)
+        self.assertEqual(len(all_names), 42)
+        self.assertEqual(
+            [
+                call.kwargs.get("schema")
+                for call in self.session.read_parameter_observations.call_args_list
+            ],
+            [profile.schema_index, None],
+        )
+        self.values["Type"] = (101, 2)
+        full, _ = observe(None)
+        reduced, names = observe({})
+        self.assertEqual(full, reduced)
+        self.assertEqual(set(names), set(second.expected))
+        self.assertEqual(next(iter(reduced.values())).setting, second)
+
+        # A shared or overlapping variant is not positively excluded.
+        overlapping = replace(second, installed_by=c.Dependency("Type", 101, (1, 2)))
+        self.values["Type"] = (101, 1)
+        full, _ = observe(None, (first, overlapping))
+        reduced, names = observe({}, (first, overlapping))
+        self.assertEqual(full, reduced)
+        self.assertEqual(set(names), set(overlapping.expected))
+
+        for status, index in (
+            ("not_resolved", None),
+            ("read_refused", 101),
+            ("layout_mismatch", 999),
+        ):
+
+            def unavailable(
+                address, names, changeset, *, status=status, index=index, **kwargs
+            ):
+                rows = self.observe_parameters(address, names, changeset, **kwargs)
+                if "Type" in rows:
+                    rows["Type"] = parameters.ParameterObservation(index, None, status)
+                return rows
+
+            self.session.read_parameter_observations.side_effect = unavailable
+            reasons = {}
+            reduced, names = observe(reasons)
+            self.assertFalse(reduced)
+            self.assertEqual(set(names), set(second.expected))
+            self.assertNotEqual(reasons.get("Activity"), "inactive")
+
+        def changed(address, names, changeset, **kwargs):
+            rows = self.observe_parameters(address, names, changeset, **kwargs)
+            if set(names) == {"Type"}:
+                self.values["Type"] = (101, 2)
+            return rows
+
+        self.session.read_parameter_observations.side_effect = changed
+        self.values["Type"] = (101, 1)
+        reasons = {}
+        reduced, names = observe(reasons)
+        self.assertFalse(reduced)
+        self.assertEqual(set(names), {"Activity", "Type"})
+        self.assertEqual(reasons["Activity"], "requirements_not_confirmed")
+        self.session.read_parameter_observations.side_effect = self.observe_parameters
+        recovered, _ = observe({})
+        self.assertEqual(next(iter(recovered.values())).setting, second)
+        self.session.write_verified.assert_not_called()
+
+    def test_arrangement_activity_prunes_actual_bx_plus_type_layout(self):
+        profile = parameters.PROFILES[0]
+        self.session.read.return_value = profile.configuration_changeset
+        inventory = parameters.device_inventory(telemetry())
+        controller = parameters.find_device(inventory, profile.address)
+
+        for slot in (3, 4):
+            root = f"Anlage_Wf{slot}"
+            name = root + "_Aktiviert_Modus"
+            variants = tuple(
+                setting
+                for setting in bx_plus.BX_PLUS_ACTIVITY_SETTINGS
+                if setting.name == name
+            )
+            expected = {
+                key: index
+                for setting in variants
+                for key, index in setting.expected.items()
+            }
+            self.assertGreater(len(expected), parameters.SETTINGS_PER_GRANT)
+            self.values.update({key: (index, 0) for key, index in expected.items()})
+            for kind in (1, 2, 3):
+                with self.subTest(slot=slot, kind=kind):
+                    selector = root + "_Type"
+                    self.values[selector] = (expected[selector], kind)
+                    self.values[name] = (expected[name], 1)
+                    self.session.read_parameter_observations.reset_mock()
+                    full = parameters._read_settings(
+                        self.session,
+                        profile,
+                        profile.configuration_changeset,
+                        variants,
+                        controller,
+                        inventory,
+                    )
+                    before = sum(
+                        len(call.args[1])
+                        for call in self.session.read_parameter_observations.call_args_list
+                    )
+                    self.session.read_parameter_observations.reset_mock()
+                    reduced = parameters._read_settings(
+                        self.session,
+                        profile,
+                        profile.configuration_changeset,
+                        variants,
+                        controller,
+                        inventory,
+                        reasons={},
+                    )
+                    after = sum(
+                        len(call.args[1])
+                        for call in self.session.read_parameter_observations.call_args_list
+                    )
+                    self.assertEqual(full, reduced)
+                    self.assertEqual(len(reduced), 1)
+                    self.assertLess(after, before)
+                    print(
+                        f"NATIVE_ACTIVITY_LAYOUT {root} type={kind} "
+                        f"semantic_names_before={before} after={after}",
+                        flush=True,
+                    )
+        self.session.write_verified.assert_not_called()
+
     def test_shared_property_dependencies_fill_existing_grant(self):
         c = parameters_configuration
         shared = tuple(c.Dependency(f"Shared_{i}", 400 + i, (1,)) for i in range(19))
