@@ -2338,6 +2338,41 @@ class DeltasolSensorRegressionTests(unittest.TestCase):
         self.assertEqual(owner.telemetry_observations[direct][0].value, 38.1)
         self.assertEqual(owner.telemetry_observations[aggregate][0].value, 40)
 
+    def test_asynchronous_equivalent_passive_receipts_preserve_live_value(self):
+        select = self.reconcile.__globals__["select_equivalent_sensor_routes"]
+        direct = "module"
+        aggregate = "controller"
+        groups = dict.fromkeys((direct, aggregate), (direct, aggregate))
+        current = {
+            direct: SimpleNamespace(value=47.7, unit="°C", packet_at=None),
+            aggregate: SimpleNamespace(value=47.6, unit="°C", packet_at=None),
+        }
+        receipts = {direct: (10.0, INITIAL_TIME), aggregate: (13.0, UPDATE_TIME)}
+        self.assertIsNone(select(current, groups, ())[direct])
+        self.assertEqual(
+            select(current, groups, (), passive_receipts=receipts),
+            dict.fromkeys(groups, aggregate),
+        )
+        # Expiration removes live passive authority. A remaining exact wire
+        # observation can coexist with a different asynchronous HTTP sample.
+        receipts.pop(aggregate)
+        current[aggregate].packet_at = UPDATE_TIME
+        self.assertEqual(
+            select(current, groups, (), passive_receipts=receipts),
+            dict.fromkeys(groups, direct),
+        )
+        self.assertIsNone(select(current, groups, ())[direct])
+        receipts[aggregate] = receipts[direct]
+        current[aggregate].packet_at = None
+        self.assertIsNone(
+            select(current, groups, (), passive_receipts=receipts)[direct]
+        )
+        # Invalid data never outranks another admitted valid observation.
+        current[direct].value = None
+        self.assertEqual(
+            select(current, groups, (), passive_receipts=receipts)[direct], aggregate
+        )
+
     def test_exact_packet_spellings_share_observation_not_destination(self):
         ns = self.reconcile.__globals__
         short = "00_6651_7112_0200__000_1_0"

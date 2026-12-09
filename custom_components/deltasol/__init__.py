@@ -1506,12 +1506,21 @@ def measurement_value(endpoint, target_unit):
 
 
 def select_equivalent_sensor_routes(
-    current, groups, stale, fallback=(), *, allow_cached=False, history=None
+    current,
+    groups,
+    stale,
+    fallback=(),
+    *,
+    allow_cached=False,
+    history=None,
+    passive_receipts=None,
 ):
     """Choose one observation per proven equivalent native property.
 
     Temperature routes compare in Celsius; spelling-only aliases keep their
-    exact reported unit. Unknown packet timing cannot resolve live conflicts.
+    exact reported unit. Prefer already admitted exact passive observations
+    over asynchronous HTTP for monitoring, not for write admission.
+    Unknown packet timing otherwise cannot resolve live conflicts.
     Ordered receipts of valid observations with incomparable packet times
     select last-known history only, never physical sample order or authority.
     """
@@ -1535,8 +1544,18 @@ def select_equivalent_sensor_routes(
         if allow_cached and not candidates and not alternatives:
             candidates = list(values)
         if candidates:
+            passive = [
+                key for key in candidates if passive_receipts and key in passive_receipts
+            ]
             stamps = [getattr(current[key], "packet_at", None) for key in candidates]
-            if all(stamp is not None for stamp in stamps):
+            if passive:
+                # Exact source and receipt freshness were already checked by
+                # select_passive_observations. HTTP may sample another instant.
+                latest = max(passive_receipts[key][0] for key in passive)
+                candidates = [
+                    key for key in passive if passive_receipts[key][0] == latest
+                ]
+            elif all(stamp is not None for stamp in stamps):
                 latest = max(stamps)
                 candidates = [
                     key for key in candidates if current[key].packet_at == latest
@@ -3200,6 +3219,7 @@ class DeltasolTelemetryCoordinator(DataUpdateCoordinator):
             stale.difference(passive),
             fallback,
             allow_cached=True,
+            passive_receipts=getattr(self, "_passive_receipts", None),
         )
         self._equivalent_history_routes = select_equivalent_sensor_routes(
             historical, self._history_groups, (), history=self.telemetry_observations
