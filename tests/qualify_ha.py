@@ -11344,9 +11344,7 @@ async def native_priority_control_recovery(hass, entry, registry, uid):
     def verify_cadence():
         assert entry.runtime_data is runtime
         assert runtime.coordinator is telemetry
-        evidence = verify_healthy_http_policy(
-            telemetry, hass.states.get(http), minimum
-        )
+        evidence = verify_healthy_http_policy(telemetry, hass.states.get(http), minimum)
         print(
             "NATIVE_CONTRACT independent HTTP cadence " + json.dumps(evidence),
             flush=True,
