@@ -188,6 +188,47 @@ if __name__ == "__main__":
     unittest.main()
 
 
+class ParameterCaptureRoutingTests(unittest.TestCase):
+    def test_capture_catalogue_reaches_existing_parameter_owner(self):
+        tree = ast.parse(API_SOURCE.read_text(encoding="utf-8"))
+        method = next(
+            node
+            for cls in tree.body
+            if isinstance(cls, ast.ClassDef) and cls.name == "DeltasolApi"
+            for node in cls.body
+            if isinstance(node, ast.FunctionDef)
+            and node.name == "read_configuration_batch"
+        )
+        error = type("VBusError", (Exception,), {})
+        namespace = {"VBusError": error}
+        exec(  # noqa: S102
+            compile(ast.Module(body=[method], type_ignores=[]), str(API_SOURCE), "exec"),
+            namespace,
+        )
+        owner = Mock()
+        api = SimpleNamespace(supports_parameter_access=True, _parameters=owner)
+        read = namespace["read_configuration_batch"]
+        telemetry, controller, catalog = object(), object(), object()
+        names, changeset = {"Schema": 86}, 0x2734DABC
+        self.assertIs(
+            read(api, telemetry, controller, names, changeset, catalog=catalog),
+            owner.read_configuration_batch.return_value,
+        )
+        owner.read_configuration_batch.assert_called_once_with(
+            telemetry, controller, names, changeset, None, catalog=catalog
+        )
+        owner.reset_mock()
+        read(api, telemetry, controller, names, changeset)
+        owner.read_configuration_batch.assert_called_once_with(
+            telemetry, controller, names, changeset, None
+        )
+        owner.reset_mock()
+        api.supports_parameter_access = False
+        with self.assertRaises(error):
+            read(api, telemetry, controller, names, changeset, catalog=catalog)
+        owner.read_configuration_batch.assert_not_called()
+
+
 class HttpConnectionReuseTests(unittest.TestCase):
     def test_pool_reused_and_close_prevents_reconnect(self):
         tree = ast.parse(API_SOURCE.read_text(encoding="utf-8"))
