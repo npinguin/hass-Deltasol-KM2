@@ -32,12 +32,12 @@ function journey(){
     {entity_id:"sensor.output",name:"Pump",renamed:true,section:"outputs",depth:"status",kind:"sensor",role:"actual_speed",output_number:1},
     {entity_id:"select.relay2",name:"Return",renamed:true,section:"outputs",depth:"controls",kind:"select",role:"relay_mode",output_number:2,control:true}
   ];
-  let admin=true,engineering=true,delayedAction=null;
+  let admin=true,engineering=true,delayedAction=null,extraObjects=[];
   let coverage={total:16,attempted:16,observed:12,unresolved:3,refused:1,layout_mismatch:0,pending:0};
   let hass={language:"en",themes:{darkMode:getComputedStyle(document.body).getPropertyValue("--primary-text-color").trim()==="white"},states:{"sensor.temp":state("42",{unit_of_measurement:"°C"}),"select.mode":state("Auto",{options:["Auto","Off"]}),"text.week":state("08:00-10:00"),"button.discovery":state("unknown"),"number.solar":state("60",{min:30,max:85,step:1,unit_of_measurement:"°C"}),"number.dhw":state("45",{min:10,max:80,step:1,unit_of_measurement:"°C"}),"sensor.yield":state("1200",{unit_of_measurement:"Wh"}),"select.relay":state("Auto",{options:["Auto","Off","On"]}),"sensor.output":state("100",{unit_of_measurement:"%",freshness:"stale_last_known",source:"http",observed_at:"2026-12-08T09:00:00Z"}),"select.relay2":state("Auto",{options:["Auto","Off","On"]})},callWS:async request=>{
     calls.push(request);
     if(request.type==="brands/access_token")return {token:"test-brand"};
-    if(request.type.endsWith("/list"))return structuredClone([{id:"one",name:"System 1",settings:admin,engineering:admin&&engineering,health:{telemetry:true,parameter_access:true,catalogue:true,selector_coverage:coverage,checkpoint:"checkpoint_incompatible"},objects:[{id:"native",name:"RESOL Arrangement function 1",object_kind:"solid_fuel",object_number:1,capabilities:rows.filter(row=>admin||row.depth!=="engineering"&&row.depth!=="settings")}]},{id:"two",name:"System 2",settings:admin,engineering:false,objects:[]}]);
+    if(request.type.endsWith("/list"))return structuredClone([{id:"one",name:"System 1",settings:admin,engineering:admin&&engineering,health:{telemetry:true,parameter_access:true,catalogue:true,selector_coverage:coverage,checkpoint:"checkpoint_incompatible"},objects:[{id:"native",name:"RESOL Arrangement function 1",object_kind:"solid_fuel",object_number:1,capabilities:rows.filter(row=>!["solar","hot_water","energy","outputs"].includes(row.section)&&(admin||row.depth!=="engineering"&&row.depth!=="settings"))},{id:"solar_store",name:"RESOL Solar store 1",object_kind:"store",object_number:1,capabilities:rows.filter(row=>row.section==="solar"&&admin)},{id:"dhw",name:"RESOL Heating function 2",object_kind:"heating_function",object_number:2,capabilities:rows.filter(row=>row.section==="hot_water"&&admin)},{id:"meter",name:"RESOL HQM 1",object_kind:"meter",object_number:1,capabilities:rows.filter(row=>row.section==="energy")},{id:"outputs",name:"Controller outputs",capabilities:rows.filter(row=>row.section==="outputs")},...extraObjects]},{id:"two",name:"System 2",settings:admin,engineering:false,objects:[]}]);
     if(request.type.endsWith("/engineering"))return {configuration_discovery:{parameters:{Schema:{status:"read"}}}};
     if(request.type.endsWith("/action")&&request.entity_id==="select.mode"&&delayedAction)return new Promise(resolve=>{delayedAction.resolve=resolve;});
     if(request.type.endsWith("/action"))return request.preview?{value:request.value,expected:"08:00-10:00",references:["Heating"],reference_token:"known-links"}:{outcome:"observed",value:request.value};
@@ -173,6 +173,45 @@ function journey(){
     check(selectedInstallation()==="two","Late action changed installation");
     choose("#installation","one");
     check(calls.some(x=>x.entity_id==="select.mode"&&x.value==="Off"),"Missing native action");
+    // Two native functions refer to one physical relay. Its reference is
+    // readable in both cards, but only the selected object owns an editor.
+    const relation={kind:"relay_assignment",number:15,source_object:"shared_module",source_output_number:1,resolution:"linked"};
+    extraObjects=[
+      {id:"shared_a",name:"Shared function A",object_kind:"solid_fuel",object_number:2,capabilities:[
+        {entity_id:"sensor.shared_a",name:"Function A status",section:"heating",depth:"status",kind:"sensor"},
+        {entity_id:"number.shared_a",name:"Function A target",section:"overview",depth:"settings",kind:"number",control:true}],relations:[relation]},
+      {id:"shared_b",name:"Shared function B",object_kind:"solid_fuel",object_number:3,capabilities:[
+        {entity_id:"sensor.shared_b",name:"Function B status",section:"heating",depth:"status",kind:"sensor"}],relations:[relation]},
+      {id:"shared_module",name:"Shared module",capabilities:[
+        {entity_id:"select.shared_relay",name:"Shared relay",section:"outputs",depth:"controls",kind:"select",role:"relay_mode",output_number:1,control:true},
+        {entity_id:"sensor.shared_speed",name:"Shared speed",section:"outputs",depth:"status",kind:"sensor",role:"actual_speed",output_number:1}]}
+    ];
+    publish("sensor.shared_a",state("41",{unit_of_measurement:"°C"}));
+    publish("sensor.shared_b",state("39",{unit_of_measurement:"°C"}));
+    publish("number.shared_a",state("60",{min:30,max:85,step:1,unit_of_measurement:"°C"}));
+    publish("select.shared_relay",state("Auto",{options:["Auto","Off","On"]}));
+    publish("sensor.shared_speed",state("100",{unit_of_measurement:"%"}));
+    click('[data-tab="heating"]');
+    click("[data-refresh]");
+    await until(()=>root.querySelectorAll('[data-inspect="select.shared_relay"]').length===2,"Shared relay missing from both function cards");
+    check(!query('[data-input="select.shared_relay"]'),"Duplicate linked relay editor");
+    check(query('[data-input="number.shared_a"]'),"Complete configuration missing in function list");
+    const functionCard=query('[data-inspect="sensor.shared_a"]').closest(".function-card");
+    check(functionCard&&functionCard.querySelector(".function-measurements")&&functionCard.querySelector(".function-configuration"),"Common function layout missing");
+    check(functionCard.textContent.includes("Outputs & operation"),"Linked relay is not in operation section");
+    choose("#object","shared_a");
+    check(root.querySelectorAll('[data-input="select.shared_relay"]').length===1,"Selected function relay editor missing or duplicated");
+    check(query('[data-input="number.shared_a"]'),"Cross-section function parameter missing");
+    choose('[data-input="select.shared_relay"]',"Off");
+    click('[data-apply="select.shared_relay"]');
+    await until(()=>calls.some(x=>x.type.endsWith("/action")&&x.entity_id==="select.shared_relay"&&x.value==="Off")&&!visible("Working…"),"Selected relay value was not dispatched and completed");
+    choose("#object","shared_b");
+    check(root.querySelectorAll('[data-input="select.shared_relay"]').length===1,"Second function lost shared relay editor");
+    check(!query('[data-input="number.shared_a"]'),"Parameter leaked into another function");
+    choose("#object","");
+    extraObjects=[];
+    click("[data-refresh]");
+    await until(()=>!query('[data-inspect="select.shared_relay"]'),"Temporary function inventory not cleared");
     click('[data-tab="settings"]');click('[data-edit="text.week"]');
     click("[data-preview]");await tick();
     check(root.textContent.includes("Heating"),"Shared schedule references missing");
