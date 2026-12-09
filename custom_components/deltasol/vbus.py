@@ -1376,8 +1376,7 @@ class VBusSession:
             or not set(direct).issubset(names)
             or "Schema" in direct
             or any(
-                type(expected.get(name)) is not int
-                or not 0 < expected[name] <= 65535
+                type(expected.get(name)) is not int or not 0 < expected[name] <= 65535
                 for name in direct
             )
         ):

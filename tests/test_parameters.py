@@ -7727,7 +7727,6 @@ class ParameterTests(unittest.TestCase):
         )
         self.assertEqual(result[NAME].status, "read")
 
-
     def test_capture_owner_selects_only_verified_catalogue_indices(self):
         catalogue = importlib.import_module(f"{PACKAGE}.catalog")
         source = catalogue.source_for(0x7112, 0x2734DABC)

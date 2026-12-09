@@ -775,7 +775,6 @@ class VBusTests(unittest.TestCase):
         self.assertEqual(session.read_requests, 0)
         self.assertEqual(session.lookup_cache_hits, 0)
 
-
     def test_verified_direct_index_reads_keep_live_schema_and_fallback(self):
         connection = Mock()
         connection.recv.return_value = b"".join(
@@ -798,11 +797,36 @@ class VBusTests(unittest.TestCase):
         self.assertEqual(result["Unknown"].status, "read_refused")
         self.assertEqual(session.lookup_requests, 2)
         self.assertEqual(session.read_requests, 5)
-        sent = [vbus.Datagram.decode(c.args[0]) for c in connection.sendall.call_args_list]
+        sent = [
+            vbus.Datagram.decode(c.args[0]) for c in connection.sendall.call_args_list
+        ]
         self.assertEqual(
             [packet.command for packet in sent], [0x1100, 0x1100] + [0x0300] * 5
         )
         self.assertEqual([packet.index for packet in sent[2:]], [0, 86, 10, 11, 0])
+        legacy = Mock()
+        legacy.recv.return_value = b"".join(
+            (
+                response(0x1101, 86, vbus.parameter_hash("Schema")),
+                response(0x1101, 10, vbus.parameter_hash("Known")),
+                response(0x1101, 11, vbus.parameter_hash("Unknown")),
+                response(0x0100, 0, 123),
+                response(0x0100, 86, 1),
+                response(0x0100, 10, 7),
+                response(0x4300, 11),
+                response(0x0100, 0, 123),
+            )
+        )
+        old = vbus.VBusSession(legacy)
+        self.assertEqual(
+            result,
+            old.read_parameter_observations(
+                ADDRESS, names, 123, expected=names, schema=86
+            ),
+        )
+        self.assertEqual(old.lookup_requests, 3)
+        self.assertEqual(old.read_requests, session.read_requests)
+        self.assertEqual(legacy.sendall.call_count - connection.sendall.call_count, 1)
 
     def test_direct_reads_stop_on_invalid_layout_or_changeset(self):
         names = {"Known": 10}
@@ -811,7 +835,9 @@ class VBusTests(unittest.TestCase):
             (86, 124, False),
             (86, 123, True),
         ):
-            with self.subTest(schema=schema_index, changeset=changeset, refusal=refusal):
+            with self.subTest(
+                schema=schema_index, changeset=changeset, refusal=refusal
+            ):
                 session = vbus.VBusSession(Mock())
                 session.resolve = Mock(return_value=schema_index)
 

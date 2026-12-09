@@ -3880,7 +3880,6 @@ class DiscoveryTests(unittest.TestCase):
                     catalog.download_catalog(path, source)
                 self.assertEqual(path.read_bytes(), raw)
 
-
     def test_verified_stored_index_selection_preserves_unknown_and_sensitive(self):
         source = catalog.CATALOG_SOURCES[0]
         parsed = catalog.parse_menu(menu(), source.digest)
@@ -4042,6 +4041,29 @@ class DiscoveryTests(unittest.TestCase):
         self.assertEqual(len(ids), 15683)
         table = struct.pack(f"<{len(ids)}H", *ids)
         self.assertEqual(binary.count(table), 1)
+        native = catalog.load_catalog(archive_path)
+        capture = discovery.ConfigurationCapture(native, None)
+        requested = {
+            definition.name: definition.index for definition in capture.candidates
+        }
+        direct = native.verified_index_names(
+            native.source.address, native.source.changeset, requested
+        )
+        self.assertGreater(len(direct), 7000)
+        self.assertNotIn("Schema", direct)
+        for name in direct:
+            self.assertEqual(requested[name], values[name])
+            self.assertNotIn(values[name], native.sensitive_indices)
+            self.assertIn(
+                native.by_name[name].metadata["rpt_storage"],
+                ("preferences", "persistent"),
+            )
+        print(
+            "NATIVE_INDEX_CAPTURE",
+            f"eligible={len(direct)}",
+            f"candidates={len(requested)}",
+            flush=True,
+        )
         index_offset = binary.index(table)
         pointer_offset = (index_offset + len(table) + 31) & ~31
         pointers = struct.unpack_from(f"<{len(ids)}I", binary, pointer_offset)
