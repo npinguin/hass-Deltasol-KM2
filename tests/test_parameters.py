@@ -11830,6 +11830,26 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                         ].return_value = frozenset()
                     self.assertIsNone(owner._last_full_attempt)
                     owner._async_performance_cycle.assert_not_awaited()
+                    # A following admitted inventory turn must restore P2
+                    # before P3, not force a fallback during P1 restoration.
+                    owner._last_full_attempt = 0.0
+                    snapshot.due_scope.return_value = parameters.RefreshScope()
+                    order = []
+
+                    async def measure(*_, order=order):
+                        order.append("P2")
+
+                    async def inventory(*_, order=order, **kwargs):
+                        self.assertTrue(kwargs["scope"].routine)
+                        self.assertTrue(kwargs["scope"].rotate_inventory)
+                        order.append("P3")
+                        return snapshot
+
+                    owner._async_refresh_missing_measurements.side_effect = measure
+                    namespace["refresh_relay_modes"] = AsyncMock(side_effect=inventory)
+                    self.assertIs(await refresh(owner), snapshot)
+                    self.assertEqual(order, ["P2", "P3"])
+                    owner._async_refresh_missing_measurements.assert_awaited_once()
                     continue
                 if phase == "inventory_cursor_pending":
                     snapshot.incomplete = False

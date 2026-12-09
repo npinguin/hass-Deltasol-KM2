@@ -8696,14 +8696,31 @@ async def native_temperature_fallback(hass, entry, registry):
 
         original_refresh = deltasol.refresh_relay_modes
         routine_seen = False
+        scopes = []
 
         async def verify_routine(*args, **kwargs):
             nonlocal routine_seen
-            assert kwargs["scope"].routine and kwargs["scope"].rotate_inventory
-            assert float(hass.states.get(sensor).state) == 43.7
-            assert hass.states.get(sensor).attributes["source"] == "vbus"
-            routine_seen = True
-            return await original_refresh(*args, **kwargs)
+            scope = kwargs["scope"]
+            scopes.append(
+                (scope.routine, scope.rotate_inventory, scope.relays, len(scope.names))
+                if scope
+                else None
+            )
+            if not scope or not scope.rotate_inventory:
+                # Restored controls and foreground work own earlier turns.
+                return await original_refresh(*args, **kwargs)
+            assert scope.routine
+            state = hass.states.get(sensor)
+            metrics = kwargs["grant_metrics"]
+            sessions = metrics["sessions"]
+            result = await original_refresh(*args, **kwargs)
+            if metrics["sessions"] > sessions:
+                # Check the value observed BEFORE an actual optional grant.
+                # A budget-deferred plan is not a performed inventory read.
+                assert float(state.state) == 43.7, (state.state, state.attributes)
+                assert state.attributes["source"] == "vbus", state.attributes
+                routine_seen = True
+            return result
 
         with (
             patch.object(relay, "_last_full_attempt", 0.0),
@@ -8714,8 +8731,35 @@ async def native_temperature_fallback(hass, entry, registry):
                 wraps=relay._async_refresh_missing_measurements,
             ) as fallback,
         ):
-            await relay.async_refresh()
-            assert fallback.await_count == 1
+            # A restored entry can have legitimate higher-priority reads or
+            # a capture/commissioning handoff before the admitted P3 turn.
+            # Do not bypass these contracts to force the first refresh.
+            try:
+                async with asyncio.timeout(30):
+                    while not routine_seen:
+                        prior_calls = fallback.await_count
+                        await relay.async_refresh()
+                        assert relay.last_update_success, relay.last_exception
+                        if routine_seen:
+                            assert fallback.await_count == prior_calls + 1, (
+                                fallback.await_count,
+                                prior_calls,
+                                scopes,
+                            )
+                        else:
+                            await asyncio.sleep(0.1)
+            except TimeoutError as error:
+                raise AssertionError(
+                    "Temperature fallback did not precede an admitted inventory turn",
+                    {
+                        "scopes": scopes,
+                        "fallback_calls": fallback.await_count,
+                        "priority_work": relay.has_priority_control_work(),
+                        "commissioning": relay._commissioning,
+                        "capture_waiting": relay._capture_waiting,
+                        "transport": relay.api.parameter_transport_health(),
+                    },
+                ) from error
         assert routine_seen
         assert Peer.temperature_reads > before
         assert float(hass.states.get(sensor).state) == 43.7
