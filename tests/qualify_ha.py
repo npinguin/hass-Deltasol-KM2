@@ -9263,9 +9263,12 @@ async def native_temperature_fallback(hass, entry, registry):
         Peer.module_temperature_packets = {"7113": (40.0, "°C")}
         await telemetry.async_refresh()
         await hass.async_block_till_done()
-        assert registry.async_get_entity_id(
-            "sensor", "deltasol", f"isolated-gateway_{direct}"
-        ) == entity
+        assert (
+            registry.async_get_entity_id(
+                "sensor", "deltasol", f"isolated-gateway_{direct}"
+            )
+            == entity
+        )
         assert float(hass.states.get(entity).state) == 40
         await await_native_control_recovery(relay, expected)
         Peer.module_temperature_packets.clear()
