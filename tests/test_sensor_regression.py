@@ -2118,6 +2118,43 @@ class DeltasolSensorRegressionTests(unittest.TestCase):
         self.assertEqual(sensor.native_value, 14)
         self.assertEqual(sensor.extra_state_attributes["freshness"], "stale_last_known")
 
+    def test_unconfirmed_equivalent_inputs_do_not_report_source_conflict(self):
+        sensor = self.make_sensor({}, unit="°C", initial_value=999.9)
+        direct = "module"
+        aggregate = "controller"
+        groups = dict.fromkeys((direct, aggregate), (direct, aggregate))
+        sensor.data_key = direct
+        owner = sensor.coordinator
+        owner.equivalent_sensor_groups = groups
+        owner.equivalent_sensor_identity_groups = groups
+        owner.history_groups = groups
+        owner.telemetry_observations = {}
+        owner.data = {key: SimpleNamespace(value=999.9, unit="°C") for key in groups}
+        self.assertIsNone(sensor.native_value)
+        self.assertEqual(
+            sensor.extra_state_attributes["Measurement status"], "input_unconfirmed"
+        )
+        owner.data[direct].value = 47.6
+        owner.data[aggregate].value = 47.7
+        self.assertEqual(
+            sensor.extra_state_attributes["Measurement status"],
+            "equivalent_source_unavailable",
+        )
+        owner.data.clear()
+        owner.telemetry_observations = {
+            direct: (SimpleNamespace(value=47.6, unit="°C"), UPDATE_TIME),
+            aggregate: (SimpleNamespace(value=47.7, unit="°C"), UPDATE_TIME),
+        }
+        self.assertEqual(
+            sensor.extra_state_attributes["Measurement status"],
+            "equivalent_source_unavailable",
+        )
+        owner.module_route_presence = {direct: "previously_observed_unavailable"}
+        self.assertEqual(
+            sensor.extra_state_attributes["Measurement status"],
+            "previously_observed_unavailable",
+        )
+
     def test_module_temperature_alias_keeps_historical_entity_and_provenance(self):
         sensor = self.make_sensor({}, unit="°C")
         original = "00_0010_7E61_0100__000_2_0"

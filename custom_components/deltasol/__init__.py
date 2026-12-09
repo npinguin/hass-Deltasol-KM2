@@ -1545,7 +1545,9 @@ def select_equivalent_sensor_routes(
             candidates = list(values)
         if candidates:
             passive = [
-                key for key in candidates if passive_receipts and key in passive_receipts
+                key
+                for key in candidates
+                if passive_receipts and key in passive_receipts
             ]
             stamps = [getattr(current[key], "packet_at", None) for key in candidates]
             if passive:
