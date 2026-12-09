@@ -610,6 +610,35 @@ test("stale engineering response cannot replace a newer authorized request",asyn
 });
 
 
+test("failed Engineering request ends loading and permits an explicit retry without projection retries",async()=>{
+  const p=model(true,true);p.tab="engineering";p.render=()=>{};p.scheduleRender=()=>{};
+  let calls=0;
+  p._hass.callWS=async()=>{calls++;throw Error("report unavailable");};
+  await p.engineering();
+  assert.ok(p.engineeringView().includes('role="alert"'));
+  assert.ok(p.engineeringView().includes("data-report-refresh"));
+  assert.ok(!p.engineeringView().includes(p.t("loading")));
+  p.applyProjection(JSON.parse(JSON.stringify(p.installations)));
+  assert.equal(calls,1);
+  assert.equal(p.value(p.row("sensor.temperature")),"42 °C");
+  p._hass.callWS=async()=>{calls++;return {configuration_discovery:{parameters:{}}};};
+  await p.engineering();
+  assert.equal(calls,2);
+  assert.ok(p.report);
+  assert.ok(!p.engineeringView().includes('role="alert"'));
+});
+test("older Engineering failure cannot mark a newer report as failed",async()=>{
+  const p=model(true,true);p.tab="engineering";p.render=()=>{};
+  let rejectOld;
+  p._hass.callWS=()=>new Promise((_resolve,reject)=>{rejectOld=reject;});
+  const old=p.engineering();
+  p._hass.callWS=async()=>({newer:true});
+  await p.engineering();
+  rejectOld(Error("old request"));await old;
+  assert.equal(p.report.newer,true);
+  assert.ok(!p.engineeringRequest.failed);
+});
+
 test("native projection updates invalidate reviewed values and permission changes even while editing",()=>{
   const p=model(true,true),row=p.row("text.week");
   p.render=()=>{};p.object="device";row.reference_token="original";

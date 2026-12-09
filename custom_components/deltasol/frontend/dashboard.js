@@ -1794,7 +1794,9 @@ class ResolDashboard extends HTMLElement {
       if(!active())return;
       const report=await this.decodeEngineeringReport(payload);
       if(active())this.report=report;
-    }catch{if(active())this.notice=this.t("error");}
+    }catch{
+      if(active())request.failed=true;
+    }
     if(active())this.render();
   }
   async backup(file){
@@ -1855,7 +1857,10 @@ class ResolDashboard extends HTMLElement {
     return markup;
   }
   engineeringView(){
-    if(!this.report)return '<p>'+escape(this.t("loading"))+'</p>';
+    if(!this.report){
+      if(this.engineeringRequest?.failed)return '<div class="toolbar"><p class="grow" role="alert">'+escape(this.t("error"))+'</p><button data-report-refresh>'+escape(this.t("refresh"))+'</button></div>';
+      return '<p>'+escape(this.t("loading"))+'</p>';
+    }
     const report=this.report, discovery=report.configuration_discovery||{},access=report.parameter_access||{};
     const comparison=discovery.comparison||{};
     const changes=Object.keys(comparison.changes||{}).length;
