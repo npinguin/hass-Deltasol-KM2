@@ -483,12 +483,43 @@ test("object relations use a readable source object and do not fabricate sensor 
   p._hass.states["select.relay"]={state:"Auto",attributes:{options:["Auto","Off"]}};
   p._hass.states["sensor.speed"]={state:"45",attributes:{unit_of_measurement:"%"}};
   asset.relations[0].source_output_number=1;
+  const second={id:"another_function",name:"Second function",capabilities:[],relations:[{...asset.relations[0]}]};
+  p.current().objects.push(second);
+  for(const reference of [asset,second]){
+    const shared=p.relationView(reference);
+    assert.ok(shared.includes("45 %"));
+    assert.ok(shared.includes('data-inspect="select.relay"'));
+    assert.ok(!shared.includes('data-input="select.relay"'));
+    assert.ok(!shared.includes('data-action="select.relay"'));
+  }
+  p.object=asset.id;
   const linked=p.relationView(asset);
   assert.ok(linked.includes('data-input="select.relay"'));
+  assert.ok(!p.relationView(second).includes('data-input="select.relay"'));
+  p.row("select.relay").control=false;
+  assert.ok(!p.relationView(asset).includes('data-input="select.relay"'));
+  p.row("select.relay").control=true;
   assert.ok(linked.includes("45 %"));
   assert.ok(!linked.includes("sensor.other"));
   asset.relations[0].resolution="last_known";
   assert.ok(!p.relationView(asset).includes('data-input="select.relay"'));
+});
+
+test("Apply uses the clicked row only and rejects ambiguous or invalid inputs",()=>{
+  const p=model(true,true),row=p.row("select.heating"),calls=[];
+  const first={dataset:{input:row.entity_id},value:"Min",reportValidity:()=>true};
+  const clicked={dataset:{input:row.entity_id},value:"Auto",reportValidity:()=>true};
+  let local=[clicked];
+  const button={dataset:{apply:row.entity_id},closest:selector=>selector===".entity-row"?{querySelectorAll:()=>local}:null};
+  p.shadowRoot={querySelectorAll:()=>[first,clicked]};
+  p.action=(target,value)=>calls.push([target.entity_id,value]);
+  const apply=()=>p.click({target:{closest:()=>button}});
+  apply();
+  assert.deepEqual(calls,[[row.entity_id,"Auto"]]);
+  for(const invalid of [[],[first,clicked],[{...clicked,disabled:true}],[{...clicked,dataset:{input:"select.other"}}],[{...clicked,value:""}],[{...clicked,reportValidity:()=>false}]]){
+    local=invalid;apply();
+  }
+  assert.equal(calls.length,1);
 });
 
 test("attention is grouped by observed condition and gateway failure is not repeated per entity",()=>{
@@ -721,6 +752,25 @@ test("functional views expose existing preferences directly with native permissi
   assert.ok(!p.cards().includes('data-input="number.limit"'));
   p.tab="hot_water";
   assert.ok(!p.cards().includes("data-input"));
+});
+
+test("selected native function co-locates its existing cross-section capabilities",()=>{
+  const p=model(true,true),asset=p.current().objects[0];
+  Object.assign(asset,{name:"Function 1",object_kind:"solid_fuel",object_number:1});
+  asset.capabilities.push({entity_id:"number.limit",name:"Limit",depth:"settings",section:"overview",kind:"number",control:true});
+  p._hass.states["number.limit"]={state:"50",attributes:{min:0,max:100,step:1}};
+  p.tab="heating";
+  assert.ok(!p.cards().includes('data-input="number.limit"'));
+  p.object=asset.id;
+  assert.ok(p.cards().includes('data-inspect="sensor.temperature"'));
+  assert.ok(p.cards().includes('data-input="select.heating"'));
+  assert.ok(p.cards().includes('data-input="number.limit"'));
+  assert.ok(!p.cards().includes('data-inspect="button.discovery"'));
+  p.row("number.limit").control=false;
+  assert.ok(p.cards().includes('data-inspect="number.limit"'));
+  assert.ok(!p.cards().includes('data-input="number.limit"'));
+  assert.ok(!p.objectsForTab("hot_water").includes(asset));
+  assert.ok(!p.objectsForTab("energy").includes(asset));
 });
 
 test("native meter, solar and controller preferences localize without changing their native identity",()=>{

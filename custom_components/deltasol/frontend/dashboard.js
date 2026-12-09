@@ -1248,6 +1248,9 @@ class ResolDashboard extends HTMLElement {
     if(tab==="settings")return rows.filter(row=>row.depth==="settings"||row.depth==="controls");
     if(tab==="engineering")return this.object?rows:rows.filter(row=>row.depth==="engineering"||["input_unconfirmed","module_not_observed","previously_observed_unavailable"].includes(this.status(row)));
     if(tab==="energy")return rows.filter(row=>row.section==="energy"&&row.depth!=="engineering");
+    // Domain tabs locate native function objects; their selected detail shows all
+    // existing ordinary capabilities of that same object, not just one section.
+    if(this.object===asset.id&&asset.object_kind&&["heating","solar","hot_water"].includes(tab)&&rows.some(row=>row.section===tab))return rows.filter(row=>row.depth!=="engineering");
     if(tab==="overview"){
       const operational=rows.filter(row=>row.depth==="status"||row.depth==="controls"||row.role==="configured_activity");
       return operational.length&&!this.object?operational:rows.filter(row=>row.depth!=="engineering");
@@ -1364,7 +1367,7 @@ class ResolDashboard extends HTMLElement {
       const linked=source&&rel.resolution==="linked"&&rel.source_output_number!=null?source.capabilities.filter(row=>row.section==="outputs"&&row.output_number===rel.source_output_number&&!displayed.has(row.entity_id)):[];
       for(const row of linked)displayed.add(row.entity_id);
       const description=rel.resolution==="last_known"?this.t("last_known"):source?this.objectTitle(source):this.t("native_reference_only");
-      return '<div class="line"><div class="grow"><strong>'+escape(this.t(rel.kind))+' '+escape(rel.number)+'</strong><div class="muted">'+escape(description)+'</div>'+(this.tab==="engineering"&&rel.parameter?'<small>'+escape(rel.parameter)+'</small>':"")+'</div>'+(source&&source.id!==asset.id?'<button data-source-object="'+escape(source.id)+'">'+escape(this.t("open_source"))+'</button>':"")+'</div>'+(linked.length?this.outputRows(linked):"");
+      return '<div class="line"><div class="grow"><strong>'+escape(this.t(rel.kind))+' '+escape(rel.number)+'</strong><div class="muted">'+escape(description)+'</div>'+(this.tab==="engineering"&&rel.parameter?'<small>'+escape(rel.parameter)+'</small>':"")+'</div>'+(source&&source.id!==asset.id?'<button data-source-object="'+escape(source.id)+'">'+escape(this.t("open_source"))+'</button>':"")+'</div>'+(linked.length?this.outputRows(linked,this.object===asset.id):"");
     }).join("")+'</section>';
   }
   objectDetail(rows,compact=false){
@@ -1388,7 +1391,7 @@ class ResolDashboard extends HTMLElement {
     const otherSources=(this.current()?.objects||[]).some(asset=>asset.capabilities.some(row=>row.depth==="status"&&row.section==="overview"));
     return (this.tab==="energy"&&!energy?'<p class="subtle-note">'+escape(this.t("no_energy_measurement"))+'</p>':"")+(otherSources?'<div class="toolbar"><button data-all-sources>'+escape(this.t("source_measurements"))+'</button></div>':"");
   }
-  outputRows(rows){
+  outputRows(rows,editable=true){
     const groups=new Map();
     for(const row of rows){
       const number=row.output_number;
@@ -1399,7 +1402,7 @@ class ResolDashboard extends HTMLElement {
       const modes=items.filter(row=>row.role==="relay_mode"),speeds=items.filter(row=>row.role==="actual_speed");
       const named=[...speeds,...modes].find(row=>row.renamed);
       const label=(row,kind,peers)=>peers.length===1&&(row===named||!row.renamed)?this.t(kind):this.capabilityLabel(row);
-      return '<section class="relay-group"><h3>R'+escape(number??"?")+(named?" · "+escape(this.capabilityLabel(named)):"")+'</h3>'+modes.map(row=>this.detail(row,true,label(row,"relay_mode",modes))).join("")+speeds.map(row=>this.detail(row,false,label(row,"actual_speed",speeds))).join("")+items.filter(row=>!modes.includes(row)&&!speeds.includes(row)).map(row=>this.detail(row,row.depth!=="status")).join("")+(!speeds.length?'<small>'+escape(this.t("actual_unconfirmed"))+'</small>':"")+'</section>';
+      return '<section class="relay-group"><h3>R'+escape(number??"?")+(named?" · "+escape(this.capabilityLabel(named)):"")+'</h3>'+modes.map(row=>this.detail(row,editable,label(row,"relay_mode",modes))).join("")+speeds.map(row=>this.detail(row,false,label(row,"actual_speed",speeds))).join("")+items.filter(row=>!modes.includes(row)&&!speeds.includes(row)).map(row=>this.detail(row,editable&&row.depth!=="status")).join("")+(!speeds.length?'<small>'+escape(this.t("actual_unconfirmed"))+'</small>':"")+'</section>';
     }).join("");
   }
   changesView(){
@@ -1964,7 +1967,11 @@ class ResolDashboard extends HTMLElement {
     else if(d.changeAction){this.changeSetting(this.row(d.changeEntity),d.changeAction);}
     else if(d.edit){this.edit(this.row(d.edit));}
     else if(d.action){this.action(this.row(d.action),JSON.parse(d.value));}
-    else if(d.apply){const input=Array.from(this.shadowRoot.querySelectorAll("[data-input]")).find(node=>node.dataset.input===d.apply);const row=this.row(d.apply);if(input&&row&&input.value!==""&&input.reportValidity())this.action(row,row.kind==="number"?Number(input.value):input.value);}
+    else if(d.apply){
+      const inputs=Array.from(button.closest(".entity-row")?.querySelectorAll("[data-input]")||[]).filter(node=>node.dataset.input===d.apply);
+      const input=inputs.length===1?inputs[0]:null,row=this.row(d.apply);
+      if(input&&!input.disabled&&row&&input.value!==""&&input.reportValidity())this.action(row,row.kind==="number"?Number(input.value):input.value);
+    }
     else if(d.add!==undefined&&this.editor){this.editor.windows.push(["08:00","09:00"]);this.editor.review=null;this.render();}
     else if(d.remove!==undefined&&this.editor){this.editor.windows.splice(Number(d.remove),1);this.editor.review=null;this.render();}
     else if(d.cancel!==undefined){this.editor=null;this.render();}
