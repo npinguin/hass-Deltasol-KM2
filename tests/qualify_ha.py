@@ -11393,7 +11393,45 @@ async def native_priority_control_recovery(hass, entry, registry, uid):
         armed = False
         original_packet = Peer.packet_timestamp
         original_snapshot = Peer.snapshot_timestamp
+        original_module_packet = Peer.module_packet_timestamp
+        direct_presence = (
+            relay.data.known_relays[uid].registration_source
+            == "activation_and_observed_module"
+        )
         failure_count = 3 if uid == MAIN_R1_UID else 1
+
+        async def renew_direct_module():
+            # Only the existing independent EM packet renews. Controller
+            # measurements and global post-write renewal remain held.
+            packet = Peer.packet_timestamp
+            Peer.snapshot_timestamp += 1
+            Peer.module_packet_timestamp = Peer.snapshot_timestamp
+            await telemetry.async_refresh()
+            assert Peer.packet_timestamp == packet
+            assert telemetry.last_update_success
+            assert telemetry.stale_http_keys
+            current = relay.data.capabilities[uid]
+            assert current.registration_source == "activation_and_observed_module"
+            assert telemetry.has_action_identity(current)
+            assert set(telemetry.action_telemetry) <= set(
+                telemetry.observed_inventory[current.device]
+            )
+
+        def recovery_evidence():
+            cap = relay.data.capabilities.get(uid) if relay.data else None
+            return {
+                "uid": uid,
+                "native": str(hass.states.get(manual)),
+                "readback": str(cap),
+                "registration_lookup": Peer.presence_lookup,
+                "packet": Peer.packet_timestamp,
+                "snapshot": Peer.snapshot_timestamp,
+                "module_packet": Peer.module_packet_timestamp,
+                "pending_relays": sorted(relay._pending_relay_recovery),
+                "last_exception": repr(relay.last_exception),
+                "transport": api.parameter_transport_health(),
+                "scopes": [str(scope) for scope in scopes],
+            }
 
         def observe_batches(*args, **kwargs):
             nonlocal armed
@@ -11418,6 +11456,10 @@ async def native_priority_control_recovery(hass, entry, registry, uid):
             assert telemetry.last_update_success
             assert set(telemetry.data) == telemetry.stale_http_keys
             verify_cadence()
+            if direct_presence:
+                native = hass.states.get(manual)
+                assert native.state == "unavailable", native
+                assert not native.attributes["command_identity_current"], native
             make_relay_observations_due(relay)
             await hass.async_add_executor_job(api.close_parameter_connection)
             baseline = api.parameter_transport_health()
@@ -11446,18 +11488,41 @@ async def native_priority_control_recovery(hass, entry, registry, uid):
                     relay.update_interval.total_seconds()
                     <= max(1, health["cooldown_seconds"]) + 1
                 )
-                async with asyncio.timeout(90):
-                    while hass.states.get(manual).state != "Min":
-                        assert entry.runtime_data is runtime, (
-                            "Config entry reloaded during manual recovery"
-                        )
-                        await asyncio.sleep(0.05)
+                deadline = asyncio.get_running_loop().time() + 90
+                try:
+                    async with asyncio.timeout_at(deadline):
+                        while True:
+                            assert entry.runtime_data is runtime, (
+                                "Config entry reloaded during manual recovery"
+                            )
+                            if direct_presence:
+                                # Read-only recovery is allowed with cached
+                                # measurements. Native command admission is
+                                # separately blocked by missing direct presence.
+                                cap = relay.data.capabilities.get(uid)
+                                observed = relay.data.last_observation(uid)[1]
+                                if (
+                                    relay.last_update_success
+                                    and cap
+                                    and cap.current_option == "Min"
+                                    and observed is not None
+                                    and observed > stamp
+                                ):
+                                    break
+                            elif hass.states.get(manual).state == "Min":
+                                break
+                            await asyncio.sleep(0.05)
+                except TimeoutError as error:
+                    raise AssertionError(
+                        "Priority VBus readback did not recover",
+                        recovery_evidence(),
+                    ) from error
                 assert entry.runtime_data is runtime
                 observed = relay.data.last_observation(uid)[1]
                 assert observed is not None and observed > stamp
                 first_control = time.monotonic() - started
-                # Read the completed transport counters at the verified
-                # entity transition, not the last asynchronous polling sample.
+                # Read the completed counters at the first positive readback,
+                # before a separate direct module presence renewal.
                 health = api.parameter_transport_health()
                 failures = Counter(health["failure_counts"]) - Counter(
                     baseline["failure_counts"]
@@ -11497,9 +11562,28 @@ async def native_priority_control_recovery(hass, entry, registry, uid):
                 assert all(
                     scope and scope.recovery_relays == expected for scope in scopes[1:]
                 ), scopes
-                # The native priority value must be independently renewed;
-                # a retained identity or historical Min alone is insufficient.
+                # Both exact VBus readback and the independent presence
+                # required by activation-only registration must be proven.
+                # Never turn the stale-only negative case into live authority.
+                if direct_presence:
+                    native = hass.states.get(manual)
+                    assert native.state == "unavailable", native
+                    assert not native.attributes["command_identity_current"], native
+                    assert (Peer.writes, Peer.saves, Peer.bulk_saves) == mutations
+                    try:
+                        async with asyncio.timeout_at(deadline):
+                            await renew_direct_module()
+                            while hass.states.get(manual).state != "Min":
+                                await asyncio.sleep(0.05)
+                    except TimeoutError as error:
+                        raise AssertionError(
+                            "Native mode did not recover after direct module renewal",
+                            recovery_evidence(),
+                        ) from error
+                    assert entry.runtime_data is runtime
+                # A retained identity or historical Min alone is insufficient.
                 native = hass.states.get(manual)
+                assert native.state == "Min", native
                 assert native.attributes["command_identity_current"], native
                 assert (
                     datetime.fromisoformat(native.attributes["last_observed_at"])
@@ -11534,6 +11618,10 @@ async def native_priority_control_recovery(hass, entry, registry, uid):
                 # Prove the recovered binding can perform an explicit
                 # Auto with unchanged HTTP packet evidence. Keep the
                 # autonomous recovery/no-replay gate above separate.
+                if direct_presence:
+                    await renew_direct_module()
+                    assert hass.states.get(manual).state == "Min"
+                    assert (Peer.writes, Peer.saves, Peer.bulk_saves) == mutations
                 packet_before = Peer.packet_timestamp
                 Peer.post_write_renewal = {
                     "mutations": mutations,
@@ -11547,6 +11635,7 @@ async def native_priority_control_recovery(hass, entry, registry, uid):
                 assert Peer.post_write_renewal["renewed"] == 0
                 assert Peer.packet_timestamp == packet_before
                 assert Peer.writes == mutations[0] + 1
+                Peer.module_packet_timestamp = None
                 Peer.post_write_renewal["hold"] = False
                 await telemetry.async_refresh()
                 await telemetry.async_refresh()
@@ -11589,6 +11678,7 @@ async def native_priority_control_recovery(hass, entry, registry, uid):
             Peer.all_packet_timestamps = False
             Peer.packet_timestamp = original_packet
             Peer.snapshot_timestamp = original_snapshot
+            Peer.module_packet_timestamp = original_module_packet
             await telemetry.async_refresh()
         await set_mode(manual, previous_manual)
         await relay.async_refresh()
