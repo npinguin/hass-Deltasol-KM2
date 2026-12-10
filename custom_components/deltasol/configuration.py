@@ -1290,6 +1290,13 @@ def project_assignments(
         historical.setdefault((kind, name), set()).add(number)
     stored_groups = {}
     admitted_names = {name for _, name in grouped}
+    raw_conflicts = {
+        name
+        for kind, name, number in stored
+        if kind in ("actor_reference", "output_reference")
+        and number == 0
+        and name in admitted_names
+    }
     for kind, name, number in stored:
         # Actor IDs/encoded references are not physical output numbers.
         # A resolved native relation replaces the raw reference, not a sensor
@@ -1297,6 +1304,7 @@ def project_assignments(
         if (
             kind in ("sensor_reference", "weekly_reference")
             or name not in admitted_names
+            or name in raw_conflicts
         ):
             stored_groups.setdefault((kind, name), set()).add(number)
     current_groups = {
@@ -1308,8 +1316,8 @@ def project_assignments(
     for (kind, name), numbers in sorted({**historical, **current_groups}.items()):
         # Keep conflicting native evidence visible, but never select a source
         # or a command from a non-unique or historical observation.
-        ambiguous = len(numbers) != 1
-        number = None if ambiguous else next(iter(numbers))
+        ambiguous = len(numbers) != 1 or name in raw_conflicts
+        number = None if len(numbers) != 1 else next(iter(numbers))
         key = (kind, name)
         current = key in current_groups
         admitted = key in grouped
@@ -1359,7 +1367,7 @@ def project_assignments(
                     if admitted
                     else "stored_reference"
                 ),
-                **({"candidate_numbers": sorted(numbers)} if ambiguous else {}),
+                **({"candidate_numbers": sorted(numbers)} if len(numbers) > 1 else {}),
                 **({"parameter": name} if engineering else {}),
                 **(
                     {"reference_quality": reference_quality[name]}

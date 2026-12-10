@@ -1184,6 +1184,13 @@ class RelayDiscovery:
                     and function.get("primary_reference") == number
                 ):
                     result.setdefault(slot, set()).add((kind, name, number))
+                elif kind == "actor_reference":
+                    for output_kind, output in self.native_actor_outputs(
+                        catalog, name, number
+                    ):
+                        result.setdefault(slot, set()).add(
+                            (output_kind + "_assignment", name, output)
+                        )
                 elif kind == "weekly_reference" and name in owners:
                     program = functions.get(f"Wsu{number}", {})
                     if (
@@ -1248,7 +1255,7 @@ class RelayDiscovery:
         return result, stored
 
     def native_actor_outputs(self, catalog, name, number):
-        """Read-only actor registry resolution; never an action admission."""
+        """Resolve canonical output numbers using the same native role contract."""
         if (
             not self.profile
             or not self.profile.native_output_registry
@@ -1258,7 +1265,11 @@ class RelayDiscovery:
         ):
             return ()
         definition = catalog.by_name.get(name)
-        if definition is None or name not in catalog.exact_index_names:
+        if (
+            definition is None
+            or name not in catalog.exact_index_names
+            or definition.index in catalog.sensitive_indices
+        ):
             return ()
         reference = ActorReferences(name, definition.index, ())
         layout = {**reference.expected, **reference.actor_layout(number)}
@@ -1276,15 +1287,11 @@ class RelayDiscovery:
         actor_layout = reference.actor_layout(number)
         if not actor_layout or values.get(name) != number:
             return ()
-        role = values.get(next(iter(actor_layout)))
-        if not reference.assigned_role(role) or role != values.get(
-            name.removesuffix("_Nr") + "_Funktion"
-        ):
-            return ()
         registry = self.profile.native_output_registry()
-        slots = []
-        for output in reference.owner_outputs(values):
-            role_name, index = next(iter(reference.output_layout(output).items()))
+        outputs = reference.owner_outputs(values)
+        for output in outputs:
+            layout = reference.output_layout(output)
+            role_name, index = next(iter(layout.items()))
             matches = [
                 slot
                 for slot, entry in registry.items()
@@ -1298,11 +1305,18 @@ class RelayDiscovery:
                 evidence is None
                 or evidence[0].status != "read"
                 or evidence[0].index != index
-                or evidence[0].value != role
             ):
                 return ()
-            slots.append(slot)
-        return tuple(slots)
+            values[role_name] = evidence[0].value
+            # Reuse the same native module registration prerequisites. A
+            # stored role in an unobserved/unregistered module is not a
+            # positively established output assignment.
+            flags = self.module_flags.get(slot.split("/")[0], {})
+            for flag, flag_index in tuple(layout.items())[1:]:
+                row = flags.get(flag)
+                if row and row.status == "read" and row.index == flag_index:
+                    values[flag] = row.value
+        return outputs if reference.matches(values) else ()
 
     @property
     def known_relays(self):
@@ -2283,12 +2297,6 @@ def native_reference_sources(observations, snapshot, catalog, semantic_sources):
                     identity = None
             else:
                 identity = None
-        elif kind == "actor_reference":
-            slots = snapshot.native_actor_outputs(catalog, name, number)
-            if not slots:
-                continue
-            record["source_slot"] = " · ".join(slots)
-            identity = None
         elif kind.startswith(("relay_", "analog_")) or kind == "output_reference":
             native = (
                 ActorReferences.decode_reference(number)

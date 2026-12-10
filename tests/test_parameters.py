@@ -14216,10 +14216,21 @@ class NativeFunctionInventoryTests(unittest.TestCase):
             output_roles={"controller/R1": (evidence, None)},
         )
         self.assertEqual(
-            snapshot.native_actor_outputs(vendor, name, 1), ("controller/R1",)
+            snapshot.native_actor_outputs(vendor, name, 1), (("relay", 1),)
         )
         self.assertEqual(snapshot.native_actor_outputs(vendor, name, 0), ())
         self.assertEqual(snapshot.native_actor_outputs(vendor, name, 2), ())
+        functions = {
+            "Anlage_Wf1": {
+                "status": "configured",
+                "type": "Funktionsblock",
+            }
+        }
+        stored = {"Anlage_Wf1": {("actor_reference", name, 1)}}
+        self.assertEqual(
+            snapshot.native_verified_references(vendor, functions, stored),
+            {"Anlage_Wf1": {("relay_assignment", name, 1)}},
+        )
         self.assertEqual(
             replace(
                 snapshot, cached_selectors=frozenset({"Aktor1_Funktion"})
@@ -14237,6 +14248,60 @@ class NativeFunctionInventoryTests(unittest.TestCase):
                 ).native_actor_outputs(vendor, name, 1),
                 (),
             )
+        # The same actor can point to an analogue output as well as a
+        # physical or virtual relay. Preserve both namespaces independently.
+        def observation(index, value):
+            return parameters.ParameterObservation(index, value, "read")
+
+        dual = replace(
+            snapshot,
+            selector_hints={
+                **hints,
+                "Aktor1_RelaisNr": observation(2661, 40),
+                "Aktor1_AusgangNr": observation(2662, 1),
+            },
+            output_roles={
+                "virtual/R1": (observation(2517, 2), None),
+                "analog/A1": (observation(2602, 2), None),
+            },
+        )
+        self.assertEqual(
+            dual.native_verified_references(vendor, functions, stored),
+            {
+                "Anlage_Wf1": {
+                    ("relay_assignment", name, 40),
+                    ("analog_assignment", name, 1),
+                }
+            },
+        )
+        module = replace(
+            snapshot,
+            selector_hints={**hints, "Aktor1_RelaisNr": observation(2661, 15)},
+            output_roles={"M1/R1": (observation(2167, 2), None)},
+        )
+        self.assertEqual(module.native_actor_outputs(vendor, name, 1), ())
+        module = replace(
+            module,
+            module_flags={
+                "M1": {
+                    "Modul1_Aktiviert": observation(191, 1),
+                    "Modul1_Vorhanden": observation(193, 1),
+                }
+            },
+        )
+        self.assertEqual(
+            module.native_actor_outputs(vendor, name, 1), (("relay", 15),)
+        )
+        inactive = replace(
+            module,
+            module_flags={
+                "M1": {
+                    **module.module_flags["M1"],
+                    "Modul1_Vorhanden": observation(193, 0),
+                }
+            },
+        )
+        self.assertEqual(inactive.native_actor_outputs(vendor, name, 1), ())
 
 
 class AssignmentProjectionTests(unittest.TestCase):

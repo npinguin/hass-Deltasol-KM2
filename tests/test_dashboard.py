@@ -1405,6 +1405,15 @@ class DashboardTests(unittest.TestCase):
         )
         self.assertEqual(resolved_actor["kind"], "relay_assignment")
         self.assertEqual(resolved_actor["source_object"], "module")
+        conflict = project(
+            (("relay_assignment", "Anlage_Wf1_Aktor1_Nr", 15),),
+            {15: ("module", 1)},
+            True,
+            stored=(("actor_reference", "Anlage_Wf1_Aktor1_Nr", 0),),
+        )
+        self.assertEqual({row["number"] for row in conflict}, {0, 15})
+        self.assertTrue(all(row["resolution"] == "ambiguous" for row in conflict))
+        self.assertTrue(all(row["source_object"] is None for row in conflict))
         self.assertEqual(actor["resolution"], "unassigned")
         self.assertIsNone(actor["source_object"])
         (unresolved,) = project(
