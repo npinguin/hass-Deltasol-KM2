@@ -504,6 +504,26 @@ class Catalog:
                 )
         return result
 
+    def applicable_function_references(self, slot, kind):
+        """Exclude only references belonging exclusively to other native types."""
+        fields = self.function_reference_fields.get(slot, {})
+        selector = self.function_selectors.get(slot)
+        if selector is None or kind is None:
+            return fields
+        options = set(ordinal_options(selector[2]).values()) - {"Frei"}
+        if kind not in options:
+            return fields
+        other_menus = {f"{slot}_{option}" for option in options - {kind}}
+        result = {}
+        for name, row in fields.items():
+            menus = row[1].metadata.get("menu_refs", ())
+            # Conditional, common and unclassified references remain candidates.
+            # Menu membership is not proof of an applicable physical assignment.
+            if menus and all(ref.get("menu") in other_menus for ref in menus):
+                continue
+            result[name] = row
+        return result
+
     @cached_property
     def zero_hash_names(self):
         """BX Plus native table classification, independently checked in tests."""

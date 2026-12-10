@@ -13953,6 +13953,104 @@ class NativeFunctionInventoryTests(unittest.TestCase):
             {},
         )
 
+    def test_reference_rotation_excludes_only_proven_other_types(self):
+        from dataclasses import replace
+
+        catalog = importlib.import_module(f"{PACKAGE}.catalog")
+        config = parameters_configuration
+        source = catalog.source_for(0x7112, 0x2734DABC)
+        root = "Anlage_Wf1"
+        selector = catalog.Definition(
+            root + "_Type",
+            6559,
+            "unspecified",
+            "Anlage_WfX_Type",
+            {
+                "type_chain": ["Anlage_WfX_Type"],
+                "rpt_storage": "preferences",
+                "value_text": [
+                    {"id": "Frei"},
+                    {"id": "Parallelrelais"},
+                    {"id": "Mischer"},
+                ],
+            },
+        )
+        references = tuple(
+            catalog.Definition(
+                f"{root}_Sensor{number}_Nr",
+                6570 + number,
+                "unspecified",
+                "SensorNr",
+                {
+                    "type_chain": ["SensorNr"],
+                    "rpt_storage": "preferences",
+                    "menu_refs": menus,
+                },
+            )
+            for number, menus in enumerate(
+                (
+                    [{"menu": root + "_Mischer"}],
+                    [{"menu": root + "_Parallelrelais"}],
+                    [
+                        {"menu": root + "_Parallelrelais"},
+                        {"menu": root + "_Mischer"},
+                    ],
+                    [{"menu": root + "_Mischer"}, {"menu": root}],
+                    [{"menu": root + "_Parallelrelais", "mask": "1"}],
+                    [],
+                ),
+                1,
+            )
+        )
+        vendor = catalog.Catalog(source.digest, (selector, *references), source)
+        profile = replace(parameters.PROFILES[0], settings=(), weekly_owners=())
+        controller = config.DeviceIdentity(0, 0x7112, "Controller", "gateway")
+        layout = parameters.selector_layout(profile, (), vendor)
+        hints = {
+            selector.name: parameters.ParameterObservation(6559, 1, "read"),
+            **{
+                row.name: parameters.ParameterObservation(row.index, 3, "read")
+                for row in references
+            },
+        }
+        snapshot = parameters.RelayDiscovery(
+            profile,
+            {},
+            {},
+            controller=controller,
+            changeset=0x2734DABC,
+            selector_hints=hints,
+            selector_total=len(hints),
+        )
+        for raw, excluded in ((1, references[0]), (2, references[1])):
+            with self.subTest(raw=raw):
+                current = replace(
+                    snapshot,
+                    selector_hints={
+                        **hints,
+                        selector.name: parameters.ParameterObservation(
+                            6559, raw, "read"
+                        ),
+                    },
+                )
+                expected = {row.name for row in references} - {excluded.name}
+                planned = dict(
+                    parameters.reference_selector_layout(
+                        layout, vendor, current.selector_hints, profile=profile
+                    )
+                )
+                self.assertEqual(set(planned) - {selector.name}, expected)
+                observed = current.native_reference_observations(
+                    vendor, current.native_functions(vendor)
+                )
+                self.assertEqual({name for _, name, _ in observed[root]}, expected)
+                self.assertEqual(
+                    current.native_verified_references(
+                        vendor, current.native_functions(vendor), observed
+                    ),
+                    {},
+                )
+
     def test_actor_registry_resolution_requires_exact_current_role(self):
         from dataclasses import replace
 

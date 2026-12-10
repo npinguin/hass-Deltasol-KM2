@@ -4057,6 +4057,7 @@ class DiscoveryTests(unittest.TestCase):
             node.get("id"): node for node in root.iter("type") if node.get("id")
         }
         slots = {}
+        native_references = {}
         for node in root.iter("value"):
             name = node.get("id")
             match = re.match(
@@ -4079,6 +4080,22 @@ class DiscoveryTests(unittest.TestCase):
                         sensors.add(name)
                     break
                 native_type = base_type
+            kinds = {
+                kind
+                for native_type, kind in (
+                    ("AktorNr", "actor_reference"),
+                    ("RelaisOderAusgangAlleNr", "output_reference"),
+                    ("WochenschaltuhrNr", "weekly_reference"),
+                )
+                if native_type in seen
+            }
+            if name in sensors:
+                kinds.add("sensor_reference")
+            if (
+                len(kinds) == 1
+                and node.get("storage", "preferences") == "preferences"
+            ):
+                native_references[name] = (values[name], kinds.pop())
         self.assertEqual(sum(len(sensors) for _, sensors in slots.values()), 612)
         for (slot, family, number), (fields, sensors) in slots.items():
             setting = SimpleNamespace(
@@ -4160,6 +4177,18 @@ class DiscoveryTests(unittest.TestCase):
             self.assertEqual(fields["activity"].name, slot + "_Aktiviert_Modus")
             for definition in fields.values():
                 self.assertEqual(definition.index, values[definition.name])
+        projected_references = {
+            name: (definition.index, kind)
+            for fields in native.function_reference_fields.values()
+            for name, (kind, definition) in fields.items()
+        }
+        expected_references = {
+            name: evidence
+            for name, evidence in native_references.items()
+            if name in native.exact_index_names
+            and evidence[0] not in native.sensitive_indices
+        }
+        self.assertEqual(projected_references, expected_references)
         capture = discovery.ConfigurationCapture(native, None)
         requested = {
             definition.name: definition.index for definition in capture.candidates

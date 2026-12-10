@@ -1119,9 +1119,9 @@ class RelayDiscovery:
                     )
                 )
             fields = {
-                **catalog.function_reference_fields.get(slot, {}),
-                **catalog.function_reference_fields.get(
-                    function.get("native_alias"), {}
+                **catalog.applicable_function_references(slot, function["type"]),
+                **catalog.applicable_function_references(
+                    function.get("native_alias"), None
                 ),
             }
             for name, (kind, definition) in fields.items():
@@ -2231,7 +2231,7 @@ def reference_selector_layout(selectors, catalog, hints, *, profile=None):
     result = dict(selectors)
     if not isinstance(catalog, Catalog):
         return list(result.items())
-    roots = set()
+    roots = {}
     aliases = Counter()
     for slot, fields in catalog.function_inventory_fields.items():
         selector = fields.get("type")
@@ -2240,7 +2240,7 @@ def reference_selector_layout(selectors, catalog, hints, *, profile=None):
         kind = ordinal_options(selector).get(selector_observed_value(hints, selector))
         if kind in (None, "Frei"):
             continue
-        roots.add(slot)
+        roots[slot] = kind
         if profile and profile.native_function_alias:
             _, family, _ = catalog.function_selectors[slot]
             alias = profile.native_function_alias(
@@ -2248,15 +2248,17 @@ def reference_selector_layout(selectors, catalog, hints, *, profile=None):
             )
             if alias is not None:
                 aliases[alias] += 1
-    roots.update(alias for alias, count in aliases.items() if count == 1)
+    roots.update({alias: None for alias, count in aliases.items() if count == 1})
     if profile and profile.additional_function_inventory:
         additional = profile.additional_function_inventory(
             catalog, partial(selector_observed_value, hints)
         )
         roots.update(
-            slot
-            for slot, function in additional.items()
-            if function["status"] == "configured"
+            {
+                slot: None
+                for slot, function in additional.items()
+                if function["status"] == "configured"
+            }
         )
 
     def include_exact(expected):
@@ -2272,8 +2274,8 @@ def reference_selector_layout(selectors, catalog, hints, *, profile=None):
 
     owners = {owner.name: owner for owner in profile.weekly_owners} if profile else {}
     for root in sorted(roots):
-        for name, (kind, definition) in catalog.function_reference_fields.get(
-            root, {}
+        for name, (kind, definition) in catalog.applicable_function_references(
+            root, roots[root]
         ).items():
             result.setdefault(name, definition.index)
             number = selector_observed_value(hints, definition)
