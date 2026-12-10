@@ -13576,19 +13576,19 @@ class AssignmentProjectionTests(unittest.TestCase):
                 "Heizung_Heizkreis1",
                 "Heizung_Heizkreis",
                 "Fernzugriff_SensorBAS_Nr",
-                14100,
+                14047,
             ),
             (
                 "Heizung_Heizkreis1",
                 "Heizung_Heizkreis",
                 "Fernzugriff_SensorFV_Nr",
-                14101,
+                14051,
             ),
             (
                 "Heizung_Heizkreis1",
                 "Heizung_Heizkreis",
                 "Kuehlung_Taupunkt_SensorLuftfeuchtigkeit1_Nr",
-                14102,
+                14110,
             ),
         )
         for root, family, suffix, index in cases:

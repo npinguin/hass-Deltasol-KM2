@@ -4053,7 +4053,9 @@ class DiscoveryTests(unittest.TestCase):
         # Compare actual projection against independent XML type ancestry.
         # All slots are static candidates, not an installed controller.
         configuration = importlib.import_module(f"{PACKAGE}.configuration")
-        types_by_id = {node.get("id"): node for node in root.iter("type")}
+        types_by_id = {
+            node.get("id"): node for node in root.iter("type") if node.get("id")
+        }
         slots = {}
         for node in root.iter("value"):
             name = node.get("id")
