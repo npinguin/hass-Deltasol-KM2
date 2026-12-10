@@ -2190,13 +2190,77 @@ async def qualify_native_browser(
                         "panel:!!p,loaded:!!p?.loaded,loading:!!p?.loading,"
                         "connected:!!p?.isConnected,context:!!p?.current(),"
                         "installations:p?.installations?.length??0,"
-                        "notice:p?.notice||'',"
+                        "notice:p?.notice||'',tab:p?.tab||null,"
+                        "haConnected:p?._hass?.connected??null,"
+                        "projectionUnavailable:!!p?.projectionUnavailable,"
+                        "documentFocused:document.hasFocus(),"
+                        "visibility:document.visibilityState,"
+                        "search:!!p?.shadowRoot?.querySelector('#technical-search'),"
+                        "searchInert:!!p?.shadowRoot?.querySelector('#technical-search')"
+                        "?.closest('[inert]'),"
+                        "activeElement:document.activeElement?.localName,"
+                        "panelActiveElement:p?.shadowRoot?.activeElement?.id||null,"
+                        "nativeDialogOpen:!!find(document,'ha-more-info-dialog')?._open,"
+                        "nativeDialogEntity:!!find(document,'ha-more-info-dialog')?._entityId,"
+                        "nativeModal:!!find(document,'dialog:modal'),"
                         "nativeFrontend:!!find(document,'home-assistant')};"
                     )
                     raise AssertionError(
                         f"Native browser condition not reached: {expression}; "
                         f"last evaluation error: {last_error}; state: {details}"
                     ) from err
+
+            async def close_native_more_info():
+                # HA's close request changes _open before the adaptive
+                # dialog finishes closing, clears its entity and releases
+                # browser focus. Wait for that native lifecycle, not just
+                # the request flag; never remove a modal or override focus.
+                await panel(
+                    "find(document,'ha-more-info-dialog').closeDialog();"
+                    "return true;"
+                )
+                await ready(
+                    "const dialog=find(document,'ha-more-info-dialog');"
+                    "return !dialog||(!dialog._open&&!dialog._entityId"
+                    "&&!find(dialog.shadowRoot,'dialog:modal'));"
+                )
+
+            async def focus_native_search():
+                # Exercise a genuine browser pointer action after HA has
+                # completed its native modal transition. A successful
+                # programmatic click of an element behind a modal would
+                # not establish usability.
+                await cdp("Page.bringToFront")
+                await ready(
+                    "const search=p?.shadowRoot.querySelector('#technical-search');"
+                    "return !!search&&!search.disabled&&!search.closest('[inert]')"
+                    "&&!p.projectionUnavailable&&document.hasFocus()"
+                    "&&!find(document,'dialog:modal');"
+                )
+                point = await panel(
+                    "const search=p.shadowRoot.querySelector('#technical-search');"
+                    "search.scrollIntoView({block:'center',inline:'nearest'});"
+                    "const r=search.getBoundingClientRect();"
+                    "return {x:r.x+r.width/2,y:r.y+r.height/2};"
+                )
+                await cdp(
+                    "Input.dispatchMouseEvent",
+                    type="mousePressed",
+                    button="left",
+                    clickCount=1,
+                    **point,
+                )
+                await cdp(
+                    "Input.dispatchMouseEvent",
+                    type="mouseReleased",
+                    button="left",
+                    clickCount=1,
+                    **point,
+                )
+                await ready(
+                    "const search=p?.shadowRoot.querySelector('#technical-search');"
+                    "return !!search&&p.shadowRoot.activeElement===search;"
+                )
 
             await cdp("Page.enable")
             # Seed only this isolated browser's native HA authentication
@@ -2417,13 +2481,7 @@ async def qualify_native_browser(
                     if network_view:
                         # Both parts of the same native entity button must
                         # open HA's dialog, not a local dashboard inspector.
-                        await panel(
-                            "find(document,'ha-more-info-dialog').closeDialog();"
-                            "return true;"
-                        )
-                        await ready(
-                            "return !find(document,'ha-more-info-dialog')?._open;"
-                        )
+                        await close_native_more_info()
                         await panel(
                             f"p.shadowRoot.querySelector({inspect_button}).click();"
                             "return true;"
@@ -2432,9 +2490,9 @@ async def qualify_native_browser(
                             "const dialog=find(document,'ha-more-info-dialog');"
                             f"return !!dialog?._open && dialog._entityId==={target};"
                         )
+                    await close_native_more_info()
                     await panel(
-                        "find(document,'ha-more-info-dialog').closeDialog();"
-                        + (
+                        (
                             "p.shadowRoot.querySelector('[data-tab=overview]').click();"
                             if network_view
                             else "const input=p.shadowRoot.querySelector('#object');"
@@ -2444,9 +2502,6 @@ async def qualify_native_browser(
                         + "return true;"
                     )
                     assert await panel("return p.object==='';")
-                    # Closing the native dialog is asynchronous in HA. Do
-                    # not test a different focus owner while it is closing.
-                    await ready("return !find(document,'ha-more-info-dialog')?._open;")
                 if user.is_admin:
                     assert await panel(
                         "return !!p.shadowRoot.querySelector('[data-tab=diagnostics]') && "
@@ -2497,13 +2552,7 @@ async def qualify_native_browser(
                         # One representative native journey validates the
                         # shared interaction contract. Gateway-specific journeys
                         # above still exercise inspection and report access.
-                        await ready(
-                            "const search=p?.shadowRoot.querySelector('#technical-search');"
-                            "if(!search||find(document,'ha-more-info-dialog')?._open)"
-                            "return false;"
-                            "search.focus({preventScroll:true});"
-                            "return p.shadowRoot.activeElement===search;"
-                        )
+                        await focus_native_search()
                         interaction = await panel(
                             "const search=p.shadowRoot.querySelector('#technical-search');"
                             "search.value='Schema';"
