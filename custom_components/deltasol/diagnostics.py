@@ -628,6 +628,14 @@ def controller_discovery_summary(runtime, target):
             else None
         ),
         "selector_coverage": snapshot.selector_coverage if current else {},
+        "native_function_inventory": {
+            "value_semantics": "latest_live_selector_observations",
+            "functions": (
+                snapshot.native_functions(relay._configuration_catalog())
+                if current
+                else {}
+            ),
+        },
         "hardware_coverage": {
             "status": registry_status,
             "modules": module_coverage,

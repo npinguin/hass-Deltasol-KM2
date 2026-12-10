@@ -728,9 +728,7 @@ def project_native_inventory(
         }
         candidates.update(
             key
-            for key in visible_targets.get(
-                (DOMAIN, f"{prefix}_function_{slot}"), {}
-            )
+            for key in visible_targets.get((DOMAIN, f"{prefix}_function_{slot}"), {})
             if key in objects and key != physical.id
         )
         if function["family"] == "heat_meter" and function["type"] == "Wmz":
@@ -761,9 +759,10 @@ def project_native_inventory(
         elif admin and function["status"] == "configured":
             # A view of a positively read slot, not a second registry entry.
             # Never grant a rename/action or reveal a hidden native entity.
-            key = "native:" + sha256(
-                f"{controller.native_key}/{slot}".encode()
-            ).hexdigest()
+            key = (
+                "native:"
+                + sha256(f"{controller.native_key}/{slot}".encode()).hexdigest()
+            )
             asset = objects.setdefault(
                 key,
                 {
@@ -784,12 +783,15 @@ def project_native_inventory(
         asset["native_serial"] = None
         asset["native_slot"] = slot
         asset["native_function"] = function
-        asset["object_kind"] = {
-            "arrangement": "function",
-            "heating_optional": "heating_function",
-            "heating_circuit": "circuit",
-            "heat_meter": "meter",
-        }.get(function["family"], "solar_function")
+        if function["type"] == "Feststoffkessel":
+            asset["object_kind"] = "solid_fuel"
+        elif function["status"] == "configured" or not asset.get("object_kind"):
+            asset["object_kind"] = {
+                "arrangement": "function",
+                "heating_optional": "heating_function",
+                "heating_circuit": "circuit",
+                "heat_meter": "meter",
+            }.get(function["family"], "solar_function")
         asset["object_number"] = function["number"] or function["slot"]
         if function["status"] == "unused" or function["activity_mode"] == "disabled":
             asset["network_status"] = "inactive"
