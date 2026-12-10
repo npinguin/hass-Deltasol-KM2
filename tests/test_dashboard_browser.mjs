@@ -186,7 +186,7 @@ function journey(){
     const groups=root.querySelectorAll(".relay-group");
     check(groups.length===2,"Missing functional relay groups");
     check(groups[0].querySelector('[data-inspect="select.relay"]')&&groups[0].querySelector('[data-inspect="sensor.output"]'),"Mode and output not grouped");
-    check(groups[0].textContent.includes("100 %")&&groups[0].textContent.includes("Last known"),"Retained output not explicit");
+    check(groups[0].textContent.includes("100 %")&&!groups[0].textContent.includes("Last known"),"Routine renewal interrupted or exposed technical history");
     check(!groups[0].querySelector("[data-observed]"),"Routine observation timestamps clutter relay view");
     check(getComputedStyle(groups[0].querySelector(".entity-row")).borderBottomWidth==="0px","Divider inside relay group");
     check(getComputedStyle(groups[1]).borderTopWidth!=="0px","No divider between relays");
@@ -209,9 +209,14 @@ function journey(){
     delete rows[0].availability;
     // The new native contract retains the observation, not an outage state.
     const observedAt="2026-12-08T09:00:00Z";
-    publish("sensor.temp",state("42",{unit_of_measurement:"°C",freshness:"stale_last_known",source:"http",observed_at:observedAt,"Measurement status":"field_missing"}));
-    await until(()=>query('[data-live-value="sensor.temp"]')?.textContent.includes("42 °C · Last known"),"Retained native observation missing");
+    publish("sensor.temp",state("42",{unit_of_measurement:"°C",freshness:"stale_last_known",source:"http",observed_at:observedAt,"Measurement status":"packet_stale"}));
+    await until(()=>query('[data-live-value="sensor.temp"]')?.textContent.includes("42 °C"),"Retained native observation missing");
+    check(!query('[data-live-value="sensor.temp"]').textContent.includes("Last known"),"Technical history leaked into normal measurements");
     check(!query(".attention-list"),"Routine stale measurement raised an attention warning");
+    publish("sensor.temp",state("42",{unit_of_measurement:"°C",freshness:"stale_last_known",source:"http",observed_at:observedAt,"Measurement status":"field_missing"}));
+    await until(()=>query('[data-inspect="sensor.temp"]')?.textContent.includes("Unavailable")&&!query('[data-live-value="sensor.temp"]'),"Missing source shown as live");
+    publish("sensor.temp",state("42",{unit_of_measurement:"°C",freshness:"stale_last_known",source:"http",observed_at:observedAt,"Measurement status":"packet_stale"}));
+    await until(()=>query('[data-live-value="sensor.temp"]')?.textContent.includes("42 °C"),"Native measurement did not recover");
     let sourceInspected;
     panel.addEventListener("hass-more-info",event=>{sourceInspected=event.detail.entityId;},{once:true});
     click('[data-inspect="sensor.temp"]');
