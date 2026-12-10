@@ -27,11 +27,13 @@ from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
 
-from . import measurement_value, reserved_temperature
+from . import measurement_value, physical_identifier, reserved_temperature
 from .backup import MAX_SET_SIZE, backup_report
 from .catalog import CatalogError, configuration_evidence, is_sensitive
 from .configuration import (
     ActorReferences,
+    AnyDependencies,
+    Dependency,
     WeeklyReview,
     capability_device_key,
     configuration_change_view,
@@ -141,6 +143,52 @@ def object_kind(setting):
     }.get(family, "solar_function"), number
 
 
+def network_activity(setting, capability, availability, parameter_current):
+    """Reuse the accepted native setting contract as positive activity evidence."""
+    if not parameter_current:
+        return None
+    slot = setting.native_slot
+    name = f"{slot[0]}_Aktiviert_Modus" if slot else None
+    if name and setting.name == name and availability == "inactive":
+        return "inactive"
+    if capability is None or availability != "available":
+        return None
+    if setting.weekly_slot is not None and capability.owners:
+        return "active" if capability.active_owners else "inactive"
+    if not slot:
+        return None
+    if setting.name == name:
+        option = next(
+            (label for label, raw in setting.options if raw == capability.raw),
+            None,
+        )
+        if option in ("Deactivated", "Activated", "External switch"):
+            return "inactive" if option == "Deactivated" else "active"
+        return None
+
+    def requires_enabled(dependency):
+        if isinstance(dependency, Dependency):
+            return (
+                dependency.name == name
+                and bool(dependency.allowed)
+                and set(dependency.allowed) <= {1, 2}
+            )
+        if isinstance(dependency, AnyDependencies):
+            return bool(dependency.groups) and all(
+                any(requires_enabled(item) for item in group)
+                for group in dependency.groups
+            )
+        return False
+
+    # A collector's admitted native sensor assignment is its presence proof.
+    # Other slots require their own positive activity, never just a property.
+    if slot[1] == "Solar_Kol" or any(
+        requires_enabled(dependency) for dependency in setting.dependencies
+    ):
+        return "active"
+    return None
+
+
 def network_object_status(asset, telemetry_current, parameter_current):
     """Distinguish confirmed configuration from actual operation and loss."""
     if asset["category"] == "gateway":
@@ -155,7 +203,13 @@ def network_object_status(asset, telemetry_current, parameter_current):
         if not parameter_current and any(row["last_observed_at"] for row in rows):
             return "unavailable"
         if any(
-            row["availability"] in ("parameter_unavailable", "telemetry_unavailable")
+            row["availability"]
+            in (
+                "parameter_unavailable",
+                "telemetry_unavailable",
+                "unavailable",
+                "previously_observed_unavailable",
+            )
             for row in rows
         ):
             return "unavailable"
@@ -843,28 +897,17 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
                 binding = cap or known
                 owner = getattr(binding, "controller", None)
                 if owner is not None:
-                    object_owners.setdefault(device.id, set()).add(
-                        f"vbus:{owner.native_key}"
-                    )
-                # Only the slot's own activity determines object status;
-                # a nested heating or pump function cannot deactivate its owner.
-                slot = setting.native_slot
-                if slot and setting.name == f"{slot[0]}_Aktiviert_Modus":
-                    if confirmed:
-                        option = next(
-                            (label for label, raw in setting.options if raw == cap.raw),
-                            None,
+                    object_owners.setdefault(device.id, set()).update(
+                        (
+                            f"vbus:{owner.native_key}",
+                            physical_identifier(hass, owner)[1],
                         )
-                        if option in ("Deactivated", "Activated", "External switch"):
-                            asset.setdefault("_activity", set()).add(
-                                "inactive" if option == "Deactivated" else "active"
-                            )
-                    elif parameter_current and availability == "inactive":
-                        asset.setdefault("_activity", set()).add("inactive")
-                if confirmed and setting.weekly_slot is not None and cap.owners:
-                    asset.setdefault("_activity", set()).add(
-                        "active" if cap.active_owners else "inactive"
                     )
+                activity = network_activity(
+                    setting, cap, availability, parameter_current
+                )
+                if activity is not None:
+                    asset.setdefault("_activity", set()).add(activity)
             if kind and (
                 not asset["object_kind"]
                 or (confirmed and not asset["object_confirmed"])

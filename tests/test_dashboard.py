@@ -52,6 +52,7 @@ class DashboardTests(unittest.TestCase):
             "pack_engineering_report",
             "object_kind",
             "network_object_status",
+            "network_activity",
             "observed_result",
             "action_error_code",
             "scoped_control",
@@ -71,6 +72,8 @@ class DashboardTests(unittest.TestCase):
             "isclose": isclose,
             "is_operating_control": configuration.is_operating_control,
             "capability_device_key": configuration.capability_device_key,
+            "Dependency": configuration.Dependency,
+            "AnyDependencies": configuration.AnyDependencies,
             "re": re,
             "base64": base64,
             "gzip": gzip,
@@ -82,6 +85,41 @@ class DashboardTests(unittest.TestCase):
             if isinstance(node, ast.FunctionDef) and node.name in functions
         ]
         exec(compile(tree, str(PATH), "exec"), cls.ns)  # noqa: S102
+
+    def test_native_activity_reuses_positive_slot_contract(self):
+        activity = self.ns["network_activity"]
+        collector = bx_plus.BX_PLUS_SOLAR_COLLECTOR_SETTINGS[0]
+        store = bx_plus.BX_PLUS_SOLAR_STORE_SETTINGS[0]
+        cap = SimpleNamespace(raw=1)
+        self.assertEqual(activity(collector, cap, "available", True), "active")
+        self.assertEqual(activity(store, cap, "available", True), "active")
+        self.assertIsNone(activity(store, cap, "available", False))
+        self.assertIsNone(activity(store, None, "requirements_not_confirmed", True))
+        root = store.native_slot[0]
+        dep = configuration.Dependency(root + "_Aktiviert_Modus", 3604, (1, 2))
+        unrelated = configuration.Dependency("Other_Aktiviert_Modus", 99, (1,))
+        from dataclasses import replace
+
+        ambiguous = replace(
+            store,
+            dependencies=(configuration.AnyDependencies(((dep,), (unrelated,))),),
+        )
+        self.assertIsNone(activity(ambiguous, cap, "available", True))
+        required = replace(
+            store,
+            dependencies=(configuration.AnyDependencies(((dep,), (dep, unrelated))),),
+        )
+        self.assertEqual(activity(required, cap, "available", True), "active")
+        explicit = replace(
+            store,
+            name=root + "_Aktiviert_Modus",
+            options=(("Deactivated", 0), ("Activated", 1)),
+            dependencies=(),
+        )
+        self.assertEqual(
+            activity(explicit, SimpleNamespace(raw=0), "available", True), "inactive"
+        )
+        self.assertIsNone(activity(explicit, None, "unknown", True))
 
     def test_network_status_distinguishes_configuration_from_loss(self):
         status = self.ns["network_object_status"]

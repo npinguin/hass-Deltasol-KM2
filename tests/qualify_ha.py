@@ -3616,6 +3616,71 @@ async def qualify(directory, phase):
         ]
         assert len(projected_entities) == len(set(projected_entities))
         assert set(projected_entities) == expected_entities
+        # The previous artifact retains its old projection contract. The
+        # candidate additionally proves real registry identity and rename ACL.
+        if any("network_status" in asset for asset in admin_view["objects"]):
+            physical = next(
+                asset
+                for asset in admin_view["objects"]
+                if any(row["entity_id"] == select for row in asset["capabilities"])
+            )
+            assert physical["category"] == "physical"
+            linked = [
+                asset
+                for asset in admin_view["objects"]
+                if asset["category"] == "logical"
+                and asset["physical_owner"] == physical["id"]
+            ]
+            assert linked, "No native logical owner resolved to the controller"
+            assert all(
+                not asset["rename_allowed"] for asset in resident_view["objects"]
+            )
+            assert all(
+                not asset["rename_allowed"] for asset in reader_view["objects"]
+            )
+            old_name = devices.async_get(physical["id"]).name_by_user
+            denied = await dashboard_request(
+                resident,
+                "config/device_registry/update",
+                device_id=physical["id"],
+                name_by_user="Denied qualification rename",
+            )
+            assert not denied["success"]
+            assert devices.async_get(physical["id"]).name_by_user == old_name
+            try:
+                renamed = await dashboard_request(
+                    admin,
+                    "config/device_registry/update",
+                    device_id=physical["id"],
+                    name_by_user="Qualification controller alias",
+                )
+                assert renamed["success"]
+                view = dashboard_objects(hass, admin)[0]
+                by_id = {asset["id"]: asset for asset in view["objects"]}
+                assert (
+                    by_id[physical["id"]]["name"] == "Qualification controller alias"
+                )
+                assert all(
+                    by_id[asset["id"]]["physical_owner"] == physical["id"]
+                    for asset in linked
+                )
+                assert {
+                    row["entity_id"]
+                    for asset in by_id.values()
+                    for row in asset["capabilities"]
+                } == expected_entities
+            finally:
+                restored = await dashboard_request(
+                    admin,
+                    "config/device_registry/update",
+                    device_id=physical["id"],
+                    name_by_user=old_name,
+                )
+                assert restored["success"]
+            print(
+                "NATIVE_CONTRACT network owner and registry rename ACL PASS",
+                flush=True,
+            )
         admin_sensor = next(
             row
             for asset in admin_view["objects"]
