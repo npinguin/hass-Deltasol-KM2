@@ -13658,7 +13658,9 @@ class NativeFunctionInventoryTests(unittest.TestCase):
         self.assertEqual(functions["Wsu2"]["status"], "configured")
         self.assertIsNone(functions["Wsu2"]["initialized"])
         references = reconfigured.native_reference_observations(vendor, functions)
-        verified = reconfigured.native_verified_references(vendor, functions, references)
+        verified = reconfigured.native_verified_references(
+            vendor, functions, references
+        )
         self.assertNotIn("Solar_Kol2", verified)
 
         reread = {
