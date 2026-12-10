@@ -1429,6 +1429,7 @@ class VBusSession:
                 error.index = expected.get(name) if expected is not None else None
                 raise
         if self.read(address, 0) != changeset:
+            self._verified_read_schema = None
             raise VBusError("Controller changeset changed during discovery")
         observations = {}
         if schema is not None and not reused_schema:

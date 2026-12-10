@@ -410,8 +410,8 @@ class Catalog:
         )
 
     @cached_property
-    def stored_index_names(self):
-        """Exact static IDs, never a cache of device observations."""
+    def exact_index_names(self):
+        """Exact static scalar/packed IDs, never cached device observations."""
         counts = Counter(definition.index for definition in self.definitions)
         return frozenset(
             definition.name
@@ -421,20 +421,35 @@ class Catalog:
             and type(definition.index) is int
             and 0 < definition.index <= 65535
             and counts[definition.index] == 1
-            and definition.metadata.get("rpt_storage", definition.storage)
-            in ("preferences", "persistent")
             and definition.metadata.get("type_chain")
             and not definition.metadata.get("unresolved_base")
         )
 
+    @cached_property
+    def zero_hash_names(self):
+        """BX Plus native table classification, independently checked in tests."""
+        if (
+            self.source is None
+            or not self.matches(self.source.address, self.source.changeset)
+            or self.digest != BX_PLUS_SHA256
+        ):
+            return frozenset()
+        return frozenset(
+            definition.name
+            for definition in self.definitions
+            if definition.metadata.get("rpt_storage") == "volatile"
+            and definition.metadata.get("allow_parameterization") != "true"
+        )
+
     def verified_index_names(
-        self, address, changeset, expected, *, allow_unknown=False
+        self, address, changeset, expected, *, allow_unknown=False, runtime_names=()
     ):
-        """Select stored reads only from the exact digest-bound layout."""
+        """Select exact stored or explicitly reviewed zero-hash runtime reads."""
         if self.source is None:
             return frozenset()
         if not self.matches(address, changeset):
             raise CatalogError("Unrecognized controller parameter layout")
+        direct = set()
         for name, index in expected.items():
             definition = self.by_name.get(name)
             if index in self.sensitive_indices:
@@ -447,7 +462,17 @@ class Catalog:
                 or is_sensitive(definition)
             ):
                 raise CatalogError("Conflicting configuration parameter layout")
-        return (self.stored_index_names & expected.keys()) - {"Schema"}
+            storage = definition.metadata.get("rpt_storage", definition.storage)
+            if (
+                name != "Schema"
+                and name in self.exact_index_names
+                and (
+                    storage in ("preferences", "persistent")
+                    or (name in runtime_names and name in self.zero_hash_names)
+                )
+            ):
+                direct.add(name)
+        return frozenset(direct)
 
 
 def _number(text):

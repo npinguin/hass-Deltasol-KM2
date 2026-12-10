@@ -1892,8 +1892,8 @@ def read_hardware_registry(
     }
     if not expected:
         return result
-    observations = session.read_parameter_observations(
-        profile.address, expected, changeset, expected=expected
+    observations = _read_operational_observations(
+        session, profile, changeset, expected, catalog, runtime_names=expected
     )
     stamp = datetime.now(UTC)
 
@@ -2358,14 +2358,26 @@ def _checked_parameters(session, profile, changeset, expected, *, schema=None):
 
 
 def _read_operational_observations(
-    session, profile, changeset, expected, catalog, *, exclude=(), **kwargs
+    session,
+    profile,
+    changeset,
+    expected,
+    catalog,
+    *,
+    exclude=(),
+    runtime_names=(),
+    **kwargs,
 ):
     """Reuse the capture's exact stored layout for authorized read-only plans."""
     direct = ()
     if isinstance(catalog, Catalog) and catalog.matches(profile.address, changeset):
         try:
             direct = catalog.verified_index_names(
-                profile.address, changeset, expected, allow_unknown=True
+                profile.address,
+                changeset,
+                expected,
+                allow_unknown=True,
+                runtime_names=runtime_names,
             ) - set(exclude)
         except CatalogError as error:
             raise VBusError(str(error)) from error
@@ -5307,20 +5319,49 @@ class RelayParameters:
                 expected[name] = index
 
         direct = ()
+        unresolved = set()
         if catalog is not None:
             try:
+                zero_hash = catalog.zero_hash_names & expected.keys()
+                runtime_names = set()
+                if zero_hash and catalog.matches(profile.address, changeset):
+                    # Reuse the already reviewed, bounded hardware role plans.
+                    # Declaration-only measurements have no active-read grant.
+                    if profile.native_input_registry:
+                        inputs = profile.native_input_registry(catalog)
+                        runtime_names.update(
+                            name for name, row in inputs.items() if row[4] is not None
+                        )
+                    if profile.native_output_registry:
+                        outputs = profile.native_output_registry()
+                        runtime_names.update(
+                            name
+                            for name, index, _, _ in outputs.values()
+                            if expected.get(name) == index
+                        )
                 direct = catalog.verified_index_names(
-                    profile.address, changeset, expected
+                    profile.address, changeset, expected, runtime_names=runtime_names
                 )
+                # Keep the existing guard/packed semantics even when a caller
+                # explicitly asks for a dependency with no native hash.
+                guarded = set(stable or {}) | set(packed or {})
+                for dependents in (stable or {}).values():
+                    guarded.update(dependents)
+                for flags in (packed or {}).values():
+                    guarded.update(flags)
+                unresolved = zero_hash - direct - guarded
             except CatalogError as error:
                 raise VBusError(str(error)) from error
+        requested = {
+            name: index for name, index in expected.items() if name not in unresolved
+        }
 
         def read(session):
             return session.read_parameter_observations(
                 profile.address,
-                expected,
+                requested,
                 changeset,
-                expected=expected,
+                expected=requested,
                 schema=profile.schema_index,
                 packed=packed,
                 **({"stable": stable} if stable else {}),
@@ -5329,6 +5370,10 @@ class RelayParameters:
 
         observations = self._read_only_session(
             profile.address, read, probe_gap=probe_gap
+        )
+        observations.update(
+            (name, ParameterObservation(None, None, "not_resolved"))
+            for name in unresolved
         )
         return {name: observations[name] for name in names}
 

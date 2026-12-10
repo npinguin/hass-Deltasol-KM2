@@ -2364,6 +2364,10 @@ class ConfigurationCapture:
                 "type": definition.type_id,
             }
             item.update(configuration_evidence(definition, definitions))
+            if definition.name in self.catalog.zero_hash_names:
+                item["native_hash_addressability"] = "absent"
+                if observed and observed.status == "not_resolved":
+                    item["read_evidence"] = "native_hash_absent_no_live_value"
             if context := contexts.get(definition.name):
                 item.update(context)
                 if not current:
