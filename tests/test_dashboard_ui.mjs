@@ -215,15 +215,22 @@ test("structural replacement restores exact disclosures and unambiguous action f
   assert.equal(p.captureInteraction(before,false).focus,null);
   assert.equal(p.captureInteraction(before,false).open.size,0);
 });
-test("Engineering summary is serialized once per received report",()=>{
-  const p=model(true,true);
-  let reads=0;
-  const report={get telemetry(){reads++;return {fields:[{value:42}]};}};
-  const first=p.engineeringSummary(report);
-  assert.equal(p.engineeringSummary(report),first);
-  assert.equal(reads,1);
-  const newer=p.engineeringSummary({telemetry:{fields:[{value:43}]}});
-  assert.notEqual(newer,first);
+test("Engineering owns inventory, not device cards or diagnostic export",()=>{
+  const p=model(true,true);p.tab="engineering";
+  const asset=p.current().objects[0];
+  const row={entity_id:"number.native",name:"Native setting",kind:"number",depth:"engineering",section:"overview",control:true,parameter:"Native"};
+  asset.capabilities.push(row);
+  p._hass.states[row.entity_id]={state:"10",attributes:{min:0,max:20,step:1}};
+  p.report={configuration_discovery:{parameters:{Native:{status:"read"}}}};
+  const html=p.engineeringPage();
+  assert.ok(html.includes('id="inventory"'));
+  assert.ok(!html.includes('data-device-card'));
+  assert.ok(!html.includes('data-input="number.native"'));
+  assert.ok(!html.includes("data-export"));
+  p.tab="devices";p.object=asset.id;
+  assert.ok(p.objectDetail(asset).includes('data-input="number.native"'));
+  p.tab="diagnostics";
+  assert.ok(p.diagnosticsView().includes("data-export"));
 });
 
 test("Diagnostics is reachable and reads native states without Engineering",()=>{
@@ -1022,7 +1029,7 @@ test("capture failure and retry progress are independent from live selector cove
   p.current().health.capture={status:"complete",scanned:512,total:512};
   assert.ok(p.summary().includes('data-action="button.discovery"'));
   assert.ok(p.summary().includes(p.t("capture_restart")));
-  assert.ok(!p.engineeringCards().includes('data-action="button.discovery"'));
+  assert.ok(!p.objectDetail(p.current().objects[0]).includes('data-action="button.discovery"'));
   delete p.current().health.capture;
   assert.ok(p.summary().includes('data-action="button.discovery"'));
   assert.ok(p.summary().includes(p.t("capture_start")));

@@ -1043,7 +1043,7 @@ class ResolDashboard extends HTMLElement {
       if(event.target.id==="protocol-script"){const state=this.protocolState();state.script=event.target.value;state.confirmed=false;const confirm=this.shadowRoot.querySelector("#protocol-confirm");if(confirm)confirm.checked=false;const start=this.shadowRoot.querySelector("[data-protocol-run]");if(start)start.disabled=state.running||state.checking||!state.checked||!state.script.trim()||!state.raw;}
     });
   }
-  connectedCallback(){this.render();this.connectProjection();this.loadNativeLabels();this.loadBrand();}
+  connectedCallback(){this.render();this.connectProjection(true);this.loadNativeLabels();this.loadBrand();}
   disconnectedCallback(){
     if(this.brandUrl)URL.revokeObjectURL(this.brandUrl);
     this.brandUrl="";this.brandTheme=null;
@@ -1056,10 +1056,10 @@ class ResolDashboard extends HTMLElement {
     this.projectionUnavailable=Boolean(this.loaded);
     this.loaded=false;this.loading=false;this.listRequest=null;this.failedSubscription=null;
   }
-  connectProjection(){
+  connectProjection(recover=false){
     if(!this._hass||this._hass.connected===false)return;
     this.subscribeProjection();
-    if(!this.projectionSubscription&&!this.loaded&&!this.projectionUnavailable)this.load();
+    if(!this.projectionSubscription&&!this.loaded&&(recover||!this.projectionUnavailable))this.load();
   }
   subscribeProjection(){
     const connection=this._hass?.connection;
@@ -1070,7 +1070,7 @@ class ResolDashboard extends HTMLElement {
     const subscription={connection};
     this.projectionSubscription=subscription;
     connection.subscribeMessage(installations=>{
-      if(this.isConnected&&this.projectionSubscription===subscription){
+      if(this.isConnected&&this._hass?.connected!==false&&this.projectionSubscription===subscription){
         this.projectionRevision=(this.projectionRevision||0)+1;
         this.applyProjection(installations);
       }
@@ -1109,13 +1109,14 @@ class ResolDashboard extends HTMLElement {
       if(!this.projectionUnavailable){this.projectionUnavailable=true;this.render();}
       return;
     }
-    if(previous?.connected===false||previous&&previous.connection!==hass.connection){
+    const reconnect=previous?.connected===false||Boolean(previous&&previous.connection!==hass.connection);
+    if(reconnect){
       this.projectionRevision=(this.projectionRevision||0)+1;
       this.listRequest=null;this.loading=false;this.failedSubscription=null;
       this.projectionSubscription?.unsubscribe?.();this.projectionSubscription=null;
       this.projectionUnavailable=Boolean(this.loaded);this.loaded=false;
     }
-    this.connectProjection();
+    this.connectProjection(reconnect);
     this.loadNativeLabels();
     this.loadBrand();
     if(!this.loaded||this.projectionUnavailable)return;
@@ -1243,10 +1244,10 @@ class ResolDashboard extends HTMLElement {
     if(!this.tabs().includes(tab))return;
     if(this.tab!==tab)this.object="";
     this.tab=tab;
-    if(tab!=="engineering"){this.report=null;this.engineeringRequest=null;}
+    if(tab!=="engineering")this.engineeringRequest=null;
     this.editor=null;this.renameObject="";this.notice="";this.page=0;
     this.render();
-    if(tab==="engineering")this.engineering();
+    if(tab==="engineering"&&!this.report&&!this.projectionUnavailable)this.engineering();
     if(tab==="diagnostics"&&this.current()?.engineering)this.protocolRefresh(true);
   }
   selectObject(id){
@@ -1257,7 +1258,7 @@ class ResolDashboard extends HTMLElement {
     const asset=this.current()?.objects.find(item=>item.id===id);
     if(!asset)return;
     this.tab="devices";this.object=id;this.editor=null;this.renameObject="";
-    this.report=null;this.engineeringRequest=null;this.objectQuery="";this.objectCategory="all";
+    this.engineeringRequest=null;this.objectQuery="";this.objectCategory="all";
     if(asset.network_status==="inactive")this.showInactive=true;
     if(asset.network_status==="unresolved")this.showUnresolved=true;
     this.render();
@@ -1414,9 +1415,8 @@ class ResolDashboard extends HTMLElement {
     }
     return '<details data-disclosure="'+escape(JSON.stringify(["hardware-discovery",row.entity_id]))+'"><summary>'+escape(this.t("Hardware discovery"))+'</summary>'+content+'</details>';
   }
-  detail(row,control,label=this.capabilityLabel(row)){
+  detail(row,control,label=this.capabilityLabel(row),technical=this.tab==="engineering"){
     const state=this.state(row),status=this.status(row),attrs=state?.attributes||{};
-    const technical=this.tab==="engineering";
     const historical=!this.valid(row)&&row.last_observed_at&&row.last_observed_value!=null&&!(row.return_auto_only&&state?.state==="unknown");
     const previous=historical?(typeof row.last_observed_value==="number"?this.formatNumber(row.last_observed_value):row.kind==="switch"?this.optionLabel(row.last_observed_value?"On":"Off"):this.optionLabel(row.last_observed_value))+(row.last_observed_unit?" "+row.last_observed_unit:""):"";
     const nativeReason=attrs["Measurement status"];
@@ -1608,7 +1608,9 @@ class ResolDashboard extends HTMLElement {
   }
   objectDetail(asset,selected=this.current()?.objects.find(item=>item.id===this.object)){
     const byPriority=(a,b)=>(b.priority||0)-(a.priority||0)||String(a.name).localeCompare(String(b.name));
-    const rows=this.visibleRows(asset,"devices");
+    const technicalRows=asset.capabilities.filter(row=>row.depth!=="diagnostics"&&row.role!=="configuration_discovery"&&(row.depth==="engineering"||row.transport_only||row.role==="module_command"||this.status(row)==="module_not_observed"||this.status(row)==="input_unconfirmed"&&!row.renamed));
+    const technicalIds=new Set(technicalRows.map(row=>row.entity_id));
+    const rows=this.visibleRows(asset,"devices").filter(row=>!technicalIds.has(row.entity_id));
     const outputs=rows.filter(row=>row.section==="outputs"&&row.output_number!=null);
     const ordinary=rows.filter(row=>!outputs.includes(row)&&!row.transport_only);
     const measurements=ordinary.filter(row=>row.depth==="status"&&row.role!=="configured_activity").sort(byPriority);
@@ -1629,7 +1631,7 @@ class ResolDashboard extends HTMLElement {
     const owner=this.current()?.objects.find(item=>item.id===asset.physical_owner);
     const ownership=this.category(asset)==="logical"?'<div class="line"><span>'+escape(this.t("physical_owner"))+'</span>'+(owner?'<button data-source-object="'+escape(owner.id)+'">'+escape(this.objectTitle(owner))+'</button>':escape(this.t("owner_unknown")))+'</div>':"";
     const references=ownership+this.relationView(asset,relations,false,false);
-    const technical='<div class="line"><span>'+escape(this.nativeTitle(asset))+'</span><span>'+escape(this.t(this.networkStatus(asset)==="unavailable"?"unavailable":"network_"+this.networkStatus(asset)))+'</span></div>'+(asset.native_serial?'<div class="line"><span>'+escape(this.t("serial_number"))+'</span><span>'+escape(asset.native_serial)+'</span></div>':"")+asset.capabilities.filter(row=>row.transport_only||row.depth==="engineering"&&row.role!=="configuration_discovery").map(row=>this.detail(row,false)).join("");
+    const technical='<div class="line"><span>'+escape(this.nativeTitle(asset))+'</span><span>'+escape(this.t(this.networkStatus(asset)==="unavailable"?"unavailable":"network_"+this.networkStatus(asset)))+'</span></div>'+(asset.native_serial?'<div class="line"><span>'+escape(this.t("serial_number"))+'</span><span>'+escape(asset.native_serial)+'</span></div>':"")+this.technicalDetails(technicalRows,asset);
     return this.objectSection(asset,"measurements",measured+this.relationView(asset,inputs,false),true)
       +this.objectSection(asset,"outputs_operation",operated+this.relationView(asset,linkedOutputs,false),true)
       +this.objectSection(asset,"configuration",configured,true,"function-configuration")
@@ -1669,14 +1671,14 @@ class ResolDashboard extends HTMLElement {
   }
   engineeringPage(){
     const objects=this.objectsForTab("engineering").map(asset=>'<option value="'+escape(asset.id)+'" '+(this.object===asset.id?"selected":"")+'>'+escape(this.objectTitle(asset))+'</option>').join("");
-    return this.summary()+this.engineeringView()+'<div class="toolbar"><select id="object" aria-label="'+escape(this.t("choose"))+'"><option value="">'+escape(this.t("all"))+'</option>'+objects+'</select></div>'+this.engineeringCards();
+    return '<h1>'+escape(this.t("engineering"))+'</h1>'+this.summary()+'<div class="toolbar"><select id="object" aria-label="'+escape(this.t("choose"))+'"><option value="">'+escape(this.t("all"))+'</option>'+objects+'</select></div>'+this.engineeringView();
   }
   pageView(){
     switch(this.tab){
       case "devices":return this.devicesView();
       case "settings":return this.settingsView();
       case "engineering":return this.engineeringPage();
-      case "diagnostics":return this.summary()+this.diagnosticsView();
+      case "diagnostics":return '<h1>'+escape(this.t("diagnostics"))+'</h1>'+this.summary()+this.diagnosticsView();
       default:return this.overviewView();
     }
   }
@@ -1868,7 +1870,7 @@ class ResolDashboard extends HTMLElement {
       if(!report)return '<p class="muted">'+escape(this.t("not_confirmed"))+'</p>';
       return line("Release",report.release_version)+line("Finished",report.finished_at)+line("Result",report.status)+line("Stop reason",report.reason)+line("Maximum verified batch",report.maximum_verified_batch)+'<table><thead><tr><th>'+escape(this.t("Batch"))+'</th><th>'+escape(this.t("Passed / samples"))+'</th><th>'+escape(this.t("Mean (s)"))+'</th><th>'+escape(this.t("Failed sessions"))+'</th><th>'+escape(this.t("Release failures"))+'</th><th>'+escape(this.t("Max stale HTTP fields (before / after)"))+'</th></tr></thead><tbody>'+Object.entries(report.stages||{}).map(([size,s])=>'<tr><td>'+escape(size)+'</td><td>'+escape(s.passed+" / "+s.samples)+'</td><td>'+escape(value(s.mean_seconds))+'</td><td>'+escape(s.failed_sessions)+'</td><td>'+escape(s.release_failures)+'</td><td>'+escape(s.max_http_stale_before==null||s.max_http_stale_after==null?this.t("not_confirmed"):s.max_http_stale_before+" / "+s.max_http_stale_after)+'</td></tr>').join("")+'</tbody></table>';
     };
-    return '<div class="grid">'+rows.filter(row=>row.kind!=="button").map(row=>{
+    return (this.current()?.engineering?'<div class="toolbar"><span class="grow"></span><button data-export '+(this.exportRequest?"disabled":"")+'>'+escape(this.t("export"))+'</button></div>':"")+'<div class="grid">'+rows.filter(row=>row.kind!=="button").map(row=>{
       const state=this.state(row),a=state?.attributes||{};
       let body=line(this.t("status"),state?.state);
       if(row.role==="http_communication"){
@@ -1939,16 +1941,8 @@ class ResolDashboard extends HTMLElement {
       if(!groups.has(reason))groups.set(reason,[]);
       groups.get(reason).push(row);
     }
-    return rows.filter(row=>!deferred(row)).map(row=>this.detail(row,row.depth!=="status")).join("")+
-      [...groups].map(([reason,items])=>'<details data-disclosure="'+escape(JSON.stringify(["technical",asset.id,reason]))+'"><summary>'+escape(this.t(reason))+' ('+items.length+')</summary>'+items.map(row=>this.detail(row,false)).join("")+'</details>').join("");
-  }
-  engineeringCards(){
-    const assets=this.objectsForTab("engineering").filter(asset=>!this.object||asset.id===this.object);
-    return '<div class="grid">'+assets.map(asset=>{
-      const rows=this.visibleRows(asset,"engineering").filter(row=>row.role!=="configuration_discovery");
-      if(!rows.length)return "";
-      return '<article class="card"><h2>'+escape(this.objectTitle(asset))+'</h2>'+this.technicalDetails(rows,asset)+this.relationView(asset)+'</article>';
-    }).join("")+'</div>';
+    return rows.filter(row=>!deferred(row)).map(row=>this.detail(row,row.depth!=="status",undefined,true)).join("")+
+      [...groups].map(([reason,items])=>'<details data-disclosure="'+escape(JSON.stringify(["technical",asset.id,reason]))+'"><summary>'+escape(this.t(reason))+' ('+items.length+')</summary>'+items.map(row=>this.detail(row,false,undefined,true)).join("")+'</details>').join("");
   }
   updateObservationLabels(){
     if(!this.shadowRoot)return;
@@ -2050,8 +2044,7 @@ class ResolDashboard extends HTMLElement {
     this.restoreInteraction(this.shadowRoot,interaction);
   }
   async engineering(){
-    if(!this.current()?.engineering)return;
-    this.report=null;
+    if(!this.current()?.engineering||this.projectionUnavailable)return;
     const request={id:this.context};
     this.engineeringRequest=request;
     this.render();
@@ -2060,14 +2053,14 @@ class ResolDashboard extends HTMLElement {
       const payload=await this._hass.callWS({type:"deltasol/dashboard/engineering",entry_id:request.id});
       if(!active())return;
       const report=await this.decodeEngineeringReport(payload);
-      if(active())this.report=report;
+      if(active()){this.report=report;request.complete=true;}
     }catch{
       if(active())request.failed=true;
     }
     if(active())this.render();
   }
   async backup(file){
-    if(!this.current()?.engineering||this.backupRequest)return;
+    if(!this.current()?.engineering||this.backupRequest||this.projectionUnavailable)return;
     const request={id:this.context};
     this.backupRequest=request;
     const active=()=>this.backupRequest===request&&this.context===request.id&&this.tab==="engineering"&&this.current()?.engineering;
@@ -2099,40 +2092,45 @@ class ResolDashboard extends HTMLElement {
     const stream=new Blob([bytes]).stream().pipeThrough(new DecompressionStream("gzip"));
     return new Response(stream).json();
   }
-  engineeringRow(row){
+  engineeringRow(row,report=this.report){
     if(!row||row.metadata_ref===undefined)return row;
     const {metadata_ref,...rest}=row;
-    const [scalar,refs]=this.report.metadata_pool[metadata_ref];
+    const [scalar,refs]=report.metadata_pool[metadata_ref];
     const metadata={...scalar};
-    for(const [key,index] of Object.entries(refs))metadata[key]=this.report.metadata_values[index];
+    for(const [key,index] of Object.entries(refs))metadata[key]=report.metadata_values[index];
     return {...rest,metadata};
   }
-  engineeringExport(){
-    const {metadata_pool,metadata_values,...report}=this.report;
-    const expand=rows=>Object.fromEntries(Object.entries(rows).map(([key,row])=>[key,this.engineeringRow(row)]));
+  engineeringExport(source=this.report){
+    const {metadata_pool,metadata_values,...report}=source;
+    const expand=rows=>Object.fromEntries(Object.entries(rows).map(([key,row])=>[key,this.engineeringRow(row,source)]));
     if(report.reference_inventory)report.reference_inventory=expand(report.reference_inventory);
     if(report.configuration_discovery?.parameters)report.configuration_discovery={...report.configuration_discovery,parameters:expand(report.configuration_discovery.parameters)};
     return report;
   }
-  engineeringSummary(report){
-    this.engineeringSummaryCache??=new WeakMap();
-    if(this.engineeringSummaryCache.has(report))return this.engineeringSummaryCache.get(report);
-    const discovery=report.configuration_discovery||{},access=report.parameter_access||{};
-    const summary={gateway:report.gateway,telemetry:report.telemetry,parameter_access:access,configuration_discovery:{status:discovery.status,checkpoint_error:discovery.checkpoint_error,coverage:discovery.coverage,counts:discovery.counts,started_at:discovery.started_at,finished_at:discovery.finished_at,catalogue_source:discovery.catalogue_source},operational_contracts_source:report.operational_contracts_source};
-    const markup=escape(JSON.stringify(summary,null,2));
-    this.engineeringSummaryCache.set(report,markup);
-    return markup;
+  async exportDiagnostics(){
+    if(!this.current()?.engineering||this.projectionUnavailable||this.exportRequest)return;
+    const request={id:this.context,connection:this._hass.connection};
+    this.exportRequest=request;this.render();
+    const active=()=>this.exportRequest===request&&this.context===request.id&&this._hass.connection===request.connection&&this.tab==="diagnostics"&&this.current()?.engineering&&!this.projectionUnavailable;
+    try{
+      const payload=await this._hass.callWS({type:"deltasol/dashboard/engineering",entry_id:request.id});
+      const report=await this.decodeEngineeringReport(payload);
+      if(!active())return;
+      const url=URL.createObjectURL(new Blob([JSON.stringify(this.engineeringExport(report),null,2)],{type:"application/json"}));
+      const link=document.createElement("a");link.href=url;link.download="resol-diagnostics.json";link.click();setTimeout(()=>URL.revokeObjectURL(url),0);
+    }catch{if(active())this.notice=this.t("error");}
+    finally{const visible=active();if(this.exportRequest===request)this.exportRequest=null;if(visible)this.render();}
   }
   engineeringView(){
     if(!this.report){
       if(this.engineeringRequest?.failed)return '<div class="toolbar"><p class="grow" role="alert">'+escape(this.t("error"))+'</p><button data-report-refresh>'+escape(this.t("refresh"))+'</button></div>';
-      return '<p>'+escape(this.t("loading"))+'</p>';
+      return '<p>'+escape(this.t("report_loading"))+'</p>';
     }
     const report=this.report, discovery=report.configuration_discovery||{},access=report.parameter_access||{};
     const comparison=discovery.comparison||{};
     const changes=Object.keys(comparison.changes||{}).length;
     const object=this.current()?.objects.find(asset=>asset.id===this.object);
-    return '<section class="card"><div class="toolbar"><h2 class="grow">'+escape(this.t("diagnostics"))+'</h2><button data-report-refresh>'+escape(this.t("refresh"))+'</button><button data-export>'+escape(this.t("export"))+'</button></div><div class="toolbar"><button data-backup-download '+(this.backupRequest?"disabled":"")+'>'+escape(this.t("backup_download"))+'</button><button data-backup-compare '+(this.backupRequest?"disabled":"")+'>'+escape(this.t("backup_compare"))+'</button><input id="native-set" type="file" accept=".set" hidden></div><p>'+escape(this.t("backup_notice"))+'</p><div class="grid"><div><h3>'+escape(this.t("live"))+'</h3><p>'+escape(access.status||this.t("unknown"))+'</p><p>'+escape(access.reference_profile||"")+' · '+escape(access.discovery_changeset||"")+'</p></div><div><h3>'+escape(this.t("capture"))+'</h3><p>'+escape(discovery.status||this.t("unknown"))+'</p><p>'+escape(discovery.finished_at||discovery.started_at||"")+'</p></div><div><h3>'+escape(this.t("comparison"))+'</h3><p>'+escape(comparison.status||this.t("not_confirmed"))+' · '+changes+' '+escape(this.t("changes"))+'</p></div></div><details data-disclosure="transport"><summary>'+escape(this.t("transport"))+'</summary><pre>'+this.engineeringSummary(report)+'</pre></details><h2>'+escape(this.t("inventory"))+'</h2>'+(object?'<p>'+escape(this.objectTitle(object))+'</p>':"")+'<div class="toolbar"><input id="technical-search" aria-label="'+escape(this.t("search"))+'" placeholder="'+escape(this.t("search"))+'" value="'+escape(this.query)+'"><select id="technical-filter" aria-label="'+escape(this.t("filter"))+'">'+["all","live","readonly","changes","object"].map(key=>'<option value="'+key+'" '+(this.filter===key?"selected":"")+'>'+escape(this.t(key))+'</option>').join("")+'</select></div><div class="technical" id="inventory"></div></section>';
+    return '<section class="card"><div class="toolbar"><h2 class="grow">'+escape(this.t("inventory"))+'</h2><button data-report-refresh '+(this.engineeringRequest&&!this.engineeringRequest.complete&&!this.engineeringRequest.failed?"disabled":"")+'>'+escape(this.t("refresh"))+'</button></div><div class="toolbar"><button data-backup-download '+(this.backupRequest?"disabled":"")+'>'+escape(this.t("backup_download"))+'</button><button data-backup-compare '+(this.backupRequest?"disabled":"")+'>'+escape(this.t("backup_compare"))+'</button><input id="native-set" type="file" accept=".set" hidden></div><p>'+escape(this.t("backup_notice"))+'</p><div class="grid"><div><h3>'+escape(this.t("live"))+'</h3><p>'+escape(access.status||this.t("unknown"))+'</p><p>'+escape(access.reference_profile||"")+' · '+escape(access.discovery_changeset||"")+'</p></div><div><h3>'+escape(this.t("capture"))+'</h3><p>'+escape(discovery.status||this.t("unknown"))+'</p><p>'+escape(discovery.finished_at||discovery.started_at||"")+'</p></div><div><h3>'+escape(this.t("comparison"))+'</h3><p>'+escape(comparison.status||this.t("not_confirmed"))+' · '+changes+' '+escape(this.t("changes"))+'</p></div></div>'+(this.engineeringRequest?.failed?'<p role="alert" class="warning">'+escape(this.t("error"))+'</p>':"")+'<h2>'+escape(this.t("inventory"))+'</h2>'+(object?'<p>'+escape(this.objectTitle(object))+'</p>':"")+'<div class="toolbar"><input id="technical-search" aria-label="'+escape(this.t("search"))+'" placeholder="'+escape(this.t("search"))+'" value="'+escape(this.query)+'"><select id="technical-filter" aria-label="'+escape(this.t("filter"))+'">'+["all","live","readonly","changes","object"].map(key=>'<option value="'+key+'" '+(this.filter===key?"selected":"")+'>'+escape(this.t(key))+'</option>').join("")+'</select></div><div class="technical" id="inventory"></div></section>';
   }
   inventoryEntries(){
     const discovery=this.report?.configuration_discovery||{}, live=this.report?.configuration_controls||{}, contracts=this.report?.operational_contracts||{}, reference=this.report?.reference_inventory||{}, history=discovery.parameters||{}, changes=discovery.comparison?.changes||{};
@@ -2252,7 +2250,7 @@ class ResolDashboard extends HTMLElement {
     else if(d.renameObject){const asset=this.current()?.objects.find(item=>item.id===d.renameObject);if(asset?.rename_allowed){this.renameObject=asset.id;this.renameDraft=asset.name||"";this.render();}}
     else if(d.renameCancel!==undefined){this.renameObject="";this.render();}
     else if(d.renameSave){const input=this.shadowRoot.querySelector("#rename-input");if(input)this.renameDevice(d.renameSave,input.value);}
-    else if(d.parameterEntity){const asset=this.current()?.objects.find(item=>item.capabilities.some(row=>row.entity_id===d.parameterEntity));const row=this.row(d.parameterEntity);if(asset&&row){if(row.depth==="engineering"){this.object=asset.id;this.tab="engineering";this.editor=null;this.render();}else this.openObject(asset.id);}}
+    else if(d.parameterEntity){const asset=this.current()?.objects.find(item=>item.capabilities.some(row=>row.entity_id===d.parameterEntity));const row=this.row(d.parameterEntity);if(asset&&row){this.openObject(asset.id);const nodes=Array.from(this.shadowRoot.querySelectorAll("[data-inspect]"));const target=nodes.find(node=>node.dataset.inspect===row.entity_id);if(target){for(let parent=target.parentElement;parent;parent=parent.parentElement)if(parent.tagName==="DETAILS")parent.open=true;target.scrollIntoView?.({block:"nearest"});target.focus?.({preventScroll:true});}}}
     else if(d.sourceObject)this.openObject(d.sourceObject);
     else if(d.object)this.openObject(d.object);
     else if(d.changeAction){this.changeSetting(this.row(d.changeEntity),d.changeAction);}
@@ -2277,7 +2275,7 @@ class ResolDashboard extends HTMLElement {
     else if(d.backupDownload!==undefined){this.backup();}
     else if(d.backupCompare!==undefined){this.shadowRoot.querySelector("#native-set")?.click();}
     else if(d.page!==undefined){this.page+=Number(d.page);this.renderInventory();}
-    else if(d.export!==undefined&&this.report){const url=URL.createObjectURL(new Blob([JSON.stringify(this.engineeringExport(),null,2)],{type:"application/json"}));const a=document.createElement("a");a.href=url;a.download="resol-diagnostics.json";a.click();setTimeout(()=>URL.revokeObjectURL(url),0);}
+    else if(d.export!==undefined&&this.tab==="diagnostics"){this.exportDiagnostics();}
   }
 }
 if(!customElements.get("deltasol-dashboard"))customElements.define("deltasol-dashboard",ResolDashboard);
