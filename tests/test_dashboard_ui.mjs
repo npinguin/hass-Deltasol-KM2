@@ -1252,7 +1252,7 @@ test("native device rename is scoped and only updates through HA registry",async
   p._hass.states[otherRow.entity_id]={state:"11:00-12:00",attributes:{}};
   const other={id:"weekly-b",category:"logical",physical_owner:"controller-b",object_kind:"weekly_program",capabilities:[otherRow]};
   p.current().objects.push(own,other);p.tab="devices";p.object=logical.id;
-  assert.deepEqual(p.weekPrograms(logical.id).map(program=>program.owner),[own.id]);
+  assert.deepEqual(Array.from(p.weekPrograms(logical.id),program=>program.owner),[own.id]);
   assert.ok(p.objectDetail(logical).includes('data-edit="text.week"'));
   assert.ok(!p.objectDetail(logical).includes('data-edit="text.other_week"'));
   assert.ok(!p.objectDetail(own,logical).includes('data-edit="text.week"'));
