@@ -1416,15 +1416,7 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
                     # remain limited to the exact readable native projection.
                     admitted = assignments.setdefault(asset_id, set())
                     admitted.update(admitted_by_slot.get(slot, ()))
-                    admitted_names = {name for _, name, _ in admitted}
-                    # Actor IDs/encoded references are not physical output
-                    # numbers. Do not duplicate an already resolved relation.
-                    stored_assignments[asset_id] = {
-                        (kind, name, number)
-                        for kind, name, number in stored.get(slot, ())
-                        if kind in ("sensor_reference", "weekly_reference")
-                        or name not in admitted_names
-                    }
+                    stored_assignments[asset_id] = stored.get(slot, ())
         output_sources = (
             relay_output_sources(
                 relays,

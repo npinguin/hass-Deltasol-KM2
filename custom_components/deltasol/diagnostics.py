@@ -611,25 +611,29 @@ def controller_discovery_summary(runtime, target):
     relationships = {}
     if functions:
         admitted, stored = snapshot.native_function_relationships(catalog, functions)
-        for slot in admitted.keys() | stored.keys():
+        sources = native_reference_sources(
+            {
+                relation
+                for rows in (*admitted.values(), *stored.values())
+                for relation in rows
+            },
+            snapshot,
+            catalog,
+            {},
+        )
+        for slot in sorted(admitted.keys() | stored.keys()):
             if functions[slot].get("identity_conflict"):
                 continue
-            confirmed = admitted.get(slot, set())
-            names = {name for _, name, _ in confirmed}
-            references = {
-                (kind, name, number)
-                for kind, name, number in stored.get(slot, ())
-                if kind in ("sensor_reference", "weekly_reference") or name not in names
-            }
+            references = stored.get(slot, ())
             relationships[slot] = project_assignments(
-                confirmed,
+                admitted.get(slot, ()),
                 {},
                 True,
-                reference_sources=native_reference_sources(
-                    confirmed | references, snapshot, catalog, {}
-                ),
+                reference_sources=sources,
                 stored=references,
-                reference_quality=snapshot.native_reference_quality(catalog, references),
+                reference_quality=snapshot.native_reference_quality(
+                    catalog, references
+                ),
             )
 
     return {

@@ -1397,6 +1397,14 @@ class DashboardTests(unittest.TestCase):
         (actor,) = project(
             (), {}, True, stored=(("actor_reference", "Anlage_Wf1_Aktor1_Nr", 0),)
         )
+        (resolved_actor,) = project(
+            (("relay_assignment", "Anlage_Wf1_Aktor1_Nr", 15),),
+            {15: ("module", 1)},
+            True,
+            stored=(("actor_reference", "Anlage_Wf1_Aktor1_Nr", 4),),
+        )
+        self.assertEqual(resolved_actor["kind"], "relay_assignment")
+        self.assertEqual(resolved_actor["source_object"], "module")
         self.assertEqual(actor["resolution"], "unassigned")
         self.assertIsNone(actor["source_object"])
         (unresolved,) = project(

@@ -1281,8 +1281,16 @@ def project_assignments(
     for kind, name, number in retained:
         historical.setdefault((kind, name), set()).add(number)
     stored_groups = {}
+    admitted_names = {name for _, name in grouped}
     for kind, name, number in stored:
-        stored_groups.setdefault((kind, name), set()).add(number)
+        # Actor IDs/encoded references are not physical output numbers.
+        # A resolved native relation replaces the raw reference, not a sensor
+        # or timer read that can independently contradict the same namespace.
+        if (
+            kind in ("sensor_reference", "weekly_reference")
+            or name not in admitted_names
+        ):
+            stored_groups.setdefault((kind, name), set()).add(number)
     current_groups = {
         key: (grouped.get(key, set()) | stored_groups.get(key, set())) - {None}
         or {None}
