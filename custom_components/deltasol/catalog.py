@@ -464,6 +464,33 @@ class Catalog:
         return result
 
     @cached_property
+    def function_reference_fields(self):
+        """Exact stored native reference fields; not applicability or wiring."""
+        result = {}
+        roots = self.function_selectors
+        for name, definition in self.by_name.items():
+            root = re.match(r"^(.+?[1-9][0-9]*)_", name)
+            if (
+                root is None
+                or root[1] not in roots
+                or name not in self.exact_index_names
+                or definition.index in self.sensitive_indices
+                or definition.metadata.get("rpt_storage") != "preferences"
+            ):
+                continue
+            kinds = {
+                FUNCTION_REFERENCE_TYPES[native]
+                for native in definition.metadata.get("type_chain", ())
+                if native in FUNCTION_REFERENCE_TYPES
+            }
+            if len(kinds) == 1:
+                result.setdefault(root[1], {})[name] = (
+                    kinds.pop(),
+                    definition,
+                )
+        return result
+
+    @cached_property
     def zero_hash_names(self):
         """BX Plus native table classification, independently checked in tests."""
         if (
@@ -966,6 +993,23 @@ FUNCTION_SELECTOR_TYPES = {
     "Heizung_WfX_Type": "heating_optional",
     "Heizung_HeizkreisX_Type": "heating_circuit",
     "WmzX_Type": "heat_meter",
+}
+
+
+# These are distinct native number namespaces. A stored reference alone
+# never proves an applicable function variant, physical terminal or writer.
+FUNCTION_REFERENCE_TYPES = {
+    "SensorNr": "sensor_reference",
+    "SensorSchalterNr": "sensor_reference",
+    "SensorVolumenstromNr": "sensor_reference",
+    "SensorDurchflussNr": "sensor_reference",
+    "SensorDruckNr": "sensor_reference",
+    "SensorEinstrahlungNr": "sensor_reference",
+    "SensorBetriebsartenschalterNr": "sensor_reference",
+    "SensorLuftfeuchtigkeitNr": "sensor_reference",
+    "AktorNr": "actor_reference",
+    "RelaisOderAusgangAlleNr": "output_reference",
+    "WochenschaltuhrNr": "weekly_reference",
 }
 
 

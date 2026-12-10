@@ -324,7 +324,12 @@ def inherit_object_section(asset):
 
 
 def project_assignments(
-    observations, output_sources, engineering, retained=(), reference_sources=None
+    observations,
+    output_sources,
+    engineering,
+    retained=(),
+    reference_sources=None,
+    stored=(),
 ):
     """One read-only relation per native reference, with no new entity."""
     grouped = {}
@@ -333,16 +338,26 @@ def project_assignments(
     historical = {}
     for kind, name, number in retained:
         historical.setdefault((kind, name), set()).add(number)
+    stored_groups = {}
+    for kind, name, number in stored:
+        stored_groups.setdefault((kind, name), set()).add(number)
+    current_groups = {
+        key: grouped.get(key, set()) | stored_groups.get(key, set())
+        for key in grouped.keys() | stored_groups.keys()
+    }
     result = []
-    for (kind, name), numbers in sorted({**historical, **grouped}.items()):
+    for (kind, name), numbers in sorted({**historical, **current_groups}.items()):
         # Keep conflicting native evidence visible, but never select a source
         # or a command from a non-unique or historical observation.
         ambiguous = len(numbers) != 1
         number = None if ambiguous else next(iter(numbers))
-        current = (kind, name) in grouped
+        key = (kind, name)
+        current = key in current_groups
+        admitted = key in grouped
+        unassigned = number == 0 and kind in ("weekly_reference", "output_reference")
         source = None
         reference = {}
-        if current and not ambiguous:
+        if admitted and not ambiguous and not unassigned:
             if kind.startswith("relay_"):
                 source = output_sources.get(number)
             else:
@@ -357,13 +372,17 @@ def project_assignments(
                 "source_output_number": source[1] if source else None,
                 **reference,
                 "resolution": (
-                    "linked"
-                    if source or reference.get("source_object")
+                    "last_known"
+                    if not current
                     else "ambiguous"
-                    if current and ambiguous
+                    if ambiguous
+                    else "unassigned"
+                    if unassigned
+                    else "linked"
+                    if source or reference.get("source_object")
                     else "native_reference_only"
-                    if current
-                    else "last_known"
+                    if admitted
+                    else "stored_reference"
                 ),
                 **({"candidate_numbers": sorted(numbers)} if ambiguous else {}),
                 **({"parameter": name} if engineering else {}),
@@ -749,13 +768,18 @@ def project_native_inventory(
             for key in visible_targets.get((DOMAIN, f"{prefix}_function_{slot}"), {})
             if key in objects and key != physical.id
         )
-        if function["family"] == "heat_meter" and function["type"] == "Wmz":
+        if function["family"] == "heat_meter" and function["status"] == "configured":
             addresses = {
                 setting.owner_address
                 for setting in profile.settings
                 if setting.owner_address is not None
                 and setting.native_slot
                 and setting.native_slot[0] == slot
+                and setting.installed_by.name == slot + "_Type"
+                and setting.installed_by.index == function.get("type_index")
+                and setting.installed_by.matches(
+                    {slot + "_Type": function.get("type_value")}
+                )
             }
             if len(addresses) == 1:
                 for device in inventory:
@@ -1421,25 +1445,6 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
                     ),
                 }
             )
-        output_sources = (
-            relay_output_sources(
-                relays,
-                entry.runtime_data.coordinator.observed_inventory,
-                visible_devices,
-            )
-            if assignments
-            else {}
-        )
-        reference_sources = (
-            native_reference_sources(
-                {relation for rows in assignments.values() for relation in rows},
-                snapshot,
-                catalog,
-                semantic_sources,
-            )
-            if parameter_current and assignments
-            else {}
-        )
         for asset in objects.values():
             device = devices.async_get(asset["id"])
             if device and asset["category"] == "physical":
@@ -1494,6 +1499,75 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
             visible_targets,
             user.is_admin,
         )
+        stored_assignments = {}
+        if engineering and native_functions:
+            physical = visible_native_device(controller, visible_targets)
+            if physical is not None:
+                stored = snapshot.native_reference_observations(
+                    catalog, native_functions
+                )
+                for slot, function in native_functions.items():
+                    if function["status"] != "configured":
+                        continue
+                    matches = [
+                        asset
+                        for asset in objects.values()
+                        if asset.get("native_slot") == slot
+                        and asset.get("physical_owner") == physical.id
+                        and asset.get("native_function") == function
+                    ]
+                    if len(matches) != 1:
+                        continue
+                    asset_id = matches[0]["id"]
+                    # Native admitted observations exist independently of
+                    # whether HA registered a setting entity. Source targets
+                    # remain limited to the exact readable native projection.
+                    admitted = assignments.setdefault(asset_id, set())
+                    for cap in snapshot.configuration.values():
+                        setting = cap.setting
+                        if (
+                            cap.controller == controller
+                            and cap.changeset == snapshot.changeset
+                            and setting.native_slot
+                            and setting.native_slot[0] == slot
+                        ):
+                            admitted.update(cap.assignment_observations)
+                            if setting.timer_reference and cap.program_reference:
+                                admitted.add(
+                                    (
+                                        "weekly_reference",
+                                        setting.timer_reference.name,
+                                        cap.program_reference,
+                                    )
+                                )
+                    admitted_names = {name for _, name, _ in admitted}
+                    # Actor IDs/encoded references are not physical output
+                    # numbers. Do not duplicate an already resolved relation.
+                    stored_assignments[asset_id] = {
+                        (kind, name, number)
+                        for kind, name, number in stored.get(slot, ())
+                        if kind in ("sensor_reference", "weekly_reference")
+                        or name not in admitted_names
+                    }
+        output_sources = (
+            relay_output_sources(
+                relays,
+                entry.runtime_data.coordinator.observed_inventory,
+                visible_devices,
+            )
+            if assignments
+            else {}
+        )
+        reference_sources = (
+            native_reference_sources(
+                {relation for rows in assignments.values() for relation in rows},
+                snapshot,
+                catalog,
+                semantic_sources,
+            )
+            if parameter_current and assignments
+            else {}
+        )
         for asset in objects.values():
             current_assignments = assignments.get(asset["id"], ())
             asset["relations"] = project_assignments(
@@ -1507,6 +1581,7 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
                         asset, objects.values(), current_assignments
                     ),
                 },
+                stored_assignments.get(asset["id"], ()),
             )
         capture = entry.runtime_data.capture if engineering else None
         if objects:

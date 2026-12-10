@@ -1443,3 +1443,16 @@ test("Diagnostics retains failure and recovery evidence once, apart from transpo
   assert.equal(html.split("independent failure evidence").length,2);
   assert.ok(html.includes("Post-write recovery"));
 });
+
+
+test("stored native references are evidence without source navigation or editors",()=>{
+  const p=model(true,true);p._hass.language="en";p.tab="engineering";
+  const asset=p.current().objects[0];
+  asset.relations=[{kind:"actor_reference",parameter:"Anlage_Wf1_Aktor1_Nr",number:3,resolution:"stored_reference"},{kind:"weekly_reference",parameter:"Anlage_Wf1_SchaltuhrNr",number:0,resolution:"unassigned"}];
+  const html=p.relationView(asset,asset.relations,false,false);
+  assert.ok(html.includes("Stored reference; applicability not confirmed"));
+  assert.ok(html.includes("Native actor ID"));
+  assert.ok(html.includes("Unassigned"));
+  assert.ok(!html.includes("data-source-object"));
+  assert.ok(!html.includes("data-input"));
+});

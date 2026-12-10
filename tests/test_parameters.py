@@ -13604,6 +13604,8 @@ class NativeFunctionInventoryTests(unittest.TestCase):
             "slot": 7,
             "family": "arrangement",
             "type": "Funktionsblock",
+            "type_index": 8065,
+            "type_value": 9,
             "status": "configured",
             "number": 4,
             "activity_mode": "switch_controlled",
@@ -13654,6 +13656,52 @@ class NativeFunctionInventoryTests(unittest.TestCase):
                 vendor, hints, changed, frozenset()
             ),
             {root + "_Aktiviert_Modus"},
+        )
+        reference = catalog.Definition(
+            root + "_Sensor1_Nr",
+            8076,
+            "unspecified",
+            "SensorNr",
+            {"type_chain": ["SensorNr"], "rpt_storage": "preferences"},
+        )
+        vendor = catalog.Catalog(source.digest, (*definitions, reference), source)
+        self.assertEqual(
+            parameters.reference_selector_layout(layout, vendor, {}),
+            layout,
+        )
+        self.assertEqual(
+            parameters.reference_selector_layout(layout, vendor, hints),
+            [*layout, (reference.name, reference.index)],
+        )
+        self.assertEqual(
+            parameters.reference_selector_layout(
+                layout,
+                vendor,
+                {root + "_Type": parameters.ParameterObservation(8065, 0, "read")},
+            ),
+            layout,
+        )
+        snapshot = replace(
+            snapshot,
+            selector_hints={
+                **hints,
+                reference.name: parameters.ParameterObservation(8076, 3, "read"),
+            },
+        )
+        functions = snapshot.native_functions(vendor)
+        self.assertEqual(
+            snapshot.native_reference_observations(vendor, functions),
+            {root: {("sensor_reference", reference.name, 3)}},
+        )
+        cached = parameters.invalidate_native_function_context(
+            vendor, snapshot.selector_hints, changed, frozenset()
+        )
+        self.assertIn(reference.name, cached)
+        self.assertEqual(
+            replace(snapshot, cached_selectors=cached).native_reference_observations(
+                vendor, functions
+            ),
+            {},
         )
 
 

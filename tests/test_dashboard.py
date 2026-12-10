@@ -1268,6 +1268,33 @@ class DashboardTests(unittest.TestCase):
         latest = project(observations, {15: ("module", 1)}, False, retained)
         self.assertEqual(latest[0]["resolution"], "linked")
 
+    def test_stored_reference_is_not_a_live_link_or_a_command(self):
+        project = self.ns["project_assignments"]
+        sensor = ("sensor_reference", "Anlage_Wf1_Sensor1_Nr", 3)
+        weekly = ("weekly_reference", "Anlage_Wf1_SchaltuhrNr", 0)
+        source = {"source_object": "controller", "source_entity": "sensor.source"}
+        rows = project(
+            (), {}, True, reference_sources={sensor: source}, stored=(sensor, weekly)
+        )
+        self.assertEqual(rows[0]["resolution"], "stored_reference")
+        self.assertIsNone(rows[0]["source_object"])
+        self.assertEqual(rows[1]["resolution"], "unassigned")
+        self.assertIsNone(rows[1]["source_object"])
+        (confirmed,) = project(
+            (sensor,), {}, True, reference_sources={sensor: source}, stored=(sensor,)
+        )
+        self.assertEqual(confirmed["resolution"], "linked")
+        self.assertEqual(confirmed["source_object"], "controller")
+        (conflict,) = project(
+            (sensor,),
+            {},
+            True,
+            reference_sources={sensor: source},
+            stored=(("sensor_reference", sensor[1], 4),),
+        )
+        self.assertEqual(conflict["resolution"], "ambiguous")
+        self.assertIsNone(conflict["source_object"])
+
     def test_conflicting_relay_references_never_link_and_recover_on_unique_read(self):
         project = self.ns["project_assignments"]
         sources = {15: ("module", 1), 16: ("module", 2)}

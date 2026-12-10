@@ -1053,6 +1053,8 @@ class RelayDiscovery:
                 "slot": slot,
                 "family": family,
                 "type": kind,
+                "type_index": selector.index,
+                "type_value": raw_type if kind is not None else None,
                 "status": status,
                 "number": (
                     number
@@ -1068,6 +1070,28 @@ class RelayDiscovery:
                 ),
             }
         return functions
+
+    def native_reference_observations(self, catalog, functions):
+        """Project independent stored references from the same live rotation."""
+        if not functions or not isinstance(catalog, Catalog):
+            return {}
+        result = {}
+        for slot, function in functions.items():
+            if function["status"] != "configured":
+                continue
+            for name, (kind, definition) in (
+                catalog.function_reference_fields.get(slot, {}).items()
+            ):
+                row = self.selector_hints.get(name)
+                if (
+                    name not in self.cached_selectors
+                    and row is not None
+                    and row.status == "read"
+                    and row.index == definition.index
+                    and type(row.value) is int
+                ):
+                    result.setdefault(slot, set()).add((kind, name, row.value))
+        return result
 
     @property
     def known_relays(self):
@@ -2009,12 +2033,34 @@ def selector_layout(profile, contracts, catalog=None):
     return selectors
 
 
+def reference_selector_layout(selectors, catalog, hints):
+    """Extend the existing bounded turn only for positively typed slots."""
+    result = dict(selectors)
+    if not isinstance(catalog, Catalog):
+        return list(result.items())
+    for slot, (_, _, selector) in catalog.function_selectors.items():
+        row = hints.get(selector.name)
+        if (
+            row is None
+            or row.status != "read"
+            or row.index != selector.index
+            or type(row.value) is not int
+            or ordinal_options(selector).get(row.value) in (None, "Frei")
+        ):
+            continue
+        for name, (_, definition) in catalog.function_reference_fields.get(
+            slot, {}
+        ).items():
+            result.setdefault(name, definition.index)
+    return list(result.items())
+
+
 def invalidate_native_function_context(catalog, hints, fresh, cached):
     """Retain old companions only as historical after a Type change."""
     if not isinstance(catalog, Catalog):
         return cached.difference(fresh)
     invalidated = set()
-    for fields in catalog.function_inventory_fields.values():
+    for slot, fields in catalog.function_inventory_fields.items():
         selector = fields.get("type")
         if selector is None or selector.name not in fresh:
             continue
@@ -2024,6 +2070,9 @@ def invalidate_native_function_context(catalog, hints, fresh, cached):
             definition = fields.get(role)
             if definition is not None and definition.name in hints:
                 invalidated.add(definition.name)
+        invalidated.update(
+            catalog.function_reference_fields.get(slot, {}).keys() & hints.keys()
+        )
     return cached.union(invalidated).difference(fresh)
 
 
@@ -4369,16 +4418,19 @@ class RelayParameters:
             # installer change is discovered without a new 12,812-item scan.
             cached_selectors = frozenset()
             if catalog is not None:
-                selectors = selector_layout(
-                    profile,
-                    contracts,
-                    catalog if changeset == profile.configuration_changeset else None,
+                exact_catalog = (
+                    catalog if changeset == profile.configuration_changeset else None
                 )
+                base_selectors = selector_layout(profile, contracts, exact_catalog)
+                selectors = base_selectors
                 if (
                     previous is not None
                     and previous.controller == controller
                     and previous.changeset == changeset
                 ):
+                    selectors = reference_selector_layout(
+                        base_selectors, exact_catalog, previous.selector_hints
+                    )
                     layout = dict(selectors)
                     selector_hints.update(
                         (name, row)
@@ -4410,6 +4462,9 @@ class RelayParameters:
                 }
                 selector_hints.update(historical)
                 cached_selectors = cached_selectors.union(historical)
+                selectors = reference_selector_layout(
+                    base_selectors, exact_catalog, selector_hints
+                )
                 if selectors:
                     missing = [
                         (name, index)
@@ -4436,6 +4491,19 @@ class RelayParameters:
                         catalog, selector_hints, fresh_selectors, cached_selectors
                     )
                     selector_hints.update(fresh_selectors)
+                    # A newly read type may expand the exact stored reference
+                    # scope; a free/unknown slot withdraws its reference plan.
+                    selectors = reference_selector_layout(
+                        base_selectors, exact_catalog, selector_hints
+                    )
+                    layout = dict(selectors)
+                    selector_hints = {
+                        name: row
+                        for name, row in selector_hints.items()
+                        if name in layout
+                    }
+                    cached_selectors = cached_selectors.intersection(selector_hints)
+                    cursor = cursor % len(selectors) if selectors else 0
             return (
                 selector_hints,
                 fresh_selectors,
