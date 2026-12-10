@@ -8286,7 +8286,8 @@ async def representative_refresh(hass, entry, registry, directory, button):
                     assert relation["resolution"] == "linked", relation
                     assert relation["source_entity"] == sensor, relation
                     assert (
-                        relation["source_object"] == registry.async_get(sensor).device_id
+                        relation["source_object"]
+                        == registry.async_get(sensor).device_id
                     )
                     assert (
                         Peer.sessions,
