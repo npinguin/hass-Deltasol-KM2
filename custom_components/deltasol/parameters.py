@@ -1205,16 +1205,16 @@ class RelayDiscovery:
         reference = ActorReferences(name, definition.index, ())
         layout = {**reference.expected, **reference.actor_layout(number)}
         values = {}
-        for field, index in layout.items():
-            row = catalog.by_name.get(field)
+        for key, index in layout.items():
+            row = catalog.by_name.get(key)
             if (
                 row is not None
                 and row.index == index
-                and field in catalog.exact_index_names
+                and key in catalog.exact_index_names
                 and index not in catalog.sensitive_indices
-                and field not in self.cached_selectors
+                and key not in self.cached_selectors
             ):
-                values[field] = selector_observed_value(self.selector_hints, row)
+                values[key] = selector_observed_value(self.selector_hints, row)
         actor_layout = reference.actor_layout(number)
         if not actor_layout or values.get(name) != number:
             return ()
@@ -2242,6 +2242,7 @@ def reference_selector_layout(selectors, catalog, hints, *, profile=None):
             for slot, function in additional.items()
             if function["status"] == "configured"
         )
+
     def include_exact(expected):
         for name, index in expected.items():
             definition = catalog.by_name.get(name)
