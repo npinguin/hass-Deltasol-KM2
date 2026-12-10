@@ -1551,7 +1551,7 @@ class ResolDashboard extends HTMLElement {
     const disclosure=escape(JSON.stringify(["object-section",asset.id,key]));
     return '<details class="object-group '+kind+'" data-disclosure="'+disclosure+'" '+(open?"open":"")+'><summary>'+escape(this.t(key))+'</summary><div class="object-group-body">'+(body||'<p class="subtle-note">'+escape(this.t("not_confirmed"))+'</p>')+'</div></details>';
   }
-  objectDetail(asset){
+  objectDetail(asset,selected=this.current()?.objects.find(item=>item.id===this.object)){
     const byPriority=(a,b)=>(b.priority||0)-(a.priority||0)||String(a.name).localeCompare(String(b.name));
     const rows=this.visibleRows(asset,"devices");
     const outputs=rows.filter(row=>row.section==="outputs"&&row.output_number!=null);
@@ -1563,7 +1563,12 @@ class ResolDashboard extends HTMLElement {
     const inputs=relations.filter(row=>row.kind==="sensor_reference");
     const linkedOutputs=relations.filter(row=>row.kind!=="sensor_reference");
     const measured=measurements.length?'<div class="function-measurements">'+measurements.map(row=>this.detail(row,false)).join("")+'</div>':'<p class="subtle-note">'+escape(this.t("unconfirmed"))+'</p>';
-    const operated=operation.map(row=>this.detail(row,row.depth!=="status")).join("")+(outputs.length?this.outputRows(outputs):"");
+    // A linked output can be shown in its physical card and in several
+    // logical cards, but the selected visible object owns its inline editor.
+    const reservedOutputs=(selected&&selected.id!==asset.id?selected.relations||[]:[])
+      .filter(rel=>rel.kind!=="sensor_reference"&&rel.resolution==="linked"&&rel.source_object===asset.id)
+      .map(rel=>rel.source_output_number);
+    const operated=operation.map(row=>this.detail(row,row.depth!=="status")).join("")+(outputs.length?this.outputRows(outputs,true,reservedOutputs):"");
     const schedule=ordinary.filter(row=>row.schedule&&(!row.program||!row.day)).map(row=>this.detail(row,true)).join("")+this.weekView(Boolean(this.current()?.settings)&&(this.object===asset.id||asset.object_kind==="weekly_program"),asset.id);
     const configured=preferences.map(row=>this.detail(row,true)).join("")+schedule+(this.editor?.assetId===asset.id?this.editorView():"")+this.changesView(asset.id);
     const owner=this.current()?.objects.find(item=>item.id===asset.physical_owner);
@@ -1601,7 +1606,8 @@ class ResolDashboard extends HTMLElement {
     const categories=[["all","all"],["physical","physical_devices"],["logical","logical_functions"]];
     const query=(this.objectQuery||"").toLocaleLowerCase(this.language());
     const assets=(this.current()?.objects||[]).filter(asset=>this.visibleObject(asset)&&(!this.objectCategory||this.objectCategory==="all"||this.category(asset)===this.objectCategory||this.objectCategory==="physical"&&this.category(asset)==="gateway")&&(!query||[this.objectTitle(asset),this.nativeTitle(asset),asset.native_serial].some(value=>String(value||"").toLocaleLowerCase(this.language()).includes(query))));
-    return '<h1>'+escape(this.t("devices"))+'</h1>'+this.visibilityFilters()+'<div class="toolbar"><input id="object-search" type="search" aria-label="'+escape(this.t("search_objects"))+'" placeholder="'+escape(this.t("search_objects"))+'" value="'+escape(this.objectQuery||"")+'">'+categories.map(([category,label])=>'<button data-category="'+category+'" class="'+((this.objectCategory||"all")===category?"active":"")+'">'+escape(this.t(label))+'</button>').join("")+'</div><div class="device-list">'+assets.map(asset=>'<details class="device-card" data-device-card="'+escape(asset.id)+'" data-disclosure="'+escape(JSON.stringify(["object",asset.id]))+'" style="--owner-accent:'+this.ownerAccent(asset)+'" '+(open.has(asset.id)?"open":"")+'><summary data-object-summary="'+escape(asset.id)+'">'+this.identity(asset)+'</summary>'+(open.has(asset.id)?'<div class="object-body">'+this.renameView(asset)+this.objectDetail(asset)+'</div>':"")+'</details>').join("")+'</div>';
+    const selected=assets.find(asset=>asset.id===this.object)||null;
+    return '<h1>'+escape(this.t("devices"))+'</h1>'+this.visibilityFilters()+'<div class="toolbar"><input id="object-search" type="search" aria-label="'+escape(this.t("search_objects"))+'" placeholder="'+escape(this.t("search_objects"))+'" value="'+escape(this.objectQuery||"")+'">'+categories.map(([category,label])=>'<button data-category="'+category+'" class="'+((this.objectCategory||"all")===category?"active":"")+'">'+escape(this.t(label))+'</button>').join("")+'</div><div class="device-list">'+assets.map(asset=>'<details class="device-card" data-device-card="'+escape(asset.id)+'" data-disclosure="'+escape(JSON.stringify(["object",asset.id]))+'" style="--owner-accent:'+this.ownerAccent(asset)+'" '+(open.has(asset.id)?"open":"")+'><summary data-object-summary="'+escape(asset.id)+'">'+this.identity(asset)+'</summary>'+(open.has(asset.id)?'<div class="object-body">'+this.renameView(asset)+this.objectDetail(asset,selected)+'</div>':"")+'</details>').join("")+'</div>';
   }
   settingsView(){
     return '<section class="card"><h1>'+escape(this.t("settings"))+'</h1><p>'+escape(this.t("configure_help"))+'</p><a href="/config/integrations/integration/deltasol">'+escape(this.t("configure"))+'</a></section>';
@@ -1619,7 +1625,7 @@ class ResolDashboard extends HTMLElement {
       default:return this.overviewView();
     }
   }
-  outputRows(rows,editable=true){
+  outputRows(rows,editable=true,reservedOutputs=[]){
     const groups=new Map();
     for(const row of rows){
       const number=row.output_number;
@@ -1627,10 +1633,11 @@ class ResolDashboard extends HTMLElement {
       groups.get(number).push(row);
     }
     return [...groups].sort(([a],[b])=>(a||0)-(b||0)).map(([number,items])=>{
+      const canEdit=editable&&!reservedOutputs.includes(number);
       const modes=items.filter(row=>row.role==="relay_mode"),speeds=items.filter(row=>row.role==="actual_speed");
       const named=[...speeds,...modes].find(row=>row.renamed);
       const label=(row,kind,peers)=>peers.length===1&&(row===named||!row.renamed)?this.t(kind):this.capabilityLabel(row);
-      return '<section class="relay-group"><h3>R'+escape(number??"?")+(named?" · "+escape(this.capabilityLabel(named)):"")+'</h3>'+modes.map(row=>this.detail(row,editable,label(row,"relay_mode",modes))).join("")+speeds.map(row=>this.detail(row,false,label(row,"actual_speed",speeds))).join("")+items.filter(row=>!modes.includes(row)&&!speeds.includes(row)).map(row=>this.detail(row,editable&&row.depth!=="status")).join("")+(!speeds.length?'<small>'+escape(this.t("actual_unconfirmed"))+'</small>':"")+'</section>';
+      return '<section class="relay-group"><h3>R'+escape(number??"?")+(named?" · "+escape(this.capabilityLabel(named)):"")+'</h3>'+modes.map(row=>this.detail(row,canEdit,label(row,"relay_mode",modes))).join("")+speeds.map(row=>this.detail(row,false,label(row,"actual_speed",speeds))).join("")+items.filter(row=>!modes.includes(row)&&!speeds.includes(row)).map(row=>this.detail(row,canEdit&&row.depth!=="status")).join("")+(!speeds.length?'<small>'+escape(this.t("actual_unconfirmed"))+'</small>':"")+'</section>';
     }).join("");
   }
   changesView(assetId=this.object){

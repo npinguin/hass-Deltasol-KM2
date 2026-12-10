@@ -205,13 +205,15 @@ function journey(){
         {entity_id:"sensor.shared_b",name:"Function B status",section:"heating",depth:"status",kind:"sensor"}],relations:[relation]},
       {id:"shared_module",name:"Shared module",capabilities:[
         {entity_id:"select.shared_relay",name:"Shared relay",section:"outputs",depth:"controls",kind:"select",role:"relay_mode",output_number:1,control:true},
-        {entity_id:"sensor.shared_speed",name:"Shared speed",section:"outputs",depth:"status",kind:"sensor",role:"actual_speed",output_number:1}]}
+        {entity_id:"sensor.shared_speed",name:"Shared speed",section:"outputs",depth:"status",kind:"sensor",role:"actual_speed",output_number:1},
+        {entity_id:"select.independent_relay",name:"Independent relay",section:"outputs",depth:"controls",kind:"select",role:"relay_mode",output_number:2,control:true}]}
     ];
     publish("sensor.shared_a",state("41",{unit_of_measurement:"°C"}));
     publish("sensor.shared_b",state("39",{unit_of_measurement:"°C"}));
     publish("number.shared_a",state("60",{min:30,max:85,step:1,unit_of_measurement:"°C"}));
     publish("select.shared_relay",state("Auto",{options:["Auto","Off","On"]}));
     publish("sensor.shared_speed",state("100",{unit_of_measurement:"%"}));
+    publish("select.independent_relay",state("Auto",{options:["Auto","Off","On"]}));
     click('[data-tab="overview"]');
     click("[data-refresh]");
     await until(()=>query('[data-network-object="shared_a"]'),"Shared function inventory missing");
@@ -227,6 +229,18 @@ function journey(){
     check(card("shared_b").querySelector('[data-input="select.shared_relay"]'),"Selected second function lost shared relay editor");
     click('[data-object-summary="shared_a"]');click('[data-object-summary="shared_a"]');
     check(card("shared_a").querySelector('[data-input="select.shared_relay"]')&&!card("shared_b").querySelector('[data-input="select.shared_relay"]'),"Selected function editor missing or duplicated");
+    // A physical card may remain expanded beside the selected logical card.
+    // The native relay must have one editor, without disabling its sibling.
+    click('[data-object-summary="shared_module"]');
+    check(card("shared_module").open&&card("shared_a").open&&card("shared_b").open,"Physical and logical cards not independently expanded");
+    check(card("shared_module").querySelector('[data-input="select.shared_relay"]')&&!card("shared_a").querySelector('[data-input="select.shared_relay"]'),"Physical selection did not reclaim the shared editor");
+    click('[data-object-summary="shared_a"]');click('[data-object-summary="shared_a"]');
+    check(root.querySelectorAll('[data-input="select.shared_relay"]').length===1&&card("shared_a").querySelector('[data-input="select.shared_relay"]'),"Physical and logical cards duplicate the native relay editor");
+    check(card("shared_module").querySelector('[data-inspect="select.shared_relay"]')&&card("shared_module").querySelector('[data-input="select.independent_relay"]'),"Physical readback or independent sibling editor lost");
+    click('[data-category="physical"]');
+    check(card("shared_module").querySelector('[data-input="select.shared_relay"]'),"Hidden logical selection blocked physical control");
+    click('[data-category="all"]');
+    check(root.querySelectorAll('[data-input="select.shared_relay"]').length===1&&card("shared_a").querySelector('[data-input="select.shared_relay"]'),"Returning to the logical selection duplicates control");
     choose('[data-input="select.shared_relay"]',"Off");
     click('[data-apply="select.shared_relay"]');
     await until(()=>calls.some(x=>x.type.endsWith("/action")&&x.entity_id==="select.shared_relay"&&x.value==="Off")&&!visible("Working…"),"Selected relay value was not dispatched and completed");

@@ -1222,3 +1222,22 @@ test("native device rename is scoped and only updates through HA registry",async
   p.current().settings=false;await p.renameDevice("device","Denied");await p.renameDevice("foreign","Denied");
   assert.equal(requests.length,1);
 });
+
+ test("one selected visible logical object reserves only its exact linked physical output editor",()=>{
+  const p=model(true,true),physical=p.current().objects[0];
+  physical.category="physical";physical.capabilities=[
+    {entity_id:"select.shared",name:"Shared",section:"outputs",depth:"controls",kind:"select",role:"relay_mode",output_number:1,control:true},
+    {entity_id:"select.sibling",name:"Sibling",section:"outputs",depth:"controls",kind:"select",role:"relay_mode",output_number:2,control:true}];
+  for(const row of physical.capabilities)p._hass.states[row.entity_id]={state:"Auto",attributes:{options:["Auto","Off"]}};
+  const logical={id:"linked",name:"Linked",category:"logical",capabilities:[],relations:[{kind:"relay_assignment",source_object:physical.id,source_output_number:1,number:1,resolution:"linked"}]};
+  p.current().objects.push(logical);p.tab="devices";p.object=logical.id;
+  assert.ok(p.objectDetail(logical).includes('data-input="select.shared"'));
+  const physicalDetail=p.objectDetail(physical,logical);
+  assert.ok(physicalDetail.includes('data-inspect="select.shared"'));
+  assert.ok(!physicalDetail.includes('data-input="select.shared"'));
+  assert.ok(physicalDetail.includes('data-input="select.sibling"'));
+  assert.ok(p.objectDetail(physical,null).includes('data-input="select.shared"'));
+  logical.relations[0].resolution="last_known";
+  assert.ok(p.objectDetail(physical,logical).includes('data-input="select.shared"'));
+  assert.ok(!p.objectDetail(logical).includes('data-input="select.shared"'));
+});
