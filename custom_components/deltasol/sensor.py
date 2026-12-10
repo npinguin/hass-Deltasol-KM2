@@ -114,7 +114,9 @@ def module_command_field(profile, controller, key, endpoint):
     return bool(binding and binding[1].startswith("command/"))
 
 
-def command_registry_candidates(rows, entry_id, current, profile, controller):
+def command_registry_candidates(
+    rows, entry_id, current, profile, controller, references=None
+):
     """Preview exact transport-only sensors; preserve ambiguous and user choices."""
     routes = {}
     for key, endpoint in current.items():
@@ -135,18 +137,29 @@ def command_registry_candidates(rows, entry_id, current, profile, controller):
         if not any(evidence):
             continue
         options = row.options.get(DOMAIN, {})
+        consumers = sorted(set(references(row.entity_id))) if references else []
         if not all(evidence):
             action, reason = None, "ambiguous"
         elif row.name is not None or options.get("canonical_alias_of"):
             action, reason = None, "protected"
+        elif (
+            options.get("command_cleanup_disabled")
+            and row.disabled_by == er.RegistryEntryDisabler.INTEGRATION
+        ):
+            action, reason = "enable", "cleanup_disabled"
+        elif row.disabled_by is not None:
+            action, reason = None, "existing_choice"
         elif row.hidden_by == er.RegistryEntryHider.INTEGRATION and options.get(
             "command_cleanup_hidden"
         ):
             action, reason = "restore", "cleanup_hidden"
-        elif row.hidden_by is not None or row.disabled_by is not None:
+        elif row.hidden_by is not None:
             action, reason = None, "existing_choice"
         else:
             action, reason = "hide", "transport_only"
+        can_disable = (
+            references is not None and not consumers and action in ("hide", "restore")
+        )
         candidates.append(
             {
                 "entity_id": row.entity_id,
@@ -154,20 +167,22 @@ def command_registry_candidates(rows, entry_id, current, profile, controller):
                 "name": row.name or row.original_name or row.entity_id,
                 "action": action,
                 "reason": reason,
+                "references": consumers,
+                "can_disable": can_disable,
             }
         )
     return sorted(candidates, key=lambda row: row["entity_id"])
 
 
 def apply_command_registry_cleanup(registry, candidates, selection, action):
-    """Apply reviewed visibility only; never disable, delete or actuate."""
+    """Apply reviewed native registry state; never delete or actuate."""
     eligible = {
         row["entity_id"]: row["unique_id"]
         for row in candidates
-        if row["action"] == action
+        if row["action"] == action or (action == "disable" and row["can_disable"])
     }
     if (
-        action not in ("hide", "restore")
+        action not in ("hide", "restore", "disable", "enable")
         or not selection
         or any(eligible.get(entity_id) != uid for entity_id, uid in selection.items())
     ):
@@ -179,11 +194,20 @@ def apply_command_registry_cleanup(registry, candidates, selection, action):
         options = dict(row.options.get(DOMAIN, {}))
         if action == "hide":
             options["command_cleanup_hidden"] = True
-            hidden = er.RegistryEntryHider.INTEGRATION
-        else:
+            registry.async_update_entity(
+                row.entity_id, hidden_by=er.RegistryEntryHider.INTEGRATION
+            )
+        elif action == "restore":
             options.pop("command_cleanup_hidden", None)
-            hidden = None
-        registry.async_update_entity(row.entity_id, hidden_by=hidden)
+            registry.async_update_entity(row.entity_id, hidden_by=None)
+        elif action == "disable":
+            options["command_cleanup_disabled"] = True
+            registry.async_update_entity(
+                row.entity_id, disabled_by=er.RegistryEntryDisabler.INTEGRATION
+            )
+        else:
+            options.pop("command_cleanup_disabled", None)
+            registry.async_update_entity(row.entity_id, disabled_by=None)
         registry.async_update_entity_options(row.entity_id, DOMAIN, options or None)
 
 

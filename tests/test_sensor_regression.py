@@ -1047,7 +1047,8 @@ class TelemetryContinuityTests(unittest.TestCase):
         ns = {
             "DOMAIN": "deltasol",
             "er": SimpleNamespace(
-                RegistryEntryHider=SimpleNamespace(INTEGRATION="integration")
+                RegistryEntryHider=SimpleNamespace(INTEGRATION="integration"),
+                RegistryEntryDisabler=SimpleNamespace(INTEGRATION="integration"),
             ),
         }
         exec(  # noqa: S102
@@ -1136,6 +1137,8 @@ class TelemetryContinuityTests(unittest.TestCase):
                     "name": distinct.original_name,
                     "action": "hide",
                     "reason": "transport_only",
+                    "references": [],
+                    "can_disable": False,
                 }
             ],
         )
@@ -1187,6 +1190,27 @@ class TelemetryContinuityTests(unittest.TestCase):
             "restore",
         )
         self.assertIsNone(distinct.hidden_by)
+        self.assertIsNone(distinct.disabled_by)
+        self.assertNotIn("deltasol", distinct.options)
+        referenced = candidates(
+            rows, "entry", known, profile, object(), lambda entity_id: ["automation.use"]
+        )
+        self.assertEqual(referenced[0]["references"], ["automation.use"])
+        self.assertFalse(referenced[0]["can_disable"])
+        with self.assertRaises(ValueError):
+            cleanup(registry, referenced, selection, "disable")
+        self.assertIsNone(distinct.disabled_by)
+        reviewed = candidates(
+            rows, "entry", known, profile, object(), lambda entity_id: []
+        )
+        self.assertTrue(reviewed[0]["can_disable"])
+        cleanup(registry, reviewed, selection, "disable")
+        self.assertEqual(distinct.disabled_by, "integration")
+        reviewed = candidates(
+            rows, "entry", known, profile, object(), lambda entity_id: []
+        )
+        self.assertEqual(reviewed[0]["action"], "enable")
+        cleanup(registry, reviewed, selection, "enable")
         self.assertIsNone(distinct.disabled_by)
         self.assertNotIn("deltasol", distinct.options)
         groups = group_rows(rows, "entry", known, equivalent)

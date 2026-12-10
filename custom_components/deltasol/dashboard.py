@@ -18,7 +18,15 @@ from pathlib import Path
 
 import voluptuous as vol
 from homeassistant.auth.permissions.const import POLICY_CONTROL, POLICY_READ
-from homeassistant.components import frontend, panel_custom, websocket_api
+from homeassistant.components import (
+    automation,
+    frontend,
+    group,
+    panel_custom,
+    script,
+    websocket_api,
+)
+from homeassistant.components.homeassistant import scene
 from homeassistant.components.http import StaticPathConfig
 from homeassistant.config_entries import SIGNAL_CONFIG_ENTRY_CHANGED, ConfigEntryState
 from homeassistant.const import (
@@ -1865,7 +1873,7 @@ async def ws_engineering(hass, connection, msg):
     {
         vol.Required("type"): "deltasol/dashboard/registry_cleanup",
         vol.Required("entry_id"): str,
-        vol.Required("action"): vol.In(("preview", "hide", "restore")),
+        vol.Required("action"): vol.In(("preview", "hide", "restore", "disable", "enable")),
         vol.Optional("selection", default={}): {str: str},
     }
 )
@@ -1886,6 +1894,14 @@ async def ws_registry_cleanup(hass, connection, msg):
         return
     registry = er.async_get(hass)
 
+    def references(entity_id):
+        return (
+            *automation.automations_with_entity(hass, entity_id),
+            *script.scripts_with_entity(hass, entity_id),
+            *scene.scenes_with_entity(hass, entity_id),
+            *group.groups_with_entity(hass, entity_id),
+        )
+
     def candidates():
         return command_registry_candidates(
             er.async_entries_for_config_entry(registry, entry.entry_id),
@@ -1893,6 +1909,7 @@ async def ws_registry_cleanup(hass, connection, msg):
             current,
             profile,
             controller,
+            references=references,
         )
 
     if msg["action"] != "preview":

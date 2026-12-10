@@ -8747,9 +8747,7 @@ async def native_passive_bootstrap(hass, entry, registry, directory):
                     "sensor", "deltasol", f"{entry.entry_id}_vbus_communication"
                 )
                 assert diagnostic
-                observed = hass.states.get(diagnostic).attributes[
-                    "passive_observation"
-                ]
+                observed = hass.states.get(diagnostic).attributes["passive_observation"]
                 assert observed["catalogue_available"] and observed["live_authority"]
                 assert not observed["command_authority"]
                 assert any(
