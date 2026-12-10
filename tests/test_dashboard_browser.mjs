@@ -163,7 +163,8 @@ function journey(){
     click("[data-ha-menu]");
     check(menuEvents===1&&active("overview"),"Menu did not delegate to HA");
     check(visible("Solid-fuel heating 1"),"No native function object");
-    check(root.textContent.includes("Gateway connected"),"Missing understandable connection status");
+    check(query('[data-network-object="gateway"] [data-status="active"]'),"Missing native gateway status");
+    check(!root.textContent.includes("Gateway connected"),"Redundant gateway banner in Overview");
     check(!root.textContent.includes("Historical discovery needs attention; live capabilities are checked separately."),"Technical checkpoint leaked into overview");
     check(!root.textContent.includes("16 / 16"),"Technical discovery counts leaked into overview");
     check(!query('[data-input="select.mode"]'),"Operational controls leaked into Overview");

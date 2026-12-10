@@ -67,12 +67,22 @@ class DashboardTests(unittest.TestCase):
             "native_reference_sources",
             "weekly_reference_sources",
             "project_native_inventory",
+            "installation_configuration",
         }
         cls.ns = {
             "ConfigEntryState": SimpleNamespace(LOADED="loaded"),
             "DOMAIN": "deltasol",
             "CONF_DASHBOARD": "enable_dashboard",
             "CONF_ENGINEERING": "show_engineering",
+            "CONF_KEEP_CONNECTED": "keep_connected",
+            "CONF_SCAN_INTERVAL": "scan_interval",
+            "CONF_VBUS_COMMAND_ONLY": "vbus_command_only_test",
+            "CONF_VBUS_MAX_LOAD": "vbus_maximum_load",
+            "CONF_VBUS_PERFORMANCE": "periodic_vbus_performance_test",
+            "DEFAULT_HTTP_MINIMUM_INTERVAL": 0,
+            "communication_options": importlib.import_module(
+                f"{package.__name__}.const"
+            ).communication_options,
             "POLICY_CONTROL": "control",
             "OBSERVED_MODES": {0: "Off", 1: "Min", 2: "Auto", 3: "Max", 4: "On"},
             "HomeAssistantError": ValueError,
@@ -94,6 +104,36 @@ class DashboardTests(unittest.TestCase):
             if isinstance(node, ast.FunctionDef) and node.name in functions
         ]
         exec(compile(tree, str(PATH), "exec"), cls.ns)  # noqa: S102
+
+    def test_installation_configuration_uses_native_options_without_credentials(self):
+        project = self.ns["installation_configuration"]
+        api = SimpleNamespace(dedicated_passive_stream=True)
+        entry = SimpleNamespace(
+            options={
+                "enable_dashboard": True,
+                "show_engineering": True,
+                "vbus_maximum_load": 20,
+                "vbus_password": "not-exposed",
+                "keep_connected": False,
+            },
+            data={"scan_interval": 15, "password": "not-exposed"},
+            runtime_data=SimpleNamespace(coordinator=SimpleNamespace(api=api)),
+        )
+        self.assertEqual(
+            project(entry),
+            {
+                "dashboard_option": True,
+                "engineering_option": True,
+                "http_minimum": 15,
+                "vbus_maximum": 20,
+                "performance_option": True,
+                "command_only_option": False,
+            },
+        )
+        api.dedicated_passive_stream = False
+        self.assertFalse(project(entry)["keep_connected_option"])
+        entry.options["vbus_maximum_load"] = 999
+        self.assertEqual(project(entry)["vbus_maximum"], 0)
 
     def test_installed_native_slot_without_settings_is_read_only(self):
         project = self.ns["project_native_inventory"]

@@ -21,6 +21,7 @@ from homeassistant.auth.permissions.const import POLICY_CONTROL, POLICY_READ
 from homeassistant.components import frontend, panel_custom, websocket_api
 from homeassistant.components.http import StaticPathConfig
 from homeassistant.config_entries import SIGNAL_CONFIG_ENTRY_CHANGED, ConfigEntryState
+from homeassistant.const import CONF_SCAN_INTERVAL
 from homeassistant.core import Context, callback
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import device_registry as dr
@@ -42,7 +43,17 @@ from .configuration import (
     parse_weekly_day,
 )
 from .configuration_entity import configuration_name
-from .const import CONF_DASHBOARD, CONF_ENGINEERING, DOMAIN
+from .const import (
+    CONF_DASHBOARD,
+    CONF_ENGINEERING,
+    CONF_KEEP_CONNECTED,
+    CONF_VBUS_COMMAND_ONLY,
+    CONF_VBUS_MAX_LOAD,
+    CONF_VBUS_PERFORMANCE,
+    DEFAULT_HTTP_MINIMUM_INTERVAL,
+    DOMAIN,
+    communication_options,
+)
 from .diagnostics import (
     async_get_config_entry_diagnostics,
     capture_identity_current,
@@ -799,6 +810,28 @@ def project_native_inventory(
             asset["network_status"] = "active"
 
 
+def installation_configuration(entry):
+    """Read the same non-secret preferences as the native HA options flow."""
+    options = communication_options(entry.options)
+    api = entry.runtime_data.coordinator.api
+    result = {
+        "dashboard_option": options.get(CONF_DASHBOARD, False),
+        "engineering_option": options.get(CONF_ENGINEERING, False),
+        "http_minimum": options.get(
+            CONF_SCAN_INTERVAL,
+            entry.data.get(CONF_SCAN_INTERVAL, DEFAULT_HTTP_MINIMUM_INTERVAL),
+        ),
+        "vbus_maximum": options.get(CONF_VBUS_MAX_LOAD, 0),
+        "performance_option": options.get(CONF_VBUS_PERFORMANCE, True),
+    }
+    if not api.dedicated_passive_stream:
+        result["keep_connected_option"] = options.get(CONF_KEEP_CONNECTED, True)
+    command_only = options.get(CONF_VBUS_COMMAND_ONLY, False)
+    if result["engineering_option"] or command_only:
+        result["command_only_option"] = command_only
+    return result
+
+
 def dashboard_objects(hass, user, target_entry=None, target_entity=None):
     """One scoped projection of existing device and entity registry objects."""
     registry = er.async_get(hass)
@@ -1105,8 +1138,13 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
                 setting, state, confirmed=bool(cap and availability == "available")
             )
             role, priority = capability_role(setting, state, depth)
-            if row.unique_id == f"{entry.entry_id}_configuration_discovery":
+            discovery_id = f"{entry.entry_id}_configuration_discovery"
+            if row.unique_id == discovery_id:
                 role = "configuration_discovery"
+            elif row.unique_id == discovery_id + "_status":
+                role = "configuration_discovery_status"
+            elif row.unique_id == discovery_id + "_progress":
+                role = "configuration_discovery_progress"
             if routes and all(
                 "/command/" in capability_identities.get(key, "")
                 for key, _, _ in routes
@@ -1465,6 +1503,15 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
                     "id": entry.entry_id,
                     "name": entry.title or "RESOL",
                     "settings": bool(user.is_admin),
+                    **(
+                        {
+                            "installation_configuration": installation_configuration(
+                                entry
+                            )
+                        }
+                        if user.is_admin and target_entity is None
+                        else {}
+                    ),
                     "engineering": engineering,
                     "health": {
                         "telemetry": bool(

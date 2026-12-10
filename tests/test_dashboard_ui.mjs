@@ -1374,3 +1374,29 @@ test("native subscription is the initial projection owner; a failed explicit lis
   assert.equal(p.installations.length,0);
   assert.equal(p.projectionUnavailable,true);
 });
+
+
+test("installation settings show configured preferences, not device controls",()=>{
+  const p=model(true,true);p._hass.language="en";
+  p.current().name="KM2 installation";
+  p.current().installation_configuration={dashboard_option:true,engineering_option:false,http_minimum:0,vbus_maximum:20,performance_option:true};
+  const html=p.settingsView();
+  assert.ok(html.includes("KM2 installation"));
+  assert.ok(html.includes("Automatic"));
+  assert.ok(html.includes("20 %"));
+  assert.ok(html.includes("/config/integrations/integration/deltasol"));
+  assert.ok(!html.includes("data-input"));
+  assert.ok(!html.includes("Keep connection open"));
+});
+test("native discovery hardware inventory is owned by Engineering and rendered on demand",()=>{
+  const p=model(true,true),asset=p.current().objects[0];
+  const row={entity_id:"sensor.discovery",name:"Native discovery",kind:"sensor",depth:"engineering",section:"overview",role:"configuration_discovery_status"};
+  asset.capabilities.push(row);
+  p._hass.states[row.entity_id]={state:"complete",attributes:{hardware_discovery:{native_function_inventory:{functions:{Anlage_Wf1:{type:"Funktionsblock",number:3,status:"configured",activity_mode:"enabled"}}}}}};
+  p.tab="devices";p.object=asset.id;
+  assert.ok(!p.objectDetail(asset).includes("Anlage_Wf1"));
+  p.tab="engineering";
+  assert.ok(!p.engineeringDiscovery(false).includes("Anlage_Wf1"));
+  assert.ok(p.engineeringDiscovery(true).includes("Anlage_Wf1"));
+  assert.ok(!p.engineeringDiscovery(true).includes("data-input"));
+});
