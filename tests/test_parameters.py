@@ -14414,7 +14414,11 @@ class AssignmentProjectionTests(unittest.TestCase):
     def test_native_sensor_reference_does_not_become_a_telemetry_mapping(self):
         config = parameters_configuration
         setting = config.Setting(
-            "Anlage_Wf1_Test", 4, "Test", "switch", True,
+            "Anlage_Wf1_Test",
+            4,
+            "Test",
+            "switch",
+            True,
             installed_by=config.Dependency("Anlage_Wf1_Type", 5, (1,)),
             dependencies=(
                 config.RangeDependency("Anlage_Wf1_Sensor1_Nr", 1, 1, 65),
@@ -14470,7 +14474,11 @@ class AssignmentProjectionTests(unittest.TestCase):
                 name = f"{root}_{suffix}"
                 other = f"{root}_UnreviewedSensor_Nr"
                 setting = config.Setting(
-                    root + "_Test", index + 2, "Test", "switch", True,
+                    root + "_Test",
+                    index + 2,
+                    "Test",
+                    "switch",
+                    True,
                     installed_by=config.Dependency(root + "_Type", index + 3, (1,)),
                     dependencies=(
                         config.RangeDependency(name, index, 1, 65),
@@ -14495,7 +14503,11 @@ class AssignmentProjectionTests(unittest.TestCase):
         config = parameters_configuration
         ref = config.ActorReferences("Anlage_Wf1_Aktor1_Nr", 100, ())
         setting = config.Setting(
-            "Anlage_Wf1_Test", 99, "Test", "switch", True,
+            "Anlage_Wf1_Test",
+            99,
+            "Test",
+            "switch",
+            True,
             installed_by=config.Dependency("Anlage_Wf1_Type", 98, (1,)),
             dependencies=(ref,),
         )
@@ -14516,28 +14528,50 @@ class AssignmentProjectionTests(unittest.TestCase):
         values["Relais_Modul1_R1_AktorFunktion"] = 3
         self.assertEqual(config.observed_function_assignments(setting, values), ())
 
-
     def test_inactive_alternative_and_requested_reference_are_not_admitted(self):
         config = parameters_configuration
         first = "Anlage_Wf1_Sensor1_Nr"
         second = "Anlage_Wf1_Sensor2_Nr"
         third = "Anlage_Wf1_Sensor3_Nr"
         setting = config.Setting(
-            "Anlage_Wf1_Test", 10, "Test", "switch", True,
+            "Anlage_Wf1_Test",
+            10,
+            "Test",
+            "switch",
+            True,
             installed_by=config.Dependency("Anlage_Wf1_Type", 11, (1,)),
             dependencies=(
-                config.AnyDependencies((
-                    (config.Dependency("Mode", 12, (1,)), config.RangeDependency(first, 1, 1, 65)),
-                    (config.Dependency("Mode", 12, (2,)), config.RangeDependency(second, 2, 1, 65)),
-                )),
+                config.AnyDependencies(
+                    (
+                        (
+                            config.Dependency("Mode", 12, (1,)),
+                            config.RangeDependency(first, 1, 1, 65),
+                        ),
+                        (
+                            config.Dependency("Mode", 12, (2,)),
+                            config.RangeDependency(second, 2, 1, 65),
+                        ),
+                    )
+                ),
             ),
             requested_conditions=(
-                config.RequestedCondition(1, (config.RangeDependency(third, 3, 1, 65),)),
+                config.RequestedCondition(
+                    1, (config.RangeDependency(third, 3, 1, 65),)
+                ),
             ),
         )
         values = {setting.name: 0, "Mode": 1, first: 3, second: 4, third: 5}
-        self.assertEqual(config.observed_function_assignments(setting, values), (("sensor_reference", first, 3),))
+        self.assertEqual(
+            config.observed_function_assignments(setting, values),
+            (("sensor_reference", first, 3),),
+        )
         values[setting.name] = 1
-        self.assertEqual(set(config.observed_function_assignments(setting, values)), {("sensor_reference", first, 3), ("sensor_reference", third, 5)})
+        self.assertEqual(
+            set(config.observed_function_assignments(setting, values)),
+            {("sensor_reference", first, 3), ("sensor_reference", third, 5)},
+        )
         values["Mode"] = 2
-        self.assertEqual(set(config.observed_function_assignments(setting, values)), {("sensor_reference", second, 4), ("sensor_reference", third, 5)})
+        self.assertEqual(
+            set(config.observed_function_assignments(setting, values)),
+            {("sensor_reference", second, 4), ("sensor_reference", third, 5)},
+        )

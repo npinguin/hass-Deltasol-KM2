@@ -826,7 +826,9 @@ class Setting:
             for dep in dependencies:
                 if isinstance(dep, AnyDependencies):
                     for group in dep.groups:
-                        if values is None or all(item.matches(values) for item in group):
+                        if values is None or all(
+                            item.matches(values) for item in group
+                        ):
                             yield from walk(group)
                 elif values is None or dep.matches(values):
                     yield dep
@@ -1452,7 +1454,9 @@ def observed_function_assignments(setting, values):
     prefix = slot[0] + "_"
     dependencies = tuple(setting.reference_dependencies(values))
     relations = set()
-    for name in native_sensor_reference_names(slot[0], _dependency_layout(dependencies)):
+    for name in native_sensor_reference_names(
+        slot[0], _dependency_layout(dependencies)
+    ):
         raw = values.get(name)
         if type(raw) is int and 1 <= raw <= 65:
             relations.add(("sensor_reference", name, raw))

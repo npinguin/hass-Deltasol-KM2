@@ -1210,8 +1210,11 @@ class RelayDiscovery:
                 else 1 <= raw <= 50
                 if kind == "weekly_reference"
                 else any(
-                    0 < raw < (
-                        1 << len(
+                    0
+                    < raw
+                    < (
+                        1
+                        << len(
                             selection.assignments
                             if isinstance(selection, SolarSelection)
                             else selection.slots
@@ -1240,7 +1243,9 @@ class RelayDiscovery:
         ):
             return ()
         matches = set()
-        for setting, selection in self.profile.function_selection_contracts.get(name, ()):
+        for setting, selection in self.profile.function_selection_contracts.get(
+            name, ()
+        ):
             values = {
                 field: live
                 for field, index in setting.expected.items()
