@@ -366,6 +366,38 @@ def weekly_reference_sources(asset, objects, observations):
     return result
 
 
+def function_reference_sources(asset, objects, observations, sources):
+    """Navigate only to unique visible targets of an exact controller-local mask."""
+    owner = asset.get("physical_owner")
+    if owner is None:
+        return {}
+    result = {}
+    for relation in observations:
+        if relation[0] != "function_reference":
+            continue
+        evidence = sources.get(relation, {})
+        slots = evidence.get("source_slots", ())
+        if not slots:
+            continue
+        targets = []
+        for slot in slots:
+            matches = [
+                candidate
+                for candidate in objects
+                if candidate.get("native_slot") == slot
+                and candidate.get("physical_owner") == owner
+                and candidate.get("native_function", {}).get("status") == "configured"
+                and not candidate["native_function"].get("identity_conflict")
+                and candidate["id"] != asset["id"]
+            ]
+            if len(matches) != 1:
+                break
+            targets.append(matches[0]["id"])
+        else:
+            result[relation] = {**evidence, "source_objects": targets}
+    return result
+
+
 def relay_output_sources(relays, inventory, visible_devices):
     """Map exact native relay layouts to readable, currently observed devices."""
     result = {}
@@ -1509,6 +1541,9 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
                     **reference_sources,
                     **weekly_reference_sources(
                         asset, objects.values(), current_assignments
+                    ),
+                    **function_reference_sources(
+                        asset, objects.values(), current_assignments, reference_sources
                     ),
                 },
                 stored_assignments.get(asset["id"], ()),

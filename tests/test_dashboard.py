@@ -64,6 +64,7 @@ class DashboardTests(unittest.TestCase):
             "visible_native_device",
             "dashboard_aggregate_device",
             "weekly_reference_sources",
+            "function_reference_sources",
             "project_native_inventory",
             "installation_configuration",
         }
@@ -989,6 +990,34 @@ class DashboardTests(unittest.TestCase):
             project(observations, snapshot, catalog, {})[observations[1]],
         )
         self.assertEqual(project(observations, snapshot, None, sources), {})
+
+    def test_shared_function_mask_links_all_unique_controller_local_targets(self):
+        project = self.ns["function_reference_sources"]
+        relation = ("function_reference", "mask", 5)
+        asset = {"id": "owner", "physical_owner": "controller"}
+        targets = [
+            {
+                "id": f"target{n}",
+                "physical_owner": "controller",
+                "native_slot": f"Anlage_Wf{n}",
+                "native_function": {"status": "configured"},
+            }
+            for n in (4, 9)
+        ]
+        evidence = {relation: {"source_slots": ["Anlage_Wf4", "Anlage_Wf9"]}}
+        result = project(asset, targets, (relation,), evidence)
+        self.assertEqual(result[relation]["source_objects"], ["target4", "target9"])
+        (row,) = self.ns["project_assignments"](
+            (relation,), {}, True, reference_sources=result
+        )
+        self.assertEqual(row["resolution"], "linked")
+        self.assertEqual(row["source_objects"], ["target4", "target9"])
+        for invalid in (
+            targets[:1],
+            [targets[0], {**targets[1], "physical_owner": "other"}],
+            [*targets, {**targets[1], "id": "duplicate"}],
+        ):
+            self.assertEqual(project(asset, invalid, (relation,), evidence), {})
 
     def test_weekly_reference_source_is_controller_local_and_readable(self):
         project = self.ns["weekly_reference_sources"]

@@ -39,6 +39,7 @@ from .configuration import (
     ActorReferences,
     ConfigurationCapability,
     DeviceIdentity,
+    FunctionSelection,
     Setting,
     WeeklyOwner,
     WeeklyProgram,
@@ -136,6 +137,21 @@ class ControllerProfile:
             for name in setting.expected:
                 index.setdefault(name, []).append(setting)
         return {name: tuple(settings) for name, settings in index.items()}
+
+    @cached_property
+    def function_selection_contracts(self):
+        """Existing exact profile predicates for shared native function masks."""
+        result = {}
+        for setting in self.settings:
+            if not setting.native_slot:
+                continue
+            for condition in setting.requested_conditions:
+                for selection in condition.alternatives:
+                    if isinstance(selection, FunctionSelection):
+                        result.setdefault(selection.name, []).append(
+                            (setting, condition.raw, selection)
+                        )
+        return {name: tuple(variants) for name, variants in result.items()}
 
     @cached_property
     def _weekly_dependency_index(self):
@@ -1124,6 +1140,23 @@ class RelayDiscovery:
                     function.get("native_alias"), None
                 ),
             }
+            if self.profile:
+                for name, variants in self.profile.function_selection_contracts.items():
+                    if not any(
+                        setting.native_slot[0] == slot for setting, _, _ in variants
+                    ):
+                        continue
+                    definition = catalog.by_name.get(name)
+                    if (
+                        definition is not None
+                        and name in catalog.exact_index_names
+                        and definition.index not in catalog.sensitive_indices
+                        and any(
+                            selection.index == definition.index
+                            for _, _, selection in variants
+                        )
+                    ):
+                        fields[name] = ("function_reference", definition)
             for name, (kind, definition) in fields.items():
                 row = self.selector_hints.get(name)
                 if (
@@ -1142,7 +1175,7 @@ class RelayDiscovery:
     def native_reference_quality(self, catalog, observations):
         """Independent read provenance, not admission or source authority."""
         result = {}
-        for _, name, _ in observations:
+        for kind, name, _ in observations:
             definition = catalog.by_name.get(name)
             if definition is None:
                 continue
@@ -1159,7 +1192,71 @@ class RelayDiscovery:
                 if row.status == "read" and type(row.value) is not int
                 else row.status
             )
+            if result[name] != "read" or row.value == 0:
+                continue
+            raw = row.value
+            valid = (
+                bool(
+                    self.profile
+                    and self.profile.native_sensor_reference
+                    and self.profile.native_sensor_reference(raw)
+                )
+                if kind == "sensor_reference"
+                else bool(ActorReferences.actor_layout(raw))
+                if kind == "actor_reference"
+                else ActorReferences.decode_reference(raw) is not None
+                if kind == "output_reference"
+                else 1 <= raw <= 50
+                if kind == "weekly_reference"
+                else any(
+                    0 < raw < (1 << len(selection.slots))
+                    for _, _, selection in (
+                        self.profile.function_selection_contracts.get(name, ())
+                        if self.profile
+                        else ()
+                    )
+                )
+                if kind == "function_reference"
+                else True
+            )
+            if not valid:
+                result[name] = "invalid_value"
         return result
+
+    def native_function_targets(self, catalog, name, mask):
+        """Resolve existing reviewed function-selection predicates read-only."""
+        if (
+            not self.profile
+            or not isinstance(catalog, Catalog)
+            or self.controller is None
+            or not catalog.matches(self.controller.address, self.changeset)
+        ):
+            return ()
+        matches = set()
+        for setting, active, selection in self.profile.function_selection_contracts.get(
+            name, ()
+        ):
+            values = {
+                field: live
+                for field, index in setting.expected.items()
+                if field not in self.cached_selectors
+                and (definition := catalog.by_name.get(field)) is not None
+                and definition.index == index
+                and field in catalog.exact_index_names
+                and index not in catalog.sensitive_indices
+                and (
+                    live := selector_observed_value(self.selector_hints, definition)
+                )
+                is not None
+            }
+            if (
+                values.get(setting.name) == active
+                and values.get(name) == mask
+                and setting.accepts(values, active)
+                and (targets := selection.selected_slots(values))
+            ):
+                matches.add(targets)
+        return next(iter(matches)) if len(matches) == 1 else ()
 
     def native_verified_references(self, catalog, functions, stored):
         """Independent read-only applicability from exact profile predicates."""
@@ -1184,6 +1281,9 @@ class RelayDiscovery:
                     and function.get("primary_reference") == number
                 ):
                     result.setdefault(slot, set()).add((kind, name, number))
+                elif kind == "function_reference":
+                    if self.native_function_targets(catalog, name, number):
+                        result.setdefault(slot, set()).add((kind, name, number))
                 elif kind == "actor_reference":
                     for output_kind, output in self.native_actor_outputs(
                         catalog, name, number
@@ -2246,7 +2346,6 @@ def native_reference_sources(observations, snapshot, catalog, semantic_sources):
     if (
         profile is None
         or controller is None
-        or not profile.native_sensor_reference
         or catalog is None
         or not catalog.matches(controller.address, snapshot.changeset)
     ):
@@ -2265,6 +2364,8 @@ def native_reference_sources(observations, snapshot, catalog, semantic_sources):
             continue
         record = {}
         if kind == "sensor_reference":
+            if not profile.native_sensor_reference:
+                continue
             slot = profile.native_sensor_reference(number)
             if slot is None:
                 continue
@@ -2297,6 +2398,12 @@ def native_reference_sources(observations, snapshot, catalog, semantic_sources):
                     identity = None
             else:
                 identity = None
+        elif kind == "function_reference":
+            slots = snapshot.native_function_targets(catalog, name, number)
+            if not slots:
+                continue
+            record["source_slots"] = list(slots)
+            identity = None
         elif kind.startswith(("relay_", "analog_")) or kind == "output_reference":
             native = (
                 ActorReferences.decode_reference(number)
@@ -2438,6 +2545,19 @@ def reference_selector_layout(selectors, catalog, hints, *, profile=None):
                 result.setdefault(name, index)
 
     owners = {owner.name: owner for owner in profile.weekly_owners} if profile else {}
+    if profile:
+        for variants in profile.function_selection_contracts.values():
+            for setting, active, selection in variants:
+                if setting.native_slot[0] not in roots:
+                    continue
+                include_exact(
+                    {setting.name: setting.index, selection.name: selection.index}
+                )
+                if (
+                    selector_observed_value(hints, catalog.by_name.get(setting.name))
+                    == active
+                ):
+                    include_exact(setting.expected)
     for root in sorted(roots):
         for name, (kind, definition) in catalog.applicable_function_references(
             root, roots[root]
@@ -2487,8 +2607,11 @@ def invalidate_native_function_context(catalog, hints, fresh, cached, *, profile
                 if alias is not None:
                     roots.add(alias)
         for root in roots:
+            prefix = root + "_"
             invalidated.update(
-                catalog.function_reference_fields.get(root, {}).keys() & hints.keys()
+                name
+                for name in hints
+                if name.startswith(prefix) and name != selector.name
             )
     # Additional profile objects have native presence selectors rather than
     # a Type/Nr pair. An allocation change invalidates their old companions
@@ -2504,7 +2627,22 @@ def invalidate_native_function_context(catalog, hints, fresh, cached, *, profile
             if previous.get(slot, {}).get("status") != function["status"]:
                 prefix = slot + "_"
                 invalidated.update(name for name in hints if name.startswith(prefix))
-    return cached.union(invalidated).difference(fresh)
+    # A changed actor ID or role also withdraws its previously read companion
+    # registry words. Shared records remain in the same bounded rotation.
+    for fields in catalog.function_reference_fields.values():
+        for name, (kind, definition) in fields.items():
+            if kind != "actor_reference":
+                continue
+            role = name.removesuffix("_Nr") + "_Funktion"
+            if name in invalidated or any(
+                field in fresh and hints.get(field) != fresh[field]
+                for field in (name, role)
+            ):
+                invalidated.add(role)
+                for observations in (hints, {**hints, **fresh}):
+                    number = selector_observed_value(observations, definition)
+                    invalidated.update(ActorReferences.actor_layout(number))
+    return cached.union(invalidated & hints.keys()).difference(fresh)
 
 
 def scheduled_setting_names(contracts, hints):

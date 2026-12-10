@@ -14175,6 +14175,119 @@ class NativeFunctionInventoryTests(unittest.TestCase):
             )
             self.assertEqual(changed.native_functions(vendor)[root]["status"], status)
 
+    def test_independent_shared_function_mask_uses_native_instances(self):
+        from dataclasses import replace
+
+        catalog = importlib.import_module(f"{PACKAGE}.catalog")
+        config = parameters_configuration
+        source = catalog.source_for(0x7112, 0x2734DABC)
+        root = "Heizung_Wf1"
+        mask = config.FunctionSelection(root + "_FeststoffkesselMaske", 11286)
+        setting = config.Setting(
+            root + "_OFeststoffkesselAus",
+            11285,
+            "Solid fuel suppression",
+            "switch",
+            True,
+            installed_by=config.Dependency(root + "_Type", 11266, (2,)),
+            requested_conditions=(config.RequestedCondition(1, (mask,)),),
+        )
+        profile = replace(
+            parameters.PROFILES[0], settings=(setting,), weekly_owners=()
+        )
+        controller = config.DeviceIdentity(0, 0x7112, "Controller", "gateway")
+        values = {name: 0 for name in setting.expected}
+        values.update(
+            {
+                setting.name: 1,
+                root + "_Type": 2,
+                mask.name: 5,
+                "Anlage_Wf4_Type": 6,
+                "Anlage_Wf4_Nr": 1,
+                "Anlage_Wf9_Type": 6,
+                "Anlage_Wf9_Nr": 3,
+            }
+        )
+        definitions = tuple(
+            catalog.Definition(
+                name,
+                index,
+                "unspecified",
+                "Number",
+                {
+                    "type_chain": ["Number"],
+                    "rpt_storage": "preferences",
+                    **(
+                        {
+                            "type_chain": ["Heizung_WfX_Type"],
+                            "value_text": [
+                                {"id": "Frei"},
+                                {"id": "ThDesinfektion"},
+                                {"id": "ThBwErwaermung"},
+                            ],
+                        }
+                        if name == root + "_Type"
+                        else {}
+                    ),
+                },
+            )
+            for name, index in setting.expected.items()
+        )
+        vendor = catalog.Catalog(source.digest, definitions, source)
+        hints = {
+            name: parameters.ParameterObservation(index, values[name], "read")
+            for name, index in setting.expected.items()
+        }
+        snapshot = parameters.RelayDiscovery(
+            profile,
+            {},
+            {},
+            controller=controller,
+            changeset=0x2734DABC,
+            selector_hints=hints,
+        )
+        planned = dict(
+            parameters.reference_selector_layout(
+                parameters.selector_layout(profile, (setting,), vendor),
+                vendor,
+                hints,
+                profile=profile,
+            )
+        )
+        self.assertEqual(planned, setting.expected)
+        functions = snapshot.native_functions(vendor)
+        stored = snapshot.native_reference_observations(vendor, functions)
+        relation = ("function_reference", mask.name, 5)
+        self.assertEqual(stored[root], {relation})
+        self.assertEqual(
+            snapshot.native_verified_references(vendor, functions, stored),
+            {root: {relation}},
+        )
+        self.assertEqual(
+            snapshot.native_function_targets(vendor, mask.name, 5),
+            ("Anlage_Wf4", "Anlage_Wf9"),
+        )
+        for field, raw in (
+            (setting.name, 0),
+            ("Anlage_Wf9_Nr", 1),
+        ):
+            # Resolve the fixture index from the actual existing contract.
+            index = setting.expected[field]
+            current = replace(
+                snapshot,
+                selector_hints={
+                    **hints,
+                    field: parameters.ParameterObservation(index, raw, "read"),
+                },
+            )
+            self.assertEqual(
+                current.native_function_targets(vendor, mask.name, 5), ()
+            )
+        cached = replace(
+            snapshot, cached_selectors=frozenset({"Anlage_Wf9_Nr"})
+        )
+        self.assertEqual(cached.native_function_targets(vendor, mask.name, 5), ())
+
     def test_actor_registry_resolution_requires_exact_current_role(self):
         from dataclasses import replace
 
@@ -14248,6 +14361,7 @@ class NativeFunctionInventoryTests(unittest.TestCase):
                 ).native_actor_outputs(vendor, name, 1),
                 (),
             )
+
         # The same actor can point to an analogue output as well as a
         # physical or virtual relay. Preserve both namespaces independently.
         def observation(index, value):
@@ -14289,9 +14403,7 @@ class NativeFunctionInventoryTests(unittest.TestCase):
                 }
             },
         )
-        self.assertEqual(
-            module.native_actor_outputs(vendor, name, 1), (("relay", 15),)
-        )
+        self.assertEqual(module.native_actor_outputs(vendor, name, 1), (("relay", 15),))
         inactive = replace(
             module,
             module_flags={

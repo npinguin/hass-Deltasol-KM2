@@ -519,33 +519,40 @@ class FunctionSelection:
                 )
         return result
 
-    def matches(self, values):
+    def selected_slots(self, values):
+        """Resolve every selected native instance, or none on ambiguity."""
         mask = values.get(self.name)
         if type(mask) is not int or not 0 < mask < (1 << len(self.slots)):
-            return False
+            return ()
         available = 0
+        selected = []
         for slot, (root, _) in enumerate(self.slots, 1):
             kind = values.get(root + "_Type")
             if type(kind) is not int:
-                return False
+                return ()
             if kind != (1 if self.heating else 6):
                 continue
             nr = values.get(root + "_Nr")
             if type(nr) is not int or not 1 <= nr <= len(self.slots):
-                return False
+                return ()
             bit = 1 << (nr - 1)
             if available & bit:
-                return False
+                return ()
             if self.heating and mask & bit:
                 # Runtime indexes the internal circuit registry directly.
                 if nr != slot or values.get(root + "_System") not in (0, 2):
-                    return False
+                    return ()
                 for field, maximum in (("Sensor1_Nr", 65), ("Relais1_Nr", 100)):
                     assigned = values.get(root + "_" + field)
                     if type(assigned) is not int or not 1 <= assigned <= maximum:
-                        return False
+                        return ()
             available |= bit
-        return mask & available == mask
+            if mask & bit:
+                selected.append(root)
+        return tuple(selected) if mask & available == mask else ()
+
+    def matches(self, values):
+        return bool(self.selected_slots(values))
 
     def context(self, values):
         return tuple((name, values.get(name)) for name in sorted(self.expected))
@@ -1302,7 +1309,7 @@ def project_assignments(
         # A resolved native relation replaces the raw reference, not a sensor
         # or timer read that can independently contradict the same namespace.
         if (
-            kind in ("sensor_reference", "weekly_reference")
+            kind in ("sensor_reference", "weekly_reference", "function_reference")
             or name not in admitted_names
             or name in raw_conflicts
         ):
@@ -1326,10 +1333,18 @@ def project_assignments(
             "weekly_reference",
             "output_reference",
             "actor_reference",
+            "function_reference",
         )
+        invalid = (reference_quality or {}).get(name) == "invalid_value"
         source = None
         reference = {}
-        if current and not ambiguous and not unassigned and number is not None:
+        if (
+            current
+            and not ambiguous
+            and not unassigned
+            and not invalid
+            and number is not None
+        ):
             if admitted:
                 reference = (reference_sources or {}).get((kind, name, number), {})
                 if kind.startswith("relay_"):
@@ -1371,9 +1386,11 @@ def project_assignments(
                     else "unassigned"
                     if unassigned
                     else "unresolved"
-                    if number is None
+                    if number is None or invalid
                     else "linked"
-                    if source or reference.get("source_object")
+                    if source
+                    or reference.get("source_object")
+                    or reference.get("source_objects")
                     else "native_reference_only"
                     if admitted
                     else "stored_reference"
