@@ -1271,7 +1271,7 @@ class ResolDashboard extends HTMLElement {
   }
   openObject(id){
     const asset=this.current()?.objects.find(item=>item.id===id);
-    if(!asset)return;
+    if(!asset||asset.native_function?.status==="unused")return;
     this.tab="devices";this.object=id;this.editor=null;this.renameObject="";
     this.engineeringRequest=null;this.objectQuery="";this.objectCategory="all";
     if(asset.network_status==="inactive")this.showInactive=true;
@@ -1484,6 +1484,7 @@ class ResolDashboard extends HTMLElement {
     return '<span class="identity"><span class="identity-copy"><span class="identity-type">'+escape(type)+'</span>'+(asset.native_serial?'<span class="identity-serial">'+escape(this.t("serial_number")+": "+asset.native_serial)+'</span>':"")+'<span class="identity-name">'+escape(name)+'</span>'+ownerLabel+'</span>'+this.statusDot(this.networkStatus(asset))+'</span>';
   }
   visibleObject(asset){
+    if(asset.native_function?.status==="unused")return false;
     const status=this.networkStatus(asset);
     return (status!=="inactive"||this.showInactive)&&(status!=="unresolved"||this.showUnresolved!==false);
   }
@@ -1523,7 +1524,7 @@ class ResolDashboard extends HTMLElement {
     else if(h?.refresh_failed)items.push({reason:"refresh_incomplete",action:"parameter_action",asset:null,rows:[]});
     const delayed=[];
     for(const asset of current.objects){
-      if(this.object&&asset.id!==this.object)continue;
+      if(asset.native_function?.status==="unused"||this.object&&asset.id!==this.object)continue;
       const groups=new Map();
       const attentionRows=[...new Map([...this.visibleRows(asset),...asset.capabilities.filter(row=>row.role==="relay_mode")].map(row=>[row.entity_id,row])).values()];
       for(const row of attentionRows){
@@ -1615,6 +1616,11 @@ class ResolDashboard extends HTMLElement {
       }).join("")+'</section>';
     }).join("")+'</div>';
   }
+  linkedMeasurement(rel){
+    if(rel.kind!=="sensor_reference"||rel.resolution!=="linked"||!rel.source_entity)return null;
+    const source=this.current()?.objects.find(item=>item.id===rel.source_object);
+    return source?.capabilities.find(row=>row.entity_id===rel.source_entity)||null;
+  }
   relationView(asset,relations=asset.relations||[],wrapped=true,includeReadback=true){
     if(!relations.length)return "";
     const displayed=new Set(asset.capabilities.map(row=>row.entity_id));
@@ -1622,9 +1628,10 @@ class ResolDashboard extends HTMLElement {
       const source=rel.resolution==="linked"?this.current()?.objects.find(item=>item.id===rel.source_object):null;
       const targets=rel.resolution==="linked"?(rel.source_objects||[]).map(id=>this.current()?.objects.find(item=>item.id===id)).filter(Boolean):[];
       const linked=includeReadback&&source&&rel.resolution==="linked"&&rel.source_output_number!=null?source.capabilities.filter(row=>row.section==="outputs"&&row.output_number===rel.source_output_number&&!displayed.has(row.entity_id)):[];
-      const measurement=includeReadback&&source&&rel.source_entity?source.capabilities.find(row=>row.entity_id===rel.source_entity&&!displayed.has(row.entity_id)):null;
+      // Each native input role needs its own read-only measurement; only
+      // output editors are deduplicated across relations.
+      const measurement=includeReadback?this.linkedMeasurement(rel):null;
       for(const row of linked)displayed.add(row.entity_id);
-      if(measurement)displayed.add(measurement.entity_id);
       const description=rel.resolution==="last_known"?this.t(this.tab==="engineering"?"last_known":"network_unresolved"):rel.resolution==="ambiguous"?this.t(this.tab==="engineering"?"mapping_ambiguous":"network_unresolved"):rel.resolution==="unassigned"?this.t("unassigned_reference"):rel.resolution==="unresolved"?this.t("network_unresolved"):rel.resolution==="stored_reference"?this.t("stored_reference"):source?this.objectTitle(source):targets.length?targets.map(item=>this.objectTitle(item)).join(" · "):this.t("native_reference_only");
       const reference=rel.candidate_numbers?.join(" / ")||rel.number;
       const nativeSource=[rel.source_slot,...(rel.source_slots||[]),rel.source_port||(rel.source_output_number!=null?"R"+rel.source_output_number:null)].filter(Boolean).join(" · ");
@@ -1651,7 +1658,8 @@ class ResolDashboard extends HTMLElement {
     const relations=asset.relations||[];
     const inputs=relations.filter(row=>row.kind==="sensor_reference");
     const linkedOutputs=relations.filter(row=>row.kind!=="sensor_reference"&&row.kind!=="weekly_reference");
-    const measured=measurements.length?'<div class="function-measurements">'+measurements.map(row=>this.detail(row,false)).join("")+'</div>':'<p class="subtle-note">'+escape(this.t("unconfirmed"))+'</p>';
+    const linkedMeasurementAvailable=inputs.some(rel=>{const row=this.linkedMeasurement(rel);return row&&this.valid(row);});
+    const measured=measurements.length?'<div class="function-measurements">'+measurements.map(row=>this.detail(row,false)).join("")+'</div>':linkedMeasurementAvailable?"":'<p class="subtle-note">'+escape(this.t("unconfirmed"))+'</p>';
     // A linked output can be shown in its physical card and in several
     // logical cards, but the selected visible object owns its inline editor.
     const reservedOutputs=(selected&&selected.id!==asset.id?selected.relations||[]:[])
@@ -1747,8 +1755,9 @@ class ResolDashboard extends HTMLElement {
     for(const [slot,fn] of functions){
       // Only the backend's controller-scoped native projection may link a slot.
       const matches=objects.filter(asset=>asset.native_slot===slot&&asset.native_function&&asset.physical_owner);
-      const asset=matches.length===1?matches[0]:null;
-      if(asset)shown.add(asset.id);
+      const matched=matches.length===1?matches[0]:null;
+      if(matched)shown.add(matched.id);
+      const asset=fn.status==="unused"?null:matched;
       add(family(fn),'<tr><td>'+escape(slot)+'</td><td>'+escape(NATIVE_FUNCTION_TYPES[this.language()]?.[fn.type]||(fn.type?this.t(fn.type):this.t("not_confirmed")))+'</td><td>'+escape(fn.number??this.t("not_confirmed"))+'</td><td>'+objectLink(asset)+(owner(asset)?'<div class="muted">'+escape(this.objectTitle(owner(asset)))+'</div>':"")+'</td><td>'+escape(this.t(activity(fn)))+'</td></tr>');
     }
     for(const asset of objects.filter(item=>this.category(item)==="logical"&&!shown.has(item.id)&&item.native_function==null)){

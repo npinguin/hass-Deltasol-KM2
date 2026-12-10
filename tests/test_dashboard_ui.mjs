@@ -1340,7 +1340,11 @@ test("native function type uses native instance number rather than allocation sl
   assert.equal(p.nativeTitle(asset),"Free slot 8");
   assert.equal(p.visibleObject(asset),false);
   p.showInactive=true;
+  assert.equal(p.visibleObject(asset),false);
+  asset.native_function={type:"Funktionsblock",slot:8,number:4,status:"configured",activity_mode:"disabled"};
   assert.equal(p.visibleObject(asset),true);
+  p.showInactive=false;
+  assert.equal(p.visibleObject(asset),false);
 });
 
 
@@ -1482,4 +1486,38 @@ test("device view groups physical, logical and technical sources independently o
   p.objectCategory="physical";
   assert.ok(!p.devicesView().includes('data-device-card="function"'));
   assert.ok(!p.devicesView().includes('data-device-card="source"'));
+});
+
+
+test("each verified function input role shows its shared native measurement, without an extra editor",()=>{
+  const p=model(true,true);p._hass.language="en";p.tab="devices";
+  const fn={id:"wf6",name:"Function block 3",category:"logical",physical_owner:"device",network_status:"active",capabilities:[],relations:[]};
+  const source={id:"em1",name:"EM1",category:"physical",capabilities:[{entity_id:"sensor.shared_input",name:"EM1 S1",kind:"sensor",depth:"status",section:"overview"}]};
+  p.current().objects.push(fn,source);p.object=fn.id;
+  p._hass.states["sensor.shared_input"]={state:"51.8",attributes:{unit_of_measurement:"°C"}};
+  const input={kind:"sensor_reference",number:22,source_object:source.id,source_entity:"sensor.shared_input",resolution:"linked"};
+  fn.relations=[{...input,parameter:"Anlage_Wf6_Sensor1_Nr"},{...input,parameter:"Anlage_Wf6_Sensor4_Nr"}];
+  const html=p.objectDetail(fn);
+  assert.equal(html.split("51.8 °C").length-1,2);
+  assert.ok(!html.includes(p.t("unconfirmed")));
+  assert.ok(!html.includes('data-input="sensor.shared_input"'));
+  fn.relations[1].resolution="last_known";
+  assert.equal(p.objectDetail(fn).split("51.8 °C").length-1,1);
+  fn.relations[0].resolution="ambiguous";
+  assert.ok(p.objectDetail(fn).includes(p.t("unconfirmed")));
+  assert.ok(!p.objectDetail(fn).includes("51.8 °C"));
+});
+
+test("free native slots stay out of both operational views even when inactive objects are shown",()=>{
+  const p=model(true,true);p._hass.language="en";
+  const free={id:"free",name:"Free slot",category:"logical",network_status:"inactive",native_function:{type:"Frei",slot:8,status:"unused"},capabilities:[]};
+  const disabled={id:"disabled",name:"Disabled function",category:"logical",network_status:"inactive",native_function:{type:"Funktionsblock",slot:7,number:4,status:"configured",activity_mode:"disabled"},capabilities:[]};
+  p.current().objects.push(free,disabled);p.showInactive=true;
+  assert.ok(!p.overviewView().includes('data-network-object="free"'));
+  assert.ok(p.overviewView().includes('data-network-object="disabled"'));
+  p.tab="devices";
+  assert.ok(!p.devicesView().includes('data-device-card="free"'));
+  assert.ok(p.devicesView().includes('data-device-card="disabled"'));
+  p.showInactive=false;
+  assert.ok(!p.devicesView().includes('data-device-card="disabled"'));
 });
