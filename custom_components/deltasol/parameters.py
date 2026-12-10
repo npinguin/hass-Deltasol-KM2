@@ -2562,7 +2562,11 @@ def reference_selector_layout(selectors, catalog, hints, *, profile=None):
                     {setting.name: setting.index, selection.name: selection.index}
                 )
                 raw = selector_observed_value(hints, catalog.by_name.get(setting.name))
-                if raw is not None and setting.decode(raw) is not None:
+                if (
+                    raw is not None
+                    and setting.decode(raw) is not None
+                    and selection in setting.reference_dependencies(raw=raw)
+                ):
                     include_exact(setting.expected)
     for root in sorted(roots):
         for name, (kind, definition) in catalog.applicable_function_references(

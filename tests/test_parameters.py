@@ -14575,3 +14575,33 @@ class AssignmentProjectionTests(unittest.TestCase):
             set(config.observed_function_assignments(setting, values)),
             {("sensor_reference", second, 4), ("sensor_reference", third, 5)},
         )
+
+    def test_solar_selection_uses_exact_topology_and_selected_assignments(self):
+        config = parameters_configuration
+        collectors = config.SolarSelection("CollectorMask", 10)
+        values = {
+            "Solar_SystemId": 20101,
+            "CollectorMask": 3,
+            "Solar_Kol1_Sensor1_Nr": 1,
+            "Solar_Kol2_Sensor1_Nr": 2,
+        }
+        self.assertEqual(
+            collectors.selected_slots(values), ("Solar_Kol1", "Solar_Kol2")
+        )
+        self.assertTrue(collectors.matches(values))
+        values["Solar_Kol2_Sensor1_Nr"] = 0
+        self.assertEqual(collectors.selected_slots(values), ())
+        values["CollectorMask"] = 4
+        self.assertEqual(collectors.selected_slots(values), ())
+        stores = config.SolarSelection("StoreMask", 11, stores=True)
+        values.update(
+            {
+                "Solar_SystemId": 10201,
+                "StoreMask": 2,
+                "Solar_Sp2_Sensor1_Nr": 3,
+                "Solar_Sp2_Aktiviert_Modus": 1,
+            }
+        )
+        self.assertEqual(stores.selected_slots(values), ("Solar_Sp2",))
+        values["Solar_Sp2_Aktiviert_Modus"] = 0
+        self.assertEqual(stores.selected_slots(values), ())

@@ -819,7 +819,7 @@ class Setting:
             if requested == condition.raw:
                 yield from walk(condition.alternatives)
 
-    def reference_dependencies(self, values=None):
+    def reference_dependencies(self, values=None, *, raw=None):
         """Walk existing predicates; live projection uses only matched branches."""
 
         def walk(dependencies):
@@ -837,7 +837,8 @@ class Setting:
             yield from walk((self.installed_by,))
         yield from walk(self.dependencies)
         for condition in self.requested_conditions:
-            if values is None or values.get(self.name) == condition.raw:
+            current = raw if values is None else values.get(self.name)
+            if (values is None and raw is None) or current == condition.raw:
                 yield from walk(condition.alternatives)
 
     def function_selections(self):
