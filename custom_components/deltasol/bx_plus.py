@@ -890,13 +890,10 @@ def bx_plus_function_presentation(slot, function, name):
             ):
                 group = "function_timing"
         elif kind == "Parallelrelais":
-            if suffix == "Bezugsrelais1_Nr":
-                group = "function_reference_logic"
-            elif suffix.startswith(prefix) and property_name in (
-                "ONachlauf",
-                "dtNachlauf",
-                "OVerzoegerung",
-                "dtVerzoegerung",
+            if suffix == "Bezugsrelais1_Nr" or (
+                suffix.startswith(prefix)
+                and property_name
+                in ("ONachlauf", "dtNachlauf", "OVerzoegerung", "dtVerzoegerung")
             ):
                 group = "function_reference_logic"
         elif kind in ("Feststoffkessel", "Waermeaustausch"):
@@ -926,9 +923,9 @@ def bx_plus_function_presentation(slot, function, name):
                 ):
                     group = "function_mixer"
     elif function.get("family") == "heat_meter":
-        if re.fullmatch(r"Sensor[1-3]_Nr|Impulszaehler_Sensor1_Nr", suffix):
-            group = "function_meter_inputs"
-        elif suffix in ("OVolumenstromSensor",):
+        if suffix == "OVolumenstromSensor" or re.fullmatch(
+            r"Sensor[1-3]_Nr|Impulszaehler_Sensor1_Nr", suffix
+        ):
             group = "function_meter_inputs"
         elif re.fullmatch(r"O?Bezugsrelais1(?:_Nr)?", suffix):
             group = "function_reference_logic"

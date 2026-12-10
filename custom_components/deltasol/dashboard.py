@@ -1633,7 +1633,7 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
             presentation = None
             if profile and profile.native_function_presentation and function:
 
-                def presentation(name, asset=asset, function=function):
+                def presentation(name, asset=asset, function=function, profile=profile):
                     return profile.native_function_presentation(
                         asset.get("native_slot"), function, name
                     )
