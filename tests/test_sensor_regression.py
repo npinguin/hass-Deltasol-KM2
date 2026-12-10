@@ -719,6 +719,7 @@ class TelemetryContinuityTests(unittest.TestCase):
             telemetry_observations={key: (endpoint, INITIAL_TIME)},
             fallback_keys={key},
             unobserved_module_keys=set(),
+            stale_http_keys=set(),
         )
         profile = SimpleNamespace(
             telemetry_binding=Mock(return_value=(0x7112, "input/S1/temperature"))
@@ -754,6 +755,25 @@ class TelemetryContinuityTests(unittest.TestCase):
         owner.api.dedicated_passive_stream = False
         self.assertEqual(select(owner, data, {key: (candidate, 106.0)}, 107.0), 0)
         owner.clear_passive_selection.assert_called_once()
+
+        # A recently received exact wire packet can supersede an older
+        # cached HTTP packet even if the GET completed after wire receipt.
+        owner.api.dedicated_passive_stream = True
+        owner._passive_receipts.clear()
+        owner.telemetry_observations = {key: (endpoint, datetime.now(UTC))}
+        owner.stale_http_keys = {key}
+        self.assertEqual(select(owner, data, {key: (candidate, 105.0)}, 110.0), 1)
+        selected = owner.telemetry_observations[key]
+        self.assertEqual(selected[0].value, 22)
+        self.assertLess(selected[1], datetime.now(UTC))
+        self.assertEqual(select(owner, data, {key: (candidate, 104.0)}, 110.0), 0)
+
+        # A delayed frame must not displace a non-cached HTTP observation.
+        owner._passive_receipts.clear()
+        owner.stale_http_keys.clear()
+        owner.telemetry_observations = {key: (endpoint, datetime.now(UTC))}
+        self.assertEqual(select(owner, data, {key: (candidate, 105.0)}, 110.0), 0)
+        self.assertEqual(owner.telemetry_observations[key][0], endpoint)
 
     def test_unresolved_measurement_retry_is_bounded_and_exact(self):
         _, reconcile = load_sensor_properties()
@@ -1728,6 +1748,24 @@ class TelemetryContinuityTests(unittest.TestCase):
             INITIAL_TIME,
         )
         previous = {"a": (vbus, INITIAL_TIME)}
+        current = reconcile.__globals__["current_telemetry"]
+        stale = reconcile.__globals__["stale_packet_keys"]
+        repeated = vbus._replace(
+            value=20, packet_at=INITIAL_TIME, parameter_mapping=None
+        )
+        # An unchanged native HTTP packet is identity evidence, not a new
+        # measurement after an exact VBus read. Repeated polls must retain it
+        # without replacing the VBus value or refreshing its timestamp.
+        for offset in (12, 24, 36):
+            received = INITIAL_TIME + timedelta(seconds=offset)
+            raw = current(previous, {"a": repeated})
+            self.assertEqual(raw, {"a": repeated})
+            cached = stale(previous, raw, received)
+            self.assertEqual(cached, {"a"})
+            self.assertEqual(
+                reconcile(previous, raw, "gateway", received, stale=cached),
+                previous,
+            )
         http = vbus._replace(
             value=20, packet_at=UPDATE_TIME, parameter_mapping=None, http_packet_at=None
         )
@@ -2517,6 +2555,7 @@ class DeltasolSensorRegressionTests(unittest.TestCase):
         self.assertEqual(attrs["freshness"], "stale_last_known")
         self.assertEqual(attrs["observed_at"], UPDATE_TIME.isoformat())
         self.assertEqual(attrs["source_mapping"], endpoint.parameter_mapping)
+        self.assertEqual(attrs["Measurement status"], "packet_stale")
         # Historical restoration alone must not grant live fallback authority.
         sensor.coordinator.last_update_success = False
         self.assertTrue(sensor.available)

@@ -67,7 +67,8 @@ test("retained verified binding permits explicit relay choice without fabricatin
   assert.equal(p.allowed(row),true);
   assert.ok(p.control(row).includes('value="" selected disabled'));
   assert.ok(p.control(row).includes('data-value="&quot;Auto&quot;"'));
-  assert.ok(p.detail(row,true).includes(p.t("last_known")));
+  assert.ok(!p.detail(row,true,undefined,false).includes(p.t("last_known")));
+  assert.ok(p.detail(row,true,undefined,true).includes(p.t("last_known")));
   Object.assign(sensor,{availability:"packet_stale",last_observed_at:"2026-12-07T10:00:00Z",last_observed_value:42});
   p._hass.states[sensor.entity_id].state="unavailable";
   assert.equal(p.attentionItems().filter(item=>item.reason==="refresh_incomplete").length,1);
@@ -555,6 +556,8 @@ test("ambiguous native assignments stay visible without source navigation or edi
   p.tab="devices";
   assert.ok(!p.relatedObjects(asset.id).has(module.id));
   asset.relations[0].resolution="last_known";
+  assert.ok(!p.relationView(asset).includes(p.t("last_known")));
+  p.tab="engineering";
   assert.ok(p.relationView(asset).includes(p.t("last_known")));
   assert.ok(!p.relationView(asset).includes("data-source-object"));
 });
@@ -966,7 +969,7 @@ test("relay presentation groups native mode and output and retains sensor freshn
   asset.capabilities.push(mode,speed,other);
   p._hass.states[mode.entity_id]={state:"Auto",attributes:{options:["Auto","Off","On"]}};
   p._hass.states[other.entity_id]={state:"Off",attributes:{options:["Auto","Off","On"]}};
-  p._hass.states[speed.entity_id]={state:"100",attributes:{unit_of_measurement:"%",freshness:"stale_last_known",source:"http",observed_at:"2026-12-08T09:00:00Z","Measurement status":"telemetry_unavailable"}};
+  p._hass.states[speed.entity_id]={state:"100",attributes:{unit_of_measurement:"%",freshness:"stale_last_known",source:"http",observed_at:"2026-12-08T09:00:00Z","Measurement status":"packet_stale"}};
   p.tab="devices";p.object=asset.id;
   const markup=p.devicesView();
   assert.equal((markup.match(/class="relay-group"/g)||[]).length,2);
@@ -974,7 +977,12 @@ test("relay presentation groups native mode and output and retains sensor freshn
   assert.equal((markup.match(/data-inspect="sensor.speed"/g)||[]).length,1);
   assert.ok(markup.indexOf('data-inspect="select.relay"')<markup.indexOf('data-inspect="sensor.speed"'));
   assert.ok(markup.indexOf('data-inspect="sensor.speed"')<markup.indexOf('data-inspect="select.relay2"'));
-  assert.ok(markup.includes("100 % · "+p.t("last_known")));
+  assert.ok(markup.includes("100 %"));
+  assert.ok(!markup.includes(p.t("last_known")));
+  assert.ok(p.detail(speed,false,undefined,true).includes(p.t("last_known")));
+  p._hass.states[speed.entity_id].attributes["Measurement status"]="telemetry_unavailable";
+  assert.equal(p.value(speed),p.t("unavailable"));
+  p._hass.states[speed.entity_id].attributes["Measurement status"]="packet_stale";
   assert.ok(!markup.includes("2026-12-08"));
   assert.ok(!markup.includes("data-observed"));
   assert.ok(!p.attentionItems().some(item=>item.rows.includes(speed)));

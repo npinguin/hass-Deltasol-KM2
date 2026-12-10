@@ -1181,7 +1181,11 @@ class DeltasolSensor(CoordinatorEntity, SensorEntity):
                 and self.coordinator.equivalent_sensor_routes[self.data_key] is None
             ):
                 attr["Measurement status"] = "equivalent_source_unavailable"
-            elif self.data_key in getattr(self.coordinator, "stale_http_keys", ()):
+            elif self._live_available or self.data_key in getattr(
+                self.coordinator, "stale_http_keys", ()
+            ):
+                # A retained VBus value can outlast an unchanged but valid
+                # HTTP route. That is a renewal gap, not an invalid unit.
                 attr["Measurement status"] = "packet_stale"
             elif not (self.coordinator.data or {}).get(self.data_key):
                 attr["Measurement status"] = "field_missing"
