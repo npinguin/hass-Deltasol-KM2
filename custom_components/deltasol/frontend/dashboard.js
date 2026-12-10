@@ -1012,6 +1012,7 @@ class ResolDashboard extends HTMLElement {
     this.objectCategory = "all";
     this.objectQuery = "";
     this.renameObject = "";
+    this.renameDraft = "";
     this.notice = "";
     this.loaded = false;
     this.loading = false;
@@ -1027,6 +1028,7 @@ class ResolDashboard extends HTMLElement {
     this.shadowRoot.addEventListener("click", event => this.click(event));
     this.shadowRoot.addEventListener("change", event => this.change(event));
     this.shadowRoot.addEventListener("input", event => {
+      if(event.target.id==="rename-input")this.renameDraft=event.target.value;
       if(event.target.id==="object-search"){this.objectQuery=event.target.value;this.render();}
       if(event.target.id==="technical-search"){this.query=event.target.value;this.page=0;this.renderInventory();}
       if(event.target.id==="protocol-script"){const state=this.protocolState();state.script=event.target.value;state.confirmed=false;const confirm=this.shadowRoot.querySelector("#protocol-confirm");if(confirm)confirm.checked=false;const start=this.shadowRoot.querySelector("[data-protocol-run]");if(start)start.disabled=state.running||state.checking||!state.checked||!state.script.trim()||!state.raw;}
@@ -1560,14 +1562,14 @@ class ResolDashboard extends HTMLElement {
     const relations=asset.relations||[];
     const inputs=relations.filter(row=>row.kind==="sensor_reference");
     const linkedOutputs=relations.filter(row=>row.kind!=="sensor_reference");
-    const measured=measurements.length?'<div class="function-measurements">'+measurements.map(row=>this.detail(row,false)).join("")+'</div>':"";
+    const measured=measurements.length?'<div class="function-measurements">'+measurements.map(row=>this.detail(row,false)).join("")+'</div>':'<p class="subtle-note">'+escape(this.t("unconfirmed"))+'</p>';
     const operated=operation.map(row=>this.detail(row,row.depth!=="status")).join("")+(outputs.length?this.outputRows(outputs):"");
     const schedule=this.weekView(Boolean(this.current()?.settings)&&(this.object===asset.id||asset.object_kind==="weekly_program"),asset.id);
     const configured=preferences.map(row=>this.detail(row,true)).join("")+schedule+(this.editor?.assetId===asset.id?this.editorView():"")+this.changesView(asset.id);
     const owner=this.current()?.objects.find(item=>item.id===asset.physical_owner);
     const ownership=this.category(asset)==="logical"?'<div class="line"><span>'+escape(this.t("physical_owner"))+'</span>'+(owner?'<button data-source-object="'+escape(owner.id)+'">'+escape(this.objectTitle(owner))+'</button>':escape(this.t("owner_unknown")))+'</div>':"";
     const references=ownership+this.relationView(asset,relations,false,false);
-    const technical='<div class="line"><span>'+escape(this.nativeTitle(asset))+'</span><span>'+escape(this.t(this.networkStatus(asset)))+'</span></div>'+(asset.native_serial?'<div class="line"><span>'+escape(this.t("serial_number"))+'</span><span>'+escape(asset.native_serial)+'</span></div>':"")+asset.capabilities.filter(row=>row.depth==="engineering").map(row=>this.detail(row,false)).join("");
+    const technical='<div class="line"><span>'+escape(this.nativeTitle(asset))+'</span><span>'+escape(this.t(this.networkStatus(asset)))+'</span></div>'+(asset.native_serial?'<div class="line"><span>'+escape(this.t("serial_number"))+'</span><span>'+escape(asset.native_serial)+'</span></div>':"")+asset.capabilities.filter(row=>row.depth==="engineering"&&row.role!=="configuration_discovery").map(row=>this.detail(row,false)).join("");
     return this.objectSection(asset,"measurements",measured+this.relationView(asset,inputs,false),true)
       +this.objectSection(asset,"outputs_operation",operated+this.relationView(asset,linkedOutputs,false),true)
       +this.objectSection(asset,"configuration",configured,true,"function-configuration")
@@ -1577,7 +1579,7 @@ class ResolDashboard extends HTMLElement {
   renameView(asset){
     if(!asset.rename_allowed||!this.current()?.settings)return "";
     if(this.renameObject!==asset.id)return '<div class="toolbar"><button data-rename-object="'+escape(asset.id)+'">'+escape(this.t("rename"))+'</button></div>';
-    return '<div class="toolbar"><label>'+escape(this.t("user_name"))+' <input id="rename-input" value="'+escape(asset.name||"")+'"></label><button data-rename-save="'+escape(asset.id)+'" '+(this.renamePending?"disabled":"")+'>'+escape(this.t("save"))+'</button><button data-rename-cancel>'+escape(this.t("cancel"))+'</button></div>';
+    return '<div class="toolbar"><label>'+escape(this.t("user_name"))+' <input id="rename-input" value="'+escape(this.renameDraft??asset.name??"")+'"></label><button data-rename-save="'+escape(asset.id)+'" '+(this.renamePending?"disabled":"")+'>'+escape(this.t("save"))+'</button><button data-rename-cancel>'+escape(this.t("cancel"))+'</button></div>';
   }
   async renameDevice(id,value){
     const asset=this.current()?.objects.find(item=>item.id===id);
@@ -1591,10 +1593,15 @@ class ResolDashboard extends HTMLElement {
     finally{this.renamePending=false;this.render();}
   }
   devicesView(){
+    // The existing mounted disclosures are the only expansion state.
+    // Avoid rendering every device's full control/technical tree on each
+    // telemetry update while its card is collapsed.
+    const open=new Set(this.renderedView===JSON.stringify([this.context,"devices",""])?Array.from(this.shadowRoot?.querySelectorAll("[data-device-card]")||[]).filter(card=>card.open).map(card=>card.dataset.deviceCard):[]);
+    if(this.object)open.add(this.object);
     const categories=[["all","all"],["physical","physical_devices"],["logical","logical_functions"]];
     const query=(this.objectQuery||"").toLocaleLowerCase(this.language());
     const assets=(this.current()?.objects||[]).filter(asset=>this.visibleObject(asset)&&(!this.objectCategory||this.objectCategory==="all"||this.category(asset)===this.objectCategory||this.objectCategory==="physical"&&this.category(asset)==="gateway")&&(!query||[this.objectTitle(asset),this.nativeTitle(asset),asset.native_serial].some(value=>String(value||"").toLocaleLowerCase(this.language()).includes(query))));
-    return '<h1>'+escape(this.t("devices"))+'</h1>'+this.visibilityFilters()+'<div class="toolbar"><input id="object-search" type="search" aria-label="'+escape(this.t("search_objects"))+'" placeholder="'+escape(this.t("search_objects"))+'" value="'+escape(this.objectQuery||"")+'">'+categories.map(([category,label])=>'<button data-category="'+category+'" class="'+((this.objectCategory||"all")===category?"active":"")+'">'+escape(this.t(label))+'</button>').join("")+'</div><div class="device-list">'+assets.map(asset=>'<details class="device-card" data-device-card="'+escape(asset.id)+'" data-disclosure="'+escape(JSON.stringify(["object",asset.id]))+'" style="--owner-accent:'+this.ownerAccent(asset)+'" '+(this.object===asset.id?"open":"")+'><summary data-object-summary="'+escape(asset.id)+'">'+this.identity(asset)+'</summary><div class="object-body">'+this.renameView(asset)+this.objectDetail(asset)+'</div></details>').join("")+'</div>';
+    return '<h1>'+escape(this.t("devices"))+'</h1>'+this.visibilityFilters()+'<div class="toolbar"><input id="object-search" type="search" aria-label="'+escape(this.t("search_objects"))+'" placeholder="'+escape(this.t("search_objects"))+'" value="'+escape(this.objectQuery||"")+'">'+categories.map(([category,label])=>'<button data-category="'+category+'" class="'+((this.objectCategory||"all")===category?"active":"")+'">'+escape(this.t(label))+'</button>').join("")+'</div><div class="device-list">'+assets.map(asset=>'<details class="device-card" data-device-card="'+escape(asset.id)+'" data-disclosure="'+escape(JSON.stringify(["object",asset.id]))+'" style="--owner-accent:'+this.ownerAccent(asset)+'" '+(open.has(asset.id)?"open":"")+'><summary data-object-summary="'+escape(asset.id)+'">'+this.identity(asset)+'</summary>'+(open.has(asset.id)?'<div class="object-body">'+this.renameView(asset)+this.objectDetail(asset)+'</div>':"")+'</details>').join("")+'</div>';
   }
   settingsView(){
     return '<section class="card"><h1>'+escape(this.t("settings"))+'</h1><p>'+escape(this.t("configure_help"))+'</p><a href="/config/integrations/integration/deltasol">'+escape(this.t("configure"))+'</a></section>';
@@ -2178,7 +2185,7 @@ class ResolDashboard extends HTMLElement {
     else if(d.networkObject){this.networkSelection=this.networkSelection===d.networkObject?"":d.networkObject;this.render();}
     else if(d.openObject)this.openObject(d.openObject);
     else if(d.category){this.objectCategory=d.category;this.render();}
-    else if(d.renameObject){this.renameObject=d.renameObject;this.render();}
+    else if(d.renameObject){const asset=this.current()?.objects.find(item=>item.id===d.renameObject);if(asset?.rename_allowed){this.renameObject=asset.id;this.renameDraft=asset.name||"";this.render();}}
     else if(d.renameCancel!==undefined){this.renameObject="";this.render();}
     else if(d.renameSave){const input=this.shadowRoot.querySelector("#rename-input");if(input)this.renameDevice(d.renameSave,input.value);}
     else if(d.parameterEntity){const asset=this.current()?.objects.find(item=>item.capabilities.some(row=>row.entity_id===d.parameterEntity));const row=this.row(d.parameterEntity);if(asset&&row){if(row.depth==="engineering"){this.object=asset.id;this.tab="engineering";this.editor=null;this.render();}else this.openObject(asset.id);}}
