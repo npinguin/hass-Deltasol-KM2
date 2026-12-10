@@ -1325,11 +1325,13 @@ test("native sensor and analog links show only exact readable source values",()=
   asset.relations=[{kind:"sensor_reference",number:22,source_slot:"M1/S1",source_port:"input/S1",source_object:source.id,source_entity:"sensor.input",resolution:"linked"}];
   const html=p.relationView(asset);
   assert.ok(html.includes("M1/S1"));
-  assert.ok(html.includes("47.2"));
+  assert.ok(html.includes("47,2 °C"));
   assert.ok(html.includes('data-source-object="em"'));
   assert.ok(!html.includes("Unrelated input"));
   assert.ok(!html.includes('data-input="sensor.input"'));
-  assert.ok(!p.relationView(asset,asset.relations,false,false).includes("47.2"));
+  assert.ok(!p.relationView(asset,asset.relations,false,false).includes("47,2"));
+  p._hass.language="en";
+  assert.ok(p.relationView(asset).includes("47.2 °C"));
   asset.relations[0].resolution="last_known";
   assert.ok(!p.relationView(asset).includes("47.2"));
 });

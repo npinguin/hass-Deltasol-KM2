@@ -2009,6 +2009,24 @@ def selector_layout(profile, contracts, catalog=None):
     return selectors
 
 
+def invalidate_native_function_context(catalog, hints, fresh, cached):
+    """Retain old companions only as historical after a Type change."""
+    if not isinstance(catalog, Catalog):
+        return cached.difference(fresh)
+    invalidated = set()
+    for fields in catalog.function_inventory_fields.values():
+        selector = fields.get("type")
+        if selector is None or selector.name not in fresh:
+            continue
+        if hints.get(selector.name) == fresh[selector.name]:
+            continue
+        for role in ("number", "activity"):
+            definition = fields.get(role)
+            if definition is not None and definition.name in hints:
+                invalidated.add(definition.name)
+    return cached.union(invalidated).difference(fresh)
+
+
 def scheduled_setting_names(contracts, hints):
     """Select installed candidates; a hint never grants live write authority."""
     eligible = set()
@@ -4414,6 +4432,9 @@ class RelayParameters:
                     fresh_selectors = _read_operational_observations(
                         session, profile, changeset, batch, catalog
                     )
+                    cached_selectors = invalidate_native_function_context(
+                        catalog, selector_hints, fresh_selectors, cached_selectors
+                    )
                     selector_hints.update(fresh_selectors)
             return (
                 selector_hints,
@@ -4786,8 +4807,10 @@ class RelayParameters:
             if relay_stamp is not None:
                 times.update(dict.fromkeys(capabilities, relay_stamp))
             if catalog is not None and selector_total:
+                cached_selectors = invalidate_native_function_context(
+                    catalog, selector_hints, observed, cached_selectors
+                )
                 selector_hints.update(observed)
-                cached_selectors = cached_selectors.difference(observed)
             hardware = {}
             if (
                 (scope.rotate_inventory or scope.hardware_only)

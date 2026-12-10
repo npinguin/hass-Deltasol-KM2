@@ -13635,6 +13635,28 @@ class NativeFunctionInventoryTests(unittest.TestCase):
                 self.assertIsNone(item["activity_mode"])
                 self.assertIsNone(item["number"])
         self.assertEqual(replace(snapshot, changeset=0).native_functions(vendor), {})
+        changed = {
+            root + "_Type": parameters.ParameterObservation(8065, 1, "read")
+        }
+        cached = parameters.invalidate_native_function_context(
+            vendor, hints, changed, frozenset()
+        )
+        self.assertEqual(cached, {root + "_Nr", root + "_Aktiviert_Modus"})
+        current = replace(
+            snapshot,
+            selector_hints={**hints, **changed},
+            cached_selectors=cached,
+        ).native_functions(vendor)[root]
+        self.assertEqual(current["type"], "Parallelrelais")
+        self.assertIsNone(current["number"])
+        self.assertIsNone(current["activity_mode"])
+        changed[root + "_Nr"] = parameters.ParameterObservation(8066, 2, "read")
+        self.assertEqual(
+            parameters.invalidate_native_function_context(
+                vendor, hints, changed, frozenset()
+            ),
+            {root + "_Aktiviert_Modus"},
+        )
 
 
 class AssignmentProjectionTests(unittest.TestCase):
