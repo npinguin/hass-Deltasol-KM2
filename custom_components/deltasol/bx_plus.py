@@ -868,9 +868,7 @@ def bx_plus_additional_function_inventory(catalog, observed):
     system = read("Solar_SystemId", 3416)
     # The native topology table also contains ID 1 (no topology).
     # It is valid read-only evidence, never an operational write contract.
-    if type(system) is not int or (
-        system != 1 and system not in BX_PLUS_SOLAR_SYSTEMS
-    ):
+    if type(system) is not int or (system != 1 and system not in BX_PLUS_SOLAR_SYSTEMS):
         system = None
     for family, kind, count, base, stride in (
         ("Solar_Kol", "collector", 3, 3536, 14),

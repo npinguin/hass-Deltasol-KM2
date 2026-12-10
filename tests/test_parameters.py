@@ -13598,6 +13598,11 @@ class NativeFunctionInventoryTests(unittest.TestCase):
             ("sensor_reference", "Solar_Kol1_Sensor1_Nr", 0),
             references["Solar_Kol1"],
         )
+        verified = snapshot.native_verified_references(vendor, functions, references)
+        self.assertNotIn("Solar_Kol1", verified)
+        self.assertEqual(
+            verified["Solar_Kol2"], {("sensor_reference", "Solar_Kol2_Sensor1_Nr", 3)}
+        )
         unknown = replace(
             snapshot,
             cached_selectors=frozenset({"Solar_SystemId", "Wsu1_Belegt"}),

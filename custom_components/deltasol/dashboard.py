@@ -364,10 +364,9 @@ def project_assignments(
         reference = {}
         if current and not ambiguous and not unassigned and number is not None:
             if admitted:
+                reference = (reference_sources or {}).get((kind, name, number), {})
                 if kind.startswith("relay_"):
                     source = output_sources.get(number)
-                else:
-                    reference = (reference_sources or {}).get((kind, name, number), {})
             else:
                 # A stored reference can explain its native namespace, not
                 # grant a relationship to an operational entity.
@@ -427,6 +426,7 @@ def native_reference_sources(observations, snapshot, catalog, semantic_sources):
         if physical is not None:
             ports.setdefault(slot, set()).add(physical)
     addresses = {group.key: group.address for group in profile.groups}
+    outputs = profile.native_output_registry() if profile.native_output_registry else {}
     result = {}
     for kind, name, number in observations:
         if type(number) is not int:
@@ -465,17 +465,38 @@ def native_reference_sources(observations, snapshot, catalog, semantic_sources):
                     identity = None
             else:
                 identity = None
-        elif kind.startswith("analog_") and profile.native_output_registry:
-            slot = f"analog/A{number}"
-            record["source_slot"] = slot
-            output = profile.native_output_registry().get(slot)
+        elif kind == "actor_reference":
+            slots = snapshot.native_actor_outputs(catalog, name, number)
+            if not slots:
+                continue
+            record["source_slot"] = " · ".join(slots)
             identity = None
-            if output and output[2] in addresses and output[3]:
+        elif kind.startswith(("relay_", "analog_")) or kind == "output_reference":
+            native = (
+                ActorReferences.decode_reference(number)
+                if kind == "output_reference"
+                else (kind.split("_", 1)[0], number)
+            )
+            if native is None:
+                continue
+            expected = ActorReferences.output_layout(native)
+            matches = [
+                (slot, output)
+                for slot, output in outputs.items()
+                if expected.get(output[0]) == output[1]
+            ]
+            if len(matches) != 1:
+                continue
+            slot, output = matches[0]
+            record["source_slot"] = slot
+            identity = None
+            if output[2] in addresses and output[3]:
                 record["source_port"] = output[3]
-                identity = (
-                    f"{controller.key_for_address(addresses[output[2]])}/"
-                    f"{output[3]}/signal"
-                )
+                if native[0] == "analog":
+                    identity = (
+                        f"{controller.key_for_address(addresses[output[2]])}/"
+                        f"{output[3]}/signal"
+                    )
         else:
             continue
         sources = semantic_sources.get(identity, set()) if identity else set()
@@ -1546,6 +1567,9 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
                 stored = snapshot.native_reference_observations(
                     catalog, native_functions
                 )
+                verified = snapshot.native_verified_references(
+                    catalog, native_functions, stored
+                )
                 admitted_by_slot = {}
                 for cap in snapshot.configuration.values():
                     setting = cap.setting
@@ -1585,6 +1609,7 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
                     # remain limited to the exact readable native projection.
                     admitted = assignments.setdefault(asset_id, set())
                     admitted.update(admitted_by_slot.get(slot, ()))
+                    admitted.update(verified.get(slot, ()))
                     if function.get("native_alias"):
                         admitted.update(
                             admitted_by_slot.get(function["native_alias"], ())

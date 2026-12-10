@@ -1139,6 +1139,113 @@ class RelayDiscovery:
                     result.setdefault(slot, set()).add((kind, name, None))
         return result
 
+    def native_verified_references(self, catalog, functions, stored):
+        """Independent read-only applicability from exact profile predicates."""
+        if (
+            not self.profile
+            or not isinstance(catalog, Catalog)
+            or self.controller is None
+            or not catalog.matches(self.controller.address, self.changeset)
+        ):
+            return {}
+        owners = {owner.name: owner for owner in self.profile.weekly_owners}
+        result = {}
+        for slot, function in functions.items():
+            if function["status"] != "configured" or function.get("identity_conflict"):
+                continue
+            for kind, name, number in stored.get(slot, ()):
+                if type(number) is not int or number <= 0:
+                    continue
+                if (
+                    kind == "sensor_reference"
+                    and name == slot + "_Sensor1_Nr"
+                    and function.get("primary_reference") == number
+                ):
+                    result.setdefault(slot, set()).add((kind, name, number))
+                elif kind == "weekly_reference" and name in owners:
+                    program = functions.get(f"Wsu{number}", {})
+                    if (
+                        program.get("status") != "configured"
+                        or program.get("initialized") is not True
+                    ):
+                        continue
+                    owner = owners[name]
+                    values = {
+                        field: live
+                        for field, index in owner.expected.items()
+                        if field not in self.cached_selectors
+                        and (definition := catalog.by_name.get(field)) is not None
+                        and definition.index == index
+                        and field in catalog.exact_index_names
+                        and index not in catalog.sensitive_indices
+                        and (
+                            live := selector_observed_value(
+                                self.selector_hints, definition
+                            )
+                        )
+                        is not None
+                    }
+                    if values.get(name) == number and owner.active(values):
+                        result.setdefault(slot, set()).add((kind, name, number))
+        return result
+
+    def native_actor_outputs(self, catalog, name, number):
+        """Read-only actor registry resolution; never an action admission."""
+        if (
+            not self.profile
+            or not self.profile.native_output_registry
+            or not isinstance(catalog, Catalog)
+            or self.controller is None
+            or not catalog.matches(self.controller.address, self.changeset)
+        ):
+            return ()
+        definition = catalog.by_name.get(name)
+        if definition is None or name not in catalog.exact_index_names:
+            return ()
+        reference = ActorReferences(name, definition.index, ())
+        layout = {**reference.expected, **reference.actor_layout(number)}
+        values = {}
+        for field, index in layout.items():
+            row = catalog.by_name.get(field)
+            if (
+                row is not None
+                and row.index == index
+                and field in catalog.exact_index_names
+                and index not in catalog.sensitive_indices
+                and field not in self.cached_selectors
+            ):
+                values[field] = selector_observed_value(self.selector_hints, row)
+        actor_layout = reference.actor_layout(number)
+        if not actor_layout or values.get(name) != number:
+            return ()
+        role = values.get(next(iter(actor_layout)))
+        if not reference.assigned_role(role) or role != values.get(
+            name.removesuffix("_Nr") + "_Funktion"
+        ):
+            return ()
+        registry = self.profile.native_output_registry()
+        slots = []
+        for output in reference.owner_outputs(values):
+            role_name, index = next(iter(reference.output_layout(output).items()))
+            matches = [
+                slot
+                for slot, entry in registry.items()
+                if entry[:2] == (role_name, index)
+            ]
+            if len(matches) != 1:
+                return ()
+            slot = matches[0]
+            evidence = self.output_roles.get(slot)
+            if (
+                evidence is None
+                or evidence[0].status != "read"
+                or evidence[0].index != index
+                or evidence[0].value != role
+            ):
+                return ()
+            slots.append(slot)
+        return tuple(slots)
+
     @property
     def known_relays(self):
         """Previously positive inventory, including unavailable entities."""
@@ -2114,9 +2221,7 @@ def reference_selector_layout(selectors, catalog, hints, *, profile=None):
         selector = fields.get("type")
         if selector is None:
             continue
-        kind = ordinal_options(selector).get(
-            selector_observed_value(hints, selector)
-        )
+        kind = ordinal_options(selector).get(selector_observed_value(hints, selector))
         if kind in (None, "Frei"):
             continue
         roots.add(slot)
@@ -2137,11 +2242,31 @@ def reference_selector_layout(selectors, catalog, hints, *, profile=None):
             for slot, function in additional.items()
             if function["status"] == "configured"
         )
+    def include_exact(expected):
+        for name, index in expected.items():
+            definition = catalog.by_name.get(name)
+            if (
+                definition is not None
+                and definition.index == index
+                and name in catalog.exact_index_names
+                and index not in catalog.sensitive_indices
+            ):
+                result.setdefault(name, index)
+
+    owners = {owner.name: owner for owner in profile.weekly_owners} if profile else {}
     for root in sorted(roots):
-        for name, (_, definition) in catalog.function_reference_fields.get(
+        for name, (kind, definition) in catalog.function_reference_fields.get(
             root, {}
         ).items():
             result.setdefault(name, definition.index)
+            number = selector_observed_value(hints, definition)
+            if kind == "actor_reference" and ActorReferences.actor_layout(number):
+                reference = ActorReferences(name, definition.index, ())
+                include_exact(
+                    {**reference.expected, **reference.actor_layout(number)}
+                )
+            elif kind == "weekly_reference" and name in owners and number:
+                include_exact(owners[name].expected)
     return list(result.items())
 
 

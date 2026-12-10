@@ -97,6 +97,7 @@ class DashboardTests(unittest.TestCase):
             "http_field_identity": configuration.http_field_identity,
             "Dependency": configuration.Dependency,
             "AnyDependencies": configuration.AnyDependencies,
+            "ActorReferences": configuration.ActorReferences,
             "re": re,
             "sha256": hashlib.sha256,
             "base64": base64,
@@ -896,6 +897,7 @@ class DashboardTests(unittest.TestCase):
             ("sensor_reference", "switch", 13),
             ("sensor_reference", "temperature", 52),
             ("analog_assignment", "actor", 1),
+            ("output_reference", "encoded", 0x128),
         )
         sources = {
             "gateway/00/6651/input/S1/temperature": {("module", "sensor.temp")},
@@ -908,6 +910,7 @@ class DashboardTests(unittest.TestCase):
         self.assertNotIn("source_entity", result[observations[2]])
         self.assertEqual(result[observations[3]], {"source_slot": "virtual/Hk1"})
         self.assertEqual(result[observations[4]]["source_entity"], "sensor.pwm")
+        self.assertEqual(result[observations[5]], {"source_slot": "virtual/R1"})
         sources["gateway/00/6651/input/S1/temperature"].add(("other", "sensor.alias"))
         self.assertNotIn(
             "source_object",
@@ -1363,9 +1366,7 @@ class DashboardTests(unittest.TestCase):
         (unresolved,) = project(
             (), {}, True, stored=(("sensor_reference", sensor[1], None),)
         )
-        (zero,) = project(
-            (), {}, True, stored=(("sensor_reference", sensor[1], 0),)
-        )
+        (zero,) = project((), {}, True, stored=(("sensor_reference", sensor[1], 0),))
         self.assertEqual(zero["resolution"], "unassigned")
         self.assertIsNone(zero["source_object"])
         self.assertEqual(unresolved["resolution"], "unresolved")
