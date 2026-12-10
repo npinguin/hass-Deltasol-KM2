@@ -86,7 +86,7 @@ test("administrator Settings and optional Engineering share same object",()=>{
   assert.ok(!p.settingsView().includes("data-input"));
   p.tab="devices";p.object="device";
   assert.ok(p.devicesView().includes('data-input="select.heating"'));
-  p.tab="engineering";
+  p.tab="engineering";p.object="";
   assert.equal(p.visibleRows(p.current().objects[0]).length,1);
   assert.equal(p.allowed(p.row("button.discovery")),true);
 });
