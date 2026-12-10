@@ -13895,9 +13895,7 @@ class NativeFunctionInventoryTests(unittest.TestCase):
             [(root + "_Nr", 8066)],
         )
         self.assertEqual(
-            parameters.preferred_function_selectors(
-                vendor, layout, hints, frozenset()
-            ),
+            parameters.preferred_function_selectors(vendor, layout, hints, frozenset()),
             [],
         )
         self.assertEqual(

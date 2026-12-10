@@ -1432,7 +1432,7 @@ test("native discovery hardware inventory is owned by Engineering and rendered o
   assert.ok(!p.functionalInventory(true).includes("data-input"));
   asset.native_slot="Anlage_Wf1";asset.name="Foreign slot";asset.physical_owner="foreign";
   assert.ok(!p.functionalInventory(true).includes("Foreign slot"));
-  asset.native_function={type:"Funktionsblock"};asset.physical_owner="controller";
+  asset.native_function={type:"Funktionsblock"};asset.physical_owner="controller";asset.renamed=true;
   assert.ok(p.functionalInventory(true).includes("Foreign slot"));
   assert.ok(!p.engineeringDiscovery(true).includes("data-input"));
 });
