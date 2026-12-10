@@ -856,7 +856,8 @@ def project_native_inventory(
                 "solar_store": "store",
                 "weekly": "weekly_program",
             }.get(function["family"], "solar_function")
-        asset["object_number"] = function["number"] or function["slot"]
+        # Allocation slot and per-type instance number are different identities.
+        asset["object_number"] = function["number"]
         if function["status"] == "unused" or function["activity_mode"] == "disabled":
             asset["network_status"] = "inactive"
         elif function["activity_mode"] in ("enabled", "switch_controlled"):

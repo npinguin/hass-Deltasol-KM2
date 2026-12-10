@@ -1324,7 +1324,7 @@ test("native device rename is scoped and only updates through HA registry",async
 test("native function type uses native instance number rather than allocation slot",()=>{
   const p=model(true,true),asset=p.current().objects[0];
   asset.native_function={type:"Funktionsblock",slot:7,number:4,status:"configured",activity_mode:"enabled"};
-  asset.name="User named function";
+  asset.name="User named function";asset.renamed=true;
   const expected={en:"Function block 4",nl:"Functieblok 4",fr:"Bloc de fonctions 4",de:"Funktionsblock 4",it:"Blocco funzione 4"};
   for(const [language,label] of Object.entries(expected)){
     p._hass.language=language;
@@ -1332,8 +1332,14 @@ test("native function type uses native instance number rather than allocation sl
     assert.equal(p.objectTitle(asset),"User named function");
   }
   p._hass.language="en";
+  asset.renamed=false;asset.name="Controller function 7";
+  assert.equal(p.objectTitle(asset),"Function block 4");
+  asset.native_function.number=3;
+  assert.equal(p.objectTitle(asset),"Function block 3");
+  assert.equal(asset.id,"device");
   asset.native_function.number=null;
   assert.equal(p.nativeTitle(asset),"Function block slot 7");
+  assert.equal(p.objectTitle(asset),"Function block slot 7");
   asset.native_function={type:"Frei",slot:8,number:null,status:"unused"};
   asset.network_status="inactive";
   p.showInactive=false;

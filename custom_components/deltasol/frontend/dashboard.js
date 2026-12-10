@@ -1453,6 +1453,7 @@ class ResolDashboard extends HTMLElement {
     return rows.filter(row=>row.depth!=="engineering"&&(this.object===asset.id||this.status(row)!=="module_not_observed"&&(this.status(row)!=="input_unconfirmed"||row.renamed)));
   }
   objectTitle(asset){
+    if(asset.native_function?.type&&!asset.renamed)return this.nativeTitle(asset);
     return asset.name||this.nativeTitle(asset);
   }
   nativeTitle(asset){
@@ -1461,7 +1462,7 @@ class ResolDashboard extends HTMLElement {
       const label=NATIVE_FUNCTION_TYPES[this.language()]?.[native.type]||NATIVE_FUNCTION_TYPES.en[native.type]||this.t(native.type);
       return label+" "+(native.number??(native.type==="Frei"?native.slot:this.t("native_slot")+" "+native.slot));
     }
-    if(asset.object_kind)return this.t(asset.object_kind)+" "+asset.object_number;
+    if(asset.object_kind)return this.t(asset.object_kind)+(asset.object_number!=null?" "+asset.object_number:"");
     return asset.native_name||asset.name||"RESOL";
   }
   category(asset){return asset.category||(asset.object_kind?"logical":"physical");}
@@ -1481,7 +1482,7 @@ class ResolDashboard extends HTMLElement {
     const owner=this.current()?.objects.find(item=>item.id===asset.physical_owner);
     const type=this.nativeTitle(asset),name=this.objectTitle(asset);
     const ownerLabel=this.category(asset)==="logical"?'<span class="identity-owner">'+escape(this.t("physical_owner")+": "+(owner?this.nativeTitle(owner)+" · "+this.objectTitle(owner):this.t("owner_unknown")))+'</span>':"";
-    return '<span class="identity"><span class="identity-copy"><span class="identity-type">'+escape(type)+'</span>'+(asset.native_serial?'<span class="identity-serial">'+escape(this.t("serial_number")+": "+asset.native_serial)+'</span>':"")+'<span class="identity-name">'+escape(name)+'</span>'+ownerLabel+'</span>'+this.statusDot(this.networkStatus(asset))+'</span>';
+    return '<span class="identity"><span class="identity-copy"><span class="identity-type">'+escape(type)+'</span>'+(asset.native_serial?'<span class="identity-serial">'+escape(this.t("serial_number")+": "+asset.native_serial)+'</span>':"")+(name!==type?'<span class="identity-name">'+escape(name)+'</span>':"")+ownerLabel+'</span>'+this.statusDot(this.networkStatus(asset))+'</span>';
   }
   visibleObject(asset){
     if(asset.native_function?.status==="unused")return false;

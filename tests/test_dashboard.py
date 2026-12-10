@@ -227,6 +227,10 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(
             objects["existing"]["native_function"], functions["Anlage_Wf1"]
         )
+        functions["Anlage_Wf1"]["number"] = None
+        project(objects, functions, profile, controller, [controller], visible, True)
+        self.assertIsNone(objects["existing"]["object_number"])
+        self.assertEqual(objects["existing"]["native_slot"], "Anlage_Wf1")
 
     def test_shared_heating_view_moves_only_permitted_existing_controls(self):
         project = self.ns["project_native_inventory"]
