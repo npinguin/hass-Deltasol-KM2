@@ -480,7 +480,11 @@ class Catalog:
                 or (
                     match is None
                     and root[1] not in roots
-                    and not re.fullmatch(r"Solar_(?:Kol[1-3]|Sp[1-5])", root[1])
+                    and not re.fullmatch(
+                        r"Solar_(?:Kol[1-3]|Sp[1-5])|"
+                        r"Heizung_Relais(?:Anforderung|Pumpe|Ventil)[12]",
+                        root[1],
+                    )
                 )
                 or name not in self.exact_index_names
                 or definition.index in self.sensitive_indices

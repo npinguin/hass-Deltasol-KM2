@@ -847,7 +847,7 @@ def bx_plus_function_alias(family, kind, number):
 
 
 def bx_plus_additional_function_inventory(catalog, observed):
-    """Native solar topology and allocated weekly slots, independent of editors."""
+    """Native topology, shared heating and weekly slots, independent of editors."""
 
     def exact(name, index):
         definition = catalog.by_name.get(name)
@@ -912,6 +912,39 @@ def bx_plus_additional_function_inventory(catalog, observed):
                     reference
                     if installed and type(reference) is int and 0 <= reference <= 65
                     else None
+                ),
+            }
+    # Group 4 native registry classes 1–3 have two instances each.
+    # Their activity flag adds/removes the registration, unlike ordinary
+    # three-state function activity. See research §§4.42–4.44.
+    for family, kind, base, stride, native_type in (
+        ("Anforderung", "heating_demand", 10724, 221, 1),
+        ("Pumpe", "heating_pump", 11166, 29, 2),
+        ("Ventil", "heating_valve", 11224, 21, 3),
+    ):
+        for slot in (1, 2):
+            root = f"Heizung_Relais{family}{slot}"
+            index = base + stride * (slot - 1)
+            selector = root + "_Type"
+            activity = root + "_Aktiviert_Modus"
+            if exact(selector, index) is None or exact(activity, index + 3) is None:
+                continue
+            raw_type = read(selector, index)
+            mode = read(activity, index + 3)
+            configured = raw_type == native_type and mode == 1
+            unused = raw_type in (0, native_type) and mode == 0
+            result[root] = {
+                "slot": slot,
+                "family": "heating_shared",
+                "type": kind if raw_type == native_type else None,
+                "type_index": index,
+                "type_value": raw_type,
+                "status": (
+                    "configured" if configured else "unused" if unused else "unknown"
+                ),
+                "number": slot if configured else None,
+                "activity_mode": (
+                    "enabled" if configured else "disabled" if unused else None
                 ),
             }
     for slot in range(1, 51):

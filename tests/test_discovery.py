@@ -4062,7 +4062,8 @@ class DiscoveryTests(unittest.TestCase):
             name = node.get("id")
             match = re.match(
                 r"^((Anlage_Wf|Heizung_Wf|Heizung_Heizkreis|Solar_Wf|"
-                r"Solar_Kol|Solar_Sp|Wmz)([0-9]+))_",
+                r"Solar_Kol|Solar_Sp|Wmz|Heizung_RelaisAnforderung|"
+                r"Heizung_RelaisPumpe|Heizung_RelaisVentil)([0-9]+))_",
                 name,
             )
             if not match:
@@ -4093,8 +4094,17 @@ class DiscoveryTests(unittest.TestCase):
                 kinds.add("sensor_reference")
             if len(kinds) == 1 and node.get("storage", "preferences") == "preferences":
                 native_references[name] = (values[name], kinds.pop())
-        self.assertEqual(sum(len(sensors) for _, sensors in slots.values()), 612)
+        self.assertEqual(
+            sum(
+                len(sensors)
+                for (_, family, _), (_, sensors) in slots.items()
+                if not family.startswith("Heizung_Relais")
+            ),
+            612,
+        )
         for (slot, family, number), (fields, sensors) in slots.items():
+            if family.startswith("Heizung_Relais"):
+                continue
             setting = SimpleNamespace(
                 native_slot=(slot, family, int(number)),
                 expected=fields,
@@ -5156,12 +5166,27 @@ class DiscoveryTests(unittest.TestCase):
                 ("Wmz", 7),
                 ("Solar_Kol", 3),
                 ("Solar_Sp", 5),
+                ("Heizung_RelaisAnforderung", 2),
+                ("Heizung_RelaisPumpe", 2),
+                ("Heizung_RelaisVentil", 2),
                 ("Wsu", 50),
             )
             for number in range(1, count + 1)
         }
         self.assertEqual(set(functions), expected_functions)
         self.assertTrue(all(row["status"] == "unknown" for row in functions.values()))
+        for family, base, stride in (
+            ("Anforderung", 10724, 221),
+            ("Pumpe", 11166, 29),
+            ("Ventil", 11224, 21),
+        ):
+            for slot in (1, 2):
+                root = f"Heizung_Relais{family}{slot}"
+                index = base + stride * (slot - 1)
+                self.assertEqual(parsed.by_name[root + "_Type"].index, index)
+                self.assertEqual(
+                    parsed.by_name[root + "_Aktiviert_Modus"].index, index + 3
+                )
         self.assertEqual(report["native_function_inventory"]["relationships"], {})
         self.assertEqual(report["hardware_coverage"]["inputs"]["pending"], 0)
         self.assertEqual(report["hardware_coverage"]["outputs"]["pending"], 0)

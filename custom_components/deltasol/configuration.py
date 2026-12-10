@@ -842,7 +842,9 @@ class Setting:
         if not self.installed_by or self.owner_relay is not None:
             return None
         match = re.fullmatch(
-            r"(Anlage_Wf|Solar_Wf|Heizung_Wf|Heizung_Heizkreis|Wmz)([1-9][0-9]*)_Type",
+            r"(Anlage_Wf|Solar_Wf|Heizung_Wf|Heizung_Heizkreis|Wmz|"
+            r"Heizung_RelaisAnforderung|Heizung_RelaisPumpe|Heizung_RelaisVentil)"
+            r"([1-9][0-9]*)_Type",
             self.installed_by.name,
         ) or re.fullmatch(
             r"(Solar_Sp|Solar_Kol)([1-9][0-9]*)_Sensor1_Nr",
@@ -869,7 +871,13 @@ class Setting:
         if self.weekly_slot is not None:
             return ("weekly", self.weekly_slot)
         slot = self.native_slot
-        if slot is not None and slot[1] != "Wmz":
+        # Shared heating controls already belong to the physical controller.
+        # A discovered logical relationship must not migrate their HA device.
+        if (
+            slot is not None
+            and slot[1] != "Wmz"
+            and not slot[1].startswith("Heizung_Relais")
+        ):
             return ("function", slot[0])
         return ("device", self.owner_address or controller_address)
 

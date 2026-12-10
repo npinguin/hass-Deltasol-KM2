@@ -14089,6 +14089,92 @@ class NativeFunctionInventoryTests(unittest.TestCase):
                     {},
                 )
 
+    def test_shared_heating_registry_inventory_preserves_physical_controls(self):
+        from dataclasses import replace
+
+        catalog = importlib.import_module(f"{PACKAGE}.catalog")
+        config = parameters_configuration
+        source = catalog.source_for(0x7112, 0x2734DABC)
+        profile = replace(parameters.PROFILES[0], settings=(), weekly_owners=())
+        controller = config.DeviceIdentity(0, 0x7112, "Controller", "gateway")
+        definitions = []
+        values = {}
+        roots = {}
+        for family, base, stride, kind in (
+            ("Anforderung", 10724, 221, 1),
+            ("Pumpe", 11166, 29, 2),
+            ("Ventil", 11224, 21, 3),
+        ):
+            for slot in (1, 2):
+                root = f"Heizung_Relais{family}{slot}"
+                index = base + stride * (slot - 1)
+                roots[root] = kind
+                for suffix, offset, raw in (
+                    ("Type", 0, kind),
+                    ("Aktiviert_Modus", 3, 1 if slot == 1 else 0),
+                ):
+                    name = f"{root}_{suffix}"
+                    definitions.append(
+                        catalog.Definition(
+                            name,
+                            index + offset,
+                            "unspecified",
+                            "Number",
+                            {"type_chain": ["Number"], "rpt_storage": "preferences"},
+                        )
+                    )
+                    values[name] = parameters.ParameterObservation(
+                        index + offset, raw, "read"
+                    )
+        vendor = catalog.Catalog(source.digest, tuple(definitions), source)
+        layout = dict(parameters.selector_layout(profile, (), vendor))
+        self.assertEqual(layout, {row.name: row.index for row in definitions})
+        snapshot = parameters.RelayDiscovery(
+            profile,
+            {},
+            {},
+            controller=controller,
+            changeset=0x2734DABC,
+            selector_hints=values,
+        )
+        functions = snapshot.native_functions(vendor)
+        self.assertEqual(functions.keys(), roots.keys())
+        for root, kind in roots.items():
+            current = functions[root]
+            self.assertEqual(current["type_value"], kind)
+            self.assertEqual(
+                current["status"], "configured" if root.endswith("1") else "unused"
+            )
+            self.assertEqual(
+                current["activity_mode"],
+                "enabled" if root.endswith("1") else "disabled",
+            )
+            setting = next(
+                setting
+                for setting in parameters.PROFILES[0].settings
+                if setting.name == root + "_Handbetrieb"
+            )
+            self.assertEqual(setting.native_slot[0], root)
+            self.assertEqual(setting.object_key(controller.address), ("device", 0x7112))
+        root = "Heizung_RelaisPumpe1"
+        for raw, status, cached in (
+            (0, "unused", frozenset()),
+            (2, "unknown", frozenset()),
+            (1, "unknown", frozenset({root + "_Type"})),
+            (1, "unknown", frozenset({root + "_Aktiviert_Modus"})),
+        ):
+            changed = replace(
+                snapshot,
+                selector_hints={
+                    **values,
+                    root + "_Aktiviert_Modus": parameters.ParameterObservation(
+                        11169, raw, "read"
+                    ),
+                },
+                cached_selectors=cached,
+            )
+            self.assertEqual(changed.native_functions(vendor)[root]["status"], status)
+
     def test_actor_registry_resolution_requires_exact_current_role(self):
         from dataclasses import replace
 

@@ -151,6 +151,10 @@ def object_kind(setting):
     if setting.native_slot is None:
         return None
     _, family, number = setting.native_slot
+    if family.startswith("Heizung_Relais"):
+        # Keep the existing physical controller's identity and native controls.
+        # The independent shared function inventory owns its read-only view.
+        return None
     return {
         "Anlage_Wf": "solid_fuel"
         if "_Feststoffkessel_" in setting.name
@@ -721,6 +725,7 @@ def project_native_inventory(
                 "arrangement": "function",
                 "heating_optional": "heating_function",
                 "heating_circuit": "circuit",
+                "heating_shared": "heating_function",
                 "heat_meter": "meter",
                 "solar_collector": "collector",
                 "solar_store": "store",
