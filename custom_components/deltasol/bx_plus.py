@@ -835,7 +835,10 @@ def bx_plus_function_alias(family, kind, number):
         "Bypass": 3,
         "CsBypass": 1,
         "Zieltemperatur": 1,
-        "ExtWT": 3,
+        "Frostschutz": 3,
+        "ExtWT": 5,
+        "Bereitschaft": 1,
+        "DrainBack": 1,
     }
     if (
         family == "solar_optional"

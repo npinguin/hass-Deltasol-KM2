@@ -13761,6 +13761,30 @@ class NativeFunctionInventoryTests(unittest.TestCase):
             ),
         )
 
+    def test_dedicated_solar_aliases_cover_exact_instance_limits(self):
+        for kind, limit in (
+            ("Roehrenkollektor", 3),
+            ("Bypass", 3),
+            ("CsBypass", 1),
+            ("Frostschutz", 3),
+            ("ExtWT", 5),
+            ("Zieltemperatur", 1),
+            ("Bereitschaft", 1),
+            ("DrainBack", 1),
+        ):
+            for number in range(1, limit + 1):
+                self.assertEqual(
+                    bx_plus.bx_plus_function_alias("solar_optional", kind, number),
+                    f"Solar_Wf{number}_{kind}",
+                )
+            for number in (None, 0, limit + 1):
+                self.assertIsNone(
+                    bx_plus.bx_plus_function_alias("solar_optional", kind, number)
+                )
+            self.assertIsNone(
+                bx_plus.bx_plus_function_alias("arrangement", kind, 1)
+            )
+
     def test_inventory_without_settings_and_cached_or_mismatched_selectors(self):
         from dataclasses import replace
 

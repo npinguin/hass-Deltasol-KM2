@@ -14,6 +14,7 @@ from math import ceil, isfinite
 
 from .catalog import (
     BX_PLUS_CHANGESET,
+    SOLAR_DEDICATED,
     configuration_evidence,
     decoded_value,
     explicit_options,
@@ -30,13 +31,6 @@ _LOGGER = logging.getLogger(__name__)
 BATCH_SIZE = 16
 CHECKPOINT_INTERVAL = 128
 RETRY_DELAYS = (2, 5, 10, 20, 30, 60)
-# Exact BX Plus 2.08 descriptor selects MX2Filter. These native families
-# depend on Solar_SystemId, not the generic optional-function type.
-SOLAR_DEDICATED = re.compile(
-    r"^(Solar_Wf([1-9][0-9]*)_(Roehrenkollektor|Bypass|CsBypass|"
-    r"Frostschutz|ExtWT|Zieltemperatur|Bereitschaft|DrainBack))(?:_|$)"
-)
-
 PERFORMANCE_PERIOD = timedelta(days=7)
 PERFORMANCE_REPEATS = 3
 PERFORMANCE_COUNTERS = (

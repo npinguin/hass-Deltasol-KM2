@@ -4188,6 +4188,36 @@ class DiscoveryTests(unittest.TestCase):
             and evidence[0] not in native.sensitive_indices
         }
         self.assertEqual(projected_references, expected_references)
+        # Exact descriptor contains 18 dedicated instances. Independently
+        # verify ownership, not merely the union of discovered field names.
+        dedicated_roots = {
+            f"Solar_Wf{number}_{kind}"
+            for kind, count in (
+                ("Roehrenkollektor", 3),
+                ("Bypass", 3),
+                ("CsBypass", 1),
+                ("Frostschutz", 3),
+                ("ExtWT", 5),
+                ("Zieltemperatur", 1),
+                ("Bereitschaft", 1),
+                ("DrainBack", 1),
+            )
+            for number in range(1, count + 1)
+        }
+        for root in dedicated_roots:
+            expected = {
+                name
+                for name in expected_references
+                if name.startswith(root + "_")
+            }
+            self.assertEqual(
+                set(native.function_reference_fields.get(root, {})), expected, root
+            )
+            generic = root.rsplit("_", 1)[0]
+            self.assertFalse(
+                expected & native.function_reference_fields.get(generic, {}).keys(),
+                root,
+            )
         capture = discovery.ConfigurationCapture(native, None)
         requested = {
             definition.name: definition.index for definition in capture.candidates

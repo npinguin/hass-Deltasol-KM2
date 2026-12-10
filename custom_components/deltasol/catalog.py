@@ -22,6 +22,12 @@ from .vbus import Packet, parameter_hash
 BX_PLUS_SHA256 = "1bcc59cac3d4176c68de255fced3b95840bada06db33b0bdae0cddb007a9f079"
 BX_PLUS_MENU = "BXPLUS_2.08/BXPlus_208-Menu.xml"
 BX_PLUS_CHANGESET = 0x2734DABC
+# Exact BX Plus 2.08 descriptor selects MX2Filter. These native families
+# depend on Solar_SystemId, not the generic optional-function type.
+SOLAR_DEDICATED = re.compile(
+    r"^(Solar_Wf([1-9][0-9]*)_(Roehrenkollektor|Bypass|CsBypass|"
+    r"Frostschutz|ExtWT|Zieltemperatur|Bereitschaft|DrainBack))(?:_|$)"
+)
 MAX_ARCHIVE = 32 * 1024 * 1024
 MAX_XML = 64 * 1024 * 1024
 VBUS_SPECIFICATION_SHA256 = (
@@ -469,11 +475,7 @@ class Catalog:
         result = {}
         roots = self.function_selectors
         for name, definition in self.by_name.items():
-            match = re.match(
-                r"^(Solar_Wf[1-3]_(?:Roehrenkollektor|Bypass|CsBypass|"
-                r"Zieltemperatur|ExtWT))_",
-                name,
-            )
+            match = SOLAR_DEDICATED.match(name)
             root = match or re.match(r"^(.+?[1-9][0-9]*)_", name)
             if (
                 root is None
