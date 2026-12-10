@@ -8740,22 +8740,27 @@ async def native_passive_bootstrap(hass, entry, registry, directory):
                 assert not pending.done(), "stream waited for HTTP completion"
                 assert Peer.stream_http_polls == polls
                 assert state.attributes["freshness"] == "recent_wire_receipt"
+                # Prove diagnostic authority at the same native publication.
+                # A subsequent HTTP commit can legitimately select a newer
+                # observation; it is not evidence that the stream waited.
+                diagnostic = registry.async_get_entity_id(
+                    "sensor", "deltasol", f"{entry.entry_id}_vbus_communication"
+                )
+                assert diagnostic
+                observed = hass.states.get(diagnostic).attributes[
+                    "passive_observation"
+                ]
+                assert observed["catalogue_available"] and observed["live_authority"]
+                assert not observed["command_authority"]
+                assert any(
+                    row["source_address"] == "0x7112"
+                    and row["destination_address"] == "0x0010"
+                    and row["protocol"] == "0x10"
+                    for row in observed["topology"]
+                )
             finally:
                 release.set()
                 await pending
-        diagnostic = registry.async_get_entity_id(
-            "sensor", "deltasol", f"{entry.entry_id}_vbus_communication"
-        )
-        assert diagnostic
-        observed = hass.states.get(diagnostic).attributes["passive_observation"]
-        assert observed["catalogue_available"] and observed["live_authority"]
-        assert not observed["command_authority"]
-        assert any(
-            row["source_address"] == "0x7112"
-            and row["destination_address"] == "0x0010"
-            and row["protocol"] == "0x10"
-            for row in observed["topology"]
-        )
         assert Peer.passive_connections == 1
         print(
             "NATIVE_CONTRACT RES-01 independent passive bootstrap "
