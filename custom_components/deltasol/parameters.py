@@ -2520,35 +2520,6 @@ def selector_observed_value(hints, definition):
     return None
 
 
-def preferred_function_selectors(catalog, selectors, hints, cached):
-    """Revalidate known allocated function identities before optional leaves.
-
-    Historical type is read demand only, not current inventory or authority.
-    Keep the existing turn budget and exact layout; other selectors retain
-    their ordinary rotation once the pending identity fields are attempted.
-    """
-    if not isinstance(catalog, Catalog):
-        return []
-    layout = dict(selectors)
-    preferred = {}
-    for fields in catalog.function_inventory_fields.values():
-        selector = fields.get("type")
-        if selector is None:
-            continue
-        kind = ordinal_options(selector).get(selector_observed_value(hints, selector))
-        if kind in (None, "Frei"):
-            continue
-        for role in ("type", "number", "activity"):
-            definition = fields.get(role)
-            if (
-                definition is not None
-                and layout.get(definition.name) == definition.index
-                and (definition.name in cached or definition.name not in hints)
-            ):
-                preferred[definition.name] = definition.index
-    return list(preferred.items())
-
-
 def reference_selector_layout(selectors, catalog, hints, *, profile=None):
     """Extend the existing bounded turn only for positively typed slots."""
     result = dict(selectors)
@@ -5106,17 +5077,8 @@ class RelayParameters:
                         for name, index in selectors
                         if name not in selector_hints
                     ]
-                    preferred = preferred_function_selectors(
-                        exact_catalog, selectors, selector_hints, cached_selectors
-                    )
                     if missing:
-                        batch = dict(
-                            list(dict(preferred + missing).items())[
-                                :INITIAL_SELECTORS_PER_REFRESH
-                            ]
-                        )
-                    elif preferred:
-                        batch = dict(preferred[:SELECTORS_PER_REFRESH])
+                        batch = dict(missing[:INITIAL_SELECTORS_PER_REFRESH])
                     else:
                         cursor %= len(selectors)
                         count = min(SELECTORS_PER_REFRESH, len(selectors))

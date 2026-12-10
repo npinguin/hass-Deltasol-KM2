@@ -13880,36 +13880,6 @@ class NativeFunctionInventoryTests(unittest.TestCase):
             "activity_mode": "switch_controlled",
         }
         self.assertEqual(snapshot.native_functions(vendor), {root: expected})
-        # Prioritize the exact pending Type/Nr/activity on a warm rotation;
-        # the same historical data must not become live function evidence.
-        self.assertEqual(
-            parameters.preferred_function_selectors(
-                vendor, layout, hints, frozenset(hints)
-            ),
-            layout,
-        )
-        self.assertEqual(
-            parameters.preferred_function_selectors(
-                vendor, layout, hints, frozenset({root + "_Nr"})
-            ),
-            [(root + "_Nr", 8066)],
-        )
-        self.assertEqual(
-            parameters.preferred_function_selectors(vendor, layout, hints, frozenset()),
-            [],
-        )
-        self.assertEqual(
-            parameters.preferred_function_selectors(
-                vendor,
-                layout,
-                {
-                    **hints,
-                    root + "_Type": parameters.ParameterObservation(8065, 0, "read"),
-                },
-                frozenset(hints),
-            ),
-            [],
-        )
         cached = replace(
             snapshot, cached_selectors=frozenset({root + "_Type"})
         ).native_functions(vendor)[root]
