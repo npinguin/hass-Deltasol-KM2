@@ -1582,7 +1582,8 @@ class ResolDashboard extends HTMLElement {
           const a=minutes(pair[0]),b=minutes(pair[1]);
           return Number.isFinite(a)&&Number.isFinite(b)&&a>=0&&b<=1440&&b>a?'<span style="position:absolute;left:'+(a/14.4)+'%;width:'+((b-a)/14.4)+'%;height:100%;background:var(--primary-color)"></span>':"";
         }).join("");
-        return '<div class="line"><div class="grow"><strong>'+escape(this.t(day))+'</strong><div aria-hidden="true" style="height:10px;position:relative;border-radius:4px;overflow:hidden;background:var(--divider-color);margin:8px 0">'+bars+'</div><small>'+escape(this.valid(row)?value||this.t("no_intervals"):this.t("not_confirmed"))+'</small></div>'+(editable&&!reserved.has(program.key)?this.control(row):"")+'</div>';
+        const label=this.t(day),summary=this.valid(row)?value||this.t("no_intervals"):this.t("not_confirmed");
+        return '<div class="line"><div class="grow">'+this.entityLink(row,'<span class="value">'+escape(summary)+'</span>',label)+'<div aria-hidden="true" style="height:10px;position:relative;border-radius:4px;overflow:hidden;background:var(--divider-color);margin:8px 0">'+bars+'</div></div>'+(editable&&!reserved.has(program.key)?this.control(row):"")+'</div>';
       }).join("")+'</section>';
     }).join("")+'</div>';
   }
@@ -2168,7 +2169,7 @@ class ResolDashboard extends HTMLElement {
     const variants=row.contract?.variants||[];
     const link=row.link;
     const safeControl=link&&row.liveVerified&&this.allowed(link.row);
-    const navigation=link?'<p><button data-parameter-entity="'+escape(link.row.entity_id)+'">'+escape(this.t("open_native_control"))+'</button> '+escape(this.objectTitle(link.asset))+(safeControl?"":' · '+escape(this.t("not_writable")))+'</p>':row.liveVerified?'<p class="muted">'+escape(this.t("entity_not_exposed"))+'</p>':"";
+    const navigation=link?'<div class="line"><div class="grow">'+this.entityLink(link.row,'<span class="value">'+escape(this.value(link.row))+'</span>')+'<small>'+escape(this.objectTitle(link.asset))+(safeControl?"":' · '+escape(this.t("not_writable")))+'</small></div><button data-parameter-entity="'+escape(link.row.entity_id)+'">'+escape(this.t("open_native_control"))+'</button></div>':row.liveVerified?'<p class="muted">'+escape(this.t("entity_not_exposed"))+'</p>':"";
     return navigation+variants.map((variant,index)=>'<details data-disclosure="'+escape(JSON.stringify(["variant",key,index,variant.kind,variant.storage_action]))+'"><summary>'+escape(variant.kind+' · '+variant.storage_action)+'</summary>'+(variant.limits?'<p>'+escape(this.t("range_limits")+": "+variant.limits[0]+" – "+variant.limits[1]+(variant.unit?" "+variant.unit:"")+" · "+this.t("increment")+" "+variant.limits[2])+'</p>':"")+(variant.options?.length?'<p>'+escape(variant.options.join(", "))+'</p>':"")+(variant.relative_constraints?.length?'<p>'+escape(this.t("relative_conditions"))+'</p><ul>'+variant.relative_constraints.map(rule=>'<li>'+escape(rule.parameter+" · "+rule.operation)+'</li>').join("")+'</ul>':"")+(variant.prerequisites?.length?'<p>'+escape(this.t("prerequisites"))+'</p><ul>'+variant.prerequisites.map(rule=>'<li>'+escape(rule.parameter+" · "+rule.reference_index)+'</li>').join("")+'</ul>':"")+'<p class="muted">'+escape(this.t("live_recheck"))+'</p></details>').join("")+'<details data-disclosure="'+escape(JSON.stringify(["inventory_source",key]))+'"><summary>'+escape(this.t("source"))+'</summary><pre>'+escape(JSON.stringify({...row,reference:this.engineeringRow(row.reference),capture:this.engineeringRow(row.capture),link:link?{object_id:link.asset.id,entity_id:link.row.entity_id}:null},null,2))+'</pre></details>';
   }
   renderInventory(){

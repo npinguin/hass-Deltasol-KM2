@@ -485,6 +485,13 @@ test("native inspection delegates the scoped entity to HA",()=>{
   assert.equal(event.bubbles,true);
   assert.equal(event.composed,true);
   assert.ok(p.detail(p.row("sensor.temperature"),false).includes('data-inspect="sensor.temperature"'));
+  const day=p.row("text.week");
+  Object.assign(day,{program:1,day:"Mo"});
+  const week=p.weekView(false);
+  assert.match(week,/data-inspect="text.week"[^>]*>[^<]*<span class="value">08:00-10:00<\/span>/);
+  assert.ok(!week.includes("data-edit"));
+  p.inspect(day);
+  assert.equal(event.detail.entityId,"text.week");
   assert.ok(!p.detail(p.row("sensor.temperature"),false).includes("data-history"));
   event=null;p.inspect({entity_id:"sensor.foreign"});assert.equal(event,null);
   p.context="missing";p.inspect({entity_id:"sensor.temperature"});assert.equal(event,null);
@@ -615,7 +622,7 @@ test("engineering separates live relay controls from captured values and referen
 
 test("engineering details navigate only to the existing scoped entity and show typed limits",()=>{
   const p=model(true,true),asset=p.current().objects[0],row=p.row("select.heating");asset.name="Heating";row.parameter="Mode";p.query="";p.filter="all";p.report={configuration_controls:{Mode:{status:"supported",write_access:"profile_verified",value:"Auto"}},operational_contracts:{Mode:{variants:[{kind:"number",storage_action:"save",limits:["5","90","1"],unit:"°C",prerequisites:[{parameter:"Type",reference_index:10}],relative_constraints:[]}]}}};
-  const item=new Map(p.inventoryEntries()).get("Mode");const html=p.inventoryDetails(item);assert.ok(html.includes('data-parameter-entity="select.heating"'));assert.ok(html.includes("5 – 90"));assert.ok(html.includes("Type · 10"));assert.ok(html.includes("live validatie vereist"));
+  const item=new Map(p.inventoryEntries()).get("Mode");const html=p.inventoryDetails(item);assert.ok(html.includes('data-parameter-entity="select.heating"'));assert.ok(html.includes('data-inspect="select.heating"'));assert.ok(html.includes("5 – 90"));assert.ok(html.includes("Type · 10"));assert.ok(html.includes("live validatie vereist"));
   row.control=false;assert.ok(p.inventoryDetails(item).includes("Alleen lezen of geen toestemming"));
 });
 

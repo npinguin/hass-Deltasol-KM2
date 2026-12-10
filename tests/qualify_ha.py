@@ -2414,6 +2414,24 @@ async def qualify_native_browser(
                         "const dialog=find(document,'ha-more-info-dialog');"
                         f"return !!dialog?._open && dialog._entityId==={json.dumps(history_sensor)};"
                     )
+                    if network_view:
+                        # Both parts of the same native entity button must
+                        # open HA's dialog, not a local dashboard inspector.
+                        await panel(
+                            "find(document,'ha-more-info-dialog').closeDialog();"
+                            "return true;"
+                        )
+                        await ready(
+                            "return !find(document,'ha-more-info-dialog')?._open;"
+                        )
+                        await panel(
+                            f"p.shadowRoot.querySelector({inspect_button}).click();"
+                            "return true;"
+                        )
+                        await ready(
+                            "const dialog=find(document,'ha-more-info-dialog');"
+                            f"return !!dialog?._open && dialog._entityId==={target};"
+                        )
                     await panel(
                         "find(document,'ha-more-info-dialog').closeDialog();"
                         + (
