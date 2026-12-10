@@ -4152,6 +4152,14 @@ class DiscoveryTests(unittest.TestCase):
         table = struct.pack(f"<{len(ids)}H", *ids)
         self.assertEqual(binary.count(table), 1)
         native = catalog.load_catalog(archive_path)
+        self.assertEqual(len(native.function_inventory_fields), 62)
+        for slot, fields in native.function_inventory_fields.items():
+            self.assertEqual(set(fields), {"type", "number", "activity"}, slot)
+            self.assertEqual(fields["type"].name, slot + "_Type")
+            self.assertEqual(fields["number"].name, slot + "_Nr")
+            self.assertEqual(fields["activity"].name, slot + "_Aktiviert_Modus")
+            for definition in fields.values():
+                self.assertEqual(definition.index, values[definition.name])
         capture = discovery.ConfigurationCapture(native, None)
         requested = {
             definition.name: definition.index for definition in capture.candidates

@@ -1053,7 +1053,9 @@ class RelayDiscovery:
                 "status": status,
                 "number": (
                     number
-                    if status == "configured" and number is not None and 1 <= number <= 127
+                    if status == "configured"
+                    and number is not None
+                    and 1 <= number <= 127
                     else None
                 ),
                 "activity_mode": (

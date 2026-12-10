@@ -13536,6 +13536,107 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
         operation.assert_called_once()
 
 
+class NativeFunctionInventoryTests(unittest.TestCase):
+    def test_inventory_without_settings_and_cached_or_mismatched_selectors(self):
+        from dataclasses import replace
+
+        catalog = importlib.import_module(f"{PACKAGE}.catalog")
+        config = parameters_configuration
+        root = "Anlage_Wf7"
+        source = catalog.source_for(0x7112, 0x2734DABC)
+        definitions = (
+            catalog.Definition(
+                root + "_Type",
+                8065,
+                "unspecified",
+                "Anlage_WfX_Type",
+                {
+                    "type_chain": ["Anlage_WfX_Type"],
+                    "rpt_storage": "preferences",
+                    "value_text": [
+                        {"id": "Frei"},
+                        {"id": "Parallelrelais"},
+                        {"id": "Mischer"},
+                        {"id": "Boilerladung"},
+                        {"id": "Fehlerrelais"},
+                        {"id": "Waermeaustausch"},
+                        {"id": "Feststoffkessel"},
+                        {"id": "ZirkulationDeprecated"},
+                        {"id": "Ruecklaufanhebung"},
+                        {"id": "Funktionsblock"},
+                    ],
+                },
+            ),
+            catalog.Definition(
+                root + "_Nr",
+                8066,
+                "unspecified",
+                "Number",
+                {"type_chain": ["Number"], "rpt_storage": "preferences"},
+            ),
+            catalog.Definition(
+                root + "_Aktiviert_Modus",
+                8072,
+                "unspecified",
+                "ActivityMode",
+                {"type_chain": ["ActivityMode"], "rpt_storage": "preferences"},
+            ),
+        )
+        vendor = catalog.Catalog(source.digest, definitions, source)
+        profile = replace(parameters.PROFILES[0], settings=(), weekly_owners=())
+        controller = config.DeviceIdentity(0, 0x7112, "Controller", "gateway")
+        layout = parameters.selector_layout(profile, (), vendor)
+        self.assertEqual(layout, [(d.name, d.index) for d in definitions])
+        hints = {
+            d.name: parameters.ParameterObservation(d.index, raw, "read")
+            for d, raw in zip(definitions, (9, 4, 2), strict=True)
+        }
+        snapshot = parameters.RelayDiscovery(
+            profile,
+            {},
+            {},
+            controller=controller,
+            changeset=0x2734DABC,
+            selector_hints=hints,
+            selector_total=len(layout),
+        )
+        expected = {
+            "slot": 7,
+            "family": "arrangement",
+            "type": "Funktionsblock",
+            "status": "configured",
+            "number": 4,
+            "activity_mode": "switch_controlled",
+        }
+        self.assertEqual(snapshot.native_functions(vendor), {root: expected})
+        cached = replace(
+            snapshot, cached_selectors=frozenset({root + "_Type"})
+        ).native_functions(vendor)[root]
+        self.assertEqual(cached["status"], "unknown")
+        self.assertIsNone(cached["activity_mode"])
+        self.assertIsNone(cached["number"])
+        for value, index, state, status in (
+            (0, 8065, "read", "unused"),
+            (9, 8064, "read", "unknown"),
+            (None, 8065, "read_refused", "unknown"),
+            (99, 8065, "read", "unknown"),
+        ):
+            with self.subTest(value=value, index=index, state=state):
+                item = replace(
+                    snapshot,
+                    selector_hints={
+                        **hints,
+                        root + "_Type": parameters.ParameterObservation(
+                            index, value, state
+                        ),
+                    },
+                ).native_functions(vendor)[root]
+                self.assertEqual(item["status"], status)
+                self.assertIsNone(item["activity_mode"])
+                self.assertIsNone(item["number"])
+        self.assertEqual(replace(snapshot, changeset=0).native_functions(vendor), {})
+
+
 class AssignmentProjectionTests(unittest.TestCase):
     def test_native_sensor_reference_does_not_become_a_telemetry_mapping(self):
         config = parameters_configuration
