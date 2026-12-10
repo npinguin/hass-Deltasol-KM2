@@ -3635,9 +3635,7 @@ async def qualify(directory, phase):
             assert all(
                 not asset["rename_allowed"] for asset in resident_view["objects"]
             )
-            assert all(
-                not asset["rename_allowed"] for asset in reader_view["objects"]
-            )
+            assert all(not asset["rename_allowed"] for asset in reader_view["objects"])
             old_name = devices.async_get(physical["id"]).name_by_user
             denied = await dashboard_request(
                 resident,
@@ -3657,9 +3655,7 @@ async def qualify(directory, phase):
                 assert renamed["success"]
                 view = dashboard_objects(hass, admin)[0]
                 by_id = {asset["id"]: asset for asset in view["objects"]}
-                assert (
-                    by_id[physical["id"]]["name"] == "Qualification controller alias"
-                )
+                assert by_id[physical["id"]]["name"] == "Qualification controller alias"
                 assert all(
                     by_id[asset["id"]]["physical_owner"] == physical["id"]
                     for asset in linked
