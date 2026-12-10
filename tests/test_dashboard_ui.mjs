@@ -1456,3 +1456,19 @@ test("stored native references are evidence without source navigation or editors
   assert.ok(!html.includes("data-source-object"));
   assert.ok(!html.includes("data-input"));
 });
+
+
+test("device view groups physical, logical and technical sources independently of registry order",()=>{
+  const p=model(true,true);
+  const original=p.current().objects[0];
+  const logical={id:"function",category:"logical",physical_owner:"device",network_status:"active",capabilities:[]};
+  const source={id:"source",category:"source",network_status:"active",capabilities:[]};
+  p.current().objects=[logical,source,original];
+  const html=p.devicesView();
+  assert.ok(html.indexOf('data-object-group="physical"')<html.indexOf('data-object-group="logical"'));
+  assert.ok(html.indexOf('data-object-group="logical"')<html.indexOf('data-object-group="source"'));
+  assert.ok(!p.overviewView().includes('data-network-object="source"'));
+  p.objectCategory="physical";
+  assert.ok(!p.devicesView().includes('data-device-card="function"'));
+  assert.ok(!p.devicesView().includes('data-device-card="source"'));
+});

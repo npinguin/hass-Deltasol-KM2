@@ -60,6 +60,8 @@ class DashboardTests(unittest.TestCase):
             "telemetry_evidence",
             "device_belongs_to_entry",
             "canonical_dashboard_device",
+            "dashboard_device_matches",
+            "dashboard_route_category",
             "dashboard_meter_device",
             "visible_native_device",
             "dashboard_aggregate_device",
@@ -287,6 +289,53 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(card["physical_owner"], "controller")
         self.assertEqual(assignments["controller"], {unrelated})
         self.assertEqual(assignments[card["id"]], {link})
+
+    def test_legacy_function_control_does_not_reclassify_physical_card(self):
+        project = self.ns["project_native_inventory"]
+        controller = configuration.DeviceIdentity(0, 0x7112, "Controller", "gateway")
+        profile = parameters.PROFILES[0]
+        physical = SimpleNamespace(id="controller")
+        visible = {
+            ("deltasol", "vbus:" + controller.native_key): {"controller": physical}
+        }
+        root = "Anlage_Wf1"
+        function = {
+            "type": "Feststoffkessel",
+            "family": "arrangement",
+            "slot": 1,
+            "number": 1,
+            "status": "configured",
+            "activity_mode": "enabled",
+        }
+        relay = {"entity_id": "select.relay", "control": True}
+        setting = {"entity_id": "number.threshold", "control": True}
+        objects = {
+            "controller": {
+                "id": "controller",
+                "category": "physical",
+                "capabilities": [relay, setting],
+            }
+        }
+        for status in ("unknown", "configured"):
+            project(
+                objects,
+                {root: {**function, "status": status}},
+                profile,
+                controller,
+                [controller],
+                visible,
+                False,
+                shared_controls={"number.threshold": root},
+            )
+            self.assertEqual(objects["controller"]["category"], "physical")
+            if status == "unknown":
+                self.assertEqual(
+                    objects["controller"]["capabilities"], [relay, setting]
+                )
+        self.assertEqual(objects["controller"]["capabilities"], [relay])
+        logical = next(asset for key, asset in objects.items() if key != "controller")
+        self.assertEqual(logical["category"], "logical")
+        self.assertIs(logical["capabilities"][0], setting)
 
     def test_solar_instance_reuses_existing_dedicated_object(self):
         project = self.ns["project_native_inventory"]
@@ -913,6 +962,36 @@ class DashboardTests(unittest.TestCase):
             project(row, old, observations, identities, {key: {"native": native}}),
             old,
         )
+
+    def test_source_routes_are_not_physical_and_meter_remains_logical(self):
+        project = self.ns["dashboard_route_category"]
+        controller = configuration.DeviceIdentity(0, 0x7112, "Controller", "gateway")
+        module = configuration.DeviceIdentity(0, 0x6651, "EM #1", "gateway")
+        profile = parameters.PROFILES[0]
+        for address, source, suffix, unit, expected in (
+            ("7113", "Modules", "000_2_0", "°C", "source"),
+            ("7E61", "Module #1", "012_1_0", "%", "source"),
+            ("7131", "HQM #1", "000_4_0", "Wh", "logical"),
+        ):
+            with self.subTest(address=address):
+                endpoint = SimpleNamespace(
+                    product_details={"serial": "gateway"}, bus_src=source, unit=unit
+                )
+                device = SimpleNamespace(
+                    identifiers={("deltasol", f"gateway_{source}")}
+                )
+                routes = [(f"00_0010_{address}_10_0100__{suffix}", endpoint, None)]
+                self.assertEqual(
+                    project(device, routes, profile, controller, (controller, module)),
+                    expected,
+                )
+                self.assertIsNone(
+                    project(device, routes, None, controller, (controller, module))
+                )
+                device.identifiers.add(("deltasol", f"vbus:{module.native_key}"))
+                self.assertIsNone(
+                    project(device, routes, profile, controller, (controller, module))
+                )
 
     def test_native_sensor_references_link_only_exact_measurement_and_visible_owner(
         self,
