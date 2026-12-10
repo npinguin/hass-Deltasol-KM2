@@ -4105,16 +4105,8 @@ class DiscoveryTests(unittest.TestCase):
         for (slot, family, number), (fields, sensors) in slots.items():
             if family.startswith("Heizung_Relais"):
                 continue
-            setting = SimpleNamespace(
-                native_slot=(slot, family, int(number)),
-                expected=fields,
-                actor_references=lambda: (),
-            )
-            projected = configuration.observed_function_assignments(
-                setting, dict.fromkeys(fields, 1)
-            )
             self.assertEqual(
-                {name for kind, name, _ in projected if kind == "sensor_reference"},
+                configuration.native_sensor_reference_names(slot, fields),
                 sensors,
                 slot,
             )

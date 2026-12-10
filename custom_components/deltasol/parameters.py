@@ -41,6 +41,7 @@ from .configuration import (
     DeviceIdentity,
     FunctionSelection,
     Setting,
+    SolarSelection,
     WeeklyOwner,
     WeeklyProgram,
     bind_setting,
@@ -145,12 +146,11 @@ class ControllerProfile:
         for setting in self.settings:
             if not setting.native_slot:
                 continue
-            for condition in setting.requested_conditions:
-                for selection in condition.alternatives:
-                    if isinstance(selection, FunctionSelection):
-                        result.setdefault(selection.name, []).append(
-                            (setting, condition.raw, selection)
-                        )
+            for selection in setting.reference_dependencies():
+                if isinstance(selection, (FunctionSelection, SolarSelection)):
+                    variants = result.setdefault(selection.name, [])
+                    if (setting, selection) not in variants:
+                        variants.append((setting, selection))
         return {name: tuple(variants) for name, variants in result.items()}
 
     @cached_property
@@ -1143,7 +1143,8 @@ class RelayDiscovery:
             if self.profile:
                 for name, variants in self.profile.function_selection_contracts.items():
                     if not any(
-                        setting.native_slot[0] == slot for setting, _, _ in variants
+                        setting.native_slot[0] in (slot, function.get("native_alias"))
+                        for setting, _ in variants
                     ):
                         continue
                     definition = catalog.by_name.get(name)
@@ -1153,7 +1154,7 @@ class RelayDiscovery:
                         and definition.index not in catalog.sensitive_indices
                         and any(
                             selection.index == definition.index
-                            for _, _, selection in variants
+                            for _, selection in variants
                         )
                     ):
                         fields[name] = ("function_reference", definition)
@@ -1209,8 +1210,14 @@ class RelayDiscovery:
                 else 1 <= raw <= 50
                 if kind == "weekly_reference"
                 else any(
-                    0 < raw < (1 << len(selection.slots))
-                    for _, _, selection in (
+                    0 < raw < (
+                        1 << len(
+                            selection.assignments
+                            if isinstance(selection, SolarSelection)
+                            else selection.slots
+                        )
+                    )
+                    for _, selection in (
                         self.profile.function_selection_contracts.get(name, ())
                         if self.profile
                         else ()
@@ -1233,9 +1240,7 @@ class RelayDiscovery:
         ):
             return ()
         matches = set()
-        for setting, active, selection in self.profile.function_selection_contracts.get(
-            name, ()
-        ):
+        for setting, selection in self.profile.function_selection_contracts.get(name, ()):
             values = {
                 field: live
                 for field, index in setting.expected.items()
@@ -1244,15 +1249,13 @@ class RelayDiscovery:
                 and definition.index == index
                 and field in catalog.exact_index_names
                 and index not in catalog.sensitive_indices
-                and (
-                    live := selector_observed_value(self.selector_hints, definition)
-                )
+                and (live := selector_observed_value(self.selector_hints, definition))
                 is not None
             }
             if (
-                values.get(setting.name) == active
-                and values.get(name) == mask
-                and setting.accepts(values, active)
+                values.get(name) == mask
+                and setting.accepts(values, values.get(setting.name))
+                and selection in setting.reference_dependencies(values)
                 and (targets := selection.selected_slots(values))
             ):
                 matches.add(targets)
@@ -2547,16 +2550,14 @@ def reference_selector_layout(selectors, catalog, hints, *, profile=None):
     owners = {owner.name: owner for owner in profile.weekly_owners} if profile else {}
     if profile:
         for variants in profile.function_selection_contracts.values():
-            for setting, active, selection in variants:
+            for setting, selection in variants:
                 if setting.native_slot[0] not in roots:
                     continue
                 include_exact(
                     {setting.name: setting.index, selection.name: selection.index}
                 )
-                if (
-                    selector_observed_value(hints, catalog.by_name.get(setting.name))
-                    == active
-                ):
+                raw = selector_observed_value(hints, catalog.by_name.get(setting.name))
+                if raw is not None and setting.decode(raw) is not None:
                     include_exact(setting.expected)
     for root in sorted(roots):
         for name, (kind, definition) in catalog.applicable_function_references(

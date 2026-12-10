@@ -386,7 +386,7 @@ def function_reference_sources(asset, objects, observations, sources):
                 for candidate in objects
                 if candidate.get("native_slot") == slot
                 and candidate.get("physical_owner") == owner
-                and candidate.get("native_function", {}).get("status") == "configured"
+                and (candidate.get("native_function") or {}).get("status") == "configured"
                 and not candidate["native_function"].get("identity_conflict")
                 and candidate["id"] != asset["id"]
             ]

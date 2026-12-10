@@ -660,21 +660,25 @@ class SolarSelection:
             **_dependency_layout(dep for group in self.assignments for dep in group),
         }
 
-    def matches(self, values):
+    def selected_slots(self, values):
         system = values.get("Solar_SystemId")
         mask = values.get(self.name)
         if type(system) is not int or system not in BX_PLUS_SOLAR_SYSTEMS:
-            return False
+            return ()
         count = (system // 100) % 100 if self.stores else system // 10000
-        return (
-            type(mask) is int
-            and 0 < mask < (1 << count)
-            and all(
-                all(dep.matches(values) for dep in group)
-                for bit, group in enumerate(self.assignments)
-                if mask & (1 << bit)
-            )
-        )
+        if type(mask) is not int or not 0 < mask < (1 << count):
+            return ()
+        prefix = "Solar_Sp" if self.stores else "Solar_Kol"
+        selected = []
+        for bit, group in enumerate(self.assignments):
+            if mask & (1 << bit):
+                if not all(dep.matches(values) for dep in group):
+                    return ()
+                selected.append(f"{prefix}{bit + 1}")
+        return tuple(selected)
+
+    def matches(self, values):
+        return bool(self.selected_slots(values))
 
 
 @dataclass(frozen=True)
@@ -813,6 +817,25 @@ class Setting:
         yield from walk(self.dependencies)
         for condition in self.requested_conditions:
             if requested == condition.raw:
+                yield from walk(condition.alternatives)
+
+    def reference_dependencies(self, values=None):
+        """Walk existing predicates; live projection uses only matched branches."""
+
+        def walk(dependencies):
+            for dep in dependencies:
+                if isinstance(dep, AnyDependencies):
+                    for group in dep.groups:
+                        if values is None or all(item.matches(values) for item in group):
+                            yield from walk(group)
+                elif values is None or dep.matches(values):
+                    yield dep
+
+        if self.installed_by:
+            yield from walk((self.installed_by,))
+        yield from walk(self.dependencies)
+        for condition in self.requested_conditions:
+            if values is None or values.get(self.name) == condition.raw:
                 yield from walk(condition.alternatives)
 
     def function_selections(self):
@@ -1407,33 +1430,36 @@ def project_assignments(
     return result
 
 
-def observed_function_assignments(setting, values):
-    """Project already-read references without inferring wiring or activity.
+def native_sensor_reference_names(slot, fields):
+    """Recognize exact native reference roles, independent of applicability."""
+    return {
+        name
+        for name in fields
+        if name.startswith(slot + "_")
+        and re.search(
+            r"_Sensor(?:[0-9]+|Schalter1?|Einstrahlung|Volumenstrom1|"
+            r"Betriebsartenschalter1|Durchfluss1|BAS|FV|Luftfeuchtigkeit1)_?Nr$",
+            name,
+        )
+    }
 
-    Sensor numbers belong to the native input registry, not automatically
-    to a VBus telemetry field. Only a resolved actor can establish an
-    output relation. No additional read or write is performed here.
-    """
+
+def observed_function_assignments(setting, values):
+    """Project positively matched native branches, not every stored alternative."""
     slot = setting.native_slot
     if slot is None:
         return ()
     prefix = slot[0] + "_"
+    dependencies = tuple(setting.reference_dependencies(values))
     relations = set()
-    for name in setting.expected:
+    for name in native_sensor_reference_names(slot[0], _dependency_layout(dependencies)):
         raw = values.get(name)
-        if (
-            name.startswith(prefix)
-            and re.search(
-                r"_Sensor(?:[0-9]+|Schalter1?|Einstrahlung|Volumenstrom1|"
-                r"Betriebsartenschalter1|Durchfluss1|BAS|FV|Luftfeuchtigkeit1)_?Nr$",
-                name,
-            )
-            and type(raw) is int
-            and 1 <= raw <= 65
-        ):
+        if type(raw) is int and 1 <= raw <= 65:
             relations.add(("sensor_reference", name, raw))
-    for reference in setting.actor_references():
-        if not reference.name.startswith(prefix) or not reference.matches(values):
+    for reference in dependencies:
+        if not isinstance(reference, ActorReferences):
+            continue
+        if not reference.name.startswith(prefix):
             continue
         for kind, number in reference.owner_outputs(values):
             relations.add((kind + "_assignment", reference.name, number))
