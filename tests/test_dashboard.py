@@ -95,9 +95,7 @@ class DashboardTests(unittest.TestCase):
             }
 
         self.assertEqual(status(asset("logical", ["active"]), True, True), "active")
-        self.assertEqual(
-            status(asset("logical", ["inactive"]), True, True), "inactive"
-        )
+        self.assertEqual(status(asset("logical", ["inactive"]), True, True), "inactive")
         self.assertEqual(
             status(asset("logical", ["active", "inactive"]), True, True),
             "unresolved",
