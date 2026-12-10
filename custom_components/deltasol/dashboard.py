@@ -141,6 +141,31 @@ def object_kind(setting):
     }.get(family, "solar_function"), number
 
 
+def network_object_status(asset, telemetry_current, parameter_current):
+    """Distinguish confirmed configuration from actual operation and loss."""
+    if asset["category"] == "gateway":
+        return "active" if telemetry_current else "unavailable"
+    rows = [
+        row for row in asset["capabilities"] if row["depth"] != "diagnostics"
+    ]
+    if asset["category"] == "logical":
+        activity = asset.pop("_activity", set())
+        if len(activity) == 1:
+            return next(iter(activity))
+        if activity:
+            return "unresolved"
+        if not parameter_current and any(row["last_observed_at"] for row in rows):
+            return "unavailable"
+        if rows and all(row["availability"] == "inactive" for row in rows):
+            return "inactive"
+        return "unresolved"
+    if telemetry_current and any(row["availability"] == "available" for row in rows):
+        return "active"
+    if not telemetry_current or any(row["last_observed_at"] for row in rows):
+        return "unavailable"
+    return "unresolved"
+
+
 def capability_role(setting, state, depth):
     """Presentation only; derive roles from contracts and HA device classes."""
     if setting:
@@ -451,6 +476,7 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
             else {}
         )
         objects = {}
+        object_owners = {}
         assignments = {}
         retained_assignments = {}
         visible_devices = {}
@@ -758,6 +784,30 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
                     "id": device.id,
                     "name": device.name_by_user or device.name or "RESOL",
                     "renamed": bool(device.name_by_user),
+                    "native_name": device.name or "RESOL",
+                    "native_serial": (
+                        device.serial_number
+                        if device.serial_number
+                        and (
+                            any(
+                                domain == DOMAIN and identifier.startswith("gateway:")
+                                for domain, identifier in device.identifiers
+                            )
+                            or device.serial_number
+                            != (telemetry.api.product_details or {}).get("serial")
+                        )
+                        else None
+                    ),
+                    "category": (
+                        "gateway"
+                        if any(
+                            domain == DOMAIN and identifier.startswith("gateway:")
+                            for domain, identifier in device.identifiers
+                        )
+                        else "physical"
+                    ),
+                    "physical_owner": None,
+                    "rename_allowed": bool(user.is_admin),
                     "capabilities": [],
                     "object_kind": None,
                     "object_number": None,
@@ -777,6 +827,24 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
                 retained_assignments.setdefault(device.id, set()).update(
                     known.assignment_observations
                 )
+            if kind:
+                asset["category"] = "logical"
+                binding = cap or known
+                owner = getattr(binding, "controller", None)
+                if owner is not None:
+                    object_owners.setdefault(device.id, set()).add(
+                        f"vbus:{owner.native_key}"
+                    )
+                if confirmed and role == "configured_activity":
+                    # The verified native enum, not its translated UI label.
+                    option = next(
+                        (label for label, raw in setting.options if raw == cap.raw),
+                        None,
+                    )
+                    if option in ("Deactivated", "Activated", "External switch"):
+                        asset.setdefault("_activity", set()).add(
+                            "inactive" if option == "Deactivated" else "active"
+                        )
             if kind and (
                 not asset["object_kind"]
                 or (confirmed and not asset["object_confirmed"])
@@ -886,6 +954,27 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
             else {}
         )
         for asset in objects.values():
+            device = devices.async_get(asset["id"])
+            if asset["category"] == "logical":
+                owners = {
+                    owner_id
+                    for identifier in object_owners.get(asset["id"], ())
+                    for owner_id in visible_devices.get(identifier, ())
+                    if owner_id in objects
+                    and objects[owner_id]["category"] == "physical"
+                }
+                # HQM and existing native physical children already carry
+                # their positively established parent in the HA registry.
+                if not owners and not object_owners.get(asset["id"]):
+                    parent = objects.get(device.via_device_id) if device else None
+                    if parent and parent["category"] == "physical":
+                        owners.add(parent["id"])
+                if len(owners) == 1:
+                    asset["physical_owner"] = next(iter(owners))
+                asset["native_serial"] = None
+            asset["network_status"] = network_object_status(
+                asset, telemetry_current, parameter_current
+            )
             inherit_object_section(asset)
             asset["relations"] = project_assignments(
                 assignments.get(asset["id"], ()),
