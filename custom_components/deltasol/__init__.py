@@ -1921,14 +1921,12 @@ def current_telemetry(previous, current, *, clock_candidates=None, rebased=None)
                         continue
                 elif order == 0:
                     mapping = getattr(prior, "parameter_mapping", None)
-                    # A passive sample and an HTTP packet can differ without
-                    # conflicting HTTP clock evidence. Keep the raw HTTP route.
-                    passive = isinstance(mapping, str) and mapping.startswith(
-                        "broadcast/"
-                    )
-                    if not passive and (
-                        mapping
-                        or measurement_value(endpoint, prior.unit) != prior.value
+                    # A verified VBus observation and an HTTP packet can
+                    # differ at the same HTTP watermark. Retain the exact
+                    # reported route for identity; it is not a renewed value.
+                    if (
+                        not mapping
+                        and measurement_value(endpoint, prior.unit) != prior.value
                     ):
                         continue
         valid[key] = endpoint
@@ -1966,9 +1964,7 @@ def stale_packet_keys(previous, current, received_at, *, verified_interval=0):
             and packet_observation_order(prior[0], endpoint) == 0
             and (
                 received_at - prior[1] > maximum_age
-                or str(getattr(prior[0], "parameter_mapping", "")).startswith(
-                    "broadcast/"
-                )
+                or getattr(prior[0], "parameter_mapping", None)
             )
         ):
             # A newer passive receipt never renews the independent HTTP packet.
@@ -2153,7 +2149,6 @@ class DeltasolTelemetryCoordinator(DataUpdateCoordinator):
         self._passive_notification_lock = Lock()
         self._passive_notification_pending = False
         self._passive_publish_handle = None
-        self._http_refresh_active = False
         self.passive_observation = {"status": "not_started"}
         # Live alternative-route authority is never restored from checkpoint.
         self.fallback_keys = set()
@@ -2683,13 +2678,12 @@ class DeltasolTelemetryCoordinator(DataUpdateCoordinator):
         # Release before taking the snapshot: arrivals during the comparison
         # can schedule the next turn without losing the latest reader evidence.
         self._release_passive_notification()
-        if (
-            not self._http_timing_allowed()
-            or self._http_refresh_active
-            or not self.last_update_success
-        ):
+        if not self._http_timing_allowed() or not self.last_update_success:
             return
 
+        # A pending HTTP request does not invalidate its last committed
+        # exact identity. Publish the independent receive-only stream against
+        # that snapshot; the HTTP commit is synchronous on the same event loop.
         def topology_signature():
             observation = self.passive_observation
             return (
@@ -2806,6 +2800,11 @@ class DeltasolTelemetryCoordinator(DataUpdateCoordinator):
             mapping = f"broadcast/{key}"
             prior = observations.get(key)
             earlier = self._passive_receipts.get(key)
+            cached_http = (
+                prior is not None
+                and key in self.stale_http_keys
+                and not getattr(prior[0], "parameter_mapping", None)
+            )
             if earlier is not None and at <= earlier[0]:
                 if (
                     at == earlier[0]
@@ -2814,12 +2813,14 @@ class DeltasolTelemetryCoordinator(DataUpdateCoordinator):
                     and prior[1] == earlier[1]
                 ):
                     selected[key] = earlier
-                # A repeated frame cannot displace a newer HTTP observation.
-                continue
+                    continue
+                if at < earlier[0] or not cached_http:
+                    continue
             stamp = datetime.now(UTC) - timedelta(seconds=age)
-            if prior is not None and stamp <= prior[1]:
-                # Callback processing order is not receipt order. In
-                # particular, a delayed wire callback cannot undo a GET.
+            if prior is not None and stamp <= prior[1] and not cached_http:
+                # A later HTTP receipt is not a later measurement when the
+                # exact packet is cached. Prefer a qualified recent wire
+                # observation in that case, never overwrite newer VBus data.
                 continue
             observations[key] = (
                 candidate._replace(parameter_mapping=mapping),
@@ -3279,7 +3280,6 @@ class DeltasolTelemetryCoordinator(DataUpdateCoordinator):
         self._http_started = started
         error = None
         completed = False
-        self._http_refresh_active = True
         try:
             data = await self._async_fetch_snapshot()
         except TimeoutError:
@@ -3296,7 +3296,6 @@ class DeltasolTelemetryCoordinator(DataUpdateCoordinator):
             self.compare_passive_broadcasts(data or {})
             return data
         finally:
-            self._http_refresh_active = False
             if error is not None:
                 self.clear_passive_selection()
                 if self.api.supports_parameter_access:
@@ -3599,11 +3598,10 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             and health.get("last_release_confirmation")
             and not health.get("consecutive_transport_failures", 0)
         ):
-            # A long successful grant has consumed a full nominal polling
-            # period. Leave one bounded passive interval before more routine
-            # traffic. This is VBus service-based, not an HTTP deadline or
-            # an alteration of the verified minimum transport gap.
-            gap = max(gap, MIN_SCAN_INTERVAL)
+            # Give broadcasts room after long, successfully released reads.
+            # Use the measured service time of this actual grant, not a
+            # fixed HTTP deadline or an extended freshness timeout.
+            gap = max(gap, service)
         return gap
 
     def _reset_operating_timing(self):

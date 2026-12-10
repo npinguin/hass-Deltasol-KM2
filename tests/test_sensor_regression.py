@@ -535,11 +535,27 @@ class TelemetryContinuityTests(unittest.TestCase):
         self.assertEqual(owner.data["sensor"], "http")
         owner.async_update_listeners.assert_called_once()
 
+        # A new frame must publish even while HTTP is in flight. The last
+        # committed exact HTTP identity and native snapshot remain unchanged.
         owner._http_refresh_active = True
+
+        def publish_during_http(data):
+            owner.telemetry_observations = {"sensor": "new wire"}
+            self.assertEqual(data, {"sensor": "http"})
+
+        owner.compare_passive_broadcasts.side_effect = publish_during_http
         owner.notify_passive_activity()
         owner._schedule_passive_publication()
         owner._publish_passive_activity()
-        self.assertEqual(owner.compare_passive_broadcasts.call_count, 2)
+        self.assertEqual(owner.compare_passive_broadcasts.call_count, 3)
+        self.assertEqual(owner.telemetry_observations["sensor"], "new wire")
+        self.assertEqual(owner.async_update_listeners.call_count, 2)
+
+        # A completed failed HTTP request is different from a pending one.
+        owner.last_update_success = False
+        owner._publish_passive_activity()
+        self.assertEqual(owner.compare_passive_broadcasts.call_count, 3)
+        owner.last_update_success = True
         owner._http_refresh_active = False
         owner.compare_passive_broadcasts.side_effect = lambda data: (
             owner.passive_keys.clear()
@@ -548,7 +564,7 @@ class TelemetryContinuityTests(unittest.TestCase):
         owner._schedule_passive_publication()
         owner._publish_passive_activity()
         self.assertFalse(owner.passive_keys)
-        self.assertEqual(owner.async_update_listeners.call_count, 2)
+        self.assertEqual(owner.async_update_listeners.call_count, 3)
         owner.notify_passive_activity()
         owner._schedule_passive_publication()
         owner._http_timing_allowed.return_value = False
@@ -557,7 +573,7 @@ class TelemetryContinuityTests(unittest.TestCase):
         owner.clear_passive_selection.assert_called_once()
         owner._schedule_passive_publication()
         owner._publish_passive_activity()
-        self.assertEqual(owner.compare_passive_broadcasts.call_count, 3)
+        self.assertEqual(owner.compare_passive_broadcasts.call_count, 4)
 
         # A wire-only route becomes visible in native diagnostics even when
         # no physical sensor value or selection changes.
@@ -575,11 +591,11 @@ class TelemetryContinuityTests(unittest.TestCase):
             owner.passive_observation.update(topology=[route])
         )
         owner._publish_passive_activity()
-        self.assertEqual(owner.async_update_listeners.call_count, 3)
+        self.assertEqual(owner.async_update_listeners.call_count, 4)
         # Receipt age alone is not a new topology or value.
         route["receipt_age_seconds"] = 2
         owner._publish_passive_activity()
-        self.assertEqual(owner.async_update_listeners.call_count, 3)
+        self.assertEqual(owner.async_update_listeners.call_count, 4)
 
     def test_passive_catalogue_retry_is_bounded_and_independent(self):
         _, reconcile = load_sensor_properties()
@@ -719,6 +735,7 @@ class TelemetryContinuityTests(unittest.TestCase):
             telemetry_observations={key: (endpoint, INITIAL_TIME)},
             fallback_keys={key},
             unobserved_module_keys=set(),
+            stale_http_keys=set(),
         )
         profile = SimpleNamespace(
             telemetry_binding=Mock(return_value=(0x7112, "input/S1/temperature"))
@@ -754,6 +771,61 @@ class TelemetryContinuityTests(unittest.TestCase):
         owner.api.dedicated_passive_stream = False
         self.assertEqual(select(owner, data, {key: (candidate, 106.0)}, 107.0), 0)
         owner.clear_passive_selection.assert_called_once()
+
+        # A recently received exact wire packet can supersede an older
+        # cached HTTP packet even if the GET completed after wire receipt.
+        owner.api.dedicated_passive_stream = True
+        owner._passive_receipts.clear()
+        owner.telemetry_observations = {key: (endpoint, datetime.now(UTC))}
+        owner.stale_http_keys = {key}
+        self.assertEqual(select(owner, data, {key: (candidate, 105.0)}, 110.0), 1)
+        selected = owner.telemetry_observations[key]
+        self.assertEqual(selected[0].value, 22)
+        self.assertLess(selected[1], datetime.now(UTC))
+        self.assertEqual(select(owner, data, {key: (candidate, 104.0)}, 110.0), 0)
+
+        # A delayed frame must not displace a non-cached HTTP observation.
+        owner._passive_receipts.clear()
+        owner.stale_http_keys.clear()
+        owner.telemetry_observations = {key: (endpoint, datetime.now(UTC))}
+        self.assertEqual(select(owner, data, {key: (candidate, 105.0)}, 110.0), 0)
+        self.assertEqual(owner.telemetry_observations[key][0], endpoint)
+
+    def test_background_read_gap_uses_measured_released_grant_service(self):
+        path = SENSOR_SOURCE.with_name("__init__.py")
+        method = next(
+            node
+            for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
+            if isinstance(node, ast.FunctionDef) and node.name == "_background_read_gap"
+        )
+        namespace = {"MIN_SCAN_INTERVAL": 5, "DISCOVERY_BATCH_GAP_SECONDS": 1}
+        exec(  # noqa: S102
+            compile(ast.Module(body=[method], type_ignores=[]), str(path), "exec"),
+            namespace,
+        )
+        gap = namespace["_background_read_gap"]
+        health = {
+            "phase_timings": {"session": {"last_seconds": 8}},
+            "last_release_confirmation": "controller_live_packet",
+            "consecutive_transport_failures": 0,
+        }
+        owner = SimpleNamespace(
+            api=SimpleNamespace(
+                parameter_timing=lambda: {"cooldown_seconds": 1.5},
+                parameter_transport_health=lambda: health,
+            )
+        )
+        self.assertEqual(gap(owner), 8)
+        health["phase_timings"]["session"]["last_seconds"] = 20
+        self.assertEqual(gap(owner), 20)
+        health["consecutive_transport_failures"] = 1
+        self.assertEqual(gap(owner), 1.5)
+        health["consecutive_transport_failures"] = 0
+        health["last_release_confirmation"] = None
+        self.assertEqual(gap(owner), 1.5)
+        health["last_release_confirmation"] = "controller_live_packet"
+        health["phase_timings"]["session"]["last_seconds"] = 3
+        self.assertEqual(gap(owner), 1.5)
 
     def test_unresolved_measurement_retry_is_bounded_and_exact(self):
         _, reconcile = load_sensor_properties()
@@ -1728,6 +1800,24 @@ class TelemetryContinuityTests(unittest.TestCase):
             INITIAL_TIME,
         )
         previous = {"a": (vbus, INITIAL_TIME)}
+        current = reconcile.__globals__["current_telemetry"]
+        stale = reconcile.__globals__["stale_packet_keys"]
+        repeated = vbus._replace(
+            value=20, packet_at=INITIAL_TIME, parameter_mapping=None
+        )
+        # An unchanged native HTTP packet is identity evidence, not a new
+        # measurement after an exact VBus read. Repeated polls must retain it
+        # without replacing the VBus value or refreshing its timestamp.
+        for offset in (12, 24, 36):
+            received = INITIAL_TIME + timedelta(seconds=offset)
+            raw = current(previous, {"a": repeated})
+            self.assertEqual(raw, {"a": repeated})
+            cached = stale(previous, raw, received)
+            self.assertEqual(cached, {"a"})
+            self.assertEqual(
+                reconcile(previous, raw, "gateway", received, stale=cached),
+                previous,
+            )
         http = vbus._replace(
             value=20, packet_at=UPDATE_TIME, parameter_mapping=None, http_packet_at=None
         )
@@ -2517,6 +2607,7 @@ class DeltasolSensorRegressionTests(unittest.TestCase):
         self.assertEqual(attrs["freshness"], "stale_last_known")
         self.assertEqual(attrs["observed_at"], UPDATE_TIME.isoformat())
         self.assertEqual(attrs["source_mapping"], endpoint.parameter_mapping)
+        self.assertEqual(attrs["Measurement status"], "packet_stale")
         # Historical restoration alone must not grant live fallback authority.
         sensor.coordinator.last_update_success = False
         self.assertTrue(sensor.available)

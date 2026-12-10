@@ -1331,7 +1331,7 @@ class ResolDashboard extends HTMLElement {
   optionTranslation(value){
     return this.language()==="en"?value:MODE_LABELS[this.language()]?.[value];
   }
-  value(row){
+  value(row,technical=false){
     const state=this.state(row);
     if(row.return_auto_only&&state?.state==="unknown"&&row.last_observed_value!=null)return this.optionLabel(row.last_observed_value);
     if(!this.valid(row)){
@@ -1342,13 +1342,19 @@ class ResolDashboard extends HTMLElement {
     const numeric=unit&&String(state.state).trim()!==""&&Number.isFinite(Number(state.state));
     const displayed=(row.kind==="select"||row.kind==="switch"?this.optionLabel(row.kind==="switch"?(state.state==="on"?"On":"Off"):state.state):numeric?this.formatNumber(Number(state.state)):state.state)+(unit?" "+unit:"");
     const freshness=state.attributes.freshness;
-    return row.kind==="sensor"&&["stale_last_known","cached"].includes(freshness)?displayed+" · "+this.t("last_known"):displayed;
+    return technical&&row.kind==="sensor"&&["stale_last_known","cached"].includes(freshness)?displayed+" · "+this.t("last_known"):displayed;
   }
   valid(row){return this.status(row)==="available";}
   status(row){
     const state=this.state(row);
     if(state?.state==="unknown")return row.kind==="sensor"?(state.attributes?.["Measurement status"]||"unknown"):"unknown";
-    if(state&&state.state!=="unavailable")return "available";
+    if(state&&state.state!=="unavailable"){
+      const reason=row.kind==="sensor"?state.attributes?.["Measurement status"]:null;
+      // Preserve the accepted native value through normal renewal gaps.
+      // An actual fault or lost source is not a normal measurement.
+      if(["sensor_fault","telemetry_unavailable","previously_observed_unavailable","module_not_observed","unit_mismatch","field_missing","equivalent_source_unavailable"].includes(reason))return reason;
+      return "available";
+    }
     const reason=state?.attributes?.["Measurement status"]||state?.attributes?.observation_quality||row.availability;
     return reason&&!["available","unknown"].includes(reason)?reason:"unavailable";
   }
@@ -1431,14 +1437,14 @@ class ResolDashboard extends HTMLElement {
   }
   detail(row,control,label=this.capabilityLabel(row),technical=this.tab==="engineering"){
     const state=this.state(row),status=this.status(row),attrs=state?.attributes||{};
-    const historical=!this.valid(row)&&row.last_observed_at&&row.last_observed_value!=null&&!(row.return_auto_only&&state?.state==="unknown");
+    const historical=technical&&!this.valid(row)&&row.last_observed_at&&row.last_observed_value!=null&&!(row.return_auto_only&&state?.state==="unknown");
     const previous=historical?(typeof row.last_observed_value==="number"?this.formatNumber(row.last_observed_value):row.kind==="switch"?this.optionLabel(row.last_observed_value?"On":"Off"):this.optionLabel(row.last_observed_value))+(row.last_observed_unit?" "+row.last_observed_unit:""):"";
     const nativeReason=attrs["Measurement status"];
     const fault=nativeReason==="sensor_fault"||status==="sensor_fault"||status==="requirements_not_confirmed";
     const reason=fault?this.t(nativeReason||status):technical&&status!=="available"?this.t(nativeReason||status):"";
-    const liveValue=row.kind==="sensor"&&row.depth==="status"&&this.valid(row)?' data-live-value="'+escape(row.entity_id)+'"':"";
+    const liveValue=row.kind==="sensor"&&row.depth==="status"&&this.valid(row)?' data-live-value="'+escape(row.entity_id)+'"'+(technical?' data-technical-value="true"':""):"";
     const evidence=technical?'<details data-disclosure="'+escape(JSON.stringify(["source",row.entity_id]))+'"><summary>'+escape(this.t("source"))+'</summary><pre>'+escape(JSON.stringify({entity_id:row.entity_id,parameter:row.parameter,index:row.reference_index,source_address:row.source_address,controller_address:row.controller_address,references:row.live_reference_context,telemetry_packet:row.telemetry_packet,telemetry_field:row.telemetry_field,telemetry_source:row.telemetry_source,telemetry_parameter_mapping:row.telemetry_parameter_mapping,property_identity:attrs.property_identity,capability_identity:attrs.capability_identity,freshness:attrs.freshness,availability:status},null,2))+'</pre></details>':"";
-    return '<div class="line entity-row"><div class="grow">'+this.entityLink(row,'<span class="value"'+liveValue+'>'+escape(this.value(row))+'</span>',label)+(historical?'<small>'+escape(this.t("last_known")+": "+previous)+'</small>':"")+(reason?'<small class="'+(fault?"warning":"muted")+'">'+escape(reason)+'</small>':"")+(technical?'<small data-observed="'+escape(row.entity_id)+'" hidden></small>':"")+this.actionHint(row)+evidence+(technical&&attrs.hardware_discovery?this.hardwareDiscoveryDetails(row,attrs.hardware_discovery):"")+'</div><div class="actions">'+(control?this.control(row):"")+'</div></div>';
+    return '<div class="line entity-row"><div class="grow">'+this.entityLink(row,'<span class="value"'+liveValue+'>'+escape(this.value(row,technical))+'</span>',label)+(historical?'<small>'+escape(this.t("last_known")+": "+previous)+'</small>':"")+(reason?'<small class="'+(fault?"warning":"muted")+'">'+escape(reason)+'</small>':"")+(technical?'<small data-observed="'+escape(row.entity_id)+'" hidden></small>':"")+this.actionHint(row)+evidence+(technical&&attrs.hardware_discovery?this.hardwareDiscoveryDetails(row,attrs.hardware_discovery):"")+'</div><div class="actions">'+(control?this.control(row):"")+'</div></div>';
   }
   visibleRows(asset,tab=this.tab){
     if(tab==="diagnostics")return asset.capabilities.filter(row=>row.depth==="diagnostics");
@@ -1619,7 +1625,7 @@ class ResolDashboard extends HTMLElement {
       const measurement=includeReadback&&source&&rel.source_entity?source.capabilities.find(row=>row.entity_id===rel.source_entity&&!displayed.has(row.entity_id)):null;
       for(const row of linked)displayed.add(row.entity_id);
       if(measurement)displayed.add(measurement.entity_id);
-      const description=rel.resolution==="last_known"?this.t("last_known"):rel.resolution==="ambiguous"?this.t(this.tab==="engineering"?"mapping_ambiguous":"network_unresolved"):rel.resolution==="unassigned"?this.t("unassigned_reference"):rel.resolution==="unresolved"?this.t("network_unresolved"):rel.resolution==="stored_reference"?this.t("stored_reference"):source?this.objectTitle(source):targets.length?targets.map(item=>this.objectTitle(item)).join(" · "):this.t("native_reference_only");
+      const description=rel.resolution==="last_known"?this.t(this.tab==="engineering"?"last_known":"network_unresolved"):rel.resolution==="ambiguous"?this.t(this.tab==="engineering"?"mapping_ambiguous":"network_unresolved"):rel.resolution==="unassigned"?this.t("unassigned_reference"):rel.resolution==="unresolved"?this.t("network_unresolved"):rel.resolution==="stored_reference"?this.t("stored_reference"):source?this.objectTitle(source):targets.length?targets.map(item=>this.objectTitle(item)).join(" · "):this.t("native_reference_only");
       const reference=rel.candidate_numbers?.join(" / ")||rel.number;
       const nativeSource=[rel.source_slot,...(rel.source_slots||[]),rel.source_port||(rel.source_output_number!=null?"R"+rel.source_output_number:null)].filter(Boolean).join(" · ");
       const evidence=this.tab==="engineering"&&source?(rel.source_entity?source.capabilities.filter(row=>row.entity_id===rel.source_entity):rel.source_output_number!=null?source.capabilities.filter(row=>row.section==="outputs"&&row.output_number===rel.source_output_number):[]):[];
@@ -2050,7 +2056,7 @@ class ResolDashboard extends HTMLElement {
     for(const node of this.shadowRoot.querySelectorAll("[data-live-value],[data-observed]")){
       if(node.dataset.liveValue){
         const row=rows.get(node.dataset.liveValue);
-        const text=row?this.value(row):"";
+        const text=row?this.value(row,node.dataset.technicalValue==="true"):"";
         if(node.textContent!==text)node.textContent=text;
         continue;
       }
@@ -2122,11 +2128,11 @@ class ResolDashboard extends HTMLElement {
     const installation=this.current(),tabs=this.tabs();
     const options=this.installations.map(item=>'<option value="'+escape(item.id)+'" '+(item.id===this.context?"selected":"")+'>'+escape(item.name)+'</option>').join("");
     const connectionNotice=this.projectionUnavailable?'<p role="alert" class="warning">'+escape(this.t(this._hass?.connected===false?"dashboard_reconnecting":"dashboard_unavailable"))+'</p>':"";
-    const content=this.projectionUnavailable?connectionNotice+(installation?'<div inert aria-label="'+escape(this.t("last_known"))+'">'+this.pageView()+'</div>':""):!this.loaded?'<p>'+escape(this.t("loading"))+'</p>':!installation?'<p>'+escape(this.t("empty"))+'</p>':this.pageView();
+    const content=this.projectionUnavailable?connectionNotice+(installation?'<div inert aria-label="'+escape(this.t("dashboard_unavailable"))+'">'+this.pageView()+'</div>':""):!this.loaded?'<p>'+escape(this.t("loading"))+'</p>':!installation?'<p>'+escape(this.t("empty"))+'</p>':this.pageView();
     const markup='<style>'+style+'</style><main><header>'+(!this._hass?.kioskMode?'<button type="button" class="ha-menu" data-ha-menu aria-label="'+escape(this.t("ha_menu"))+'" title="'+escape(this.t("ha_menu"))+'"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 6-6 6 6 6"/></svg></button>':"")+(this.brandUrl?'<img class="brand" alt="RESOL" src="'+escape(this.brandUrl)+'">':'<span class="brand-fallback">RESOL</span>')+'<span class="grow"></span><select id="installation" aria-label="'+escape(this.t("installation"))+'">'+options+'</select><button data-refresh>'+escape(this.t("refresh"))+'</button></header><nav aria-label="'+escape(this.t("navigation"))+'">'+tabs.map(tab=>'<button data-tab="'+tab+'" class="'+(this.tab===tab?"active":"")+'" aria-current="'+(this.tab===tab?"page":"false")+'">'+escape(this.t(tab))+'</button>').join("")+'</nav><div role="status" aria-live="polite" class="notice">'+escape(this.feedback())+'</div>'+content+(this.editor&&this.tab!=="devices"&&!this.projectionUnavailable?this.editorView():"")+'</main>';
     // Only the text of valid native read-only measurements is dynamic.
     // Availability, warnings, controls and permissions stay in the structure.
-    const structure=markup.replace(/(<span class="value" data-live-value="[^"]*">)[^<]*(<\/span>)/g,"$1$2");
+    const structure=markup.replace(/(<span class="value" data-live-value="[^"]*"(?: data-technical-value="true")?>)[^<]*(<\/span>)/g,"$1$2");
     if(this.renderedMarkup===structure&&sameView){
       this.updateObservationLabels();
       if(this.tab==="engineering")this.renderInventory();

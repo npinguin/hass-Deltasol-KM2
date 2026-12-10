@@ -2196,7 +2196,9 @@ class StartupCommissioningTests(unittest.IsolatedAsyncioTestCase):
             "last_release_confirmation": "controller_live_packet",
             "consecutive_transport_failures": 0,
         }
-        self.assertEqual(gap(owner), 5)
+        # A long successful grant reserves the same measured service time
+        # for ordinary broadcasts, without changing failure recovery.
+        self.assertEqual(gap(owner), 9)
         owner.api.parameter_transport_health.return_value[
             "consecutive_transport_failures"
         ] = 1
