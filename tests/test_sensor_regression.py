@@ -775,6 +775,43 @@ class TelemetryContinuityTests(unittest.TestCase):
         self.assertEqual(select(owner, data, {key: (candidate, 105.0)}, 110.0), 0)
         self.assertEqual(owner.telemetry_observations[key][0], endpoint)
 
+    def test_background_read_gap_uses_measured_released_grant_service(self):
+        path = SENSOR_SOURCE.with_name("__init__.py")
+        method = next(
+            node
+            for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
+            if isinstance(node, ast.FunctionDef)
+            and node.name == "_background_read_gap"
+        )
+        namespace = {"MIN_SCAN_INTERVAL": 5, "DISCOVERY_BATCH_GAP_SECONDS": 1}
+        exec(  # noqa: S102
+            compile(ast.Module(body=[method], type_ignores=[]), str(path), "exec"),
+            namespace,
+        )
+        gap = namespace["_background_read_gap"]
+        health = {
+            "phase_timings": {"session": {"last_seconds": 8}},
+            "last_release_confirmation": "controller_live_packet",
+            "consecutive_transport_failures": 0,
+        }
+        owner = SimpleNamespace(
+            api=SimpleNamespace(
+                parameter_timing=lambda: {"cooldown_seconds": 1.5},
+                parameter_transport_health=lambda: health,
+            )
+        )
+        self.assertEqual(gap(owner), 8)
+        health["phase_timings"]["session"]["last_seconds"] = 20
+        self.assertEqual(gap(owner), 20)
+        health["consecutive_transport_failures"] = 1
+        self.assertEqual(gap(owner), 1.5)
+        health["consecutive_transport_failures"] = 0
+        health["last_release_confirmation"] = None
+        self.assertEqual(gap(owner), 1.5)
+        health["last_release_confirmation"] = "controller_live_packet"
+        health["phase_timings"]["session"]["last_seconds"] = 3
+        self.assertEqual(gap(owner), 1.5)
+
     def test_unresolved_measurement_retry_is_bounded_and_exact(self):
         _, reconcile = load_sensor_properties()
         ns = reconcile.__globals__
