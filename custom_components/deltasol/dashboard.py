@@ -504,6 +504,46 @@ def canonical_dashboard_device(row, device, observations, identities, visible_ta
     return next(iter(targets.values())) if len(targets) == 1 else device
 
 
+def dashboard_meter_device(setting, binding, profile, inventory, visible_targets):
+    """Reuse the profile's exact HQM telemetry owner, not its command owner.
+
+    A controller-owned activity setting must never turn the controller into
+    a meter. Only a unique permitted existing meter device can receive its
+    dashboard projection. Native registry and command binding stay unchanged.
+    """
+    if (
+        binding is None
+        or profile is None
+        or binding.controller.address != profile.address
+    ):
+        return None
+    addresses = {
+        candidate.owner_address
+        for candidate in profile.settings
+        if candidate.owner_address is not None
+        and candidate.native_slot == setting.native_slot
+        and candidate.installed_by == setting.installed_by
+    }
+    if len(addresses) != 1:
+        return None
+    address = next(iter(addresses))
+    controller = binding.controller
+    targets = {}
+    for native in set(inventory) | {binding.device}:
+        if (
+            native.address != address
+            or native.serial != controller.serial
+            or native.channel != controller.channel
+        ):
+            continue
+        for identifier in (
+            f"vbus:{native.native_key}",
+            f"{native.serial}_{native.source}",
+        ):
+            targets.update(visible_targets.get((DOMAIN, identifier), {}))
+    return next(iter(targets.values())) if len(targets) == 1 else None
+
+
 def dashboard_objects(hass, user, target_entry=None, target_entity=None):
     """One scoped projection of existing device and entity registry objects."""
     registry = er.async_get(hass)
@@ -843,6 +883,21 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
                 capability_identities,
                 visible_targets,
             )
+            kind = object_kind(setting)
+            if kind and kind[0] == "meter":
+                meter = dashboard_meter_device(
+                    setting,
+                    cap or known,
+                    snapshot.profile if snapshot else None,
+                    telemetry.observed_inventory,
+                    visible_targets,
+                )
+                if meter is None:
+                    # Keep controller-owned settings accessible on their
+                    # existing device when a meter cannot be bound.
+                    kind = None
+                else:
+                    device = meter
             asset = objects.setdefault(
                 device.id,
                 {
@@ -885,7 +940,6 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
             for domain, identifier in device.identifiers:
                 if domain == DOMAIN:
                     visible_devices.setdefault(identifier, set()).add(device.id)
-            kind = object_kind(setting)
             confirmed = bool(cap and availability == "available")
             if confirmed:
                 assignments.setdefault(device.id, set()).update(

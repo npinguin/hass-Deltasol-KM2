@@ -60,6 +60,7 @@ class DashboardTests(unittest.TestCase):
             "telemetry_evidence",
             "device_belongs_to_entry",
             "canonical_dashboard_device",
+            "dashboard_meter_device",
         }
         cls.ns = {
             "ConfigEntryState": SimpleNamespace(LOADED="loaded"),
@@ -592,6 +593,58 @@ class DashboardTests(unittest.TestCase):
         self.assertIs(
             project(row, old, observations, identities, {key: {"native": native}}),
             old,
+        )
+
+    def test_hqm_projection_keeps_controller_identity_and_requires_unique_owner(self):
+        from dataclasses import replace
+
+        project = self.ns["dashboard_meter_device"]
+        setting = bx_plus.BX_PLUS_HQM_SETTINGS[0]
+        activity = replace(setting, owner_address=None)
+        controller = configuration.DeviceIdentity(0, 0x7112, "Controller", "gateway")
+        meter = configuration.DeviceIdentity(0, 0x7131, "HQM", "gateway")
+        other = configuration.DeviceIdentity(1, 0x7131, "Other HQM", "gateway")
+        physical = SimpleNamespace(id="controller")
+        logical = SimpleNamespace(id="meter")
+        duplicate = SimpleNamespace(id="duplicate")
+        profile = SimpleNamespace(address=0x7112, settings=(setting, activity))
+        binding = SimpleNamespace(controller=controller, device=controller)
+        key = ("deltasol", "vbus:gateway/00/7131")
+        legacy = ("deltasol", "gateway_HQM")
+        targets = {
+            ("deltasol", "vbus:gateway/00/7112"): {"controller": physical},
+            key: {"meter": logical},
+            legacy: {"meter": logical},
+        }
+        self.assertIs(
+            project(activity, binding, profile, (controller, meter), targets),
+            logical,
+        )
+        self.assertIs(binding.device, controller)
+        self.assertIsNone(project(activity, binding, profile, (controller,), targets))
+        self.assertIsNone(project(activity, binding, profile, (other,), targets))
+        self.assertIsNone(project(activity, binding, profile, (meter,), {}))
+        self.assertIsNone(
+            project(
+                activity,
+                binding,
+                profile,
+                (meter,),
+                {**targets, legacy: {"duplicate": duplicate}},
+            )
+        )
+        counter = replace(
+            activity,
+            installed_by=configuration.Dependency(
+                setting.installed_by.name, setting.installed_by.index, (2,)
+            ),
+        )
+        self.assertIsNone(project(counter, binding, profile, (meter,), targets))
+        # A retained meter-owned property stays on its original visible device.
+        meter_binding = SimpleNamespace(controller=controller, device=meter)
+        self.assertIs(
+            project(setting, meter_binding, profile, (), targets),
+            logical,
         )
 
     def test_opt_in_and_admin_are_independent(self):
