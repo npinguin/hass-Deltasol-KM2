@@ -1403,6 +1403,10 @@ test("native discovery hardware inventory is owned by Engineering and rendered o
   assert.ok(!p.engineeringDiscovery(true).includes("Anlage_Wf1"));
   assert.ok(p.functionalInventory().includes("Anlage_Wf1"));
   assert.ok(!p.functionalInventory().includes("data-input"));
+  asset.native_slot="Anlage_Wf1";asset.name="Foreign slot";asset.physical_owner="foreign";
+  assert.ok(!p.functionalInventory().includes("Foreign slot"));
+  asset.native_function={type:"Funktionsblock"};asset.physical_owner="controller";
+  assert.ok(p.functionalInventory().includes("Foreign slot"));
   assert.ok(!p.engineeringDiscovery(true).includes("data-input"));
 });
 
@@ -1419,4 +1423,14 @@ test("approved Engineering page separates function and assignment evidence from 
   assert.ok(!html.includes("data-input"));
   assert.ok(!html.includes("data-export"));
   assert.ok(p.diagnosticsView().includes('data-disclosure="advanced-protocol"'));
+});
+
+
+test("Diagnostics retains failure and recovery evidence once, apart from transport metrics",()=>{
+  const p=model(true,true);p._hass.language="en";p.tab="diagnostics";
+  p.current().objects[0].capabilities.push({entity_id:"sensor.bus",kind:"sensor",depth:"diagnostics",role:"vbus_communication"});
+  p._hass.states["sensor.bus"]={state:"connected",attributes:{last_failure:{error:"independent failure evidence",phase:"receive"},post_write_recovery:{status:"renewed"}}};
+  const html=p.diagnosticsView();assert.ok(html.includes("Errors &amp; recovery"));
+  assert.equal(html.split("independent failure evidence").length,2);
+  assert.ok(html.includes("Post-write recovery"));
 });

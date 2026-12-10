@@ -21,7 +21,13 @@ from homeassistant.auth.permissions.const import POLICY_CONTROL, POLICY_READ
 from homeassistant.components import frontend, panel_custom, websocket_api
 from homeassistant.components.http import StaticPathConfig
 from homeassistant.config_entries import SIGNAL_CONFIG_ENTRY_CHANGED, ConfigEntryState
-from homeassistant.const import CONF_API_KEY, CONF_HOST, CONF_PASSWORD, CONF_PORT, CONF_SCAN_INTERVAL
+from homeassistant.const import (
+    CONF_API_KEY,
+    CONF_HOST,
+    CONF_PASSWORD,
+    CONF_PORT,
+    CONF_SCAN_INTERVAL,
+)
 from homeassistant.core import Context, callback
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import device_registry as dr
@@ -819,7 +825,9 @@ def installation_configuration(entry):
         "gateway_type": (api.product_details or {}).get("name"),
         "gateway_host": entry.data.get(CONF_HOST),
         "gateway_port": entry.data.get(CONF_PORT),
-        "http_credentials": bool(entry.data.get(CONF_PASSWORD) or entry.data.get(CONF_API_KEY)),
+        "http_credentials": bool(
+            entry.data.get(CONF_PASSWORD) or entry.data.get(CONF_API_KEY)
+        ),
         "vbus_credentials": bool(options.get(CONF_VBUS_PASSWORD)),
         "dashboard_option": options.get(CONF_DASHBOARD, False),
         "engineering_option": options.get(CONF_ENGINEERING, False),
@@ -1470,10 +1478,8 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
             slots = asset.pop("_native_slots", set())
             if len(slots) == 1 and asset["category"] == "logical":
                 asset["native_slot"] = next(iter(slots))
-                if asset["physical_owner"] is not None and (
-                    native := native_functions.get(asset["native_slot"])
-                ):
-                    asset["native_function"] = native
+                # The controller-scoped inventory projector alone attaches
+                # current selector evidence to a unique native object.
             asset["network_status"] = network_object_status(
                 asset, telemetry_current, parameter_current
             )

@@ -121,7 +121,12 @@ class DashboardTests(unittest.TestCase):
                 "vbus_password": "not-exposed",
                 "keep_connected": False,
             },
-            data={"scan_interval": 15, "password": "not-exposed", "host": "gateway.local", "port": 80},
+            data={
+                "scan_interval": 15,
+                "password": "not-exposed",
+                "host": "gateway.local",
+                "port": 80,
+            },
             runtime_data=SimpleNamespace(coordinator=SimpleNamespace(api=api)),
         )
         self.assertEqual(
@@ -140,6 +145,11 @@ class DashboardTests(unittest.TestCase):
                 "command_only_option": False,
             },
         )
+        self.assertNotIn("not-exposed", repr(project(entry)))
+        entry.options.pop("vbus_password")
+        entry.data.pop("password")
+        self.assertFalse(project(entry)["vbus_credentials"])
+        self.assertFalse(project(entry)["http_credentials"])
         api.dedicated_passive_stream = False
         self.assertFalse(project(entry)["keep_connected_option"])
         entry.options["vbus_maximum_load"] = 999
@@ -198,6 +208,17 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(len(objects), 2)
         self.assertEqual(objects["existing"]["name"], "Custom name")
         self.assertEqual(objects["existing"]["object_number"], 3)
+        objects["foreign"] = {
+            "id": "foreign",
+            "category": "logical",
+            "physical_owner": "different-controller",
+            "native_slot": "Anlage_Wf1",
+            "name": "Different controller",
+            "capabilities": [],
+        }
+        project(objects, functions, profile, controller, [controller], visible, True)
+        self.assertNotIn("native_function", objects["foreign"])
+        self.assertEqual(objects["existing"]["native_function"], functions["Anlage_Wf1"])
 
     def test_native_type_and_activity_override_historical_property_hints(self):
         status = self.ns["network_object_status"]
