@@ -977,13 +977,10 @@ def bx_plus_function_presentation(slot, function, name):
         sensor = re.fullmatch(r"Sensor([1-4])_Nr", suffix)
         if sensor:
             group, role = "function_conditions", f"function_sensor_{sensor[1]}"
-        elif (
-            kind
-            and suffix.startswith(kind + "_")
-            and not suffix.endswith("_Nr")
+        elif not suffix.endswith("_Nr") and (
+            (kind and suffix.startswith(kind + "_"))
+            or root == function.get("native_alias")
         ):
-            group = "function_conditions"
-        elif root == function.get("native_alias") and not suffix.endswith("_Nr"):
             group = "function_conditions"
     return (
         {"function_group": group, **({"function_role": role} if role else {})}
