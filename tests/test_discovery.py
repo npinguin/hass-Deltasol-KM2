@@ -4078,7 +4078,9 @@ class DiscoveryTests(unittest.TestCase):
                 ("struct", False): 1915,
             },
         )
-        start = 1 + max(i for i, index in enumerate(ids) if index not in expected_hashes)
+        start = 1 + max(
+            i for i, index in enumerate(ids) if index not in expected_hashes
+        )
         suffix = [expected_hashes[index] for index in ids[start:]]
         needle = struct.pack(f"<{len(suffix)}I", *suffix)
         self.assertEqual(binary.count(needle), 1)
