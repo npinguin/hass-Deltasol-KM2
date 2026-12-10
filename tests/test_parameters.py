@@ -13560,6 +13560,59 @@ class AssignmentProjectionTests(unittest.TestCase):
             (("sensor_reference", "Anlage_Wf1_Sensor1_Nr", 3),),
         )
 
+    def test_specialized_native_sensor_roles_reuse_admitted_reference_values(self):
+        config = parameters_configuration
+        cases = (
+            ("Anlage_Wf1", "Anlage_Wf", "SensorSchalter1_Nr", 6800),
+            ("Anlage_Wf1", "Anlage_Wf", "SensorVolumenstrom1_Nr", 6804),
+            (
+                "Heizung_Wf1",
+                "Heizung_Wf",
+                "SensorBetriebsartenschalter1_Nr",
+                11307,
+            ),
+            ("Heizung_Wf1", "Heizung_Wf", "SensorDurchfluss1_Nr", 11315),
+            (
+                "Heizung_Heizkreis1",
+                "Heizung_Heizkreis",
+                "Fernzugriff_SensorBAS_Nr",
+                14100,
+            ),
+            (
+                "Heizung_Heizkreis1",
+                "Heizung_Heizkreis",
+                "Fernzugriff_SensorFV_Nr",
+                14101,
+            ),
+            (
+                "Heizung_Heizkreis1",
+                "Heizung_Heizkreis",
+                "Kuehlung_Taupunkt_SensorLuftfeuchtigkeit1_Nr",
+                14102,
+            ),
+        )
+        for root, family, suffix, index in cases:
+            with self.subTest(reference=suffix):
+                name = f"{root}_{suffix}"
+                other = f"{root}_UnreviewedSensor_Nr"
+                setting = SimpleNamespace(
+                    native_slot=(root, family, 1),
+                    expected={name: index, other: index + 1},
+                    actor_references=lambda: (),
+                )
+                for value in (1, 65):
+                    self.assertEqual(
+                        config.observed_function_assignments(
+                            setting, {name: value, other: 2}
+                        ),
+                        (("sensor_reference", name, value),),
+                    )
+                for value in (None, 0, 66, True, "1"):
+                    self.assertEqual(
+                        config.observed_function_assignments(setting, {name: value}),
+                        (),
+                    )
+
     def test_actor_relation_requires_positive_native_role_match(self):
         config = parameters_configuration
         ref = config.ActorReferences("Anlage_Wf1_Aktor1_Nr", 100, ())

@@ -1280,7 +1280,11 @@ def observed_function_assignments(setting, values):
         raw = values.get(name)
         if (
             name.startswith(prefix)
-            and re.search(r"_Sensor(?:[0-9]+|Schalter|Einstrahlung)_?Nr$", name)
+            and re.search(
+                r"_Sensor(?:[0-9]+|Schalter1?|Einstrahlung|Volumenstrom1|"
+                r"Betriebsartenschalter1|Durchfluss1|BAS|FV|Luftfeuchtigkeit1)_?Nr$",
+                name,
+            )
             and type(raw) is int
             and 1 <= raw <= 65
         ):

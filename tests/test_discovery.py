@@ -4050,6 +4050,48 @@ class DiscoveryTests(unittest.TestCase):
 
         values = {node.get("id"): int(node.get("index")) for node in root.iter("value")}
         self.assertEqual(len(values), 15680)
+        # Compare actual projection against independent XML type ancestry.
+        # All slots are static candidates, not an installed controller.
+        configuration = importlib.import_module(f"{PACKAGE}.configuration")
+        types_by_id = {node.get("id"): node for node in root.iter("type")}
+        slots = {}
+        for node in root.iter("value"):
+            name = node.get("id")
+            match = re.match(
+                r"^((Anlage_Wf|Heizung_Wf|Heizung_Heizkreis|Solar_Wf|"
+                r"Solar_Kol|Solar_Sp|Wmz)([0-9]+))_",
+                name,
+            )
+            if not match:
+                continue
+            fields, sensors = slots.setdefault(match.groups(), ({}, set()))
+            fields[name] = values[name]
+            native_type = node.find("type")
+            seen = set()
+            while native_type is not None and native_type.get("id") not in seen:
+                type_id = native_type.get("id")
+                seen.add(type_id)
+                base_type = types_by_id.get(native_type.get("base"))
+                if base_type is None:
+                    if re.fullmatch(r"Sensor\w*Nr", type_id):
+                        sensors.add(name)
+                    break
+                native_type = base_type
+        self.assertEqual(sum(len(sensors) for _, sensors in slots.values()), 612)
+        for (slot, family, number), (fields, sensors) in slots.items():
+            setting = SimpleNamespace(
+                native_slot=(slot, family, int(number)),
+                expected=fields,
+                actor_references=lambda: (),
+            )
+            projected = configuration.observed_function_assignments(
+                setting, dict.fromkeys(fields, 1)
+            )
+            self.assertEqual(
+                {name for kind, name, _ in projected if kind == "sensor_reference"},
+                sensors,
+                slot,
+            )
         ids = sorted(set(values.values()) | {54, 57, 58})
         self.assertEqual(len(ids), 15683)
         # The registered DLL is a distinct build: locate the native hash
