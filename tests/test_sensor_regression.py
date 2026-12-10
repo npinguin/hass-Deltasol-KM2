@@ -1193,7 +1193,12 @@ class TelemetryContinuityTests(unittest.TestCase):
         self.assertIsNone(distinct.disabled_by)
         self.assertNotIn("deltasol", distinct.options)
         referenced = candidates(
-            rows, "entry", known, profile, object(), lambda entity_id: ["automation.use"]
+            rows,
+            "entry",
+            known,
+            profile,
+            object(),
+            lambda entity_id: ["automation.use"],
         )
         self.assertEqual(referenced[0]["references"], ["automation.use"])
         self.assertFalse(referenced[0]["can_disable"])

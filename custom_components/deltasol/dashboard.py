@@ -1873,7 +1873,9 @@ async def ws_engineering(hass, connection, msg):
     {
         vol.Required("type"): "deltasol/dashboard/registry_cleanup",
         vol.Required("entry_id"): str,
-        vol.Required("action"): vol.In(("preview", "hide", "restore", "disable", "enable")),
+        vol.Required("action"): vol.In(
+            ("preview", "hide", "restore", "disable", "enable")
+        ),
         vol.Optional("selection", default={}): {str: str},
     }
 )

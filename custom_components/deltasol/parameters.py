@@ -1328,16 +1328,13 @@ class RelayDiscovery:
             for kind, name, number in stored.get(slot, ()):
                 if type(number) is not int or number <= 0:
                     continue
-                if (
-                    kind == "sensor_reference"
-                    and (
-                        (
-                            name == slot + "_Sensor1_Nr"
-                            and function.get("primary_reference") == number
-                        )
-                        or self.native_sensor_role_applicable(
-                            catalog, slot, function, name, number
-                        )
+                if kind == "sensor_reference" and (
+                    (
+                        name == slot + "_Sensor1_Nr"
+                        and function.get("primary_reference") == number
+                    )
+                    or self.native_sensor_role_applicable(
+                        catalog, slot, function, name, number
                     )
                 ):
                     result.setdefault(slot, set()).add((kind, name, number))
