@@ -21,7 +21,7 @@ from homeassistant.auth.permissions.const import POLICY_CONTROL, POLICY_READ
 from homeassistant.components import frontend, panel_custom, websocket_api
 from homeassistant.components.http import StaticPathConfig
 from homeassistant.config_entries import SIGNAL_CONFIG_ENTRY_CHANGED, ConfigEntryState
-from homeassistant.const import CONF_SCAN_INTERVAL
+from homeassistant.const import CONF_API_KEY, CONF_HOST, CONF_PASSWORD, CONF_PORT, CONF_SCAN_INTERVAL
 from homeassistant.core import Context, callback
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import device_registry as dr
@@ -49,6 +49,7 @@ from .const import (
     CONF_KEEP_CONNECTED,
     CONF_VBUS_COMMAND_ONLY,
     CONF_VBUS_MAX_LOAD,
+    CONF_VBUS_PASSWORD,
     CONF_VBUS_PERFORMANCE,
     DEFAULT_HTTP_MINIMUM_INTERVAL,
     DOMAIN,
@@ -815,6 +816,11 @@ def installation_configuration(entry):
     options = communication_options(entry.options)
     api = entry.runtime_data.coordinator.api
     result = {
+        "gateway_type": (api.product_details or {}).get("name"),
+        "gateway_host": entry.data.get(CONF_HOST),
+        "gateway_port": entry.data.get(CONF_PORT),
+        "http_credentials": bool(entry.data.get(CONF_PASSWORD) or entry.data.get(CONF_API_KEY)),
+        "vbus_credentials": bool(options.get(CONF_VBUS_PASSWORD)),
         "dashboard_option": options.get(CONF_DASHBOARD, False),
         "engineering_option": options.get(CONF_ENGINEERING, False),
         "http_minimum": options.get(

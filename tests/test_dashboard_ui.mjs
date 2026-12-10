@@ -1379,9 +1379,12 @@ test("native subscription is the initial projection owner; a failed explicit lis
 test("installation settings show configured preferences, not device controls",()=>{
   const p=model(true,true);p._hass.language="en";
   p.current().name="KM2 installation";
-  p.current().installation_configuration={dashboard_option:true,engineering_option:false,http_minimum:0,vbus_maximum:20,performance_option:true};
+  p.current().installation_configuration={gateway_type:"KM2",gateway_host:"gateway.local",gateway_port:80,http_credentials:true,vbus_credentials:false,dashboard_option:true,engineering_option:false,http_minimum:0,vbus_maximum:20,performance_option:true};
   const html=p.settingsView();
   assert.ok(html.includes("KM2 installation"));
+  assert.ok(html.includes("gateway.local"));
+  assert.ok(html.includes("HTTP credentials configured"));
+  assert.ok(html.includes("Application preferences"));
   assert.ok(html.includes("Automatic"));
   assert.ok(html.includes("20 %"));
   assert.ok(html.includes("/config/integrations/integration/deltasol"));
@@ -1397,6 +1400,23 @@ test("native discovery hardware inventory is owned by Engineering and rendered o
   assert.ok(!p.objectDetail(asset).includes("Anlage_Wf1"));
   p.tab="engineering";
   assert.ok(!p.engineeringDiscovery(false).includes("Anlage_Wf1"));
-  assert.ok(p.engineeringDiscovery(true).includes("Anlage_Wf1"));
+  assert.ok(!p.engineeringDiscovery(true).includes("Anlage_Wf1"));
+  assert.ok(p.functionalInventory().includes("Anlage_Wf1"));
+  assert.ok(!p.functionalInventory().includes("data-input"));
   assert.ok(!p.engineeringDiscovery(true).includes("data-input"));
+});
+
+
+test("approved Engineering page separates function and assignment evidence from native operations",()=>{
+  const p=model(true,true);p._hass.language="en";p.tab="engineering";
+  const asset=p.current().objects[0];
+  asset.relations=[{kind:"sensor_reference",parameter:"Wmz1_Sensor1_Nr",number:4,resolution:"native_reference_only"}];
+  p.report={configuration_discovery:{parameters:{Mode:{status:"read"}}}};
+  const html=p.engineeringPage();
+  for(const heading of ["Hardware inventory","Functional inventory","Input &amp; output mapping","Native parameter catalogue","Configuration capture &amp; comparison"])assert.ok(html.includes(heading),heading);
+  assert.ok(html.includes("Wmz1_Sensor1_Nr"));
+  assert.ok(!html.includes("data-device-card"));
+  assert.ok(!html.includes("data-input"));
+  assert.ok(!html.includes("data-export"));
+  assert.ok(p.diagnosticsView().includes('data-disclosure="advanced-protocol"'));
 });

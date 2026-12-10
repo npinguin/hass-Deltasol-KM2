@@ -76,6 +76,11 @@ class DashboardTests(unittest.TestCase):
             "CONF_ENGINEERING": "show_engineering",
             "CONF_KEEP_CONNECTED": "keep_connected",
             "CONF_SCAN_INTERVAL": "scan_interval",
+            "CONF_HOST": "host",
+            "CONF_PORT": "port",
+            "CONF_PASSWORD": "password",
+            "CONF_API_KEY": "api_key",
+            "CONF_VBUS_PASSWORD": "vbus_password",
             "CONF_VBUS_COMMAND_ONLY": "vbus_command_only_test",
             "CONF_VBUS_MAX_LOAD": "vbus_maximum_load",
             "CONF_VBUS_PERFORMANCE": "periodic_vbus_performance_test",
@@ -107,7 +112,7 @@ class DashboardTests(unittest.TestCase):
 
     def test_installation_configuration_uses_native_options_without_credentials(self):
         project = self.ns["installation_configuration"]
-        api = SimpleNamespace(dedicated_passive_stream=True)
+        api = SimpleNamespace(dedicated_passive_stream=True, product_details={"name": "KM2"})
         entry = SimpleNamespace(
             options={
                 "enable_dashboard": True,
@@ -116,12 +121,17 @@ class DashboardTests(unittest.TestCase):
                 "vbus_password": "not-exposed",
                 "keep_connected": False,
             },
-            data={"scan_interval": 15, "password": "not-exposed"},
+            data={"scan_interval": 15, "password": "not-exposed", "host": "gateway.local", "port": 80},
             runtime_data=SimpleNamespace(coordinator=SimpleNamespace(api=api)),
         )
         self.assertEqual(
             project(entry),
             {
+                "gateway_type": "KM2",
+                "gateway_host": "gateway.local",
+                "gateway_port": 80,
+                "http_credentials": True,
+                "vbus_credentials": True,
                 "dashboard_option": True,
                 "engineering_option": True,
                 "http_minimum": 15,
