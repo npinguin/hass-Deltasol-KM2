@@ -1324,6 +1324,60 @@ class ParameterTests(unittest.TestCase):
         restored = replace(previous, configuration={}).reconcile(previous)
         self.assertEqual(restored.restoration_read_names(), set(names))
 
+    def test_first_optional_refusal_ends_priority_demand_not_inventory(self):
+        c = parameters_configuration
+        first = c.Setting("Test_A", 100, "A", "switch", True)
+        optional = replace(first, name="Test_B", index=200)
+        profile = replace(parameters.PROFILES[0], settings=(first, optional))
+        self.session.read.return_value = profile.configuration_changeset
+        self.values[first.name] = (100, 1)
+        names = {first.name, optional.name}
+
+        def refuse(address, names, changeset, **kwargs):
+            result = self.observe_parameters(address, names, changeset, **kwargs)
+            for setting in (first, optional):
+                if setting.name in result:
+                    result[setting.name] = parameters.ParameterObservation(
+                        setting.index, None, "read_refused"
+                    )
+            return result
+
+        with patch.object(parameters, "PROFILES", (profile,)):
+            before = self.api.discover(telemetry())
+            uid = next(iter(before.configuration))
+            self.session.read_parameter_observations.side_effect = refuse
+            scoped = self.api.discover(
+                telemetry(),
+                previous=before,
+                scope=parameters.RefreshScope(names=frozenset(names)),
+            ).reconcile(before)
+            self.assertEqual(scoped.property_reasons[optional.name], "read_refused")
+            self.assertEqual(
+                scoped.unresolved_control_reads(before, names), {first.name}
+            )
+            self.assertNotIn(uid, scoped.configuration)
+            self.assertEqual(set(scoped.known_settings), {uid})
+            self.assertNotIn(optional.name, scoped.retry_counts)
+            self.assertEqual(scoped.retry_counts[first.name], 1)
+            # Later ordinary inventory must still discover the optional
+            # property when the controller starts providing its value.
+            self.session.read_parameter_observations.side_effect = (
+                self.observe_parameters
+            )
+            self.values[optional.name] = (200, 1)
+            recovered = self.api.discover(
+                telemetry(),
+                previous=scoped,
+                scope=parameters.RefreshScope(rotate_inventory=True),
+            ).reconcile(scoped)
+            self.assertEqual(
+                {cap.setting.name for cap in recovered.configuration.values()},
+                names,
+            )
+            self.assertNotIn(optional.name, recovered.property_reasons)
+            self.assertFalse(recovered.unresolved_control_reads(scoped, names))
+        self.session.write_verified.assert_not_called()
+
     def test_due_scope_preserves_fairness_and_recent_observations(self):
         now = datetime.now(UTC)
         interval = timedelta(seconds=5)

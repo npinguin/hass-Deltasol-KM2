@@ -1183,6 +1183,10 @@ class RelayDiscovery:
             and stamp != previous.last_observation(uid)[1]
         }
         known = {cap.setting.name for cap in previous.known_settings.values()}
+        # An explicit refusal of a never-observed optional property settles
+        # this attempt, not its applicability. Leave it unavailable and in
+        # normal inventory rotation. Only known controls require urgent
+        # refusal recovery (with the existing bounded suspension).
         return {
             name
             for name in set(names) - observed
@@ -1191,11 +1195,7 @@ class RelayDiscovery:
             and (
                 name in known
                 or self.property_reasons.get(name)
-                in (
-                    "parameter_unavailable",
-                    "read_refused",
-                    "requirements_not_confirmed",
-                )
+                in ("parameter_unavailable", "requirements_not_confirmed")
             )
         }
 
