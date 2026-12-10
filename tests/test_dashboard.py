@@ -64,6 +64,7 @@ class DashboardTests(unittest.TestCase):
             "visible_native_device",
             "dashboard_aggregate_device",
             "native_reference_sources",
+            "weekly_reference_sources",
         }
         cls.ns = {
             "ConfigEntryState": SimpleNamespace(LOADED="loaded"),
@@ -633,7 +634,9 @@ class DashboardTests(unittest.TestCase):
             old,
         )
 
-    def test_native_sensor_references_link_only_exact_measurement_and_visible_owner(self):
+    def test_native_sensor_references_link_only_exact_measurement_and_visible_owner(
+        self,
+    ):
         project = self.ns["native_reference_sources"]
         controller = configuration.DeviceIdentity(0, 0x7112, "Controller", "gateway")
         profile = parameters.PROFILES[0]
@@ -662,9 +665,7 @@ class DashboardTests(unittest.TestCase):
         catalog = SimpleNamespace(
             matches=lambda *_: True,
             by_name={
-                "temperature": SimpleNamespace(
-                    metadata={"type_chain": ["SensorNr"]}
-                ),
+                "temperature": SimpleNamespace(metadata={"type_chain": ["SensorNr"]}),
                 "flow": SimpleNamespace(
                     metadata={"type_chain": ["SensorVolumenstromNr"]}
                 ),
@@ -701,6 +702,32 @@ class DashboardTests(unittest.TestCase):
             project(observations, snapshot, catalog, {})[observations[1]],
         )
         self.assertEqual(project(observations, snapshot, None, sources), {})
+
+    def test_weekly_reference_source_is_controller_local_and_readable(self):
+        project = self.ns["weekly_reference_sources"]
+        relation = ("weekly_reference", "native_timer", 2)
+        asset = {"physical_owner": "controller"}
+        program = {
+            "id": "weekly",
+            "physical_owner": "controller",
+            "object_kind": "weekly_program",
+            "object_number": 2,
+            "capabilities": [{"schedule": True, "availability": "available"}],
+        }
+        other = {**program, "physical_owner": "other", "id": "other_weekly"}
+        self.assertEqual(
+            project(asset, [program, other], (relation,)),
+            {relation: {"source_object": "weekly"}},
+        )
+        self.assertEqual(project(asset, [other], (relation,)), {})
+        self.assertEqual(
+            project(asset, [program, {**program, "id": "duplicate"}], (relation,)),
+            {},
+        )
+        self.assertEqual(
+            project(asset, [{**program, "capabilities": []}], (relation,)), {}
+        )
+        self.assertEqual(project({"physical_owner": None}, [program], (relation,)), {})
 
     def test_aggregate_packet_does_not_create_an_unobserved_module(self):
         project = self.ns["dashboard_aggregate_device"]

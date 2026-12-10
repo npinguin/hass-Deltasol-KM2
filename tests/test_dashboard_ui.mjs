@@ -1311,3 +1311,25 @@ test("native function type uses native instance number rather than allocation sl
   p.showInactive=true;
   assert.equal(p.visibleObject(asset),true);
 });
+
+
+test("native sensor and analog links show only exact readable source values",()=>{
+  const p=model(true,true),asset=p.current().objects[0];
+  const source={id:"em",name:"EM1",capabilities:[
+    {entity_id:"sensor.input",name:"Native input",kind:"sensor",depth:"status",section:"overview"},
+    {entity_id:"sensor.other",name:"Unrelated input",kind:"sensor",depth:"status",section:"overview"}
+  ]};
+  p.current().objects.push(source);
+  p._hass.states["sensor.input"]={state:"47.2",attributes:{unit_of_measurement:"°C"}};
+  p._hass.states["sensor.other"]={state:"99",attributes:{unit_of_measurement:"°C"}};
+  asset.relations=[{kind:"sensor_reference",number:22,source_slot:"M1/S1",source_port:"input/S1",source_object:source.id,source_entity:"sensor.input",resolution:"linked"}];
+  const html=p.relationView(asset);
+  assert.ok(html.includes("M1/S1"));
+  assert.ok(html.includes("47.2"));
+  assert.ok(html.includes('data-source-object="em"'));
+  assert.ok(!html.includes("Unrelated input"));
+  assert.ok(!html.includes('data-input="sensor.input"'));
+  assert.ok(!p.relationView(asset,asset.relations,false,false).includes("47.2"));
+  asset.relations[0].resolution="last_known";
+  assert.ok(!p.relationView(asset).includes("47.2"));
+});

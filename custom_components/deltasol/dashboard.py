@@ -429,6 +429,31 @@ def native_reference_sources(observations, snapshot, catalog, semantic_sources):
     return result
 
 
+def weekly_reference_sources(asset, objects, observations):
+    """Reuse the exact controller-local weekly program and readable day rows."""
+    owner = asset.get("physical_owner")
+    if owner is None:
+        return {}
+    result = {}
+    for kind, name, number in observations:
+        if kind != "weekly_reference":
+            continue
+        matches = [
+            program
+            for program in objects
+            if program["physical_owner"] == owner
+            and program["object_kind"] == "weekly_program"
+            and program["object_number"] == number
+            and any(
+                row["schedule"] and row["availability"] == "available"
+                for row in program["capabilities"]
+            )
+        ]
+        if len(matches) == 1:
+            result[(kind, name, number)] = {"source_object": matches[0]["id"]}
+    return result
+
+
 def relay_output_sources(relays, inventory, visible_devices):
     """Map exact native relay layouts to readable, currently observed devices."""
     result = {}
@@ -617,9 +642,7 @@ def canonical_dashboard_device(
     return next(iter(targets.values())) if len(targets) == 1 else device
 
 
-def dashboard_aggregate_device(
-    routes, profile, controller, inventory, visible_targets
-):
+def dashboard_aggregate_device(routes, profile, controller, inventory, visible_targets):
     """An aggregate packet is a transport source, not a physical module.
 
     Retain unobserved module fields on the readable controller's technical
@@ -1041,8 +1064,7 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
                     telemetry.observed_inventory,
                     visible_targets,
                 )
-                if row.entity_id.startswith("sensor.")
-                and presence == {"not_observed"}
+                if row.entity_id.startswith("sensor.") and presence == {"not_observed"}
                 else None
             )
             if aggregate is not None:
@@ -1118,13 +1140,27 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
                     )
             confirmed = bool(cap and availability == "available")
             if confirmed:
-                assignments.setdefault(device.id, set()).update(
-                    cap.assignment_observations
-                )
+                relations = assignments.setdefault(device.id, set())
+                relations.update(cap.assignment_observations)
+                if setting.timer_reference and cap.program_reference:
+                    relations.add(
+                        (
+                            "weekly_reference",
+                            setting.timer_reference.name,
+                            cap.program_reference,
+                        )
+                    )
             elif setting and known:
-                retained_assignments.setdefault(device.id, set()).update(
-                    known.assignment_observations
-                )
+                retained = retained_assignments.setdefault(device.id, set())
+                retained.update(known.assignment_observations)
+                if setting.timer_reference and known.program_reference:
+                    retained.add(
+                        (
+                            "weekly_reference",
+                            setting.timer_reference.name,
+                            known.program_reference,
+                        )
+                    )
             if kind:
                 asset["category"] = "logical"
                 if setting.native_slot:
@@ -1310,12 +1346,19 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
             )
             asset.pop("native_present", None)
             inherit_object_section(asset)
+        for asset in objects.values():
+            current_assignments = assignments.get(asset["id"], ())
             asset["relations"] = project_assignments(
-                assignments.get(asset["id"], ()),
+                current_assignments,
                 output_sources,
                 engineering,
                 retained_assignments.get(asset["id"], ()),
-                reference_sources,
+                {
+                    **reference_sources,
+                    **weekly_reference_sources(
+                        asset, objects.values(), current_assignments
+                    ),
+                },
             )
         capture = entry.runtime_data.capture if engineering else None
         if objects:

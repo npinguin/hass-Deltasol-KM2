@@ -863,7 +863,7 @@ const NETWORK_COPY = {
   de:{devices:"Geräte & Funktionen",network:"Netzwerkübersicht",physical_devices:"Physische Geräte",logical_functions:"Logische Funktionen",gateway:"Kommunikationsgateway",physical_owner:"Zugehöriger Regler",show_inactive:"Inaktive anzeigen",show_unresolved:"Unbestätigte anzeigen",network_active:"Aktiv",network_inactive:"Inaktiv",network_unresolved:"Unbestätigt",technical_information:"Technische Informationen",rename:"Umbenennen",user_name:"Benutzerdefinierter Name",serial_number:"Seriennummer",search_objects:"Geräte und Funktionen suchen",rename_confirmed:"Name gespeichert",rename_failed:"Name konnte nicht gespeichert werden",owner_unknown:"Zugehörigkeit nicht bestätigt"},
   it:{devices:"Dispositivi e funzioni",network:"Panoramica di rete",physical_devices:"Dispositivi fisici",logical_functions:"Funzioni logiche",gateway:"Gateway di comunicazione",physical_owner:"Regolatore proprietario",show_inactive:"Mostra inattivi",show_unresolved:"Mostra non confermati",network_active:"Attivo",network_inactive:"Inattivo",network_unresolved:"Non confermato",technical_information:"Informazioni tecniche",rename:"Rinomina",user_name:"Nome personalizzato",serial_number:"Numero di serie",search_objects:"Cerca dispositivi e funzioni",rename_confirmed:"Nome salvato",rename_failed:"Impossibile salvare il nome",owner_unknown:"Proprietario non confermato"}
 };
-const NATIVE_SLOT_COPY={en:{native_slot:"slot"},nl:{native_slot:"slot"},fr:{native_slot:"emplacement"},de:{native_slot:"Platz"},it:{native_slot:"slot"}};
+const NATIVE_SLOT_COPY={en:{native_slot:"slot",weekly_reference:"Weekly program",unassigned_reference:"Unassigned"},nl:{native_slot:"slot",weekly_reference:"Weekprogramma",unassigned_reference:"Niet toegewezen"},fr:{native_slot:"emplacement",weekly_reference:"Programme hebdomadaire",unassigned_reference:"Non attribué"},de:{native_slot:"Platz",weekly_reference:"Wochenprogramm",unassigned_reference:"Nicht zugeordnet"},it:{native_slot:"slot",weekly_reference:"Programma settimanale",unassigned_reference:"Non assegnato"}};
 const NATIVE_FUNCTION_TYPES={
   en:{"Frei":"Free slot","Parallelrelais":"Parallel relay","Mischer":"Mixer","Boilerladung":"Zone loading","Fehlerrelais":"Error relay","Waermeaustausch":"Heat exchange","Feststoffkessel":"Solid-fuel heating","ZirkulationDeprecated":"Circulation","Ruecklaufanhebung":"Return temperature boost","Funktionsblock":"Function block","Strahlungsschalter":"Irradiation switch","RLBeimischung":"Return mixing","Volumenstromueberwachung":"Flow monitoring","ThDesinfektion":"Thermal disinfection","ThBwErwaermung":"DHW heating","BwVorerwaermung":"DHW preheating","Zirkulation":"Circulation","Intern":"Heating circuit","Roehrenkollektor":"Tube collector","Bypass":"Bypass","CsBypass":"CS bypass","Zieltemperatur":"Target temperature","Frostschutz":"Frost protection","NhUnterdrueckung":"Supplementary heating suppression","Bereitschaft":"Standby","ExtWT":"External heat exchanger","Drainback":"Drainback","Zwillingspumpe":"Twin pump","Ueberwaerme":"Excess heat dissipation","Druckueberwachung":"Pressure monitoring","Wmz":"Heat meter","Impulszaehler":"Impulse counter"},
   nl:{"Frei":"Vrij slot","Parallelrelais":"Parallelrelais","Mischer":"Mengklep","Boilerladung":"Zonelading","Fehlerrelais":"Storingsrelais","Waermeaustausch":"Warmtewisseling","Feststoffkessel":"Vastebrandstofverwarming","ZirkulationDeprecated":"Circulatie","Ruecklaufanhebung":"Retourtemperatuurverhoging","Funktionsblock":"Functieblok","Strahlungsschalter":"Instralingsschakelaar","RLBeimischung":"Retourmenging","Volumenstromueberwachung":"Debietbewaking","ThDesinfektion":"Thermische desinfectie","ThBwErwaermung":"Warmwaterverwarming","BwVorerwaermung":"Warmwatervoorverwarming","Zirkulation":"Circulatie","Intern":"Verwarmingscircuit","Roehrenkollektor":"Buiscollector","Bypass":"Bypass","CsBypass":"CS-bypass","Zieltemperatur":"Doeltemperatuur","Frostschutz":"Vorstbeveiliging","NhUnterdrueckung":"Onderdrukking bijverwarming","Bereitschaft":"Stand-by","ExtWT":"Externe warmtewisselaar","Drainback":"Drainback","Zwillingspumpe":"Dubbele pomp","Ueberwaerme":"Overwarmteafvoer","Druckueberwachung":"Drukbewaking","Wmz":"Warmtemeter","Impulszaehler":"Pulsteller"},
@@ -1555,16 +1555,19 @@ class ResolDashboard extends HTMLElement {
       }).join("")+'</section>';
     }).join("")+'</div>';
   }
-  relationView(asset,relations=asset.relations||[],wrapped=true,includeOutputs=true){
+  relationView(asset,relations=asset.relations||[],wrapped=true,includeReadback=true){
     if(!relations.length)return "";
     const displayed=new Set(asset.capabilities.map(row=>row.entity_id));
     const content=relations.map(rel=>{
       const source=rel.resolution==="linked"?this.current()?.objects.find(item=>item.id===rel.source_object):null;
-      const linked=includeOutputs&&source&&rel.resolution==="linked"&&rel.source_output_number!=null?source.capabilities.filter(row=>row.section==="outputs"&&row.output_number===rel.source_output_number&&!displayed.has(row.entity_id)):[];
+      const linked=includeReadback&&source&&rel.resolution==="linked"&&rel.source_output_number!=null?source.capabilities.filter(row=>row.section==="outputs"&&row.output_number===rel.source_output_number&&!displayed.has(row.entity_id)):[];
+      const measurement=includeReadback&&source&&rel.source_entity?source.capabilities.find(row=>row.entity_id===rel.source_entity&&!displayed.has(row.entity_id)):null;
       for(const row of linked)displayed.add(row.entity_id);
-      const description=rel.resolution==="last_known"?this.t("last_known"):rel.resolution==="ambiguous"?this.t("network_unresolved"):source?this.objectTitle(source):this.t("native_reference_only");
+      if(measurement)displayed.add(measurement.entity_id);
+      const description=rel.resolution==="last_known"?this.t("last_known"):rel.resolution==="ambiguous"?this.t("network_unresolved"):rel.resolution==="unassigned"?this.t("unassigned_reference"):source?this.objectTitle(source):this.t("native_reference_only");
       const reference=rel.candidate_numbers?.join(" / ")||rel.number;
-      return '<div class="line"><div class="grow"><strong>'+escape(this.t(rel.kind))+' '+escape(reference)+'</strong><div class="muted">'+escape(description)+'</div>'+(this.tab==="engineering"&&rel.parameter?'<small>'+escape(rel.parameter)+'</small>':"")+'</div>'+(source&&source.id!==asset.id?'<button data-source-object="'+escape(source.id)+'">'+escape(this.t("open_source"))+'</button>':"")+'</div>'+(linked.length?this.outputRows(linked,this.object===asset.id):"");
+      const nativeSource=[rel.source_slot,rel.source_port].filter(Boolean).join(" · ");
+      return '<div class="line"><div class="grow"><strong>'+escape(this.t(rel.kind))+' '+escape(reference)+'</strong><div class="muted">'+escape([description,nativeSource].filter(Boolean).join(" · "))+'</div>'+(this.tab==="engineering"&&rel.parameter?'<small>'+escape(rel.parameter)+'</small>':"")+'</div>'+(source&&source.id!==asset.id?'<button data-source-object="'+escape(source.id)+'">'+escape(this.t("open_source"))+'</button>':"")+'</div>'+(linked.length?this.outputRows(linked,this.object===asset.id):"")+(measurement?this.detail(measurement,false):"");
     }).join("");
     return wrapped?'<section class="object-group"><h3>'+escape(this.t("relations"))+'</h3>'+content+'</section>':content;
   }
@@ -1576,13 +1579,13 @@ class ResolDashboard extends HTMLElement {
     const byPriority=(a,b)=>(b.priority||0)-(a.priority||0)||String(a.name).localeCompare(String(b.name));
     const rows=this.visibleRows(asset,"devices");
     const outputs=rows.filter(row=>row.section==="outputs"&&row.output_number!=null);
-    const ordinary=rows.filter(row=>!outputs.includes(row));
+    const ordinary=rows.filter(row=>!outputs.includes(row)&&!row.transport_only);
     const measurements=ordinary.filter(row=>row.depth==="status"&&row.role!=="configured_activity").sort(byPriority);
     const preferences=ordinary.filter(row=>row.depth==="settings"&&!row.schedule&&row.role!=="configured_activity").sort(byPriority);
     const operation=ordinary.filter(row=>!measurements.includes(row)&&!preferences.includes(row)&&!row.schedule).sort(byPriority);
     const relations=asset.relations||[];
     const inputs=relations.filter(row=>row.kind==="sensor_reference");
-    const linkedOutputs=relations.filter(row=>row.kind!=="sensor_reference");
+    const linkedOutputs=relations.filter(row=>row.kind!=="sensor_reference"&&row.kind!=="weekly_reference");
     const measured=measurements.length?'<div class="function-measurements">'+measurements.map(row=>this.detail(row,false)).join("")+'</div>':'<p class="subtle-note">'+escape(this.t("unconfirmed"))+'</p>';
     // A linked output can be shown in its physical card and in several
     // logical cards, but the selected visible object owns its inline editor.
@@ -1595,7 +1598,7 @@ class ResolDashboard extends HTMLElement {
     const owner=this.current()?.objects.find(item=>item.id===asset.physical_owner);
     const ownership=this.category(asset)==="logical"?'<div class="line"><span>'+escape(this.t("physical_owner"))+'</span>'+(owner?'<button data-source-object="'+escape(owner.id)+'">'+escape(this.objectTitle(owner))+'</button>':escape(this.t("owner_unknown")))+'</div>':"";
     const references=ownership+this.relationView(asset,relations,false,false);
-    const technical='<div class="line"><span>'+escape(this.nativeTitle(asset))+'</span><span>'+escape(this.t(this.networkStatus(asset)==="unavailable"?"unavailable":"network_"+this.networkStatus(asset)))+'</span></div>'+(asset.native_serial?'<div class="line"><span>'+escape(this.t("serial_number"))+'</span><span>'+escape(asset.native_serial)+'</span></div>':"")+asset.capabilities.filter(row=>row.depth==="engineering"&&row.role!=="configuration_discovery").map(row=>this.detail(row,false)).join("");
+    const technical='<div class="line"><span>'+escape(this.nativeTitle(asset))+'</span><span>'+escape(this.t(this.networkStatus(asset)==="unavailable"?"unavailable":"network_"+this.networkStatus(asset)))+'</span></div>'+(asset.native_serial?'<div class="line"><span>'+escape(this.t("serial_number"))+'</span><span>'+escape(asset.native_serial)+'</span></div>':"")+asset.capabilities.filter(row=>row.transport_only||row.depth==="engineering"&&row.role!=="configuration_discovery").map(row=>this.detail(row,false)).join("");
     return this.objectSection(asset,"measurements",measured+this.relationView(asset,inputs,false),true)
       +this.objectSection(asset,"outputs_operation",operated+this.relationView(asset,linkedOutputs,false),true)
       +this.objectSection(asset,"configuration",configured,true,"function-configuration")
