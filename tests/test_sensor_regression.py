@@ -1042,6 +1042,7 @@ class TelemetryContinuityTests(unittest.TestCase):
             "reconcile_sensor_presentation",
             "module_command_field",
             "command_registry_candidates",
+            "apply_command_registry_cleanup",
         }
         ns = {
             "DOMAIN": "deltasol",
@@ -1131,6 +1132,7 @@ class TelemetryContinuityTests(unittest.TestCase):
             [
                 {
                     "entity_id": distinct.entity_id,
+                    "unique_id": distinct.unique_id,
                     "name": distinct.original_name,
                     "action": "hide",
                     "reason": "transport_only",
@@ -1151,6 +1153,42 @@ class TelemetryContinuityTests(unittest.TestCase):
         )
         distinct.hidden_by = None
         distinct.options.pop("deltasol")
+        registry.async_get = lambda entity_id: next(
+            (item for item in rows if item.entity_id == entity_id), None
+        )
+        cleanup = ns["apply_command_registry_cleanup"]
+        selection = {distinct.entity_id: distinct.unique_id}
+        with self.assertRaises(ValueError):
+            cleanup(
+                registry,
+                candidates(rows, "entry", known, profile, object()),
+                {**selection, foreign.entity_id: foreign.unique_id},
+                "hide",
+            )
+        self.assertIsNone(distinct.hidden_by)
+        cleanup(
+            registry,
+            candidates(rows, "entry", known, profile, object()),
+            selection,
+            "hide",
+        )
+        self.assertEqual(distinct.hidden_by, "integration")
+        with self.assertRaises(ValueError):
+            cleanup(
+                registry,
+                candidates(rows, "entry", known, profile, object()),
+                selection,
+                "hide",
+            )
+        cleanup(
+            registry,
+            candidates(rows, "entry", known, profile, object()),
+            selection,
+            "restore",
+        )
+        self.assertIsNone(distinct.hidden_by)
+        self.assertIsNone(distinct.disabled_by)
+        self.assertNotIn("deltasol", distinct.options)
         groups = group_rows(rows, "entry", known, equivalent)
         combined = next(group for group in groups if len(group) == 4)
         self.assertIs(select(combined), primary)

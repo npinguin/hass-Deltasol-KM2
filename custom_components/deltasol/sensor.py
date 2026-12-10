@@ -150,12 +150,41 @@ def command_registry_candidates(rows, entry_id, current, profile, controller):
         candidates.append(
             {
                 "entity_id": row.entity_id,
+                "unique_id": row.unique_id,
                 "name": row.name or row.original_name or row.entity_id,
                 "action": action,
                 "reason": reason,
             }
         )
     return sorted(candidates, key=lambda row: row["entity_id"])
+
+
+def apply_command_registry_cleanup(registry, candidates, selection, action):
+    """Apply reviewed visibility only; never disable, delete or actuate."""
+    eligible = {
+        row["entity_id"]: row["unique_id"]
+        for row in candidates
+        if row["action"] == action
+    }
+    if (
+        action not in ("hide", "restore")
+        or not selection
+        or any(eligible.get(entity_id) != uid for entity_id, uid in selection.items())
+    ):
+        raise ValueError("Registry cleanup selection changed; preview again")
+    rows = [registry.async_get(entity_id) for entity_id in selection]
+    if any(row is None or row.unique_id != selection[row.entity_id] for row in rows):
+        raise ValueError("Registry identity changed; preview again")
+    for row in rows:
+        options = dict(row.options.get(DOMAIN, {}))
+        if action == "hide":
+            options["command_cleanup_hidden"] = True
+            hidden = er.RegistryEntryHider.INTEGRATION
+        else:
+            options.pop("command_cleanup_hidden", None)
+            hidden = None
+        registry.async_update_entity(row.entity_id, hidden_by=hidden)
+        registry.async_update_entity_options(row.entity_id, DOMAIN, options or None)
 
 
 def canonical_sensor_groups(rows, entry_id, known, equivalent_groups):

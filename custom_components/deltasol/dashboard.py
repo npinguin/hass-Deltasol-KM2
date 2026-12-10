@@ -77,8 +77,10 @@ from .parameters import (
     native_reference_sources,
 )
 from .sensor import (
+    apply_command_registry_cleanup,
     canonical_sensor_groups,
     canonical_sensor_primary,
+    command_registry_candidates,
     registered_sensor_ids,
 )
 from .vbus import ERROR_CODES, VBusError
@@ -1843,6 +1845,50 @@ async def ws_engineering(hass, connection, msg):
 @websocket_api.require_admin
 @websocket_api.websocket_command(
     {
+        vol.Required("type"): "deltasol/dashboard/registry_cleanup",
+        vol.Required("entry_id"): str,
+        vol.Required("action"): vol.In(("preview", "hide", "restore")),
+        vol.Optional("selection", default={}): {str: str},
+    }
+)
+@websocket_api.async_response
+async def ws_registry_cleanup(hass, connection, msg):
+    """Review current scoped packet evidence before native registry visibility edits."""
+    entry = hass.config_entries.async_get_entry(msg["entry_id"])
+    if not engineering_enabled(entry, connection.user):
+        connection.send_error(msg["id"], "not_allowed", "Engineering is not enabled")
+        return
+    telemetry = entry.runtime_data.coordinator
+    current = telemetry.data or {} if telemetry.last_update_success else {}
+    profile, controller = find_profile(telemetry.observed_inventory if current else {})
+    if not current or profile is None or controller is None:
+        connection.send_error(msg["id"], "not_available", "Current controller unverified")
+        return
+    registry = er.async_get(hass)
+
+    def candidates():
+        return command_registry_candidates(
+            er.async_entries_for_config_entry(registry, entry.entry_id),
+            entry.entry_id,
+            current,
+            profile,
+            controller,
+        )
+
+    if msg["action"] != "preview":
+        try:
+            apply_command_registry_cleanup(
+                registry, candidates(), msg["selection"], msg["action"]
+            )
+        except ValueError as error:
+            connection.send_error(msg["id"], "review_required", str(error))
+            return
+    connection.send_result(msg["id"], {"candidates": candidates()})
+
+
+@websocket_api.require_admin
+@websocket_api.websocket_command(
+    {
         vol.Required("type"): "deltasol/dashboard/backup",
         vol.Required("entry_id"): str,
         vol.Optional("native_set"): vol.All(str, vol.Length(max=MAX_SET_SIZE)),
@@ -2410,6 +2456,7 @@ async def async_setup_dashboard(hass, entry_id):
             websocket_api.async_register_command(hass, ws_dashboard_list)
             websocket_api.async_register_command(hass, ws_dashboard_subscribe)
             websocket_api.async_register_command(hass, ws_engineering)
+            websocket_api.async_register_command(hass, ws_registry_cleanup)
             websocket_api.async_register_command(hass, ws_backup)
             websocket_api.async_register_command(hass, ws_protocol_test)
             websocket_api.async_register_command(hass, ws_action)
