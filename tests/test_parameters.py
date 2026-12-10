@@ -14022,7 +14022,10 @@ class NativeFunctionInventoryTests(unittest.TestCase):
             selector_hints=hints,
             selector_total=len(hints),
         )
-        for raw, excluded in ((1, references[0]), (2, references[1])):
+        for raw, excluded in (
+            (1, {references[0].name}),
+            (2, {references[1].name, references[4].name}),
+        ):
             with self.subTest(raw=raw):
                 current = replace(
                     snapshot,
@@ -14033,7 +14036,7 @@ class NativeFunctionInventoryTests(unittest.TestCase):
                         ),
                     },
                 )
-                expected = {row.name for row in references} - {excluded.name}
+                expected = {row.name for row in references} - excluded
                 planned = dict(
                     parameters.reference_selector_layout(
                         layout, vendor, current.selector_hints, profile=profile

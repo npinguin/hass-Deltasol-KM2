@@ -517,7 +517,7 @@ class Catalog:
         result = {}
         for name, row in fields.items():
             menus = row[1].metadata.get("menu_refs", ())
-            # Conditional, common and unclassified references remain candidates.
+            # Selected conditional, common and unclassified fields stay eligible.
             # Menu membership is not proof of an applicable physical assignment.
             if menus and all(ref.get("menu") in other_menus for ref in menus):
                 continue
