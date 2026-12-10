@@ -31,7 +31,7 @@ from .bx_plus import (
     native_menu_review_reason,
     weekly_settings_for,
 )
-from .catalog import Catalog, CatalogError, decoded_value
+from .catalog import Catalog, CatalogError, decoded_value, ordinal_options
 from .configuration import (
     ActorReferences,
     ConfigurationCapability,
@@ -1010,6 +1010,60 @@ class RelayDiscovery:
             "pending": self.selector_total - attempted,
         }
 
+    def native_functions(self, catalog):
+        """Project the existing read rotation, never restored hints as live."""
+        if (
+            not isinstance(catalog, Catalog)
+            or self.controller is None
+            or not catalog.matches(self.controller.address, self.changeset)
+        ):
+            return {}
+
+        def observed(definition):
+            if definition is None or definition.name in self.cached_selectors:
+                return None
+            row = self.selector_hints.get(definition.name)
+            if (
+                row is not None
+                and row.status == "read"
+                and row.index == definition.index
+                and type(row.value) is int
+            ):
+                return row.value
+            return None
+
+        functions = {}
+        for name, (slot, family, selector) in catalog.function_selectors.items():
+            fields = catalog.function_inventory_fields[name]
+            raw_type = observed(fields.get("type"))
+            kind = ordinal_options(selector).get(raw_type)
+            status = (
+                "unknown"
+                if kind is None
+                else "unused"
+                if kind == "Frei"
+                else "configured"
+            )
+            number = observed(fields.get("number"))
+            mode = observed(fields.get("activity"))
+            functions[name] = {
+                "slot": slot,
+                "family": family,
+                "type": kind,
+                "status": status,
+                "number": (
+                    number
+                    if status == "configured" and number is not None and 1 <= number <= 127
+                    else None
+                ),
+                "activity_mode": (
+                    {0: "disabled", 1: "enabled", 2: "switch_controlled"}.get(mode)
+                    if status == "configured"
+                    else None
+                ),
+            }
+        return functions
+
     @property
     def known_relays(self):
         """Previously positive inventory, including unavailable entities."""
@@ -1350,7 +1404,7 @@ class RelayDiscovery:
         contracts = {}
         settings_contracts = tuple(profile.settings_for(changeset, catalog))
         if catalog is not None and changeset == profile.configuration_changeset:
-            layout = dict(selector_layout(profile, settings_contracts))
+            layout = dict(selector_layout(profile, settings_contracts, catalog))
             cached = stored.get("selectors")
             if isinstance(cached, dict):
                 for name, row in cached.items():
@@ -1915,7 +1969,7 @@ def read_hardware_registry(
     return result
 
 
-def selector_layout(profile, contracts):
+def selector_layout(profile, contracts, catalog=None):
     """Use one exact selector contract for rotation and checkpoint restoration."""
     selectors = sorted(
         {
@@ -1933,6 +1987,20 @@ def selector_layout(profile, contracts):
                 key=lambda item: item[1],
             )
         )
+    if isinstance(catalog, Catalog) and catalog.matches(
+        profile.address, profile.configuration_changeset
+    ):
+        # Keep the existing bootstrap order and bounded rotation. Extend it
+        # only with exact catalogue metadata; never require a writable entity.
+        known = set(selectors)
+        for role in ("type", "number", "activity"):
+            for fields in catalog.function_inventory_fields.values():
+                definition = fields.get(role)
+                if definition is not None:
+                    pair = (definition.name, definition.index)
+                    if pair not in known:
+                        selectors.append(pair)
+                        known.add(pair)
     return selectors
 
 
@@ -4278,7 +4346,7 @@ class RelayParameters:
             # installer change is discovered without a new 12,812-item scan.
             cached_selectors = frozenset()
             if catalog is not None:
-                selectors = selector_layout(profile, contracts)
+                selectors = selector_layout(profile, contracts, catalog)
                 if (
                     previous is not None
                     and previous.controller == controller

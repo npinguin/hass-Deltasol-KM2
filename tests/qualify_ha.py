@@ -6949,13 +6949,18 @@ async def native_dashboard_hqm_owner(hass, registry, entry):
     )
     assert any(row["role"] == "relay_mode" for row in controller["capabilities"])
     assert any(row["entity_id"] == activity for row in meter["capabilities"])
-    assert sum(
-        row["entity_id"] == activity
-        for asset in assets.values()
-        for row in asset["capabilities"]
-    ) == 1
+    assert (
+        sum(
+            row["entity_id"] == activity
+            for asset in assets.values()
+            for row in asset["capabilities"]
+        )
+        == 1
+    )
     assert registry.async_get(activity).device_id == activity_device
-    print("NATIVE_CONTRACT physical controller and unique HQM projection PASS", flush=True)
+    print(
+        "NATIVE_CONTRACT physical controller and unique HQM projection PASS", flush=True
+    )
 
 
 async def native_pump_dependencies(hass, registry, *, restore=False):

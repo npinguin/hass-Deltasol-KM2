@@ -17,7 +17,6 @@ from .catalog import (
     configuration_evidence,
     decoded_value,
     explicit_options,
-    function_selector,
     is_sensitive,
     ordinal_options,
 )
@@ -2166,12 +2165,7 @@ class ConfigurationCapture:
     @cached_property
     def function_slots(self):
         """Index catalogue-defined slots and their members once per capture."""
-        slots = {}
-        for definition in self.catalog.definitions:
-            selector = function_selector(definition)
-            if selector:
-                name, slot, family = selector
-                slots[name] = (slot, family, definition)
+        slots = dict(self.catalog.function_selectors)
         system = self.catalog.by_name.get("Solar_SystemId")
         if (
             self.catalog.matches(self.controller.address, self.changeset)

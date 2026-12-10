@@ -426,6 +426,44 @@ class Catalog:
         )
 
     @cached_property
+    def function_selectors(self):
+        """One static catalogue index of typed native function slots."""
+        result = {}
+        for definition in self.definitions:
+            if selector := function_selector(definition):
+                name, slot, family = selector
+                result[name] = (slot, family, definition)
+        return result
+
+    @cached_property
+    def function_inventory_fields(self):
+        """Exact stored Type/Nr/activity fields, not observed installation state."""
+        result = {}
+        for name, (_, _, selector) in self.function_selectors.items():
+            fields = (
+                ("type", selector, None),
+                ("number", self.by_name.get(name + "_Nr"), "Number"),
+                (
+                    "activity",
+                    self.by_name.get(name + "_Aktiviert_Modus"),
+                    "ActivityMode",
+                ),
+            )
+            result[name] = {
+                role: definition
+                for role, definition, native_type in fields
+                if definition is not None
+                and definition.name in self.exact_index_names
+                and definition.index not in self.sensitive_indices
+                and definition.metadata.get("rpt_storage") == "preferences"
+                and (
+                    native_type is None
+                    or native_type in definition.metadata.get("type_chain", ())
+                )
+            }
+        return result
+
+    @cached_property
     def zero_hash_names(self):
         """BX Plus native table classification, independently checked in tests."""
         if (
