@@ -6907,6 +6907,57 @@ async def native_hqm_dependencies(hass, registry, *, restore=False):
     print("NATIVE_CONTRACT DS-PAR HQM dependency completion PASS", flush=True)
 
 
+async def native_dashboard_hqm_owner(hass, registry, entry):
+    """Field regression: a meter activity never consumes its controller card."""
+    from homeassistant.auth.const import GROUP_ID_ADMIN
+
+    from custom_components.deltasol import dashboard
+
+    # Exact predecessor qualification uses the original published contract.
+    if not hasattr(dashboard, "dashboard_meter_device") or not dashboard.enabled(entry):
+        return
+    activity = registry.async_get_entity_id(
+        "select", "deltasol", "isolated-gateway_7112_Wmz1_Aktiviert_Modus_configuration"
+    )
+    meter_sensor = registry.async_get_entity_id(
+        "sensor", "deltasol", f"isolated-gateway_{HQM_SENSOR_UID}"
+    )
+    controller_sensor = registry.async_get_entity_id(
+        "sensor", "deltasol", f"isolated-gateway_{SENSOR_UID}"
+    )
+    assert activity and meter_sensor and controller_sensor
+    controller_id = registry.async_get(controller_sensor).device_id
+    meter_id = registry.async_get(meter_sensor).device_id
+    activity_device = registry.async_get(activity).device_id
+    assert controller_id != meter_id
+    user = await hass.auth.async_create_user(
+        "HQM ownership qualification", group_ids=[GROUP_ID_ADMIN]
+    )
+    view = next(
+        item
+        for item in dashboard.dashboard_objects(hass, user)
+        if item["id"] == entry.entry_id
+    )
+    assets = {asset["id"]: asset for asset in view["objects"]}
+    controller, meter = assets[controller_id], assets[meter_id]
+    assert controller["category"] == "physical"
+    assert meter["category"] == "logical"
+    assert meter["object_kind"] == "meter"
+    assert meter["physical_owner"] == controller_id
+    assert any(
+        row["entity_id"] == controller_sensor for row in controller["capabilities"]
+    )
+    assert any(row["role"] == "relay_mode" for row in controller["capabilities"])
+    assert any(row["entity_id"] == activity for row in meter["capabilities"])
+    assert sum(
+        row["entity_id"] == activity
+        for asset in assets.values()
+        for row in asset["capabilities"]
+    ) == 1
+    assert registry.async_get(activity).device_id == activity_device
+    print("NATIVE_CONTRACT physical controller and unique HQM projection PASS", flush=True)
+
+
 async def native_pump_dependencies(hass, registry, *, restore=False):
     """DS-REL-02/03/06/07 and DS-PAR: verified mode and dependent recovery."""
     from homeassistant.exceptions import HomeAssistantError
@@ -7907,6 +7958,7 @@ async def representative_refresh(hass, entry, registry, directory, button):
             await native_solar_topology_dependencies(hass, registry, entry)
             await native_heating_room_dependencies(hass, registry, entry)
             await native_hqm_dependencies(hass, registry, restore=True)
+            await native_dashboard_hqm_owner(hass, registry, entry)
             await native_unit_dependencies(hass, registry, restore=True)
             await native_weekly_dependencies(hass, registry, entry, restore=True)
             started = time.monotonic()
