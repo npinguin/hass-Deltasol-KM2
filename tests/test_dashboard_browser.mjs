@@ -66,6 +66,88 @@ function journey(){
   const choose=(selector,value)=>{const element=root.querySelector(selector);element.value=value;element.dispatchEvent(new Event("change",{bubbles:true}));};
   const open=id=>{if(!active("overview"))click('[data-tab="overview"]');click('[data-open-object="'+id+'"]');check(active("devices")&&query('[data-device-card="'+id+'"]')?.open,"Wrong network destination "+id);};
   const card=id=>query('[data-device-card="'+id+'"]');
+  async function verifySharedRelayOwnership(){
+    // Two native functions refer to one physical relay. Its reference is
+    // readable in both cards, but only the selected object owns an editor.
+    const relation={kind:"relay_assignment",number:15,source_object:"shared_module",source_output_number:1,resolution:"linked"};
+    extraObjects=[
+      {id:"shared_a",name:"Shared function A",object_kind:"solid_fuel",object_number:2,capabilities:[
+        {entity_id:"sensor.shared_a",name:"Function A status",section:"heating",depth:"status",kind:"sensor"},
+        {entity_id:"number.shared_a",name:"Function A target",section:"overview",depth:"settings",kind:"number",control:true}],relations:[relation]},
+      {id:"shared_b",name:"Shared function B",object_kind:"solid_fuel",object_number:3,capabilities:[
+        {entity_id:"sensor.shared_b",name:"Function B status",section:"heating",depth:"status",kind:"sensor"}],relations:[relation]},
+      {id:"shared_module",name:"Shared module",capabilities:[
+        {entity_id:"select.shared_relay",name:"Shared relay",section:"outputs",depth:"controls",kind:"select",role:"relay_mode",output_number:1,control:true},
+        {entity_id:"sensor.shared_speed",name:"Shared speed",section:"outputs",depth:"status",kind:"sensor",role:"actual_speed",output_number:1},
+        {entity_id:"select.independent_relay",name:"Independent relay",section:"outputs",depth:"controls",kind:"select",role:"relay_mode",output_number:2,control:true}]}
+    ];
+    publish("sensor.shared_a",state("41",{unit_of_measurement:"°C"}));
+    publish("sensor.shared_b",state("39",{unit_of_measurement:"°C"}));
+    publish("number.shared_a",state("60",{min:30,max:85,step:1,unit_of_measurement:"°C"}));
+    publish("select.shared_relay",state("Auto",{options:["Auto","Off","On"]}));
+    publish("sensor.shared_speed",state("100",{unit_of_measurement:"%"}));
+    publish("select.independent_relay",state("Auto",{options:["Auto","Off","On"]}));
+    click('[data-tab="overview"]');
+    click("[data-refresh]");
+    await until(()=>query('[data-network-object="shared_a"]'),"Shared function inventory missing");
+    open("shared_a");
+    click('[data-object-summary="shared_b"]');
+    check(card("shared_a").open&&card("shared_b").open,"Shared cards not independently expanded");
+    check(card("shared_a").querySelector('[data-inspect="select.shared_relay"]')&&card("shared_b").querySelector('[data-inspect="select.shared_relay"]'),"Shared relay missing from both function cards");
+    check(!card("shared_a").querySelector('[data-input="select.shared_relay"]'),"Unselected function duplicates shared editor");
+    check(card("shared_a").querySelector('[data-input="number.shared_a"]'),"Complete configuration missing in function card");
+    const functionCard=card("shared_a");
+    check(functionCard.querySelector(".function-measurements")&&functionCard.querySelector(".function-configuration"),"Common function layout missing");
+    check(functionCard.textContent.includes("Outputs & operation"),"Linked relay is not in operation section");
+    check(card("shared_b").querySelector('[data-input="select.shared_relay"]'),"Selected second function lost shared relay editor");
+    click('[data-object-summary="shared_a"]');click('[data-object-summary="shared_a"]');
+    check(card("shared_a").querySelector('[data-input="select.shared_relay"]')&&!card("shared_b").querySelector('[data-input="select.shared_relay"]'),"Selected function editor missing or duplicated");
+    // A physical card may remain expanded beside the selected logical card.
+    // The native relay must have one editor, without disabling its sibling.
+    click('[data-object-summary="shared_module"]');
+    check(card("shared_module").open&&card("shared_a").open&&card("shared_b").open,"Physical and logical cards not independently expanded");
+    check(card("shared_module").querySelector('[data-input="select.shared_relay"]')&&!card("shared_a").querySelector('[data-input="select.shared_relay"]'),"Physical selection did not reclaim the shared editor");
+    click('[data-object-summary="shared_a"]');click('[data-object-summary="shared_a"]');
+    check(root.querySelectorAll('[data-input="select.shared_relay"]').length===1&&card("shared_a").querySelector('[data-input="select.shared_relay"]'),"Physical and logical cards duplicate the native relay editor");
+    check(card("shared_module").querySelector('[data-inspect="select.shared_relay"]')&&card("shared_module").querySelector('[data-input="select.independent_relay"]'),"Physical readback or independent sibling editor lost");
+    click('[data-category="physical"]');
+    check(card("shared_module").querySelector('[data-input="select.shared_relay"]'),"Hidden logical selection blocked physical control");
+    click('[data-category="all"]');
+    check(root.querySelectorAll('[data-input="select.shared_relay"]').length===1&&card("shared_a").querySelector('[data-input="select.shared_relay"]'),"Returning to the logical selection duplicates control");
+    choose('[data-input="select.shared_relay"]',"Off");
+    click('[data-apply="select.shared_relay"]');
+    await until(()=>calls.some(x=>x.type.endsWith("/action")&&x.entity_id==="select.shared_relay"&&x.value==="Off")&&!visible("Working…"),"Selected relay value was not dispatched and completed");
+    check(!card("shared_b").querySelector('[data-input="number.shared_a"]'),"Parameter leaked into another function");
+    extraObjects=[];
+    click("[data-refresh]");
+    await until(()=>!card("shared_a")&&!card("shared_b")&&!card("shared_module"),"Shared relay fixture not cleared");
+  }
+  async function verifySharedScheduleOwnership(){
+    extraObjects=[
+      {id:"other_controller",name:"Second controller",category:"physical",network_status:"active",capabilities:[]},
+      {id:"schedule_function",name:"Scheduled function",category:"logical",physical_owner:"controller",network_status:"active",capabilities:[
+        {entity_id:"sensor.schedule_link",name:"Schedule assignment",depth:"status",section:"overview",kind:"sensor",linked_program:3}]},
+      {id:"weekly_owner",name:"Week programme 3",category:"logical",physical_owner:"controller",object_kind:"weekly_program",object_number:3,network_status:"active",capabilities:[
+        {entity_id:"text.linked_week",name:"Monday",depth:"settings",section:"schedule",kind:"text",control:true,schedule:true,program:3,day:"Mo"}]},
+      {id:"weekly_other",name:"Other controller programme 3",category:"logical",physical_owner:"other_controller",object_kind:"weekly_program",object_number:3,network_status:"active",capabilities:[
+        {entity_id:"text.other_week",name:"Monday",depth:"settings",section:"schedule",kind:"text",control:true,schedule:true,program:3,day:"Mo"}]}
+    ];
+    publish("sensor.schedule_link",state("3"));
+    publish("text.linked_week",state("08:00-10:00"));
+    publish("text.other_week",state("11:00-12:00"));
+    click("[data-refresh]");
+    await until(()=>card("schedule_function"),"Schedule inventory missing");
+    open("weekly_owner");click('[data-object-summary="weekly_other"]');
+    click('[data-object-summary="schedule_function"]');
+    check(card("schedule_function").querySelector('[data-edit="text.linked_week"]')&&!card("schedule_function").querySelector('[data-edit="text.other_week"]'),"Schedule link crossed physical controllers");
+    check(root.querySelectorAll('[data-edit="text.linked_week"]').length===1&&!card("weekly_owner").querySelector('[data-edit="text.linked_week"]'),"Duplicate native schedule editor");
+    check(card("weekly_owner").textContent.includes("08:00-10:00")&&card("weekly_other").querySelector('[data-edit="text.other_week"]'),"Native schedule readback or sibling schedule lost");
+    click('[data-object-summary="schedule_function"]');
+    check(card("weekly_owner").querySelector('[data-edit="text.linked_week"]'),"Native schedule editor did not return");
+    extraObjects=[];
+    click("[data-refresh]");
+    await until(()=>!card("schedule_function")&&!card("weekly_owner")&&!card("weekly_other")&&!card("other_controller"),"Shared schedule fixture not cleared");
+  }
   async function run(){
     panel.hass=hass;
     await until(()=>active("overview")&&query("header .brand"),"Initial dashboard or native brand missing");
@@ -194,80 +276,8 @@ function journey(){
     check(selectedInstallation()==="two","Late action changed installation");
     choose("#installation","one");
     check(calls.some(x=>x.entity_id==="select.mode"&&x.value==="Off"),"Missing native action");
-    // Two native functions refer to one physical relay. Its reference is
-    // readable in both cards, but only the selected object owns an editor.
-    const relation={kind:"relay_assignment",number:15,source_object:"shared_module",source_output_number:1,resolution:"linked"};
-    extraObjects=[
-      {id:"shared_a",name:"Shared function A",object_kind:"solid_fuel",object_number:2,capabilities:[
-        {entity_id:"sensor.shared_a",name:"Function A status",section:"heating",depth:"status",kind:"sensor"},
-        {entity_id:"number.shared_a",name:"Function A target",section:"overview",depth:"settings",kind:"number",control:true}],relations:[relation]},
-      {id:"shared_b",name:"Shared function B",object_kind:"solid_fuel",object_number:3,capabilities:[
-        {entity_id:"sensor.shared_b",name:"Function B status",section:"heating",depth:"status",kind:"sensor"}],relations:[relation]},
-      {id:"shared_module",name:"Shared module",capabilities:[
-        {entity_id:"select.shared_relay",name:"Shared relay",section:"outputs",depth:"controls",kind:"select",role:"relay_mode",output_number:1,control:true},
-        {entity_id:"sensor.shared_speed",name:"Shared speed",section:"outputs",depth:"status",kind:"sensor",role:"actual_speed",output_number:1},
-        {entity_id:"select.independent_relay",name:"Independent relay",section:"outputs",depth:"controls",kind:"select",role:"relay_mode",output_number:2,control:true}]}
-    ];
-    publish("sensor.shared_a",state("41",{unit_of_measurement:"°C"}));
-    publish("sensor.shared_b",state("39",{unit_of_measurement:"°C"}));
-    publish("number.shared_a",state("60",{min:30,max:85,step:1,unit_of_measurement:"°C"}));
-    publish("select.shared_relay",state("Auto",{options:["Auto","Off","On"]}));
-    publish("sensor.shared_speed",state("100",{unit_of_measurement:"%"}));
-    publish("select.independent_relay",state("Auto",{options:["Auto","Off","On"]}));
-    click('[data-tab="overview"]');
-    click("[data-refresh]");
-    await until(()=>query('[data-network-object="shared_a"]'),"Shared function inventory missing");
-    open("shared_a");
-    click('[data-object-summary="shared_b"]');
-    check(card("shared_a").open&&card("shared_b").open,"Shared cards not independently expanded");
-    check(card("shared_a").querySelector('[data-inspect="select.shared_relay"]')&&card("shared_b").querySelector('[data-inspect="select.shared_relay"]'),"Shared relay missing from both function cards");
-    check(!card("shared_a").querySelector('[data-input="select.shared_relay"]'),"Unselected function duplicates shared editor");
-    check(card("shared_a").querySelector('[data-input="number.shared_a"]'),"Complete configuration missing in function card");
-    const functionCard=card("shared_a");
-    check(functionCard.querySelector(".function-measurements")&&functionCard.querySelector(".function-configuration"),"Common function layout missing");
-    check(functionCard.textContent.includes("Outputs & operation"),"Linked relay is not in operation section");
-    check(card("shared_b").querySelector('[data-input="select.shared_relay"]'),"Selected second function lost shared relay editor");
-    click('[data-object-summary="shared_a"]');click('[data-object-summary="shared_a"]');
-    check(card("shared_a").querySelector('[data-input="select.shared_relay"]')&&!card("shared_b").querySelector('[data-input="select.shared_relay"]'),"Selected function editor missing or duplicated");
-    // A physical card may remain expanded beside the selected logical card.
-    // The native relay must have one editor, without disabling its sibling.
-    click('[data-object-summary="shared_module"]');
-    check(card("shared_module").open&&card("shared_a").open&&card("shared_b").open,"Physical and logical cards not independently expanded");
-    check(card("shared_module").querySelector('[data-input="select.shared_relay"]')&&!card("shared_a").querySelector('[data-input="select.shared_relay"]'),"Physical selection did not reclaim the shared editor");
-    click('[data-object-summary="shared_a"]');click('[data-object-summary="shared_a"]');
-    check(root.querySelectorAll('[data-input="select.shared_relay"]').length===1&&card("shared_a").querySelector('[data-input="select.shared_relay"]'),"Physical and logical cards duplicate the native relay editor");
-    check(card("shared_module").querySelector('[data-inspect="select.shared_relay"]')&&card("shared_module").querySelector('[data-input="select.independent_relay"]'),"Physical readback or independent sibling editor lost");
-    click('[data-category="physical"]');
-    check(card("shared_module").querySelector('[data-input="select.shared_relay"]'),"Hidden logical selection blocked physical control");
-    click('[data-category="all"]');
-    check(root.querySelectorAll('[data-input="select.shared_relay"]').length===1&&card("shared_a").querySelector('[data-input="select.shared_relay"]'),"Returning to the logical selection duplicates control");
-    choose('[data-input="select.shared_relay"]',"Off");
-    click('[data-apply="select.shared_relay"]');
-    await until(()=>calls.some(x=>x.type.endsWith("/action")&&x.entity_id==="select.shared_relay"&&x.value==="Off")&&!visible("Working…"),"Selected relay value was not dispatched and completed");
-    check(!card("shared_b").querySelector('[data-input="number.shared_a"]'),"Parameter leaked into another function");
-    extraObjects=[
-      {id:"schedule_function",name:"Scheduled function",category:"logical",physical_owner:"controller",network_status:"active",capabilities:[
-        {entity_id:"sensor.schedule_link",name:"Schedule assignment",depth:"status",section:"overview",kind:"sensor",linked_program:3}]},
-      {id:"weekly_owner",name:"Week programme 3",category:"logical",physical_owner:"controller",object_kind:"weekly_program",object_number:3,network_status:"active",capabilities:[
-        {entity_id:"text.linked_week",name:"Monday",depth:"settings",section:"schedule",kind:"text",control:true,schedule:true,program:3,day:"Mo"}]},
-      {id:"weekly_other",name:"Other controller programme 3",category:"logical",physical_owner:"outputs",object_kind:"weekly_program",object_number:3,network_status:"active",capabilities:[
-        {entity_id:"text.other_week",name:"Monday",depth:"settings",section:"schedule",kind:"text",control:true,schedule:true,program:3,day:"Mo"}]}
-    ];
-    publish("sensor.schedule_link",state("3"));
-    publish("text.linked_week",state("08:00-10:00"));
-    publish("text.other_week",state("11:00-12:00"));
-    click("[data-refresh]");
-    await until(()=>card("schedule_function"),"Schedule inventory missing");
-    open("weekly_owner");click('[data-object-summary="weekly_other"]');
-    click('[data-object-summary="schedule_function"]');
-    check(card("schedule_function").querySelector('[data-edit="text.linked_week"]')&&!card("schedule_function").querySelector('[data-edit="text.other_week"]'),"Schedule link crossed physical controllers");
-    check(root.querySelectorAll('[data-edit="text.linked_week"]').length===1&&!card("weekly_owner").querySelector('[data-edit="text.linked_week"]'),"Duplicate native schedule editor");
-    check(card("weekly_owner").textContent.includes("08:00-10:00")&&card("weekly_other").querySelector('[data-edit="text.other_week"]'),"Native schedule readback or sibling schedule lost");
-    click('[data-object-summary="schedule_function"]');
-    check(card("weekly_owner").querySelector('[data-edit="text.linked_week"]'),"Native schedule editor did not return");
-    extraObjects=[];
-    click("[data-refresh]");
-    await until(()=>!card("schedule_function"),"Temporary function inventory not cleared");
+    await verifySharedRelayOwnership();
+    await verifySharedScheduleOwnership();
     open("native");click('[data-edit="text.week"]');
     check(card("native").querySelector("[data-preview]"),"Schedule editor not inline");
     click("[data-preview]");await tick();
