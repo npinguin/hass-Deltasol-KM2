@@ -907,12 +907,17 @@ class DashboardTests(unittest.TestCase):
             ("sensor_reference", "conflict", 5),
         ]
         rows = project(observations, {15: ("module", 1)}, False)
-        self.assertEqual(len(rows), 2)
-        self.assertEqual(rows[0]["source_object"], "module")
-        self.assertEqual(rows[0]["source_output_number"], 1)
-        self.assertNotIn("parameter", rows[0])
-        self.assertEqual(rows[1]["resolution"], "native_reference_only")
-        self.assertIsNone(rows[1]["source_object"])
+        self.assertEqual(len(rows), 3)
+        linked, conflict, sensor = rows
+        self.assertEqual(linked["source_object"], "module")
+        self.assertEqual(linked["source_output_number"], 1)
+        self.assertNotIn("parameter", linked)
+        self.assertEqual(conflict["resolution"], "ambiguous")
+        self.assertEqual(conflict["candidate_numbers"], [4, 5])
+        self.assertIsNone(conflict["number"])
+        self.assertIsNone(conflict["source_object"])
+        self.assertEqual(sensor["resolution"], "native_reference_only")
+        self.assertIsNone(sensor["source_object"])
         self.assertEqual(project(observations, {}, True)[0]["parameter"], "actor")
         retained = [("relay_assignment", "actor", 15), ("sensor_reference", "old", 2)]
         historical = project((), {15: ("module", 1)}, False, retained)
@@ -920,6 +925,24 @@ class DashboardTests(unittest.TestCase):
         self.assertTrue(all(row["source_object"] is None for row in historical))
         latest = project(observations, {15: ("module", 1)}, False, retained)
         self.assertEqual(latest[0]["resolution"], "linked")
+
+    def test_conflicting_relay_references_never_link_and_recover_on_unique_read(self):
+        project = self.ns["project_assignments"]
+        sources = {15: ("module", 1), 16: ("module", 2)}
+        conflict = [("relay_assignment", "actor", n) for n in (15, 16)]
+        (row,) = project(conflict, sources, True)
+        self.assertEqual(row["resolution"], "ambiguous")
+        self.assertEqual(row["candidate_numbers"], [15, 16])
+        self.assertIsNone(row["source_object"])
+        self.assertIsNone(row["source_output_number"])
+        (historical,) = project((), sources, True, conflict)
+        self.assertEqual(historical["resolution"], "last_known")
+        self.assertEqual(historical["candidate_numbers"], [15, 16])
+        self.assertIsNone(historical["source_object"])
+        (recovered,) = project(conflict[:1], sources, True, conflict)
+        self.assertEqual(recovered["resolution"], "linked")
+        self.assertEqual(recovered["source_object"], "module")
+        self.assertNotIn("candidate_numbers", recovered)
 
     def test_reference_inventory_redacts_sensitive_aliases_and_never_grants_access(
         self,

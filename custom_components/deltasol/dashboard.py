@@ -305,13 +305,13 @@ def project_assignments(observations, output_sources, engineering, retained=()):
         historical.setdefault((kind, name), set()).add(number)
     result = []
     for (kind, name), numbers in sorted({**historical, **grouped}.items()):
-        # Conflicting reads never resolve by registry order.
-        if len(numbers) != 1:
-            continue
-        number = next(iter(numbers))
+        # Keep conflicting native evidence visible, but never select a source
+        # or a command from a non-unique or historical observation.
+        ambiguous = len(numbers) != 1
+        number = None if ambiguous else next(iter(numbers))
         current = (kind, name) in grouped
         source = None
-        if current and kind.startswith("relay_"):
+        if current and not ambiguous and kind.startswith("relay_"):
             source = output_sources.get(number)
         result.append(
             {
@@ -322,10 +322,13 @@ def project_assignments(observations, output_sources, engineering, retained=()):
                 "resolution": (
                     "linked"
                     if source
+                    else "ambiguous"
+                    if current and ambiguous
                     else "native_reference_only"
                     if current
                     else "last_known"
                 ),
+                **({"candidate_numbers": sorted(numbers)} if ambiguous else {}),
                 **({"parameter": name} if engineering else {}),
             }
         )

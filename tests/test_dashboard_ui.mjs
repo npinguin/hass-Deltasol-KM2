@@ -517,6 +517,28 @@ test("object relations use a readable source object and do not fabricate sensor 
   assert.ok(!linked.includes("sensor.other"));
   asset.relations[0].resolution="last_known";
   assert.ok(!p.relationView(asset).includes('data-input="select.relay"'));
+  assert.ok(!p.relationView(asset).includes('data-source-object="module"'));
+});
+
+test("ambiguous native assignments stay visible without source navigation or editors",()=>{
+  const p=model(true,true),asset=p.current().objects[0];
+  const module={id:"module",name:"EM 1",capabilities:[{entity_id:"select.relay",kind:"select",depth:"controls",section:"outputs",role:"relay_mode",output_number:1,control:true}]};
+  p.current().objects.push(module);
+  p._hass.states["select.relay"]={state:"Auto",attributes:{options:["Auto","Off"]}};
+  p.object=asset.id;
+  asset.relations=[{kind:"relay_assignment",number:null,candidate_numbers:[15,16],resolution:"ambiguous",source_object:null,source_output_number:null}];
+  for(const lang of ["en","nl","fr","de","it"]){
+    p._hass.language=lang;
+    const html=p.relationView(asset);
+    assert.ok(html.includes("15 / 16"));
+    assert.ok(html.includes(p.t("network_unresolved")));
+    assert.ok(!html.includes("data-source-object"));
+    assert.ok(!html.includes('data-input="select.relay"'));
+  }
+  assert.ok(!p.relatedObjects(asset.id).has(module.id));
+  asset.relations[0].resolution="last_known";
+  assert.ok(p.relationView(asset).includes(p.t("last_known")));
+  assert.ok(!p.relationView(asset).includes("data-source-object"));
 });
 
 test("Apply uses the clicked row only and rejects ambiguous or invalid inputs",()=>{

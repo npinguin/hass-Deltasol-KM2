@@ -1546,11 +1546,12 @@ class ResolDashboard extends HTMLElement {
     if(!relations.length)return "";
     const displayed=new Set(asset.capabilities.map(row=>row.entity_id));
     const content=relations.map(rel=>{
-      const source=this.current()?.objects.find(item=>item.id===rel.source_object);
+      const source=rel.resolution==="linked"?this.current()?.objects.find(item=>item.id===rel.source_object):null;
       const linked=includeOutputs&&source&&rel.resolution==="linked"&&rel.source_output_number!=null?source.capabilities.filter(row=>row.section==="outputs"&&row.output_number===rel.source_output_number&&!displayed.has(row.entity_id)):[];
       for(const row of linked)displayed.add(row.entity_id);
-      const description=rel.resolution==="last_known"?this.t("last_known"):source?this.objectTitle(source):this.t("native_reference_only");
-      return '<div class="line"><div class="grow"><strong>'+escape(this.t(rel.kind))+' '+escape(rel.number)+'</strong><div class="muted">'+escape(description)+'</div>'+(this.tab==="engineering"&&rel.parameter?'<small>'+escape(rel.parameter)+'</small>':"")+'</div>'+(source&&source.id!==asset.id?'<button data-source-object="'+escape(source.id)+'">'+escape(this.t("open_source"))+'</button>':"")+'</div>'+(linked.length?this.outputRows(linked,this.object===asset.id):"");
+      const description=rel.resolution==="last_known"?this.t("last_known"):rel.resolution==="ambiguous"?this.t("network_unresolved"):source?this.objectTitle(source):this.t("native_reference_only");
+      const reference=rel.candidate_numbers?.join(" / ")||rel.number;
+      return '<div class="line"><div class="grow"><strong>'+escape(this.t(rel.kind))+' '+escape(reference)+'</strong><div class="muted">'+escape(description)+'</div>'+(this.tab==="engineering"&&rel.parameter?'<small>'+escape(rel.parameter)+'</small>':"")+'</div>'+(source&&source.id!==asset.id?'<button data-source-object="'+escape(source.id)+'">'+escape(this.t("open_source"))+'</button>':"")+'</div>'+(linked.length?this.outputRows(linked,this.object===asset.id):"");
     }).join("");
     return wrapped?'<section class="object-group"><h3>'+escape(this.t("relations"))+'</h3>'+content+'</section>':content;
   }
