@@ -199,6 +199,13 @@ CONFIG_SELECTORS = {
     "InbetriebnahmeAbgeschlossen": (68, 1),
     "Wmz1_Type": (17260, 1),
     "Wmz1_Aktiviert_Modus": (17263, 1),
+    # A configured measured HQM, not just an activity value. These exact
+    # native prerequisites belong to the controller-owned activity contract.
+    "Wmz1_OVolumenstromSensor": (17270, 1),
+    "Wmz1_Sensor1_Nr": (17359, 1),
+    "Wmz1_Sensor2_Nr": (17363, 2),
+    "Wmz1_Sensor3_Nr": (17367, 3),
+    "Wmz1_OBezugsrelais1": (17371, 0),
     "Relais_Modul1_R1_AktorFunktion": (2167, 2),
     "Solar_SystemId": (3416, 20201),
     "Solar_ParallelbeladungMoeglich": (3439, 1),
@@ -7031,7 +7038,12 @@ async def native_dashboard_hqm_owner(hass, registry, entry):
     controller_sensor = registry.async_get_entity_id(
         "sensor", "deltasol", f"isolated-gateway_{SENSOR_UID}"
     )
-    assert activity and meter_sensor and controller_sensor
+    assert activity and meter_sensor and controller_sensor, (
+        activity,
+        meter_sensor,
+        controller_sensor,
+    )
+    assert hass.states.get(activity).state == "Activated"
     controller_id = registry.async_get(controller_sensor).device_id
     meter_id = registry.async_get(meter_sensor).device_id
     activity_device = registry.async_get(activity).device_id
