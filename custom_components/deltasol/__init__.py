@@ -2149,7 +2149,6 @@ class DeltasolTelemetryCoordinator(DataUpdateCoordinator):
         self._passive_notification_lock = Lock()
         self._passive_notification_pending = False
         self._passive_publish_handle = None
-        self._http_refresh_active = False
         self.passive_observation = {"status": "not_started"}
         # Live alternative-route authority is never restored from checkpoint.
         self.fallback_keys = set()
@@ -2679,13 +2678,12 @@ class DeltasolTelemetryCoordinator(DataUpdateCoordinator):
         # Release before taking the snapshot: arrivals during the comparison
         # can schedule the next turn without losing the latest reader evidence.
         self._release_passive_notification()
-        if (
-            not self._http_timing_allowed()
-            or self._http_refresh_active
-            or not self.last_update_success
-        ):
+        if not self._http_timing_allowed() or not self.last_update_success:
             return
 
+        # A pending HTTP request does not invalidate its last committed
+        # exact identity. Publish the independent receive-only stream against
+        # that snapshot; the HTTP commit is synchronous on the same event loop.
         def topology_signature():
             observation = self.passive_observation
             return (
@@ -3282,7 +3280,6 @@ class DeltasolTelemetryCoordinator(DataUpdateCoordinator):
         self._http_started = started
         error = None
         completed = False
-        self._http_refresh_active = True
         try:
             data = await self._async_fetch_snapshot()
         except TimeoutError:
@@ -3299,7 +3296,6 @@ class DeltasolTelemetryCoordinator(DataUpdateCoordinator):
             self.compare_passive_broadcasts(data or {})
             return data
         finally:
-            self._http_refresh_active = False
             if error is not None:
                 self.clear_passive_selection()
                 if self.api.supports_parameter_access:

@@ -535,11 +535,27 @@ class TelemetryContinuityTests(unittest.TestCase):
         self.assertEqual(owner.data["sensor"], "http")
         owner.async_update_listeners.assert_called_once()
 
+        # A new frame must publish even while HTTP is in flight. The last
+        # committed exact HTTP identity and native snapshot remain unchanged.
         owner._http_refresh_active = True
+
+        def publish_during_http(data):
+            owner.telemetry_observations = {"sensor": "new wire"}
+            self.assertEqual(data, {"sensor": "http"})
+
+        owner.compare_passive_broadcasts.side_effect = publish_during_http
         owner.notify_passive_activity()
         owner._schedule_passive_publication()
         owner._publish_passive_activity()
-        self.assertEqual(owner.compare_passive_broadcasts.call_count, 2)
+        self.assertEqual(owner.compare_passive_broadcasts.call_count, 3)
+        self.assertEqual(owner.telemetry_observations["sensor"], "new wire")
+        self.assertEqual(owner.async_update_listeners.call_count, 2)
+
+        # A completed failed HTTP request is different from a pending one.
+        owner.last_update_success = False
+        owner._publish_passive_activity()
+        self.assertEqual(owner.compare_passive_broadcasts.call_count, 3)
+        owner.last_update_success = True
         owner._http_refresh_active = False
         owner.compare_passive_broadcasts.side_effect = lambda data: (
             owner.passive_keys.clear()
@@ -548,7 +564,7 @@ class TelemetryContinuityTests(unittest.TestCase):
         owner._schedule_passive_publication()
         owner._publish_passive_activity()
         self.assertFalse(owner.passive_keys)
-        self.assertEqual(owner.async_update_listeners.call_count, 2)
+        self.assertEqual(owner.async_update_listeners.call_count, 3)
         owner.notify_passive_activity()
         owner._schedule_passive_publication()
         owner._http_timing_allowed.return_value = False
@@ -557,7 +573,7 @@ class TelemetryContinuityTests(unittest.TestCase):
         owner.clear_passive_selection.assert_called_once()
         owner._schedule_passive_publication()
         owner._publish_passive_activity()
-        self.assertEqual(owner.compare_passive_broadcasts.call_count, 3)
+        self.assertEqual(owner.compare_passive_broadcasts.call_count, 4)
 
         # A wire-only route becomes visible in native diagnostics even when
         # no physical sensor value or selection changes.
@@ -575,11 +591,11 @@ class TelemetryContinuityTests(unittest.TestCase):
             owner.passive_observation.update(topology=[route])
         )
         owner._publish_passive_activity()
-        self.assertEqual(owner.async_update_listeners.call_count, 3)
+        self.assertEqual(owner.async_update_listeners.call_count, 4)
         # Receipt age alone is not a new topology or value.
         route["receipt_age_seconds"] = 2
         owner._publish_passive_activity()
-        self.assertEqual(owner.async_update_listeners.call_count, 3)
+        self.assertEqual(owner.async_update_listeners.call_count, 4)
 
     def test_passive_catalogue_retry_is_bounded_and_independent(self):
         _, reconcile = load_sensor_properties()

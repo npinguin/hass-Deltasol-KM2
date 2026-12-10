@@ -8715,6 +8715,34 @@ async def native_passive_bootstrap(hass, entry, registry, directory):
         state = await await_source("vbus_passive", 48.3, 5)
         assert state.attributes["observed_at"] != first_stamp
         assert Peer.stream_http_polls == polls, "stream waited for HTTP"
+
+        # Hold the existing HTTP executor call while the independent native
+        # socket reports a new measured value. The state must update before
+        # the pending GET completes, without another request or mutation.
+        telemetry = entry.runtime_data.coordinator
+        entered = threading.Event()
+        release = threading.Event()
+        fetch = telemetry.api.fetch_data
+
+        def held_http():
+            entered.set()
+            assert release.wait(15), "test did not release pending HTTP"
+            return fetch()
+
+        with patch.object(telemetry.api, "fetch_data", side_effect=held_http):
+            pending = asyncio.create_task(telemetry.async_refresh())
+            try:
+                async with asyncio.timeout(5):
+                    while not entered.is_set():
+                        await asyncio.sleep(0.01)
+                Peer.stream_temperature_raw = 489
+                state = await await_source("vbus_passive", 48.9, 5)
+                assert not pending.done(), "stream waited for HTTP completion"
+                assert Peer.stream_http_polls == polls
+                assert state.attributes["freshness"] == "recent_wire_receipt"
+            finally:
+                release.set()
+                await pending
         diagnostic = registry.async_get_entity_id(
             "sensor", "deltasol", f"{entry.entry_id}_vbus_communication"
         )
