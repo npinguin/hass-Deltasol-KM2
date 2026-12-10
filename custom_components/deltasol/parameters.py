@@ -34,7 +34,13 @@ from .bx_plus import (
     native_menu_review_reason,
     weekly_settings_for,
 )
-from .catalog import SOLAR_DEDICATED, Catalog, CatalogError, decoded_value, ordinal_options
+from .catalog import (
+    SOLAR_DEDICATED,
+    Catalog,
+    CatalogError,
+    decoded_value,
+    ordinal_options,
+)
 from .configuration import (
     ActorReferences,
     ConfigurationCapability,
@@ -1103,7 +1109,15 @@ class RelayDiscovery:
                     aliases.setdefault(alias, []).append(function)
             for alias, matches in aliases.items():
                 if len(matches) == 1:
-                    matches[0]["native_alias"] = alias
+                    function = matches[0]
+                    function["native_alias"] = alias
+                    activity = catalog.function_activity_field(alias)
+                    if activity is not None:
+                        function["activity_mode"] = {
+                            0: "disabled",
+                            1: "enabled",
+                            2: "switch_controlled",
+                        }.get(observed(activity))
                 else:
                     for function in matches:
                         function["identity_conflict"] = True
@@ -2529,6 +2543,9 @@ def reference_selector_layout(selectors, catalog, hints, *, profile=None):
             if alias is not None:
                 aliases[alias] += 1
     roots.update({alias: None for alias, count in aliases.items() if count == 1})
+    for alias, count in aliases.items():
+        if count == 1 and (activity := catalog.function_activity_field(alias)):
+            result.setdefault(activity.name, activity.index)
     if profile and profile.additional_function_inventory:
         additional = profile.additional_function_inventory(
             catalog, partial(selector_observed_value, hints)

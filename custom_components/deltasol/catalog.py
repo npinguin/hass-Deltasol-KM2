@@ -469,6 +469,19 @@ class Catalog:
             }
         return result
 
+    def function_activity_field(self, slot):
+        """Exact dedicated activity, not the generic registration-slot mode."""
+        definition = self.by_name.get(slot + "_Aktiviert_Modus")
+        if (
+            definition is not None
+            and definition.name in self.exact_index_names
+            and definition.index not in self.sensitive_indices
+            and definition.metadata.get("rpt_storage") == "preferences"
+            and "ActivityMode" in definition.metadata.get("type_chain", ())
+        ):
+            return definition
+        return None
+
     @cached_property
     def function_reference_fields(self):
         """Exact stored native reference fields; not applicability or wiring."""

@@ -13729,6 +13729,13 @@ class NativeFunctionInventoryTests(unittest.TestCase):
                 "SensorNr",
                 {"type_chain": ["SensorNr"], "rpt_storage": "preferences"},
             ),
+            catalog.Definition(
+                alias + "_Aktiviert_Modus",
+                3919,
+                "unspecified",
+                "ActivityMode",
+                {"type_chain": ["ActivityMode"], "rpt_storage": "preferences"},
+            ),
         )
         vendor = catalog.Catalog(source.digest, definitions, source)
         profile = replace(parameters.PROFILES[0], settings=(), weekly_owners=())
@@ -13737,14 +13744,18 @@ class NativeFunctionInventoryTests(unittest.TestCase):
             definition.name: parameters.ParameterObservation(
                 definition.index, value, "read"
             )
-            for definition, value in zip(definitions, (1, 2, 4, 8), strict=True)
+            for definition, value in zip(definitions, (1, 2, 4, 8, 2), strict=True)
         }
         layout = parameters.selector_layout(profile, (), vendor)
         self.assertEqual(
             parameters.reference_selector_layout(
                 layout, vendor, hints, profile=profile
             ),
-            [*layout, (alias + "_Sensor1_Nr", 3927)],
+            [
+                *layout,
+                (alias + "_Aktiviert_Modus", 3919),
+                (alias + "_Sensor1_Nr", 3927),
+            ],
         )
         snapshot = parameters.RelayDiscovery(
             profile,
@@ -13757,6 +13768,11 @@ class NativeFunctionInventoryTests(unittest.TestCase):
         )
         functions = snapshot.native_functions(vendor)
         self.assertEqual(functions[root]["native_alias"], alias)
+        self.assertEqual(functions[root]["activity_mode"], "switch_controlled")
+        historical = replace(
+            snapshot, cached_selectors=frozenset({alias + "_Aktiviert_Modus"})
+        ).native_functions(vendor)
+        self.assertIsNone(historical[root]["activity_mode"])
         self.assertEqual(
             snapshot.native_reference_observations(vendor, functions),
             {root: {("sensor_reference", alias + "_Sensor1_Nr", 4)}},
