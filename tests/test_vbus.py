@@ -775,6 +775,148 @@ class VBusTests(unittest.TestCase):
         self.assertEqual(session.read_requests, 0)
         self.assertEqual(session.lookup_cache_hits, 0)
 
+    def test_verified_direct_index_reads_keep_live_schema_and_fallback(self):
+        connection = Mock()
+        connection.recv.return_value = b"".join(
+            (
+                response(0x1101, 86, vbus.parameter_hash("Schema")),
+                response(0x1101, 11, vbus.parameter_hash("Unknown")),
+                response(0x0100, 0, 123),
+                response(0x0100, 86, 1),
+                response(0x0100, 10, 7),
+                response(0x4300, 11),
+                response(0x0100, 0, 123),
+            )
+        )
+        session = vbus.VBusSession(connection)
+        names = {"Known": 10, "Unknown": 11}
+        result = session.read_parameter_observations(
+            ADDRESS, names, 123, expected=names, schema=86, direct={"Known"}
+        )
+        self.assertEqual(result["Known"], vbus.ParameterObservation(10, 7, "read"))
+        self.assertEqual(result["Unknown"].status, "read_refused")
+        self.assertEqual(session.lookup_requests, 2)
+        self.assertEqual(session.read_requests, 5)
+        sent = [
+            vbus.Datagram.decode(c.args[0]) for c in connection.sendall.call_args_list
+        ]
+        self.assertEqual(
+            [packet.command for packet in sent], [0x1100, 0x1100] + [0x0300] * 5
+        )
+        self.assertEqual([packet.index for packet in sent[2:]], [0, 86, 10, 11, 0])
+        legacy = Mock()
+        legacy.recv.return_value = b"".join(
+            (
+                response(0x1101, 86, vbus.parameter_hash("Schema")),
+                response(0x1101, 10, vbus.parameter_hash("Known")),
+                response(0x1101, 11, vbus.parameter_hash("Unknown")),
+                response(0x0100, 0, 123),
+                response(0x0100, 86, 1),
+                response(0x0100, 10, 7),
+                response(0x4300, 11),
+                response(0x0100, 0, 123),
+            )
+        )
+        old = vbus.VBusSession(legacy)
+        self.assertEqual(
+            result,
+            old.read_parameter_observations(
+                ADDRESS, names, 123, expected=names, schema=86
+            ),
+        )
+        self.assertEqual(old.lookup_requests, 3)
+        self.assertEqual(old.read_requests, session.read_requests)
+        self.assertEqual(legacy.sendall.call_count - connection.sendall.call_count, 1)
+
+    def test_direct_schema_proof_is_reused_only_inside_the_acquired_grant(self):
+        conn = Mock()
+        # First grant: normal legacy layout anchor, then two live direct reads.
+        # Second grant: repeat the anchor before any direct value.
+        conn.recv.side_effect = [
+            response(0x0500),
+            response(0x0100, 0, 123),
+            response(0x1101, 86, vbus.parameter_hash("Schema")),
+            response(0x0100, 0, 123),
+            response(0x0100, 86, 1),
+            response(0x0100, 0, 123),
+            response(0x0100, 0, 123),
+            response(0x0100, 10, 7),
+            response(0x0100, 0, 123),
+            response(0x0100, 0, 123),
+            response(0x0100, 10, 8),
+            response(0x0100, 0, 123),
+            live_packet(),
+            response(0x0500),
+            response(0x0100, 0, 123),
+            response(0x1101, 86, vbus.parameter_hash("Schema")),
+            response(0x0100, 0, 123),
+            response(0x0100, 86, 1),
+            response(0x0100, 10, 9),
+            response(0x0100, 0, 123),
+            live_packet(),
+        ]
+        session = vbus.VBusSession(conn)
+        names = {"Known": 10}
+
+        def direct():
+            return session.read_parameter_observations(
+                ADDRESS,
+                names,
+                123,
+                expected=names,
+                schema=86,
+                direct={"Known"},
+                reuse_schema=True,
+            )["Known"]
+
+        with session.bus(ADDRESS):
+            session.read_parameter_observations(
+                ADDRESS, {"Schema": 86}, 123, expected={"Schema": 86}, strict=True
+            )
+            self.assertEqual(direct().value, 7)
+            self.assertEqual(direct().value, 8)
+            self.assertEqual(session.lookup_requests, 1)
+        self.assertIsNone(session._verified_read_schema)
+        with session.bus(ADDRESS):
+            self.assertEqual(direct().value, 9)
+        self.assertEqual(session.lookup_requests, 2)
+        self.assertEqual(session.mutation_requests, 0)
+        self.assertIsNone(session._verified_read_schema)
+
+    def test_direct_reads_stop_on_invalid_layout_or_changeset(self):
+        names = {"Known": 10}
+        for schema_index, changeset, refusal in (
+            (85, 123, False),
+            (86, 124, False),
+            (86, 123, True),
+        ):
+            with self.subTest(
+                schema=schema_index, changeset=changeset, refusal=refusal
+            ):
+                session = vbus.VBusSession(Mock())
+                session.resolve = Mock(return_value=schema_index)
+
+                def read(address, index, *, refusal=refusal, changeset=changeset):
+                    if index == 86 and refusal:
+                        raise vbus.VBusReadRefused("Controller refused parameter read")
+                    return changeset if index == 0 else 1
+
+                session.read = Mock(side_effect=read)
+                with self.assertRaises(vbus.VBusError):
+                    session.read_parameter_observations(
+                        ADDRESS, names, 123, expected=names, schema=86, direct={"Known"}
+                    )
+                self.assertNotIn(
+                    10, [call.args[1] for call in session.read.call_args_list]
+                )
+        session = vbus.VBusSession(Mock())
+        session.resolve = Mock()
+        with self.assertRaises(vbus.VBusError):
+            session.read_parameter_observations(
+                ADDRESS, names, 123, expected=names, direct={"Known"}
+            )
+        session.resolve.assert_not_called()
+
     def test_read_only_mapping_cache_rejects_unverified_index(self):
         session = vbus.VBusSession(Mock())
         session.resolve = Mock(side_effect=[11, 10, 12])

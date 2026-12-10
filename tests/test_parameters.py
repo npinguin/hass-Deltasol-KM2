@@ -10,6 +10,7 @@ import types
 import unittest
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from pathlib import Path
 from threading import Event, Thread
 from types import SimpleNamespace
@@ -1323,6 +1324,60 @@ class ParameterTests(unittest.TestCase):
         restored = replace(previous, configuration={}).reconcile(previous)
         self.assertEqual(restored.restoration_read_names(), set(names))
 
+    def test_first_optional_refusal_ends_priority_demand_not_inventory(self):
+        c = parameters_configuration
+        first = c.Setting("Test_A", 100, "A", "switch", True)
+        optional = replace(first, name="Test_B", index=200)
+        profile = replace(parameters.PROFILES[0], settings=(first, optional))
+        self.session.read.return_value = profile.configuration_changeset
+        self.values[first.name] = (100, 1)
+        names = {first.name, optional.name}
+
+        def refuse(address, names, changeset, **kwargs):
+            result = self.observe_parameters(address, names, changeset, **kwargs)
+            for setting in (first, optional):
+                if setting.name in result:
+                    result[setting.name] = parameters.ParameterObservation(
+                        setting.index, None, "read_refused"
+                    )
+            return result
+
+        with patch.object(parameters, "PROFILES", (profile,)):
+            before = self.api.discover(telemetry())
+            uid = next(iter(before.configuration))
+            self.session.read_parameter_observations.side_effect = refuse
+            scoped = self.api.discover(
+                telemetry(),
+                previous=before,
+                scope=parameters.RefreshScope(names=frozenset(names)),
+            ).reconcile(before)
+            self.assertEqual(scoped.property_reasons[optional.name], "read_refused")
+            self.assertEqual(
+                scoped.unresolved_control_reads(before, names), {first.name}
+            )
+            self.assertNotIn(uid, scoped.configuration)
+            self.assertEqual(set(scoped.known_settings), {uid})
+            self.assertNotIn(optional.name, scoped.retry_counts)
+            self.assertEqual(scoped.retry_counts[first.name], 1)
+            # Later ordinary inventory must still discover the optional
+            # property when the controller starts providing its value.
+            self.session.read_parameter_observations.side_effect = (
+                self.observe_parameters
+            )
+            self.values[optional.name] = (200, 1)
+            recovered = self.api.discover(
+                telemetry(),
+                previous=scoped,
+                scope=parameters.RefreshScope(rotate_inventory=True),
+            ).reconcile(scoped)
+            self.assertEqual(
+                {cap.setting.name for cap in recovered.configuration.values()},
+                names,
+            )
+            self.assertNotIn(optional.name, recovered.property_reasons)
+            self.assertFalse(recovered.unresolved_control_reads(scoped, names))
+        self.session.write_verified.assert_not_called()
+
     def test_due_scope_preserves_fairness_and_recent_observations(self):
         now = datetime.now(UTC)
         interval = timedelta(seconds=5)
@@ -1724,6 +1779,14 @@ class ParameterTests(unittest.TestCase):
         expected = self.session.read_parameter_observations.call_args.args[1]
         self.assertEqual(len(expected), 6)
         self.assertNotIn("Sensor_Regler_S1_Wert_C", expected)
+        self.assertEqual(
+            set(self.session.read_parameter_observations.call_args.kwargs["direct"]),
+            {
+                "Sensor_Regler_S1_Type",
+                "Sensor_Virtuell_Hk1_Moeglich",
+                "Sensor_Virtuell_Hk1_Status",
+            },
+        )
         previous = parameters.RelayDiscovery(profile, {}, {}, **hardware)
         lost = parameters.read_hardware_registry(
             self.session, profile, profile.configuration_changeset, None, previous
@@ -7726,6 +7789,143 @@ class ParameterTests(unittest.TestCase):
         )
         self.assertEqual(result[NAME].status, "read")
 
+    def test_operational_index_reads_preserve_fresh_values_and_action_lookup(self):
+        catalogue = importlib.import_module(f"{PACKAGE}.catalog")
+        source = catalogue.source_for(0x7112, 0x2734DABC)
+        self.session.read.return_value = source.changeset
+        definition = catalogue.Definition(
+            "AutoSommerWinterzeit",
+            56,
+            "unspecified",
+            "Boolean",
+            {"type_chain": ["Boolean"], "rpt_storage": "preferences"},
+        )
+        trusted = catalogue.Catalog(source.digest, (definition,), source)
+        data = telemetry()
+        self.values[definition.name] = (56, 1)
+        legacy = self.api.discover(data)
+        self.session.read_parameter_observations.reset_mock()
+        direct = self.api.discover(data, catalog=trusted)
+        self.assertEqual(legacy.configuration, direct.configuration)
+        calls = self.session.read_parameter_observations.call_args_list
+        self.assertTrue(
+            any(definition.name in call.kwargs.get("direct", ()) for call in calls)
+        )
+        self.assertFalse(
+            any("Schema" in call.kwargs.get("direct", ()) for call in calls)
+        )
+        self.values[definition.name] = (56, 0)
+        renewed = self.api.discover(data, catalog=trusted)
+        cap = next(
+            row
+            for row in renewed.configuration.values()
+            if row.setting.name == definition.name
+        )
+        self.assertFalse(cap.value)
+        self.session.read_parameter_observations.reset_mock()
+        # A no-op action independently verifies its current native contract.
+        self.assertFalse(self.api.set_configuration(data, cap, False, trusted).value)
+        self.assertFalse(
+            any(
+                call.kwargs.get("direct")
+                for call in self.session.read_parameter_observations.call_args_list
+            )
+        )
+        self.session.write_verified.assert_not_called()
+
+    def test_zero_hash_capture_only_reads_reviewed_runtime_roles(self):
+        catalogue = importlib.import_module(f"{PACKAGE}.catalog")
+        source = catalogue.source_for(0x7112, 0x2734DABC)
+        self.session.read.return_value = source.changeset
+        initial = self.api.discover(telemetry())
+        role = catalogue.Definition(
+            "Sensor_Virtuell_Hk1_Moeglich",
+            1697,
+            "volatile",
+            "Boolean",
+            {
+                "type_chain": ("Boolean",),
+                "rpt_storage": "volatile",
+                "struct_ref": "Sensor_Virtuell_Hk1",
+            },
+        )
+        unknown = replace(role, name="UnreviewedRuntime", index=1234)
+        explicit = replace(
+            role,
+            name="HeatingStatus",
+            index=1235,
+            metadata={**role.metadata, "allow_parameterization": "true"},
+        )
+        trusted = catalogue.Catalog(source.digest, (role, unknown, explicit), source)
+        names = {row.name: row.index for row in trusted.definitions}
+        self.values.update(
+            {role.name: (role.index, 1), explicit.name: (explicit.index, 0)}
+        )
+        self.session.read_parameter_observations.reset_mock()
+        result = self.api.read_configuration_batch(
+            telemetry(), initial.controller, names, source.changeset, catalog=trusted
+        )
+        call = self.session.read_parameter_observations.call_args
+        self.assertEqual(set(call.args[1]), {role.name, explicit.name})
+        self.assertEqual(set(call.kwargs["direct"]), {role.name})
+        self.assertEqual(result[role.name].value, 1)
+        self.assertEqual(result[explicit.name].value, 0)
+        self.assertEqual(
+            result[unknown.name],
+            parameters.ParameterObservation(None, None, "not_resolved"),
+        )
+        capture = importlib.import_module(f"{PACKAGE}.discovery").ConfigurationCapture(
+            trusted, initial.controller, source.changeset
+        )
+        capture.apply(capture.candidates, result)
+        report = capture.export(True)["parameters"]
+        self.assertEqual(report[unknown.name]["native_hash_addressability"], "absent")
+        self.assertEqual(
+            report[unknown.name]["read_evidence"], "native_hash_absent_no_live_value"
+        )
+        self.assertNotIn("raw_value", report[unknown.name])
+        self.assertEqual(report[role.name]["raw_value"], 1)
+        self.session.write_verified.assert_not_called()
+
+    def test_capture_owner_selects_only_verified_catalogue_indices(self):
+        catalogue = importlib.import_module(f"{PACKAGE}.catalog")
+        source = catalogue.source_for(0x7112, 0x2734DABC)
+        self.session.read.return_value = source.changeset
+        initial = self.api.discover(telemetry())
+        definition = catalogue.Definition(
+            "AutoSommerWinterzeit",
+            56,
+            "unspecified",
+            "Boolean",
+            {"type_chain": ["Boolean"], "rpt_storage": "preferences"},
+        )
+        self.values[definition.name] = (56, 1)
+        names = {definition.name: 56}
+        trusted = catalogue.Catalog(source.digest, (definition,), source)
+        unverified = replace(trusted, source=None)
+        for catalog, direct in ((trusted, {definition.name}), (unverified, set())):
+            result = self.api.read_configuration_batch(
+                telemetry(),
+                initial.controller,
+                names,
+                source.changeset,
+                catalog=catalog,
+            )
+            self.assertEqual(result[definition.name].value, 1)
+            call = self.session.read_parameter_observations.call_args
+            self.assertEqual(set(call.kwargs.get("direct", ())), direct)
+        self.session.read_parameter_observations.reset_mock()
+        with self.assertRaises(parameters.VBusError):
+            self.api.read_configuration_batch(
+                telemetry(),
+                initial.controller,
+                {definition.name: 57},
+                source.changeset,
+                catalog=trusted,
+            )
+        self.session.read_parameter_observations.assert_not_called()
+        self.session.write_verified.assert_not_called()
+
     def test_bx_plus_packet_mapping_distinguishes_owners_and_commands(self):
         endpoint = SimpleNamespace(
             product_details={"serial": "gateway"}, bus_src="Controller", unit="°C"
@@ -12724,6 +12924,7 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
             "VBusError": parameters.VBusError,
             "VBusTransientError": parameters.VBusTransientError,
             "run_parameter_job": read,
+            "partial": partial,
         }
         exec(  # noqa: S102
             compile(ast.Module(body=[method], type_ignores=[]), str(path), "exec"),
@@ -12777,7 +12978,9 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
             parameter_load_wait=Mock(return_value=0),
             read_configuration_batch=Mock(),
         )
-        capture = SimpleNamespace(controller="owner", changeset=1, packed_days={})
+        capture = SimpleNamespace(
+            controller="owner", changeset=1, packed_days={}, catalog=None
+        )
         read.return_value = {"value": 1}
         task = asyncio.create_task(
             namespace["_async_capture_grant"](coordinator, capture, {"value": 1})

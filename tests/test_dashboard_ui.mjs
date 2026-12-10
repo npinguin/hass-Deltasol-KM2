@@ -15,8 +15,8 @@ vm.runInNewContext(readFileSync(new URL("../custom_components/deltasol/frontend/
 
 function model(admin=false,engineering=false){
   const panel=Object.create(Panel.prototype);
-  panel.context="one";panel.tab="overview";panel.actions=new Map();
-  panel.installations=[{id:"one",settings:admin,engineering,objects:[{id:"device",capabilities:[
+  panel.context="one";panel.tab="overview";panel.object="";panel.actions=new Map();
+  panel.installations=[{id:"one",settings:admin,engineering,objects:[{id:"device",name:"Hoxter",native_name:"DeltaSol BX Plus",category:"physical",network_status:"active",rename_allowed:admin,capabilities:[
     {entity_id:"sensor.temperature",depth:"status",section:"overview",kind:"sensor"},
     {entity_id:"select.heating",depth:"controls",section:"heating",kind:"select",control:true},
     {entity_id:"text.week",depth:"settings",section:"schedule",kind:"text",control:admin,schedule:true},
@@ -27,11 +27,11 @@ function model(admin=false,engineering=false){
 }
 test("single navigation, object context, role and unavailable state",()=>{
   const p=model();
-  assert.ok(p.tabs().includes("heating"));
+  assert.ok(p.tabs().includes("devices"));
   assert.ok(!p.tabs().includes("engineering"));
   assert.ok(!p.tabs().includes("settings"));
   assert.equal(p.value(p.row("sensor.temperature")),"42 °C");
-  assert.equal(p.visibleRows(p.current().objects[0]).length,2);
+  assert.equal(p.visibleRows(p.current().objects[0]).length,3);
   p._hass.states["select.heating"].state="unavailable";
   assert.equal(p.allowed(p.row("select.heating")),false);
   assert.equal(p.value(p.row("select.heating")),"Niet beschikbaar");
@@ -83,8 +83,10 @@ test("administrator Settings and optional Engineering share same object",()=>{
   assert.ok(p.tabs().includes("settings"));
   assert.ok(p.tabs().includes("engineering"));
   p.tab="settings";
-  assert.equal(p.visibleRows(p.current().objects[0]).length,2);
-  p.tab="engineering";
+  assert.ok(!p.settingsView().includes("data-input"));
+  p.tab="devices";p.object="device";
+  assert.ok(p.devicesView().includes('data-input="select.heating"'));
+  p.tab="engineering";p.object="";
   assert.equal(p.visibleRows(p.current().objects[0]).length,1);
   assert.equal(p.allowed(p.row("button.discovery")),true);
 });
@@ -106,7 +108,7 @@ test("observation timestamps update independently of displayed value markup",()=
 });
 test("valid measurement updates do not cause repeated full dashboard rebuilds",()=>{
   const p=model();
-  p.loaded=true;p.object="";
+  p.loaded=true;p.tab="devices";p.object="device";
   const row=p.row("sensor.temperature");
   const node={dataset:{liveValue:row.entity_id},textContent:""};
   let replacements=0;
@@ -141,8 +143,8 @@ test("live updates preserve navigation while a relay action is pending",async()=
   assert.ok(bodyChanges>0);
   assert.ok(p.feedback().includes(p.t("working")));
   assert.equal(p.allowed(row),false);
-  p.selectTab("heating");
-  assert.equal(p.tab,"heating");
+  p.selectTab("devices");
+  assert.equal(p.tab,"devices");
   assert.equal(p.pending,true);
   const navigated=full;
   p._hass.states["sensor.temperature"].state="44";
@@ -177,8 +179,8 @@ test("live render scheduling coalesces updates without delaying explicit navigat
     callbacks.shift()();
     assert.equal(renders,1);
     p.scheduleRender();
-    p.selectTab("heating");
-    assert.equal(p.tab,"heating");
+    p.selectTab("devices");
+    assert.equal(p.tab,"devices");
     assert.equal(renders,2);
     callbacks.shift()();
     assert.equal(renders,2);
@@ -377,9 +379,9 @@ test("delayed actions preserve native values and independent installation naviga
   const first=p.action(row,"Day");
   assert.ok(p.pending);assert.equal(p.value(row),p.optionLabel("Auto"));
   assert.ok(p.feedback().includes(p.t("working")));
-  assert.equal((p.cards().match(/data-input="select.heating"/g)||[]).length,1);
+  assert.equal((p.objectDetail(p.current().objects[0]).match(/data-input="select.heating"/g)||[]).length,1);
   await p.action(row,"Day");assert.equal(requests.length,1);
-  p.selectTab("heating");assert.equal(p.tab,"heating");
+  p.selectTab("devices");assert.equal(p.tab,"devices");
   p.change({target:{id:"installation",value:"two",dataset:{}}});
   assert.equal(p.context,"two");assert.ok(!p.pending);
   const second=p.action(p.row("select.other"),"Off");
@@ -407,18 +409,25 @@ test("weekly programs use native object and program identity, not duplicate sche
   p.object="other";assert.equal(p.weekPrograms().length,0);
 });
 
-test("semantic summary prioritizes real mode and measurements over registry order",()=>{
-  const p=model(true,true);
-  const rows=[{name:"Preference",depth:"settings",priority:10},{name:"Temperature",depth:"status",priority:95},{name:"Mode",depth:"controls",priority:100},{name:"Power",depth:"status",priority:90},{name:"Alarm",depth:"status",priority:120},{name:"Flow",depth:"status",priority:75}];
-  assert.equal(p.prominentRows(rows).map(row=>row.name).join(","),"Alarm,Mode,Temperature,Power");
+test("uniform object sections keep all real observations and prioritize measurements",()=>{
+  const p=model(true,true),asset=p.current().objects[0];
+  const temperature=p.row("sensor.temperature");temperature.priority=95;
+  asset.capabilities.push({entity_id:"sensor.alarm",name:"Alarm",kind:"sensor",depth:"status",priority:120});
+  p._hass.states["sensor.alarm"]={state:"0",attributes:{}};
+  const html=p.objectDetail(asset);
+  assert.ok(html.indexOf('data-inspect="sensor.alarm"')<html.indexOf('data-inspect="sensor.temperature"'));
+  assert.ok(html.includes('data-input="select.heating"'));
+  assert.ok(html.includes(p.t("configuration")));
 });
+
 test("function detail follows a positively observed shared program without duplicating it",()=>{
   const p=model(true,true);
   const asset=p.current().objects[0], row=p.row("text.week");
   row.program=3;row.day="Mo";
   asset.capabilities=asset.capabilities.filter(item=>item!==row);
   asset.capabilities[0].linked_program=3;
-  p.current().objects.push({id:"program-owner",capabilities:[row]});
+  asset.physical_owner="controller";
+  p.current().objects.push({id:"program-owner",physical_owner:"controller",capabilities:[row]});
   p.object=asset.id;
   assert.equal(p.weekPrograms().length,1);
   assert.equal(p.weekPrograms()[0].number,3);
@@ -518,7 +527,7 @@ test("Apply uses the clicked row only and rejects ambiguous or invalid inputs",(
   const button={dataset:{apply:row.entity_id},closest:selector=>selector===".entity-row"?{querySelectorAll:()=>local}:null};
   p.shadowRoot={querySelectorAll:()=>[first,clicked]};
   p.action=(target,value)=>calls.push([target.entity_id,value]);
-  const apply=()=>p.click({target:{closest:()=>button}});
+  const apply=()=>p.click({target:{closest:selector=>selector==="button"?button:null}});
   apply();
   assert.deepEqual(calls,[[row.entity_id,"Auto"]]);
   for(const invalid of [[],[first,clicked],[{...clicked,disabled:true}],[{...clicked,dataset:{input:"select.other"}}],[{...clicked,value:""}],[{...clicked,reportValidity:()=>false}]]){
@@ -559,13 +568,13 @@ test("unprofiled controller shows measurements, not advanced faults or empty tab
 });
 test("daily controls only use currently permitted native capabilities",()=>{
   const p=model(true,true),asset=p.current().objects[0];asset.name="Heating";
-  const row=p.row("select.heating");
-  assert.equal((p.cards().match(/data-input="select.heating"/g)||[]).length,1);
-  row.control=false;assert.ok(!p.cards().includes('data-input="select.heating"'));
+  const row=p.row("select.heating"),markup=()=>p.objectDetail(asset);
+  assert.equal((markup().match(/data-input="select.heating"/g)||[]).length,1);
+  row.control=false;assert.ok(!markup().includes('data-input="select.heating"'));
   row.control=true;row.availability="parameter_unavailable";
-  assert.equal((p.cards().match(/data-input="select.heating"/g)||[]).length,1);
+  assert.equal((markup().match(/data-input="select.heating"/g)||[]).length,1);
   p._hass.states[row.entity_id].state="unavailable";
-  assert.ok(!p.allowed(row));assert.ok(p.cards().includes(p.t("unavailable")));
+  assert.ok(!p.allowed(row));assert.ok(markup().includes(p.t("unavailable")));
 });
 
 test("engineering separates live relay controls from captured values and reference evidence",()=>{
@@ -603,13 +612,24 @@ test("one locale dictionary covers all shell keys and preserves native numeric i
   for(const lang of ["en","nl","fr","de","it"]){p._hass.language=lang;for(const key of ["overview","settings","engineering","save","live_verified","requirements_not_confirmed","native_index","navigation"])assert.notEqual(p.t(key),key);}
   p._hass.language="nl";assert.equal(p.capabilityLabel({native_label:"Arrangement function 1 mixer target temperature"}),"Controllerfunctie 1 · Mengklepdoeltemperatuur");
 });
-test("navigation does not keep a selected object outside the target domain",()=>{
-  const p=model(true,true);p.render=()=>{};p.object="device";p.current().objects.push({id:"solar",capabilities:[{section:"solar",depth:"status"}]});p.editor={id:"text.week"};p.selectTab("solar");assert.equal(p.object,"");assert.equal(p.editor,null);assert.equal(p.objectsForTab().length,1);p.selectObject("device");assert.equal(p.object,"");p.selectObject("solar");assert.equal(p.object,"solar");p.current().settings=false;p.selectTab("settings");assert.equal(p.tab,"solar");
+test("network click-through opens exact native object and clears unrelated page context",()=>{
+  const p=model(true,true);p.render=()=>{};p.shadowRoot={querySelectorAll:()=>[]};
+  const target={id:"solar",name:"Solar store",network_status:"inactive",capabilities:[]};
+  p.current().objects.push(target);p.editor={id:"text.week"};
+  p.openObject(target.id);
+  assert.equal(p.tab,"devices");assert.equal(p.object,"solar");assert.equal(p.editor,null);assert.equal(p.showInactive,true);
+  p.selectTab("overview");assert.equal(p.object,"");
+  p.current().settings=false;p.selectTab("settings");assert.equal(p.tab,"overview");
 });
 
-test("linked native schedule remains reachable from the same function context in Settings",()=>{
-  const p=model(true,true);p.render=()=>{};const asset=p.current().objects[0],row=p.row("text.week");row.program=3;row.day="Mo";asset.capabilities=[{entity_id:"sensor.temperature",depth:"status",section:"overview",linked_program:3}];p.current().objects.push({id:"program-owner",capabilities:[row]});p.object=asset.id;p.selectTab("settings");assert.equal(p.object,asset.id);assert.equal(p.weekPrograms().length,1);
+test("linked native schedule is reachable inline without installation Settings",()=>{
+  const p=model(true,true);p.render=()=>{};const asset=p.current().objects[0],row=p.row("text.week");row.program=3;row.day="Mo";asset.capabilities=[{entity_id:"sensor.temperature",depth:"status",section:"overview",linked_program:3}];asset.physical_owner="controller";p.current().objects.push({id:"program-owner",physical_owner:"controller",capabilities:[row]});
+  p.tab="devices";p.object=asset.id;
+  assert.equal(p.weekPrograms().length,1);
+  assert.ok(p.objectDetail(asset).includes('data-edit="text.week"'));
+  assert.ok(!p.settingsView().includes('data-edit'));
 });
+
 test("stale engineering response cannot replace a newer authorized request",async()=>{
   const p=model(true,true);p.tab="engineering";p.render=()=>{};const requests=[];p._hass.callWS=()=>new Promise(resolve=>requests.push(resolve));const first=p.engineering(),second=p.engineering();requests[1]({newer:true});await second;requests[0]({older:true});await first;assert.equal(p.report.newer,true);assert.equal(p.report.older,undefined);
 });
@@ -692,8 +712,8 @@ test("configured function with no observed measurement explicitly shows unknown 
   const p=model(true,true);const asset=p.current().objects[0];
   asset.name="RESOL Heating circuit 1";asset.object_kind="circuit";asset.object_number=1;
   asset.capabilities=asset.capabilities.filter(row=>row.kind!=="sensor");
-  p.tab="heating";
-  const html=p.cards();assert.ok(html.includes(p.t("unconfirmed")));assert.ok(!html.includes("1 / 1"));
+  p.tab="devices";p.object=asset.id;
+  const html=p.devicesView();assert.ok(html.includes(p.t("unconfirmed")));assert.ok(!html.includes("1 / 1"));
 });
 
 test("every supported entity depth is reachable in the shared dashboard navigation",()=>{
@@ -701,7 +721,7 @@ test("every supported entity depth is reachable in the shared dashboard navigati
   asset.capabilities.push({entity_id:"number.solar",depth:"settings",section:"solar",kind:"number",control:true},{entity_id:"switch.dhw",depth:"settings",section:"hot_water",kind:"switch",control:true},{entity_id:"sensor.yield",depth:"status",section:"energy",kind:"sensor"});
   p.object="device";
   for(const row of asset.capabilities){
-    p.tab=row.depth==="engineering"?"engineering":row.depth==="settings"?"settings":"overview";
+    p.tab=row.depth==="engineering"?"engineering":"devices";
     assert.ok(p.tabs().includes(p.tab));assert.ok(p.visibleRows(asset).includes(row),row.entity_id);
   }
   p.current().engineering=false;
@@ -752,62 +772,52 @@ test("unconfirmed inputs stay in details without obscuring real sensor faults",(
   assert.ok(p.attentionItems().some(item=>item.reason==="input_unconfirmed"));
 });
 
-test("energy shows related sources and other measurements remain in overview",()=>{
+test("energy and temperature retain their own source, no duplicated domain view",()=>{
   const p=model(true,true),a=p.current().objects[0];a.name="Source";
   a.capabilities.push({entity_id:"sensor.yield",depth:"status",section:"energy",kind:"sensor",role:"energy"});
   p._hass.states["sensor.yield"]={state:"1200",attributes:{unit_of_measurement:"Wh"}};
-  p.tab="energy";
+  p.tab="devices";p.object=a.id;
   assert.ok(p.objectsForTab().includes(a));
-  assert.ok(!p.visibleRows(a).some(row=>row.entity_id==="sensor.temperature"));
-  assert.ok(p.visibleRows(a,"overview").some(row=>row.entity_id==="sensor.temperature"));
-  assert.ok(!p.visibleRows(a).some(row=>row.entity_id==="select.heating"));
-  assert.ok(p.cards().includes("1200 Wh"));
-  assert.ok(!p.cards().includes(p.t("other_measurements")));
-  assert.ok(p.domainTask().includes(p.t("source_measurements")));
-  assert.ok(p.cards().includes("1200 Wh"));
-  assert.ok(!p.domainTask().includes(p.t("no_energy_measurement")));
-  p.row("sensor.yield").availability="telemetry_unavailable";
-  assert.ok(!p.domainTask().includes(p.t("no_energy_measurement")));
+  assert.ok(p.devicesView().includes("1200 Wh"));
+  assert.ok(p.devicesView().includes("42 °C"));
+  assert.ok(p.devicesView().includes('data-input="select.heating"'));
+  assert.ok(!p.tabs().includes("energy"));
   p._hass.states["sensor.yield"].state="unavailable";
-  assert.ok(p.domainTask().includes(p.t("no_energy_measurement")));
+  assert.ok(p.devicesView().includes(p.t("unavailable")));
 });
-test("functional views expose existing preferences directly with native permissions",()=>{
+
+test("object detail exposes existing preferences directly with native permissions",()=>{
   const p=model(true,true),a=p.current().objects[0];a.name="Heating";
   a.capabilities.push({entity_id:"number.limit",name:"Limit",depth:"settings",section:"heating",kind:"number",control:true});
   p._hass.states["number.limit"]={state:"50",attributes:{min:0,max:100,step:1}};
-  p.tab="heating";
-  assert.ok(!p.domainTask().includes(p.t("heating_task")));
-  const html=p.cards();
+  p.tab="devices";p.object=a.id;
+  const html=p.devicesView();
   assert.equal((html.match(/data-input="select.heating"/g)||[]).length,1);
   assert.ok(html.includes('data-input="number.limit"'));
-  assert.ok(!html.includes("data-object-settings"));
-  assert.ok(!html.includes('data-disclosure="[&quot;preferences'));
+  assert.ok(!p.settingsView().includes('data-input'));
   p.row("number.limit").control=false;
-  assert.ok(!p.cards().includes('data-input="number.limit"'));
-  p.tab="hot_water";
-  assert.ok(!p.cards().includes("data-input"));
+  assert.ok(!p.devicesView().includes('data-input="number.limit"'));
+  assert.ok(p.devicesView().includes('data-inspect="number.limit"'));
 });
 
-test("native function cards co-locate existing cross-section capabilities in list and detail",()=>{
+test("native function cards co-locate existing cross-section capabilities in inline detail",()=>{
   const p=model(true,true),asset=p.current().objects[0];
-  Object.assign(asset,{name:"Function 1",object_kind:"solid_fuel",object_number:1});
+  Object.assign(asset,{name:"Function 1",object_kind:"solid_fuel",object_number:1,category:"logical"});
   asset.capabilities.push({entity_id:"number.limit",name:"Limit",depth:"settings",section:"overview",kind:"number",control:true});
   p._hass.states["number.limit"]={state:"50",attributes:{min:0,max:100,step:1}};
-  p.tab="heating";
-  assert.ok(p.cards().includes('data-input="number.limit"'));
+  p.tab="devices";p.object="";
+  assert.ok(!p.devicesView().includes('data-input="number.limit"'));
   p.object=asset.id;
-  assert.ok(p.cards().includes('data-inspect="sensor.temperature"'));
-  assert.ok(p.cards().includes('data-input="select.heating"'));
-  assert.ok(p.cards().includes('data-input="number.limit"'));
-  assert.ok(!p.cards().includes('data-inspect="button.discovery"'));
+  assert.ok(p.devicesView().includes('data-inspect="sensor.temperature"'));
+  assert.ok(p.devicesView().includes('data-input="select.heating"'));
+  assert.ok(p.devicesView().includes('data-input="number.limit"'));
+  assert.ok(!p.devicesView().includes('data-inspect="button.discovery"'));
   p.row("number.limit").control=false;
-  assert.ok(p.cards().includes('data-inspect="number.limit"'));
-  assert.ok(!p.cards().includes('data-input="number.limit"'));
-  assert.ok(!p.objectsForTab("hot_water").includes(asset));
-  assert.ok(!p.objectsForTab("energy").includes(asset));
+  assert.ok(p.devicesView().includes('data-inspect="number.limit"'));
+  assert.ok(!p.devicesView().includes('data-input="number.limit"'));
 });
 
-test("all logical kinds share complete function sections without guessed sensor links",()=>{
+test("all physical and logical kinds share complete foldable sections without guessed sensor links",()=>{
   const p=model(true,true),asset=p.current().objects[0];
   asset.name="RESOL Arrangement function 1";asset.object_number=1;
   asset.relations=[{kind:"sensor_reference",number:3,resolution:"native_reference_only"}];
@@ -818,30 +828,26 @@ test("all logical kinds share complete function sections without guessed sensor 
   }
   asset.capabilities.push({entity_id:"number.limit",name:"Limit",depth:"settings",section:"overview",kind:"number",control:true});
   p._hass.states["number.limit"]={state:"50",attributes:{min:0,max:100,step:1}};
-  for(const kind of ["solid_fuel","function","circuit","heating_function","solar_function","store","collector","meter"]){
-    asset.object_kind=kind;
-    for(const tab of ["overview","heating"]){
-      p.tab=tab;p.object="";
-      const html=p.cards();
-      assert.ok(html.includes('class="card function-card"'),kind);
-      const headings=["measurements","outputs_operation","configuration"].map(key=>html.indexOf("<h3>"+p.t(key).replace(/&/g,"&amp;")+"</h3>"));
-      assert.ok(headings[0]>=0&&headings[1]>headings[0]&&headings[2]>headings[1],kind+" missing or misordered headings: "+headings);
-      assert.ok(html.includes('data-inspect="sensor.extra5"'),kind+" truncated measurements");
-      assert.ok(html.includes('data-input="number.limit"'),kind+" missing setting");
-      assert.ok(html.includes(p.t("native_reference_only")));
-      assert.ok(!html.includes('data-inspect="button.discovery"'));
-      assert.equal((html.match(/data-inspect="sensor.temperature"/g)||[]).length,1);
-    }
+  p.tab="devices";p.object=asset.id;
+  for(const kind of [null,"solid_fuel","function","circuit","heating_function","solar_function","store","collector","meter"]){
+    asset.object_kind=kind;asset.category=kind?"logical":"physical";
+    const html=p.devicesView();
+    assert.ok(html.includes('class="device-card"'),kind);
+    const headings=["measurements","outputs_operation","configuration","relations","technical_information"].map(key=>html.indexOf("<summary>"+p.t(key).replace(/&/g,"&amp;")+"</summary>"));
+    assert.ok(headings.every((offset,i)=>offset>=0&&(!i||offset>headings[i-1])),kind+" misordered headings: "+headings);
+    assert.ok(html.includes('data-inspect="sensor.extra5"'),kind+" truncated measurements");
+    assert.ok(html.includes('data-input="number.limit"'),kind+" missing setting");
+    assert.ok(html.includes(p.t("native_reference_only")));
+    assert.ok(!html.includes('data-inspect="button.discovery"'));
+    assert.equal((html.match(/data-inspect="sensor.temperature"/g)||[]).length,1);
   }
   for(const lang of ["en","nl","fr","de","it"]){
     p._hass.language=lang;
-    assert.notEqual(p.t("outputs_operation"),"outputs_operation");
-    assert.notEqual(p.t("configuration"),"configuration");
+    for(const key of ["network","devices","physical_devices","logical_functions","show_inactive","show_unresolved","outputs_operation","configuration"])assert.notEqual(p.t(key),key);
   }
   p.row("number.limit").control=false;
-  assert.ok(p.cards().includes('data-inspect="number.limit"'));
-  assert.ok(!p.cards().includes('data-input="number.limit"'));
-  p.tab="hot_water";assert.ok(!p.cards().includes('data-inspect="number.limit"'));
+  assert.ok(p.devicesView().includes('data-inspect="number.limit"'));
+  assert.ok(!p.devicesView().includes('data-input="number.limit"'));
 });
 
 test("native meter, solar and controller preferences localize without changing their native identity",()=>{
@@ -901,12 +907,12 @@ test("outputs remain visible without granting relay control and pending is not f
   asset.capabilities.push(relay);
   p._hass.states[relay.entity_id]={state:"Auto",attributes:{options:["Auto","Off","On"]}};
   p.current().health={telemetry:true,refresh_incomplete:true,refresh_failed:false};
-  assert.ok(p.tabs().includes("outputs"));
+  assert.ok(p.tabs().includes("devices"));
   assert.equal(p.attentionItems().length,0);
-  p.tab="outputs";
-  assert.ok(p.cards().includes("R1"));
-  assert.ok(p.cards().includes('class="relay-group"'));
-  assert.ok(!p.cards().includes('data-input="select.relay"'));
+  p.tab="devices";p.object=asset.id;
+  assert.ok(p.devicesView().includes("R1"));
+  assert.ok(p.devicesView().includes('class="relay-group"'));
+  assert.ok(!p.devicesView().includes('data-input="select.relay"'));
   p._hass.states[relay.entity_id].state="Off";
   assert.ok(p.attentionItems().some(item=>item.reason==="override"));
   p.current().health.refresh_failed=true;
@@ -921,8 +927,8 @@ test("relay presentation groups native mode and output and retains sensor freshn
   p._hass.states[mode.entity_id]={state:"Auto",attributes:{options:["Auto","Off","On"]}};
   p._hass.states[other.entity_id]={state:"Off",attributes:{options:["Auto","Off","On"]}};
   p._hass.states[speed.entity_id]={state:"100",attributes:{unit_of_measurement:"%",freshness:"stale_last_known",source:"http",observed_at:"2026-12-08T09:00:00Z","Measurement status":"telemetry_unavailable"}};
-  p.tab="outputs";
-  const markup=p.cards();
+  p.tab="devices";p.object=asset.id;
+  const markup=p.devicesView();
   assert.equal((markup.match(/class="relay-group"/g)||[]).length,2);
   assert.equal((markup.match(/data-inspect="select.relay"/g)||[]).length,1);
   assert.equal((markup.match(/data-inspect="sensor.speed"/g)||[]).length,1);
@@ -934,7 +940,7 @@ test("relay presentation groups native mode and output and retains sensor freshn
   assert.ok(!p.attentionItems().some(item=>item.rows.includes(speed)));
   assert.ok(markup.includes('data-action="select.relay2"'));
   p._hass.states[mode.entity_id].state="unavailable";
-  assert.ok(!p.allowed(mode));assert.ok(p.cards().includes(p.t("unavailable")));
+  assert.ok(!p.allowed(mode));assert.ok(p.devicesView().includes(p.t("unavailable")));
 });
 test("configuration review is scoped and delegates only reviewed change tokens",async()=>{
   const p=model(true,true),row=p.row("select.heating");
@@ -994,7 +1000,7 @@ test("capture failure and retry progress are independent from live selector cove
   p.current().health.capture={status:"complete",scanned:512,total:512};
   assert.ok(p.summary().includes('data-action="button.discovery"'));
   assert.ok(p.summary().includes(p.t("capture_restart")));
-  assert.ok(!p.cards().includes('data-action="button.discovery"'));
+  assert.ok(!p.engineeringCards().includes('data-action="button.discovery"'));
   delete p.current().health.capture;
   assert.ok(p.summary().includes('data-action="button.discovery"'));
   assert.ok(p.summary().includes(p.t("capture_start")));
@@ -1187,4 +1193,76 @@ test("Diagnostics opens the retained protocol status instead of Engineering",()=
   assert.deepEqual(calls,[["status",true]]);
   p.selectTab("engineering");
   assert.deepEqual(calls,[["status",true],"engineering"]);
+});
+
+test("network cards expose native identity and owner, hide only confirmed inactive",()=>{
+  const p=model(true,true),controller=p.current().objects[0];
+  Object.assign(controller,{native_serial:"verified-device-serial"});
+  p.current().objects.push({id:"module",name:"EM1",native_name:"Extension module 1",category:"physical",network_status:"unavailable",capabilities:[]});
+  p.current().objects.push({id:"on",name:"Fireplace",object_kind:"solid_fuel",object_number:1,category:"logical",physical_owner:"device",network_status:"active",capabilities:[],relations:[{source_object:"module",resolution:"linked"}]});
+  p.current().objects.push({id:"off",name:"Inactive",category:"logical",physical_owner:"device",network_status:"inactive",capabilities:[]});
+  p.current().objects.push({id:"unknown",name:"Unknown",category:"logical",network_status:"unresolved",capabilities:[]});
+  const html=p.overviewView();
+  assert.ok(html.includes("verified-device-serial")&&html.includes("Hoxter")&&html.includes("DeltaSol BX Plus"));
+  assert.ok(html.includes('data-network-object="on"')&&html.includes('data-network-object="module"'));
+  assert.ok(!html.includes('data-network-object="off"')&&html.includes('data-network-object="unknown"'));
+  assert.ok(html.includes('data-status="unavailable"')&&html.includes('data-status="unresolved"'));
+  p.showInactive=true;p.showUnresolved=false;
+  assert.ok(p.overviewView().includes('data-network-object="off"')&&!p.overviewView().includes('data-network-object="unknown"'));
+  assert.deepEqual([...p.relatedObjects("on")].sort(),["device","module","on"]);
+  assert.equal(p.ownerAccent(controller),p.ownerAccent(p.current().objects[2]));
+  controller.name="Renamed controller";
+  assert.ok(p.identity(p.current().objects[2]).includes("Renamed controller"));
+});
+test("native device rename is scoped and only updates through HA registry",async()=>{
+  const p=model(true,true);p.render=()=>{};p.load=async()=>{};
+  const requests=[];p._hass.callWS=async request=>requests.push(request);
+  await p.renameDevice("device","Fireplace");
+  assert.equal(requests.length,1);assert.equal(requests[0].type,"config/device_registry/update");assert.equal(requests[0].device_id,"device");assert.equal(requests[0].name_by_user,"Fireplace");
+  assert.equal(p.current().objects[0].name,"Hoxter");
+  p.current().settings=false;await p.renameDevice("device","Denied");await p.renameDevice("foreign","Denied");
+  assert.equal(requests.length,1);
+});
+
+ test("one selected visible logical object reserves only its exact linked physical output editor",()=>{
+  const p=model(true,true),physical=p.current().objects[0];
+  physical.category="physical";physical.capabilities=[
+    {entity_id:"select.shared",name:"Shared",section:"outputs",depth:"controls",kind:"select",role:"relay_mode",output_number:1,control:true},
+    {entity_id:"select.sibling",name:"Sibling",section:"outputs",depth:"controls",kind:"select",role:"relay_mode",output_number:2,control:true}];
+  for(const row of physical.capabilities)p._hass.states[row.entity_id]={state:"Auto",attributes:{options:["Auto","Off"]}};
+  const logical={id:"linked",name:"Linked",category:"logical",capabilities:[],relations:[{kind:"relay_assignment",source_object:physical.id,source_output_number:1,number:1,resolution:"linked"}]};
+  p.current().objects.push(logical);p.tab="devices";p.object=logical.id;
+  assert.ok(p.objectDetail(logical).includes('data-input="select.shared"'));
+  const physicalDetail=p.objectDetail(physical,logical);
+  assert.ok(physicalDetail.includes('data-inspect="select.shared"'));
+  assert.ok(!physicalDetail.includes('data-input="select.shared"'));
+  assert.ok(physicalDetail.includes('data-input="select.sibling"'));
+  assert.ok(p.objectDetail(physical,null).includes('data-input="select.shared"'));
+  logical.relations[0].resolution="last_known";
+  assert.ok(p.objectDetail(physical,logical).includes('data-input="select.shared"'));
+  assert.ok(!p.objectDetail(logical).includes('data-input="select.shared"'));
+});
+
+ test("weekly program references stay controller-local and expose one editor across expanded objects",()=>{
+  const p=model(true,true),logical=p.current().objects[0],row=p.row("text.week");
+  row.program=3;row.day="Mo";logical.category="logical";logical.physical_owner="controller-a";
+  logical.capabilities=logical.capabilities.filter(item=>item!==row);logical.capabilities[0].linked_program=3;
+  const own={id:"weekly-a",category:"logical",physical_owner:"controller-a",object_kind:"weekly_program",capabilities:[row]};
+  const otherRow={...row,entity_id:"text.other_week"};
+  p._hass.states[otherRow.entity_id]={state:"11:00-12:00",attributes:{}};
+  const other={id:"weekly-b",category:"logical",physical_owner:"controller-b",object_kind:"weekly_program",capabilities:[otherRow]};
+  p.current().objects.push(own,other);p.tab="devices";p.object=logical.id;
+  assert.deepEqual(Array.from(p.weekPrograms(logical.id),program=>program.owner),[own.id]);
+  assert.ok(p.objectDetail(logical).includes('data-edit="text.week"'));
+  assert.ok(!p.objectDetail(logical).includes('data-edit="text.other_week"'));
+  assert.ok(!p.objectDetail(own,logical).includes('data-edit="text.week"'));
+  assert.ok(p.objectDetail(own,logical).includes("08:00-10:00"));
+  assert.ok(p.objectDetail(other,logical).includes('data-edit="text.other_week"'));
+  assert.ok(p.objectDetail(own,null).includes('data-edit="text.week"'));
+  logical.physical_owner=null;
+  assert.equal(p.weekPrograms(logical.id).length,0);
+  logical.physical_owner="controller-a";
+  other.physical_owner="controller-a";
+  assert.equal(p.weekPrograms(logical.id).length,0);
+  assert.ok(p.objectDetail(own,logical).includes('data-edit="text.week"'));
 });

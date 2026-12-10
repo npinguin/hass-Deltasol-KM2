@@ -856,7 +856,14 @@ const BACKUP_COPY = {
   }
 };
 const RECOVERY_COPY={en:{requested_mode_observed_after_recovery:"Requested mode observed after recovery",different_mode_observed_after_recovery:"Different mode observed after recovery"},nl:{requested_mode_observed_after_recovery:"Gevraagde modus waargenomen na herstel",different_mode_observed_after_recovery:"Andere modus waargenomen na herstel"},fr:{requested_mode_observed_after_recovery:"Mode demandé observé après récupération",different_mode_observed_after_recovery:"Autre mode observé après récupération"},de:{requested_mode_observed_after_recovery:"Angeforderter Modus nach Wiederherstellung beobachtet",different_mode_observed_after_recovery:"Anderer Modus nach Wiederherstellung beobachtet"},it:{requested_mode_observed_after_recovery:"Modalità richiesta osservata dopo il ripristino",different_mode_observed_after_recovery:"Modalità diversa osservata dopo il ripristino"}};
-const TEXT_SOURCES=[RECOVERY_COPY,BACKUP_COPY,MENU_COPY,CALIBRATION_COPY,DIAGNOSTIC_COPY,CHANGE_COPY,OUTPUT_COPY,OBSERVATION_COPY,CONTRACT_COPY,EVIDENCE_COPY,TASK_COPY,RELATION_COPY,LIVE_COPY,OBJECT_COPY,WEEK_COPY,ENGINEERING_COPY,STATUS_COPY,COPY,UX_COPY,PUBLIC_COPY];
+const NETWORK_COPY = {
+  en:{devices:"Devices & Functions",network:"Network overview",physical_devices:"Physical devices",logical_functions:"Logical functions",gateway:"Communication gateway",physical_owner:"Physical owner",show_inactive:"Show inactive",show_unresolved:"Show unresolved",network_active:"Active",network_inactive:"Inactive",network_unresolved:"Unresolved",technical_information:"Technical information",rename:"Rename",user_name:"User-defined name",serial_number:"Serial number",search_objects:"Search devices & functions",rename_confirmed:"Name saved",rename_failed:"Name could not be saved",owner_unknown:"Owner not confirmed"},
+  nl:{devices:"Apparaten & functies",network:"Netwerkoverzicht",physical_devices:"Fysieke apparaten",logical_functions:"Logische functies",gateway:"Communicatiegateway",physical_owner:"Fysieke eigenaar",show_inactive:"Toon inactieve",show_unresolved:"Toon onbevestigde",network_active:"Actief",network_inactive:"Inactief",network_unresolved:"Onbevestigd",technical_information:"Technische informatie",rename:"Hernoemen",user_name:"Gebruikersnaam",serial_number:"Serienummer",search_objects:"Zoek apparaten & functies",rename_confirmed:"Naam opgeslagen",rename_failed:"Naam kon niet worden opgeslagen",owner_unknown:"Eigenaar niet bevestigd"},
+  fr:{devices:"Appareils et fonctions",network:"Vue du réseau",physical_devices:"Appareils physiques",logical_functions:"Fonctions logiques",gateway:"Passerelle de communication",physical_owner:"Contrôleur propriétaire",show_inactive:"Afficher les inactifs",show_unresolved:"Afficher les non confirmés",network_active:"Actif",network_inactive:"Inactif",network_unresolved:"Non confirmé",technical_information:"Informations techniques",rename:"Renommer",user_name:"Nom personnalisé",serial_number:"Numéro de série",search_objects:"Rechercher appareils et fonctions",rename_confirmed:"Nom enregistré",rename_failed:"Impossible d’enregistrer le nom",owner_unknown:"Propriétaire non confirmé"},
+  de:{devices:"Geräte & Funktionen",network:"Netzwerkübersicht",physical_devices:"Physische Geräte",logical_functions:"Logische Funktionen",gateway:"Kommunikationsgateway",physical_owner:"Zugehöriger Regler",show_inactive:"Inaktive anzeigen",show_unresolved:"Unbestätigte anzeigen",network_active:"Aktiv",network_inactive:"Inaktiv",network_unresolved:"Unbestätigt",technical_information:"Technische Informationen",rename:"Umbenennen",user_name:"Benutzerdefinierter Name",serial_number:"Seriennummer",search_objects:"Geräte und Funktionen suchen",rename_confirmed:"Name gespeichert",rename_failed:"Name konnte nicht gespeichert werden",owner_unknown:"Zugehörigkeit nicht bestätigt"},
+  it:{devices:"Dispositivi e funzioni",network:"Panoramica di rete",physical_devices:"Dispositivi fisici",logical_functions:"Funzioni logiche",gateway:"Gateway di comunicazione",physical_owner:"Regolatore proprietario",show_inactive:"Mostra inattivi",show_unresolved:"Mostra non confermati",network_active:"Attivo",network_inactive:"Inattivo",network_unresolved:"Non confermato",technical_information:"Informazioni tecniche",rename:"Rinomina",user_name:"Nome personalizzato",serial_number:"Numero di serie",search_objects:"Cerca dispositivi e funzioni",rename_confirmed:"Nome salvato",rename_failed:"Impossibile salvare il nome",owner_unknown:"Proprietario non confermato"}
+};
+const TEXT_SOURCES=[RECOVERY_COPY,BACKUP_COPY,MENU_COPY,CALIBRATION_COPY,DIAGNOSTIC_COPY,CHANGE_COPY,OUTPUT_COPY,OBSERVATION_COPY,CONTRACT_COPY,EVIDENCE_COPY,TASK_COPY,RELATION_COPY,LIVE_COPY,OBJECT_COPY,WEEK_COPY,ENGINEERING_COPY,STATUS_COPY,COPY,UX_COPY,PUBLIC_COPY,NETWORK_COPY];
 const TEXT=Object.fromEntries(["en","nl","fr","de","it"].map(lang=>[lang,Object.assign({},...TEXT_SOURCES.map(source=>source[lang]))]));
 const LABELS={
   en:{"anlage wf# activity":"Arrangement function # · Activity","anlage wf# weekly timer enabled":"Arrangement function # · Weekly timer enabled","anlauf mode":"Startup mode","drainback befuellzeit":"Drainback filling time","drainback drainimpuls_dauer":"Drainback drain pulse duration","drainback drainimpuls_verzoegerung":"Drainback drain pulse delay","drainback erholungszeit":"Drainback recovery time","drainback initialisierungszeit":"Drainback initialization time","feststoffkessel modulation rise":"Solid-fuel boiler modulation rise","feststoffkessel sink maximum temperature":"Solid-fuel boiler sink maximum temperature","feststoffkessel source minimum temperature":"Solid-fuel boiler source minimum temperature","feststoffkessel switch-off differential":"Solid-fuel boiler switch-off differential","feststoffkessel switch-on differential":"Solid-fuel boiler switch-on differential","feststoffkessel target differential":"Solid-fuel boiler target differential","feststoffkessel target temperature":"Solid-fuel boiler target temperature","funktionsblock switch-off differential":"Function block switch-off differential","funktionsblock switch-on differential":"Function block switch-on differential","funktionsblock target differential":"Function block target differential","heating pumpe # manual mode":"Heating pump # · Manual mode","heating ventil # manual mode":"Heating valve # · Manual mode","heizung heizkreis# activity":"Heating circuit # · Activity","heizung heizkreis# nachheizung activity":"Heating circuit # · Supplementary heating activity","heizung heizkreis# raumthermostat# temporary activation":"Heating circuit # · Room thermostat # · Temporary activation","heizung heizkreis# raumthermostat# weekly timer enabled":"Heating circuit # · Room thermostat # · Weekly timer enabled","heizung heizkreis# weekly timer enabled":"Heating circuit # · Weekly timer enabled","heizung wf# activity":"Heating function # · Activity","heizung wf# weekly timer enabled":"Heating function # · Weekly timer enabled","nachlauf mode":"Run-on mode","ruecklaufanhebung switch-off differential":"Return temperature boost switch-off differential","ruecklaufanhebung switch-on differential":"Return temperature boost switch-on differential","solar sp# activity":"Solar store # · Activity","solar wf# activity":"Solar function # · Activity","solar wf# bereitschaft activity":"Solar function # · Standby activity","solar wf# bypass activity":"Solar function # · Bypass activity","solar wf# csbypass activity":"Solar function # · CS bypass activity","solar wf# drainback activity":"Solar function # · Drainback activity","solar wf# roehrenkollektor activity":"Solar function # · Tube collector activity","solar wf# zieltemperatur activity":"Solar function # · Target temperature activity","waermeaustausch modulation rise":"Heat exchange modulation rise","waermeaustausch sink maximum temperature":"Heat exchange sink maximum temperature","waermeaustausch source minimum temperature":"Heat exchange source minimum temperature","waermeaustausch switch-off differential":"Heat exchange switch-off differential","waermeaustausch switch-on differential":"Heat exchange switch-on differential","waermeaustausch target differential":"Heat exchange target differential","wmz# activity":"Heat meter # · Activity"},
@@ -867,9 +874,130 @@ const LABELS={
 };
 const MODE_LABELS={"nl":{"AND":"EN","Activated":"Geactiveerd","Auto":"Auto","Average":"Gemiddelde","Both":"Beide","CO2":"CO₂","Coal":"Steenkool","Collector cooling":"Collectorkoeling","Cyclic (overwrite oldest)":"Cyclisch (oudste overschrijven)","Day":"Dag","Day/Night":"Dag/Nacht","Day/Off":"Dag/Uit","Deactivated":"Gedeactiveerd","Disabled":"Uitgeschakeld","External switch":"Externe schakelaar","Gallon":"Gallon","Gas":"Gas","Holiday":"Vakantie","Linear":"Lineair","Litre":"Liter","MBTU":"MBTU","Max":"Maximum","Maximum":"Maximum","Min":"Minimum","Minimum":"Minimum","NAND":"NIET-EN","NOR":"NIET-OF","Night":"Nacht","None":"Geen","OR":"OF","Off":"Uit","Oil":"Stookolie","On":"Aan","On/Off":"Aan/Uit","Outdoor":"Buiten","Pendulum":"Pendelladen","Successive":"Opeenvolgend","Summer":"Zomer","System cooling":"Systeemkoeling","Temperature":"Temperatuur","Thermostat":"Thermostaat","Time":"Tijd","Zone":"Zone","bar":"bar","kWh":"kWh","psi":"psi","°C":"°C","°F":"°F"},"fr":{"AND":"ET","Activated":"Activé","Auto":"Auto","Average":"Moyenne","Both":"Les deux","CO2":"CO₂","Coal":"Charbon","Collector cooling":"Refroidissement du capteur","Cyclic (overwrite oldest)":"Cyclique (écraser le plus ancien)","Day":"Jour","Day/Night":"Jour/Nuit","Day/Off":"Jour/Arrêt","Deactivated":"Désactivé","Disabled":"Désactivé","External switch":"Commutateur externe","Gallon":"Gallon","Gas":"Gaz","Holiday":"Vacances","Linear":"Linéaire","Litre":"Litre","MBTU":"MBTU","Max":"Maximum","Maximum":"Maximum","Min":"Minimum","Minimum":"Minimum","NAND":"NON-ET","NOR":"NON-OU","Night":"Nuit","None":"Aucun","OR":"OU","Off":"Arrêt","Oil":"Fioul","On":"Marche","On/Off":"Marche/Arrêt","Outdoor":"Extérieur","Pendulum":"Alternance","Successive":"Successif","Summer":"Été","System cooling":"Refroidissement du système","Temperature":"Température","Thermostat":"Thermostat","Time":"Temps","Zone":"Zone","bar":"bar","kWh":"kWh","psi":"psi","°C":"°C","°F":"°F"},"de":{"AND":"UND","Activated":"Aktiviert","Auto":"Auto","Average":"Mittelwert","Both":"Beide","CO2":"CO₂","Coal":"Kohle","Collector cooling":"Kollektorkühlung","Cyclic (overwrite oldest)":"Zyklisch (älteste überschreiben)","Day":"Tag","Day/Night":"Tag/Nacht","Day/Off":"Tag/Aus","Deactivated":"Deaktiviert","Disabled":"Deaktiviert","External switch":"Externer Schalter","Gallon":"Gallone","Gas":"Gas","Holiday":"Urlaub","Linear":"Linear","Litre":"Liter","MBTU":"MBTU","Max":"Maximum","Maximum":"Maximum","Min":"Minimum","Minimum":"Minimum","NAND":"NICHT-UND","NOR":"NICHT-ODER","Night":"Nacht","None":"Keine","OR":"ODER","Off":"Aus","Oil":"Heizöl","On":"Ein","On/Off":"Ein/Aus","Outdoor":"Außen","Pendulum":"Pendelladung","Successive":"Nacheinander","Summer":"Sommer","System cooling":"Systemkühlung","Temperature":"Temperatur","Thermostat":"Thermostat","Time":"Zeit","Zone":"Zone","bar":"bar","kWh":"kWh","psi":"psi","°C":"°C","°F":"°F"},"it":{"AND":"E","Activated":"Attivato","Auto":"Auto","Average":"Media","Both":"Entrambi","CO2":"CO₂","Coal":"Carbone","Collector cooling":"Raffreddamento collettore","Cyclic (overwrite oldest)":"Ciclico (sovrascrivi i più vecchi)","Day":"Giorno","Day/Night":"Giorno/Notte","Day/Off":"Giorno/Spento","Deactivated":"Disattivato","Disabled":"Disabilitato","External switch":"Interruttore esterno","Gallon":"Gallone","Gas":"Gas","Holiday":"Vacanza","Linear":"Lineare","Litre":"Litro","MBTU":"MBTU","Max":"Massimo","Maximum":"Massimo","Min":"Minimo","Minimum":"Minimo","NAND":"NON-E","NOR":"NON-O","Night":"Notte","None":"Nessuno","OR":"O","Off":"Spento","Oil":"Gasolio","On":"Acceso","On/Off":"Acceso/Spento","Outdoor":"Esterno","Pendulum":"Caricamento alternato","Successive":"Successivo","Summer":"Estate","System cooling":"Raffreddamento sistema","Temperature":"Temperatura","Thermostat":"Termostato","Time":"Tempo","Zone":"Zona","bar":"bar","kWh":"kWh","psi":"psi","°C":"°C","°F":"°F"}};
 const DAYS=["Mo","Di","Mi","Do","Fr","Sa","So"];
-const SECTIONS = ["overview","solar","heating","hot_water","outputs","energy","settings","engineering","diagnostics"];
+const SECTIONS = ["overview","devices","settings","engineering","diagnostics"];
 const escape = value => String(value ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
-const style = " :host{display:block;color:var(--primary-text-color);background:var(--primary-background-color);min-height:100%;font:inherit}*{box-sizing:border-box}main{max-width:1440px;margin:auto;padding:clamp(12px,3vw,32px)}header{display:flex;gap:12px;align-items:center;flex-wrap:wrap}h1{font-size:1.8rem;margin:0}h2{font-size:1.1rem;margin:0 0 12px}h3{font-size:1rem;margin:0 0 6px}p{line-height:1.45}nav{display:flex;gap:6px;flex-wrap:wrap;border-bottom:1px solid var(--divider-color);padding:12px 0;margin:10px 0 18px}button,input,select{font:inherit;color:inherit;background:var(--card-background-color);border:1px solid var(--divider-color);border-radius:8px;padding:9px;max-width:100%}button{cursor:pointer;min-height:40px}button:disabled{opacity:.5;cursor:not-allowed}button.active,button.primary{background:var(--primary-color);color:var(--text-primary-color,#fff);border-color:transparent}button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid var(--primary-color);outline-offset:2px}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,320px),1fr));gap:14px;align-items:start}.card{padding:16px;border:1px solid var(--divider-color);border-radius:14px;background:var(--card-background-color);min-width:0}.line{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding:10px 0;border-bottom:1px solid var(--divider-color)}.line:last-child{border:0}.inspect{padding:0;border:0;background:none;text-align:left;min-height:32px;color:var(--primary-color);overflow-wrap:anywhere}.inspect .value{display:block;color:var(--primary-text-color)}.inspect .value.warning{color:var(--warning-color,#aa6b00)}.inspect:hover{text-decoration:underline}.brand{width:64px;height:64px;object-fit:contain;flex:none}.ha-menu{width:44px;height:44px;min-height:44px;flex:none;border-radius:50%;display:grid;place-items:center;padding:0;background:transparent}.ha-menu svg{width:24px;height:24px;pointer-events:none}.value{font-weight:600;overflow-wrap:anywhere}.muted,small{color:var(--secondary-text-color)}.warning{color:var(--warning-color,#aa6b00)}.actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap}.grow{flex:1}.toolbar{margin:12px 0;display:flex;gap:8px;align-items:center;flex-wrap:wrap}.technical{overflow:auto;max-height:65vh}pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:.85rem}.notice{padding:8px 0}.notice:empty{display:none}.entity-row{border:0;padding:7px 0;display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:12px}.entity-row .grow{min-width:0}.entity-row .inspect{min-height:0}.entity-row .actions{justify-content:flex-end;min-width:0}.entity-row .actions:empty{display:none}.entity-row:has(.actions:empty){grid-template-columns:minmax(0,1fr)}.entity-row .actions input[type=number]{width:6.5rem}.entity-row .actions select{max-width:12rem}.entity-row .actions button{min-width:4rem}.object-group{border-top:1px solid var(--divider-color);padding:12px 0 0;margin-top:12px}.object-group h3{margin:0 0 6px}.function-measurements{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,160px),1fr));gap:4px 16px}.function-measurements .inspect{color:var(--secondary-text-color);width:100%}.function-measurements .value{font-size:1.35rem;margin-top:4px}.function-configuration .entity-row+.entity-row{border-top:1px solid var(--divider-color)}.function-configuration .inspect{display:flex;align-items:center;justify-content:space-between;gap:12px;width:100%;color:var(--primary-text-color)}.function-configuration .value{text-align:right;flex-shrink:0;max-width:50%}.function-card .object-group{margin-top:14px;padding-top:14px}.object-grid{grid-template-columns:minmax(0,1fr);max-width:960px}.card>.toolbar:first-child{margin:0 0 8px}.card>.toolbar h2{margin:0}.relay-group{padding:12px 0}.relay-group+.relay-group{border-top:1px solid var(--divider-color)}.relay-group:last-child{padding-bottom:0}.relay-group h3{margin:0 0 4px}.subtle-note{font-size:.85rem;color:var(--secondary-text-color);margin:8px 0}.attention-list{margin:8px 0 14px}.interval{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:8px 0}.interval input{max-width:135px}table{width:100%;border-collapse:collapse;text-align:left;font-size:.85rem}th,td{padding:8px;border-bottom:1px solid var(--divider-color);overflow-wrap:anywhere}a{color:var(--primary-color)}@media(max-width:520px){main{padding:12px}nav button{font-size:.9rem;padding:8px}.card{padding:12px}.line{align-items:flex-start}.actions{width:100%}.entity-row{grid-template-columns:minmax(0,1fr)}.entity-row .actions{justify-content:flex-start}.entity-row .actions select{max-width:100%}header select{width:100%}}";
+const style = `
+/* Shared application shell and native HA theme */
+:host { display:block; color:var(--primary-text-color); background:var(--primary-background-color); min-height:100%; font:inherit; }
+* { box-sizing:border-box; }
+main { max-width:1440px; margin:auto; padding:clamp(12px,3vw,32px); }
+header { display:flex; gap:12px; align-items:center; flex-wrap:wrap; }
+h1,h2,h3,p { overflow-wrap:anywhere; }
+h1 { font-size:1.55rem; margin:0; }
+h2 { font-size:1.1rem; margin:0 0 12px; }
+h3 { font-size:1rem; margin:0 0 6px; }
+p { line-height:1.45; }
+nav { display:flex; gap:6px; flex-wrap:wrap; border-bottom:1px solid var(--divider-color); padding:12px 0; margin:10px 0 18px; }
+.brand { width:128px; height:100px; object-fit:contain; flex:none; }
+.brand-fallback { font-weight:700; font-size:1.55rem; }
+.ha-menu { width:44px; height:44px; min-height:44px; flex:none; border-radius:50%; display:grid; place-items:center; padding:0; background:transparent; }
+.ha-menu svg { width:24px; height:24px; pointer-events:none; }
+/* Shared native controls, layout and typography */
+button,input,select { font:inherit; color:inherit; background:var(--card-background-color); border:1px solid var(--divider-color); border-radius:8px; padding:9px; max-width:100%; }
+button { cursor:pointer; min-height:40px; }
+button:disabled { opacity:.5; cursor:not-allowed; }
+button.active,button.primary { background:var(--primary-color); color:var(--text-primary-color,#fff); border-color:transparent; }
+button:focus-visible,input:focus-visible,select:focus-visible,summary:focus-visible { outline:2px solid var(--primary-color); outline-offset:2px; }
+.grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,320px),1fr)); gap:14px; align-items:start; }
+.card { padding:16px; border:1px solid var(--divider-color); border-radius:14px; background:var(--card-background-color); min-width:0; }
+.line { display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap; padding:10px 0; border-bottom:1px solid var(--divider-color); }
+.line:last-child { border:0; }
+.inspect { padding:0; border:0; background:none; text-align:left; min-height:32px; color:var(--primary-color); overflow-wrap:anywhere; }
+.inspect .value { display:block; color:var(--primary-text-color); }
+.inspect:hover { text-decoration:underline; }
+.value { font-weight:600; overflow-wrap:anywhere; }
+.muted,small { color:var(--secondary-text-color); }
+.warning,.inspect .value.warning { color:var(--warning-color,#aa6b00); }
+.actions { display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
+.grow { flex:1; min-width:0; }
+.toolbar { margin:12px 0; display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
+.notice { padding:8px 0; }
+.notice:empty { display:none; }
+.card>.toolbar:first-child { margin:0 0 8px; }
+.card>.toolbar h2 { margin:0; }
+.subtle-note { font-size:.85rem; color:var(--secondary-text-color); margin:8px 0; }
+a { color:var(--primary-color); }
+/* Network cards and shared object identity */
+.network { display:grid; gap:12px; }
+.network-gateways { display:flex; justify-content:center; flex-wrap:wrap; gap:12px; }
+.network-gateways .network-card { width:min(100%,260px); }
+.network-connector { height:32px; width:100%; color:var(--divider-color); }
+.network-columns { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:16px; align-items:start; }
+.network-column { display:grid; gap:10px; }
+.network-column h2 { margin:0; }
+.network-card { border:1px solid var(--divider-color); border-left:4px solid var(--owner-accent,var(--divider-color)); border-radius:10px; background:var(--card-background-color); display:flex; align-items:stretch; min-width:0; }
+.network-card.related { border-color:var(--owner-accent,var(--primary-color)); box-shadow:0 0 0 1px var(--owner-accent,var(--primary-color)); }
+.network-select { display:block; border:0; flex:1; background:transparent; padding:12px; text-align:left; min-width:0; }
+.network-open { margin:6px 6px 6px 0; padding:6px 10px; border:0; background:transparent; align-self:end; }
+.identity { display:flex; gap:10px; align-items:flex-start; min-width:0; }
+.identity-copy { flex:1; min-width:0; display:grid; gap:3px; overflow-wrap:anywhere; }
+.identity-name { font-size:1.03rem; font-weight:600; }
+.identity-type,.identity-owner,.identity-serial { color:var(--secondary-text-color); font-size:.82rem; }
+.identity-owner { color:var(--owner-accent,var(--secondary-text-color)); }
+.status-dot { flex:none; width:10px; height:10px; border-radius:50%; margin-top:4px; background:var(--disabled-text-color,#9ca3af); }
+.status-dot[data-status="active"] { background:var(--success-color,#16a34a); }
+.status-dot[data-status="inactive"] { background:var(--disabled-text-color,#9ca3af); }
+.status-dot[data-status="unresolved"] { background:var(--warning-color,#d97706); }
+.status-dot[data-status="unavailable"] { background:var(--error-color,#dc2626); }
+.network-legend { display:flex; flex-wrap:wrap; gap:14px; font-size:.82rem; color:var(--secondary-text-color); }
+.network-legend span,.visibility-filters label { display:inline-flex; align-items:center; gap:6px; }
+.visibility-filters input { padding:0; }
+.attention-list { margin:8px 0 14px; }
+/* One object card and one set of foldable sections */
+.device-list { display:grid; gap:12px; }
+.device-card { border:1px solid var(--divider-color); border-left:4px solid var(--owner-accent,var(--divider-color)); border-radius:12px; background:var(--card-background-color); min-width:0; }
+.device-card>summary,.object-group>summary { cursor:pointer; display:flex; align-items:center; justify-content:space-between; gap:12px; padding:14px; list-style:none; }
+.device-card>summary::-webkit-details-marker,.object-group>summary::-webkit-details-marker { display:none; }
+.device-card>summary::after,.object-group>summary::after { content:""; width:8px; height:8px; flex:none; border:solid currentColor; border-width:0 2px 2px 0; transform:rotate(45deg); margin:0 3px 4px; }
+.device-card[open]>summary::after,.object-group[open]>summary::after { transform:rotate(225deg); margin:4px 3px 0; }
+.device-card>summary .identity { flex:1; }
+.device-card[open]>summary { border-bottom:1px solid var(--divider-color); }
+.object-body { padding:14px; display:grid; gap:10px; }
+.object-group { border:1px solid var(--divider-color); border-radius:9px; min-width:0; }
+.object-group>summary { font-weight:600; padding:12px; }
+.object-group-body { padding:0 12px 12px; min-width:0; }
+.object-group .card { padding:12px; }
+.entity-row { border:0; padding:7px 0; display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:center; gap:12px; }
+.entity-row .grow { min-width:0; }
+.entity-row .inspect { min-height:0; }
+.entity-row .actions { justify-content:flex-end; min-width:0; }
+.entity-row .actions:empty { display:none; }
+.entity-row:has(.actions:empty) { grid-template-columns:minmax(0,1fr); }
+.entity-row .actions input[type=number] { width:6.5rem; }
+.entity-row .actions select { max-width:12rem; }
+.entity-row .actions button { min-width:4rem; }
+.function-measurements { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,160px),1fr)); gap:4px 16px; }
+.function-measurements .inspect { color:var(--secondary-text-color); width:100%; }
+.function-measurements .value { font-size:1.35rem; margin-top:4px; }
+.function-configuration .entity-row+.entity-row { border-top:1px solid var(--divider-color); }
+.function-configuration .inspect { display:flex; align-items:center; justify-content:space-between; gap:12px; width:100%; color:var(--primary-text-color); }
+.function-configuration .value { text-align:right; flex-shrink:0; max-width:50%; }
+.relay-group { padding:12px 0; }
+.relay-group+.relay-group { border-top:1px solid var(--divider-color); }
+.relay-group:last-child { padding-bottom:0; }
+.relay-group h3 { margin:0 0 4px; }
+/* Existing Engineering, Diagnostics and weekly controls */
+.technical { overflow:auto; max-height:65vh; }
+pre { white-space:pre-wrap; overflow-wrap:anywhere; font-size:.85rem; }
+.interval { display:flex; flex-wrap:wrap; align-items:center; gap:8px; margin:8px 0; }
+.interval input { max-width:135px; }
+table { width:100%; border-collapse:collapse; text-align:left; font-size:.85rem; }
+th,td { padding:8px; border-bottom:1px solid var(--divider-color); overflow-wrap:anywhere; }
+@media(max-width:600px) {
+  main { padding:12px; }
+  .brand { width:100px; height:80px; }
+  nav button { font-size:.9rem; padding:8px; }
+  .card { padding:12px; }
+  .network-columns { grid-template-columns:minmax(0,1fr); }
+  .network-connector { height:18px; }
+  .line { align-items:flex-start; }
+  .actions { width:100%; }
+  .entity-row { grid-template-columns:minmax(0,1fr); }
+  .entity-row .actions { justify-content:flex-start; }
+  .entity-row .actions select { max-width:100%; }
+  header select { max-width:100%; }
+}
+`;
 class ResolDashboard extends HTMLElement {
   constructor() {
     super();
@@ -878,6 +1006,13 @@ class ResolDashboard extends HTMLElement {
     this.tab = "overview";
     this.context = "";
     this.object = "";
+    this.networkSelection = "";
+    this.showInactive = false;
+    this.showUnresolved = true;
+    this.objectCategory = "all";
+    this.objectQuery = "";
+    this.renameObject = "";
+    this.renameDraft = "";
     this.notice = "";
     this.loaded = false;
     this.loading = false;
@@ -893,6 +1028,8 @@ class ResolDashboard extends HTMLElement {
     this.shadowRoot.addEventListener("click", event => this.click(event));
     this.shadowRoot.addEventListener("change", event => this.change(event));
     this.shadowRoot.addEventListener("input", event => {
+      if(event.target.id==="rename-input")this.renameDraft=event.target.value;
+      if(event.target.id==="object-search"){this.objectQuery=event.target.value;this.render();}
       if(event.target.id==="technical-search"){this.query=event.target.value;this.page=0;this.renderInventory();}
       if(event.target.id==="protocol-script"){const state=this.protocolState();state.script=event.target.value;state.confirmed=false;const confirm=this.shadowRoot.querySelector("#protocol-confirm");if(confirm)confirm.checked=false;const start=this.shadowRoot.querySelector("[data-protocol-run]");if(start)start.disabled=state.running||state.checking||!state.checked||!state.script.trim()||!state.raw;}
     });
@@ -1055,27 +1192,36 @@ class ResolDashboard extends HTMLElement {
   }
   tabs(){
     const installation=this.current();
-    const groups=new Set(this.rows().filter(row=>row.depth!=="engineering").map(row=>row.section));
-    return SECTIONS.filter(tab=>tab==="settings"?Boolean(installation?.settings):tab==="engineering"?Boolean(installation?.engineering):tab==="overview"||groups.has(tab));
+    return SECTIONS.filter(tab=>tab==="settings"?Boolean(installation?.settings):tab==="engineering"?Boolean(installation?.engineering):tab==="diagnostics"?this.rows().some(row=>row.depth==="diagnostics"):true);
   }
   objectsForTab(tab=this.tab){
     const objects=this.current()?.objects||[];
-    if(tab==="overview"||tab==="engineering")return objects;
-    if(tab!=="settings")return objects.filter(asset=>this.visibleRows(asset,tab).length>0);
-    const programs=new Set(objects.flatMap(asset=>asset.capabilities.filter(row=>row.schedule&&row.program).map(row=>row.program)));
-    return objects.filter(asset=>asset.capabilities.some(row=>row.depth==="settings"||row.depth==="controls"||programs.has(row.linked_program)));
+    return tab==="engineering"||tab==="overview"||tab==="devices"?objects:[];
   }
   selectTab(tab){
     if(!this.tabs().includes(tab))return;
+    if(this.tab!==tab)this.object="";
     this.tab=tab;
     if(tab!=="engineering"){this.report=null;this.engineeringRequest=null;}
-    if(this.object&&!this.objectsForTab(tab).some(asset=>asset.id===this.object))this.object="";
-    this.editor=null;this.notice="";this.page=0;
-    this.render();if(tab==="engineering")this.engineering();if(tab==="diagnostics"&&this.current()?.engineering)this.protocolRefresh(true);
+    this.editor=null;this.renameObject="";this.notice="";this.page=0;
+    this.render();
+    if(tab==="engineering")this.engineering();
+    if(tab==="diagnostics"&&this.current()?.engineering)this.protocolRefresh(true);
   }
   selectObject(id){
     if(id&&!this.objectsForTab().some(asset=>asset.id===id))return;
     this.object=id;this.editor=null;this.page=0;this.render();
+  }
+  openObject(id){
+    const asset=this.current()?.objects.find(item=>item.id===id);
+    if(!asset)return;
+    this.tab="devices";this.object=id;this.editor=null;this.renameObject="";
+    this.report=null;this.engineeringRequest=null;this.objectQuery="";this.objectCategory="all";
+    if(asset.network_status==="inactive")this.showInactive=true;
+    if(asset.network_status==="unresolved")this.showUnresolved=true;
+    this.render();
+    const card=Array.from(this.shadowRoot.querySelectorAll("[data-device-card]")).find(node=>node.dataset.deviceCard===id);
+    if(card){card.open=true;card.scrollIntoView?.({block:"nearest"});}
   }
   state(row){return this._hass?.states?.[row.entity_id];}
   capabilityLabel(row){
@@ -1239,29 +1385,65 @@ class ResolDashboard extends HTMLElement {
     const evidence=technical?'<details data-disclosure="'+escape(JSON.stringify(["source",row.entity_id]))+'"><summary>'+escape(this.t("source"))+'</summary><pre>'+escape(JSON.stringify({entity_id:row.entity_id,parameter:row.parameter,index:row.reference_index,source_address:row.source_address,controller_address:row.controller_address,references:row.live_reference_context,telemetry_packet:row.telemetry_packet,telemetry_field:row.telemetry_field,telemetry_source:row.telemetry_source,telemetry_parameter_mapping:row.telemetry_parameter_mapping,property_identity:attrs.property_identity,capability_identity:attrs.capability_identity,freshness:attrs.freshness,availability:status},null,2))+'</pre></details>':"";
     return '<div class="line entity-row"><div class="grow">'+this.entityLink(row,'<span class="value"'+liveValue+'>'+escape(this.value(row))+'</span>',label)+(historical?'<small>'+escape(this.t("last_known")+": "+previous)+'</small>':"")+(reason?'<small class="'+(fault?"warning":"muted")+'">'+escape(reason)+'</small>':"")+(technical?'<small data-observed="'+escape(row.entity_id)+'" hidden></small>':"")+this.actionHint(row)+evidence+(technical&&attrs.hardware_discovery?this.hardwareDiscoveryDetails(row,attrs.hardware_discovery):"")+'</div><div class="actions">'+(control?this.control(row):"")+'</div></div>';
   }
-  functionView(asset,tab=this.tab){
-    return Boolean(asset.object_kind&&asset.object_kind!=="weekly_program"&&["overview","solar","heating","hot_water"].includes(tab));
-  }
   visibleRows(asset,tab=this.tab){
-    // Keep unconfirmed, unnamed inputs in object details and Engineering.
-    // Previously measured inputs, named inputs and native alarms remain visible.
     if(tab==="diagnostics")return asset.capabilities.filter(row=>row.depth==="diagnostics");
-    const rows=asset.capabilities.filter(row=>row.depth!=="diagnostics"&&(tab==="engineering"||this.status(row)!=="module_not_observed")&&(this.object||tab==="engineering"||this.status(row)!=="input_unconfirmed"||row.renamed));
-    if(tab==="outputs")return rows.filter(row=>row.section==="outputs");
-    if(tab==="settings")return rows.filter(row=>row.depth==="settings"||row.depth==="controls");
+    const rows=asset.capabilities.filter(row=>row.depth!=="diagnostics");
     if(tab==="engineering")return this.object?rows:rows.filter(row=>row.depth==="engineering"||["input_unconfirmed","module_not_observed","previously_observed_unavailable"].includes(this.status(row)));
-    if(tab==="energy")return rows.filter(row=>row.section==="energy"&&row.depth!=="engineering");
-    // A domain selects a logical object, not a subset of its ordinary fields.
-    if(this.functionView(asset,tab)&&(tab==="overview"||rows.some(row=>row.section===tab&&row.depth!=="engineering")))return rows.filter(row=>row.depth!=="engineering");
-    if(tab==="overview"){
-      const operational=rows.filter(row=>row.depth==="status"||row.depth==="controls"||row.role==="configured_activity");
-      return operational.length&&!this.object?operational:rows.filter(row=>row.depth!=="engineering");
-    }
-    return rows.filter(row=>row.section===tab&&row.depth!=="engineering");
+    return rows.filter(row=>row.depth!=="engineering"&&(this.object===asset.id||this.status(row)!=="module_not_observed"&&(this.status(row)!=="input_unconfirmed"||row.renamed)));
   }
   objectTitle(asset){
-    const type=asset.object_kind?this.t(asset.object_kind)+" "+asset.object_number:"";
-    return type&&!asset.renamed&&asset.name.startsWith("RESOL ")?type:asset.name;
+    return asset.name||this.nativeTitle(asset);
+  }
+  nativeTitle(asset){
+    if(asset.object_kind)return this.t(asset.object_kind)+" "+asset.object_number;
+    return asset.native_name||asset.name||"RESOL";
+  }
+  category(asset){return asset.category||(asset.object_kind?"logical":"physical");}
+  networkStatus(asset){return ["active","inactive","unresolved","unavailable"].includes(asset.network_status)?asset.network_status:"unresolved";}
+  ownerAccent(asset){
+    const id=asset.physical_owner||(this.category(asset)==="logical"?"":asset.id);
+    if(!id)return "var(--secondary-text-color)";
+    const palette=["#008568","#697bc6","#177fbd","#9b5b95","#8b7145","#476d88"];
+    let hash=0;for(const char of id)hash=(Math.imul(hash,31)+char.charCodeAt(0))>>>0;
+    return palette[hash%palette.length];
+  }
+  statusDot(status){
+    const label=escape(this.t(status==="unavailable"?status:"network_"+status));
+    return '<span class="status-dot" data-status="'+escape(status)+'" role="img" aria-label="'+label+'" title="'+label+'"></span>';
+  }
+  identity(asset){
+    const owner=this.current()?.objects.find(item=>item.id===asset.physical_owner);
+    const type=this.nativeTitle(asset),name=this.objectTitle(asset);
+    const ownerLabel=this.category(asset)==="logical"?'<span class="identity-owner">'+escape(this.t("physical_owner")+": "+(owner?this.nativeTitle(owner)+" · "+this.objectTitle(owner):this.t("owner_unknown")))+'</span>':"";
+    return '<span class="identity"><span class="identity-copy"><span class="identity-type">'+escape(type)+'</span>'+(asset.native_serial?'<span class="identity-serial">'+escape(this.t("serial_number")+": "+asset.native_serial)+'</span>':"")+'<span class="identity-name">'+escape(name)+'</span>'+ownerLabel+'</span>'+this.statusDot(this.networkStatus(asset))+'</span>';
+  }
+  visibleObject(asset){
+    const status=this.networkStatus(asset);
+    return (status!=="inactive"||this.showInactive)&&(status!=="unresolved"||this.showUnresolved!==false);
+  }
+  visibilityFilters(){
+    return '<div class="toolbar visibility-filters"><label><input id="show-inactive" type="checkbox" '+(this.showInactive?"checked":"")+'>'+escape(this.t("show_inactive"))+'</label><label><input id="show-unresolved" type="checkbox" '+(this.showUnresolved!==false?"checked":"")+'>'+escape(this.t("show_unresolved"))+'</label></div>';
+  }
+  relatedObjects(id){
+    const objects=this.current()?.objects||[],selected=objects.find(asset=>asset.id===id);
+    const related=new Set(id?[id]:[]);
+    if(!selected)return related;
+    if(selected.physical_owner)related.add(selected.physical_owner);
+    for(const relation of selected.relations||[])if(relation.resolution==="linked"&&relation.source_object)related.add(relation.source_object);
+    for(const asset of objects){
+      if(asset.physical_owner===id||(asset.relations||[]).some(rel=>rel.resolution==="linked"&&rel.source_object===id))related.add(asset.id);
+    }
+    return related;
+  }
+  networkCard(asset,related){
+    const id=escape(asset.id);
+    return '<article class="network-card'+(related.has(asset.id)?" related":"")+'" style="--owner-accent:'+this.ownerAccent(asset)+'"><button class="network-select" data-network-object="'+id+'" aria-pressed="'+(this.networkSelection===asset.id)+'">'+this.identity(asset)+'</button><button class="network-open" data-open-object="'+id+'" aria-label="'+escape(this.t("details")+": "+this.objectTitle(asset))+'" title="'+escape(this.t("details"))+'">›</button></article>';
+  }
+  overviewView(){
+    const objects=(this.current()?.objects||[]).filter(asset=>this.visibleObject(asset));
+    const related=this.relatedObjects(this.networkSelection);
+    const group=(category,label)=>'<section class="network-column"><h2>'+escape(this.t(label))+'</h2>'+objects.filter(asset=>this.category(asset)===category).map(asset=>this.networkCard(asset,related)).join("")+'</section>';
+    return '<section class="network"><h1>'+escape(this.t("network"))+'</h1>'+this.summary()+this.visibilityFilters()+'<div class="network-gateways">'+objects.filter(asset=>this.category(asset)==="gateway").map(asset=>this.networkCard(asset,related)).join("")+'</div><svg class="network-connector" viewBox="0 0 340 30" preserveAspectRatio="none" aria-hidden="true"><path d="M170 0V15H83V30M170 15H257V30" stroke="currentColor" stroke-width="1.5" fill="none"/></svg><div class="network-columns">'+group("physical","physical_devices")+group("logical","logical_functions")+'</div><div class="network-legend">'+["active","inactive","unresolved","unavailable"].map(status=>'<span>'+this.statusDot(status)+escape(this.t(status==="unavailable"?status:"network_"+status))+'</span>').join("")+'</div></section>'+this.attentionView();
   }
   attentionItems(){
     const current=this.current(),items=[];
@@ -1320,23 +1502,30 @@ class ResolDashboard extends HTMLElement {
     const discovery=coverage.total?'<p>'+escape(this.t("selectors_checked"))+': '+coverage.attempted+' / '+coverage.total+'</p><progress max="'+coverage.total+'" value="'+coverage.attempted+'"></progress><p class="muted">'+escape(this.t("selectors_read"))+': '+coverage.observed+' · '+escape(this.t("selectors_unresolved"))+': '+coverage.unresolved+' · '+escape(this.t("selectors_pending"))+': '+coverage.pending+'</p>'+ (coverage.refused?'<p>'+escape(this.t("selectors_refused"))+': '+coverage.refused+'</p>':"")+(coverage.layout_mismatch?'<p class="warning">'+escape(this.t("selectors_mismatch"))+': '+coverage.layout_mismatch+'</p>':"")+(coverage.cached?'<p class="muted">'+escape(this.t("selectors_cached"))+': '+coverage.cached+'</p>':""):"";
     return '<section class="card" aria-label="'+escape(this.t("summary"))+'"><h2>'+escape(this.t("summary"))+'</h2><div class="grid"><div><strong class="'+(h.telemetry?"":"warning")+'">'+escape(this.t(h.telemetry?"telemetry_ok":"telemetry_bad"))+'</strong><p class="muted">'+available+' / '+rows.length+' '+escape(this.t("available"))+'</p></div>'+(h.parameter_access?'<div><strong>'+escape(this.t("selectors"))+'</strong>'+discovery+(coverage.pending>0&&h.selector_wait_reason?'<p class="muted">'+escape(this.t(h.selector_wait_reason))+'</p>':"")+(!h.catalogue?'<p class="warning">'+escape(this.t("catalogue_pending"))+'</p>':"")+(h.parameter_current===false?'<p class="warning">'+escape(this.t("parameter_pending"))+'</p>':"")+'</div>':"")+captureProgress+captureAction+'</div>'+(h.generic_controller?'<p class="muted">'+escape(this.t("generic_controller"))+'</p>':"")+(h.checkpoint?'<p class="warning">'+escape(this.t("checkpoint"))+'</p>':"")+'</section>';
   }
-  weekPrograms(){
+  weekPrograms(assetId=this.object){
     const assets=this.current()?.objects||[];
-    const selected=assets.find(asset=>asset.id===this.object);
+    const selected=assets.find(asset=>asset.id===assetId);
     const linked=new Set((selected?.capabilities||[]).map(row=>row.linked_program).filter(Boolean));
     const programs=new Map();
     for(const asset of assets)for(const row of asset.capabilities){
       if(!row.schedule||!row.program||!DAYS.includes(row.day))continue;
-      if(this.object&&asset.id!==this.object&&!linked.has(row.program))continue;
       const key=asset.id+":"+row.program;
-      if(!programs.has(key))programs.set(key,{number:row.program,days:new Map()});
+      if(!programs.has(key))programs.set(key,{key,owner:asset.id,physicalOwner:asset.physical_owner||(asset.category==="physical"?asset.id:null),number:row.program,days:new Map()});
       programs.get(key).days.set(row.day,row);
     }
-    return [...programs.values()].sort((a,b)=>a.number-b.number);
+    const all=[...programs.values()];
+    const owner=selected?.physical_owner||(selected?.category==="physical"?selected.id:null);
+    // Program numbers are controller-local. Without a unique verified owner
+    // show the native schedule only on its own object, never guess a link.
+    const scoped=all.filter(program=>owner&&program.physicalOwner===owner&&linked.has(program.number));
+    return all.filter(program=>!assetId||program.owner===assetId||
+      scoped.includes(program)&&scoped.filter(candidate=>candidate.number===program.number).length===1
+    ).sort((a,b)=>a.number-b.number);
   }
-  weekView(editable=true){
-    const programs=this.weekPrograms();
+  weekView(editable=true,assetId=this.object,selected=null){
+    const programs=this.weekPrograms(assetId);
     if(!programs.length)return "";
+    const reserved=new Set(selected&&selected.id!==assetId?this.weekPrograms(selected.id).map(program=>program.key):[]);
     return '<h2 style="margin-top:24px">'+escape(this.t("schedule"))+'</h2><div class="grid">'+programs.map(program=>{
       const refs=[...new Set([...program.days.values()].flatMap(row=>row.shared_references||[]))];
       return '<section class="card"><h3>'+escape(this.t("program")+" "+program.number)+'</h3><p class="muted">'+escape(this.t("reference"))+' '+escape(refs.map(label=>this.weeklyOwnerLabel(label)).join(", ")||this.t("no_refs"))+'</p>'+DAYS.map(day=>{
@@ -1349,59 +1538,101 @@ class ResolDashboard extends HTMLElement {
           const a=minutes(pair[0]),b=minutes(pair[1]);
           return Number.isFinite(a)&&Number.isFinite(b)&&a>=0&&b<=1440&&b>a?'<span style="position:absolute;left:'+(a/14.4)+'%;width:'+((b-a)/14.4)+'%;height:100%;background:var(--primary-color)"></span>':"";
         }).join("");
-        return '<div class="line"><div class="grow"><strong>'+escape(this.t(day))+'</strong><div aria-hidden="true" style="height:10px;position:relative;border-radius:4px;overflow:hidden;background:var(--divider-color);margin:8px 0">'+bars+'</div><small>'+escape(this.valid(row)?value||this.t("no_intervals"):this.t("not_confirmed"))+'</small></div>'+(editable?this.control(row):"")+'</div>';
+        return '<div class="line"><div class="grow"><strong>'+escape(this.t(day))+'</strong><div aria-hidden="true" style="height:10px;position:relative;border-radius:4px;overflow:hidden;background:var(--divider-color);margin:8px 0">'+bars+'</div><small>'+escape(this.valid(row)?value||this.t("no_intervals"):this.t("not_confirmed"))+'</small></div>'+(editable&&!reserved.has(program.key)?this.control(row):"")+'</div>';
       }).join("")+'</section>';
     }).join("")+'</div>';
   }
-  prominentRows(rows){
-    // Pick semantically useful facts rather than registry insertion order.
-    // No invented values; unavailable facts stay visibly unavailable.
-    const candidates=rows.filter(row=>row.depth==="status"||row.depth==="controls"||row.role==="configured_activity");
-    const sorted=[...candidates].sort((a,b)=>(b.priority||0)-(a.priority||0)||String(a.name).localeCompare(String(b.name)));
-    return sorted.slice(0,4);
-  }
-  relationView(asset,relations=asset.relations||[],wrapped=true){
+  relationView(asset,relations=asset.relations||[],wrapped=true,includeOutputs=true){
     if(!relations.length)return "";
     const displayed=new Set(asset.capabilities.map(row=>row.entity_id));
     const content=relations.map(rel=>{
       const source=this.current()?.objects.find(item=>item.id===rel.source_object);
-      const linked=source&&rel.resolution==="linked"&&rel.source_output_number!=null?source.capabilities.filter(row=>row.section==="outputs"&&row.output_number===rel.source_output_number&&!displayed.has(row.entity_id)):[];
+      const linked=includeOutputs&&source&&rel.resolution==="linked"&&rel.source_output_number!=null?source.capabilities.filter(row=>row.section==="outputs"&&row.output_number===rel.source_output_number&&!displayed.has(row.entity_id)):[];
       for(const row of linked)displayed.add(row.entity_id);
       const description=rel.resolution==="last_known"?this.t("last_known"):source?this.objectTitle(source):this.t("native_reference_only");
       return '<div class="line"><div class="grow"><strong>'+escape(this.t(rel.kind))+' '+escape(rel.number)+'</strong><div class="muted">'+escape(description)+'</div>'+(this.tab==="engineering"&&rel.parameter?'<small>'+escape(rel.parameter)+'</small>':"")+'</div>'+(source&&source.id!==asset.id?'<button data-source-object="'+escape(source.id)+'">'+escape(this.t("open_source"))+'</button>':"")+'</div>'+(linked.length?this.outputRows(linked,this.object===asset.id):"");
     }).join("");
     return wrapped?'<section class="object-group"><h3>'+escape(this.t("relations"))+'</h3>'+content+'</section>':content;
   }
-  objectDetail(rows,compact=false,asset=null){
+  objectSection(asset,key,body,open=false,kind=""){
+    const disclosure=escape(JSON.stringify(["object-section",asset.id,key]));
+    return '<details class="object-group '+kind+'" data-disclosure="'+disclosure+'" '+(open?"open":"")+'><summary>'+escape(this.t(key))+'</summary><div class="object-group-body">'+(body||'<p class="subtle-note">'+escape(this.t("not_confirmed"))+'</p>')+'</div></details>';
+  }
+  objectDetail(asset,selected=this.current()?.objects.find(item=>item.id===this.object)){
     const byPriority=(a,b)=>(b.priority||0)-(a.priority||0)||String(a.name).localeCompare(String(b.name));
+    const rows=this.visibleRows(asset,"devices");
     const outputs=rows.filter(row=>row.section==="outputs"&&row.output_number!=null);
     const ordinary=rows.filter(row=>!outputs.includes(row));
     const measurements=ordinary.filter(row=>row.depth==="status"&&row.role!=="configured_activity").sort(byPriority);
     const preferences=ordinary.filter(row=>row.depth==="settings"&&!row.schedule&&row.role!=="configured_activity").sort(byPriority);
     const operation=ordinary.filter(row=>!measurements.includes(row)&&!preferences.includes(row)&&!row.schedule).sort(byPriority);
-    const facts=this.tab==="energy"?measurements.filter(row=>row.section==="energy"||["energy","power"].includes(row.role)):compact?measurements.slice(0,3):measurements;
-    const group=(title,body,kind="")=>body?'<section class="object-group '+kind+'"><h3>'+escape(this.t(title))+'</h3>'+body+'</section>':"";
-    const measured=facts.map(row=>this.detail(row,false)).join("");
-    const operated=operation.map(row=>this.detail(row,row.depth!=="status")).join("")+(outputs.length?this.outputRows(outputs):"");
-    const configured=preferences.map(row=>this.detail(row,true)).join("");
-    if(!asset)return measured+operated+group("preferences",configured);
     const relations=asset.relations||[];
     const inputs=relations.filter(row=>row.kind==="sensor_reference");
     const linkedOutputs=relations.filter(row=>row.kind!=="sensor_reference");
-    return group("measurements",(measured?'<div class="function-measurements">'+measured+'</div>':'<p class="subtle-note">'+escape(this.t("unconfirmed"))+'</p>')+this.relationView(asset,inputs,false))
-      +group("outputs_operation",operated+this.relationView(asset,linkedOutputs,false))
-      +group("configuration",configured,"function-configuration");
+    const measured=measurements.length?'<div class="function-measurements">'+measurements.map(row=>this.detail(row,false)).join("")+'</div>':'<p class="subtle-note">'+escape(this.t("unconfirmed"))+'</p>';
+    // A linked output can be shown in its physical card and in several
+    // logical cards, but the selected visible object owns its inline editor.
+    const reservedOutputs=(selected&&selected.id!==asset.id?selected.relations||[]:[])
+      .filter(rel=>rel.kind!=="sensor_reference"&&rel.resolution==="linked"&&rel.source_object===asset.id)
+      .map(rel=>rel.source_output_number);
+    const operated=operation.map(row=>this.detail(row,row.depth!=="status")).join("")+(outputs.length?this.outputRows(outputs,true,reservedOutputs):"");
+    const schedule=ordinary.filter(row=>row.schedule&&(!row.program||!row.day)).map(row=>this.detail(row,true)).join("")+this.weekView(Boolean(this.current()?.settings)&&(this.object===asset.id||asset.object_kind==="weekly_program"),asset.id,selected);
+    const configured=preferences.map(row=>this.detail(row,true)).join("")+schedule+(this.editor?.assetId===asset.id?this.editorView():"")+this.changesView(asset.id);
+    const owner=this.current()?.objects.find(item=>item.id===asset.physical_owner);
+    const ownership=this.category(asset)==="logical"?'<div class="line"><span>'+escape(this.t("physical_owner"))+'</span>'+(owner?'<button data-source-object="'+escape(owner.id)+'">'+escape(this.objectTitle(owner))+'</button>':escape(this.t("owner_unknown")))+'</div>':"";
+    const references=ownership+this.relationView(asset,relations,false,false);
+    const technical='<div class="line"><span>'+escape(this.nativeTitle(asset))+'</span><span>'+escape(this.t(this.networkStatus(asset)==="unavailable"?"unavailable":"network_"+this.networkStatus(asset)))+'</span></div>'+(asset.native_serial?'<div class="line"><span>'+escape(this.t("serial_number"))+'</span><span>'+escape(asset.native_serial)+'</span></div>':"")+asset.capabilities.filter(row=>row.depth==="engineering"&&row.role!=="configuration_discovery").map(row=>this.detail(row,false)).join("");
+    return this.objectSection(asset,"measurements",measured+this.relationView(asset,inputs,false),true)
+      +this.objectSection(asset,"outputs_operation",operated+this.relationView(asset,linkedOutputs,false),true)
+      +this.objectSection(asset,"configuration",configured,true,"function-configuration")
+      +this.objectSection(asset,"relations",references)
+      +this.objectSection(asset,"technical_information",technical);
   }
-  domainTask(){
-    if(this.tab==="outputs")return '<p class="subtle-note">'+escape(this.t("override_help"))+'</p>';
-    if(!["solar","heating","hot_water","energy"].includes(this.tab))return "";
-    const assets=this.objectsForTab().filter(asset=>!this.object||asset.id===this.object);
-    const rows=assets.flatMap(asset=>this.visibleRows(asset));
-    const energy=rows.some(row=>row.depth==="status"&&["energy","power"].includes(row.role)&&this.valid(row));
-    const otherSources=(this.current()?.objects||[]).some(asset=>asset.capabilities.some(row=>row.depth==="status"&&row.section==="overview"));
-    return (this.tab==="energy"&&!energy?'<p class="subtle-note">'+escape(this.t("no_energy_measurement"))+'</p>':"")+(otherSources?'<div class="toolbar"><button data-all-sources>'+escape(this.t("source_measurements"))+'</button></div>':"");
+  renameView(asset){
+    if(!asset.rename_allowed||!this.current()?.settings)return "";
+    if(this.renameObject!==asset.id)return '<div class="toolbar"><button data-rename-object="'+escape(asset.id)+'">'+escape(this.t("rename"))+'</button></div>';
+    return '<div class="toolbar"><label>'+escape(this.t("user_name"))+' <input id="rename-input" value="'+escape(this.renameDraft??asset.name??"")+'"></label><button data-rename-save="'+escape(asset.id)+'" '+(this.renamePending?"disabled":"")+'>'+escape(this.t("save"))+'</button><button data-rename-cancel>'+escape(this.t("cancel"))+'</button></div>';
   }
-  outputRows(rows,editable=true){
+  async renameDevice(id,value){
+    const asset=this.current()?.objects.find(item=>item.id===id);
+    if(!asset?.rename_allowed||!this.current()?.settings||this.renamePending||typeof value!=="string")return;
+    const context=this.context;
+    this.renamePending=true;
+    try{
+      await this._hass.callWS({type:"config/device_registry/update",device_id:id,name_by_user:value.trim()||null});
+      if(this.context===context){this.renameObject="";this.notice=this.t("rename_confirmed");await this.load();}
+    }catch{if(this.context===context)this.notice=this.t("rename_failed");}
+    finally{this.renamePending=false;this.render();}
+  }
+  devicesView(){
+    // The existing mounted disclosures are the only expansion state.
+    // Avoid rendering every device's full control/technical tree on each
+    // telemetry update while its card is collapsed.
+    const open=new Set(this.renderedView===JSON.stringify([this.context,"devices",""])?Array.from(this.shadowRoot?.querySelectorAll("[data-device-card]")||[]).filter(card=>card.open).map(card=>card.dataset.deviceCard):[]);
+    if(this.object)open.add(this.object);
+    const categories=[["all","all"],["physical","physical_devices"],["logical","logical_functions"]];
+    const query=(this.objectQuery||"").toLocaleLowerCase(this.language());
+    const assets=(this.current()?.objects||[]).filter(asset=>this.visibleObject(asset)&&(!this.objectCategory||this.objectCategory==="all"||this.category(asset)===this.objectCategory||this.objectCategory==="physical"&&this.category(asset)==="gateway")&&(!query||[this.objectTitle(asset),this.nativeTitle(asset),asset.native_serial].some(value=>String(value||"").toLocaleLowerCase(this.language()).includes(query))));
+    const selected=assets.find(asset=>asset.id===this.object)||null;
+    return '<h1>'+escape(this.t("devices"))+'</h1>'+this.visibilityFilters()+'<div class="toolbar"><input id="object-search" type="search" aria-label="'+escape(this.t("search_objects"))+'" placeholder="'+escape(this.t("search_objects"))+'" value="'+escape(this.objectQuery||"")+'">'+categories.map(([category,label])=>'<button data-category="'+category+'" class="'+((this.objectCategory||"all")===category?"active":"")+'">'+escape(this.t(label))+'</button>').join("")+'</div><div class="device-list">'+assets.map(asset=>'<details class="device-card" data-device-card="'+escape(asset.id)+'" data-disclosure="'+escape(JSON.stringify(["object",asset.id]))+'" style="--owner-accent:'+this.ownerAccent(asset)+'" '+(open.has(asset.id)?"open":"")+'><summary data-object-summary="'+escape(asset.id)+'">'+this.identity(asset)+'</summary>'+(open.has(asset.id)?'<div class="object-body">'+this.renameView(asset)+this.objectDetail(asset,selected)+'</div>':"")+'</details>').join("")+'</div>';
+  }
+  settingsView(){
+    return '<section class="card"><h1>'+escape(this.t("settings"))+'</h1><p>'+escape(this.t("configure_help"))+'</p><a href="/config/integrations/integration/deltasol">'+escape(this.t("configure"))+'</a></section>';
+  }
+  engineeringPage(){
+    const objects=this.objectsForTab("engineering").map(asset=>'<option value="'+escape(asset.id)+'" '+(this.object===asset.id?"selected":"")+'>'+escape(this.objectTitle(asset))+'</option>').join("");
+    return this.summary()+this.engineeringView()+'<div class="toolbar"><select id="object" aria-label="'+escape(this.t("choose"))+'"><option value="">'+escape(this.t("all"))+'</option>'+objects+'</select></div>'+this.engineeringCards();
+  }
+  pageView(){
+    switch(this.tab){
+      case "devices":return this.devicesView();
+      case "settings":return this.settingsView();
+      case "engineering":return this.engineeringPage();
+      case "diagnostics":return this.summary()+this.diagnosticsView();
+      default:return this.overviewView();
+    }
+  }
+  outputRows(rows,editable=true,reservedOutputs=[]){
     const groups=new Map();
     for(const row of rows){
       const number=row.output_number;
@@ -1409,15 +1640,16 @@ class ResolDashboard extends HTMLElement {
       groups.get(number).push(row);
     }
     return [...groups].sort(([a],[b])=>(a||0)-(b||0)).map(([number,items])=>{
+      const canEdit=editable&&!reservedOutputs.includes(number);
       const modes=items.filter(row=>row.role==="relay_mode"),speeds=items.filter(row=>row.role==="actual_speed");
       const named=[...speeds,...modes].find(row=>row.renamed);
       const label=(row,kind,peers)=>peers.length===1&&(row===named||!row.renamed)?this.t(kind):this.capabilityLabel(row);
-      return '<section class="relay-group"><h3>R'+escape(number??"?")+(named?" · "+escape(this.capabilityLabel(named)):"")+'</h3>'+modes.map(row=>this.detail(row,editable,label(row,"relay_mode",modes))).join("")+speeds.map(row=>this.detail(row,false,label(row,"actual_speed",speeds))).join("")+items.filter(row=>!modes.includes(row)&&!speeds.includes(row)).map(row=>this.detail(row,editable&&row.depth!=="status")).join("")+(!speeds.length?'<small>'+escape(this.t("actual_unconfirmed"))+'</small>':"")+'</section>';
+      return '<section class="relay-group"><h3>R'+escape(number??"?")+(named?" · "+escape(this.capabilityLabel(named)):"")+'</h3>'+modes.map(row=>this.detail(row,canEdit,label(row,"relay_mode",modes))).join("")+speeds.map(row=>this.detail(row,false,label(row,"actual_speed",speeds))).join("")+items.filter(row=>!modes.includes(row)&&!speeds.includes(row)).map(row=>this.detail(row,canEdit&&row.depth!=="status")).join("")+(!speeds.length?'<small>'+escape(this.t("actual_unconfirmed"))+'</small>':"")+'</section>';
     }).join("");
   }
-  changesView(){
+  changesView(assetId=this.object){
     if(!this.current()?.settings)return "";
-    const rows=(this.current()?.objects||[]).filter(asset=>!this.object||asset.id===this.object).flatMap(asset=>asset.capabilities.filter(row=>row.change).map(row=>({asset,row})));
+    const rows=(this.current()?.objects||[]).filter(asset=>!assetId||asset.id===assetId).flatMap(asset=>asset.capabilities.filter(row=>row.change).map(row=>({asset,row})));
     if(!rows.length)return "";
     const show=(value,unit)=>value==null?this.t("not_confirmed"):(typeof value==="boolean"?this.optionLabel(value?"On":"Off"):typeof value==="number"?this.formatNumber(value):String(value))+(unit?" "+unit:"");
     return '<section class="card"><h2>'+escape(this.t("changes"))+' ('+rows.length+')</h2>'+rows.map(({asset,row})=>{
@@ -1662,29 +1894,13 @@ class ResolDashboard extends HTMLElement {
     return rows.filter(row=>!deferred(row)).map(row=>this.detail(row,row.depth!=="status")).join("")+
       [...groups].map(([reason,items])=>'<details data-disclosure="'+escape(JSON.stringify(["technical",asset.id,reason]))+'"><summary>'+escape(this.t(reason))+' ('+items.length+')</summary>'+items.map(row=>this.detail(row,false)).join("")+'</details>').join("");
   }
-  cards(){
-    if(this.tab==="diagnostics")return this.diagnosticsView();
-    const assets=(this.current()?.objects||[]).filter(asset=>!this.object||asset.id===this.object);
-    const cards=assets.map(asset=>{
-      const rows=this.visibleRows(asset).filter(row=>(this.tab!=="settings"||!row.schedule||!row.program)&&!(this.tab==="engineering"&&row.role==="configuration_discovery"));
+  engineeringCards(){
+    const assets=this.objectsForTab("engineering").filter(asset=>!this.object||asset.id===this.object);
+    return '<div class="grid">'+assets.map(asset=>{
+      const rows=this.visibleRows(asset,"engineering").filter(row=>row.role!=="configuration_discovery");
       if(!rows.length)return "";
-      const monitored=rows.filter(row=>!["module_not_observed","input_unconfirmed"].includes(this.status(row)));
-      const available=monitored.filter(row=>this.valid(row)).length;
-      const technical=this.tab==="engineering",functional=this.functionView(asset);
-      const title=this.objectTitle(asset);
-      const header='<div class="toolbar"><div class="grow"><h2>'+escape(title)+'</h2>'+(functional&&asset.name&&asset.name!==title?'<small>'+escape(asset.name.replace(/^RESOL /,""))+'</small>':"")+(technical?'<small>'+available+' / '+monitored.length+' '+escape(this.t("available"))+'</small>':"")+'</div>'+(this.object?"":'<button data-object="'+escape(asset.id)+'">'+escape(this.t("details"))+'</button>')+'</div>';
-
-      const measurementNotice=!functional&&asset.object_kind&&!["settings","engineering","outputs"].includes(this.tab)&&!rows.some(row=>row.depth==="status")?'<p class="subtle-note">'+escape(this.t("unconfirmed"))+'</p>':"";
-      if(this.tab==="overview"&&!this.object&&!functional){
-        const prominent=[...new Set([...this.prominentRows(rows),...rows.filter(row=>row.depth==="controls")])];
-        const summary=prominent.length?prominent:rows.filter(row=>row.depth==="settings"&&!row.schedule).slice(0,3);
-        return '<article class="card">'+header+measurementNotice+summary.map(row=>this.detail(row,row.depth==="controls"||row.depth==="settings")).join("")+'</article>';
-      }
-      const ordinary=this.tab!=="settings"&&this.tab!=="engineering"&&this.tab!=="outputs";
-      const scheduleLink=ordinary&&!this.object&&rows.some(row=>row.linked_program)?'<button data-object="'+escape(asset.id)+'">'+escape(this.t("domain_schedule"))+'</button>':"";
-      return '<article class="card'+(functional?" function-card":"")+'">'+header+measurementNotice+(this.tab==="outputs"?this.outputRows(rows):ordinary?this.objectDetail(rows,!functional&&!this.object&&this.tab!=="energy",functional?asset:null):technical?this.technicalDetails(rows,asset):rows.map(row=>this.detail(row,row.depth!=="status")).join(""))+(!functional&&(this.object||ordinary&&this.tab!=="energy")?this.relationView(asset):"")+scheduleLink+'</article>';
-    }).filter(Boolean);
-    return cards.length?'<div class="grid'+(this.object?' object-grid':'')+'">'+cards.join("")+'</div>':this.tab==="settings"&&this.weekPrograms().length?"":'<p class="muted">'+escape(this.t("empty"))+'</p>';
+      return '<article class="card"><h2>'+escape(this.objectTitle(asset))+'</h2>'+this.technicalDetails(rows,asset)+this.relationView(asset)+'</article>';
+    }).join("")+'</div>';
   }
   updateObservationLabels(){
     if(!this.shadowRoot)return;
@@ -1723,12 +1939,14 @@ class ResolDashboard extends HTMLElement {
     const navigation=focused?.dataset?.tab!==undefined||["installation","object"].includes(focused?.id);
     return {
       open:new Set(sameView?Array.from(root.querySelectorAll("[data-disclosure]")).filter(node=>node.open).map(node=>node.dataset.disclosure):[]),
+      closed:new Set(sameView?Array.from(root.querySelectorAll("[data-disclosure]")).filter(node=>!node.open).map(node=>node.dataset.disclosure):[]),
       focus:inRoot&&(sameView||navigation)?this.interactionKey(focused):null
     };
   }
   restoreInteraction(root,snapshot){
     for(const node of root.querySelectorAll("[data-disclosure]")){
       if(snapshot.open.has(node.dataset.disclosure))node.open=true;
+      else if(snapshot.closed?.has(node.dataset.disclosure))node.open=false;
     }
     if(!snapshot.focus)return;
     const matches=Array.from(root.querySelectorAll("button,input,select,textarea,summary")).filter(node=>this.interactionKey(node)===snapshot.focus&&!node.disabled);
@@ -1749,12 +1967,11 @@ class ResolDashboard extends HTMLElement {
   render(){
     this.renderQueued=false;
     if(!this.shadowRoot)return;
-    const view=JSON.stringify([this.context,this.tab,this.object]);
+    const view=JSON.stringify([this.context,this.tab,this.tab==="devices"?"":this.object]);
     const sameView=this.renderedView===view;
-    const installation=this.current(), tabs=this.tabs(), assets=this.objectsForTab();
+    const installation=this.current(),tabs=this.tabs();
     const options=this.installations.map(item=>'<option value="'+escape(item.id)+'" '+(item.id===this.context?"selected":"")+'>'+escape(item.name)+'</option>').join("");
-    const objects=assets.map(asset=>'<option value="'+escape(asset.id)+'" '+(asset.id===this.object?"selected":"")+'>'+escape(this.objectTitle(asset))+'</option>').join("");
-    const markup='<style>'+style+'</style><main><header>'+(!this._hass?.kioskMode?'<button type="button" class="ha-menu" data-ha-menu aria-label="'+escape(this.t("ha_menu"))+'" title="'+escape(this.t("ha_menu"))+'"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 6-6 6 6 6"/></svg></button>':"")+(this.brandUrl?'<img class="brand" alt="" src="'+escape(this.brandUrl)+'">':"")+'<h1 class="grow">RESOL</h1><select id="installation" aria-label="'+escape(this.t("installation"))+'">'+options+'</select><button data-refresh>'+escape(this.t("refresh"))+'</button></header><nav aria-label="'+escape(this.t("navigation"))+'">'+tabs.map(tab=>'<button data-tab="'+tab+'" class="'+(this.tab===tab?"active":"")+'" aria-current="'+(this.tab===tab?"page":"false")+'">'+escape(this.t(tab))+'</button>').join("")+'</nav><div role="status" aria-live="polite" class="notice">'+escape(this.feedback())+'</div>'+(!this.loaded?'<p>'+escape(this.t("loading"))+'</p>':!installation?'<p>'+escape(this.t("empty"))+'</p>':'<div class="toolbar"><select id="object" aria-label="'+escape(this.t("choose"))+'"><option value="">'+escape(this.t("all"))+'</option>'+objects+'</select>'+'</div>'+(this.tab==="settings"?'<div class="toolbar"><a href="/config/integrations/integration/deltasol">'+escape(this.t("configure"))+'</a></div>':"")+(this.tab==="engineering"?this.summary()+this.engineeringView():"")+(this.tab==="overview"?this.summary()+this.attentionView():"")+this.domainTask()+(this.tab==="settings"?this.changesView():"")+this.cards()+(this.tab==="settings"?this.weekView():this.object&&this.tab!=="engineering"?this.weekView(Boolean(this.current()?.settings)):""))+(this.editor?this.editorView():"")+'</main>';
+    const markup='<style>'+style+'</style><main><header>'+(!this._hass?.kioskMode?'<button type="button" class="ha-menu" data-ha-menu aria-label="'+escape(this.t("ha_menu"))+'" title="'+escape(this.t("ha_menu"))+'"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 6-6 6 6 6"/></svg></button>':"")+(this.brandUrl?'<img class="brand" alt="RESOL" src="'+escape(this.brandUrl)+'">':'<span class="brand-fallback">RESOL</span>')+'<span class="grow"></span><select id="installation" aria-label="'+escape(this.t("installation"))+'">'+options+'</select><button data-refresh>'+escape(this.t("refresh"))+'</button></header><nav aria-label="'+escape(this.t("navigation"))+'">'+tabs.map(tab=>'<button data-tab="'+tab+'" class="'+(this.tab===tab?"active":"")+'" aria-current="'+(this.tab===tab?"page":"false")+'">'+escape(this.t(tab))+'</button>').join("")+'</nav><div role="status" aria-live="polite" class="notice">'+escape(this.feedback())+'</div>'+(!this.loaded?'<p>'+escape(this.t("loading"))+'</p>':!installation?'<p>'+escape(this.t("empty"))+'</p>':this.pageView())+(this.editor&&this.tab!=="devices"?this.editorView():"")+'</main>';
     // Only the text of valid native read-only measurements is dynamic.
     // Availability, warnings, controls and permissions stay in the structure.
     const structure=markup.replace(/(<span class="value" data-live-value="[^"]*">)[^<]*(<\/span>)/g,"$1$2");
@@ -1922,10 +2139,10 @@ class ResolDashboard extends HTMLElement {
     host.innerHTML=entries.length?'<div class="toolbar"><span>'+entries.length+' · '+(this.page+1)+' / '+pages+'</span><button data-page="-1" '+(!this.page?"disabled":"")+'>'+escape(this.t("back"))+'</button><button data-page="1" '+(this.page+1>=pages?"disabled":"")+'>'+escape(this.t("next"))+'</button></div><table><thead><tr><th>'+escape(this.t("inventory"))+'</th><th>'+escape(this.t("status"))+'</th><th>'+escape(this.t("details"))+'</th></tr></thead><tbody>'+visible.map(([key,row])=>'<tr><td>'+escape(row.label)+'<br><small>'+escape(key)+'</small></td><td>'+this.inventoryEvidence(row)+'</td><td><details data-disclosure="'+escape(JSON.stringify(["inventory",key]))+'"><summary>'+escape(this.t("details"))+'</summary>'+this.inventoryDetails(row,key)+'</details></td></tr>').join("")+'</tbody></table>':'<p>'+escape(this.t("none"))+'</p>';
     this.restoreInteraction(host,interaction);
   }
-  edit(row){
+  edit(row,assetId=this.object){
     const observed=this.state(row)?.state;
     if(!this.allowed(row)||!row.schedule||!this.valid(row))return;
-    this.editor={id:row.entity_id,windows:observed?observed.split(",").map(interval=>interval.trim().split("-")):[],review:null};
+    this.editor={id:row.entity_id,assetId,windows:observed?observed.split(",").map(interval=>interval.trim().split("-")):[],review:null};
     this.render();
   }
   editorView(){
@@ -1960,28 +2177,36 @@ class ResolDashboard extends HTMLElement {
   }
   change(event){
     const target=event.target;
+    if(target.id==="show-inactive"){this.showInactive=target.checked;this.render();return;}
+    if(target.id==="show-unresolved"){this.showUnresolved=target.checked;this.render();return;}
     if(target.id==="protocol-mode"){this.protocolMode(target.value==="raw");return;}
     if(target.id?.startsWith("protocol-")){const state=this.protocolState();const fields={"protocol-relay":"entity","protocol-address":"address","protocol-timeout":"timeout","protocol-repeats":"repeats","protocol-reuse":"reuse","protocol-isolate":"isolate","protocol-passive":"passive","protocol-confirm":"confirmed"};const field=fields[target.id];if(field){state[field]=target.type==="checkbox"?target.checked:target.value;if(field!=="confirmed")state.confirmed=false;this.render();}return;}
-    if(target.id==="installation"){this.context=target.value;this.notice="";this.object="";this.editor=null;this.report=null;this.engineeringRequest=null;if(!this.tabs().includes(this.tab))this.tab="overview";this.render();if(this.tab==="engineering")this.engineering();if(this.tab==="diagnostics"&&this.current()?.engineering)this.protocolRefresh(true);}
+    if(target.id==="installation"){this.context=target.value;this.notice="";this.object="";this.networkSelection="";this.objectQuery="";this.objectCategory="all";this.renameObject="";this.editor=null;this.report=null;this.engineeringRequest=null;if(!this.tabs().includes(this.tab))this.tab="overview";this.render();if(this.tab==="engineering")this.engineering();if(this.tab==="diagnostics"&&this.current()?.engineering)this.protocolRefresh(true);}
     if(target.id==="native-set"&&target.files?.[0])this.backup(target.files[0]);
     if(target.id==="object")this.selectObject(target.value);
     if(target.id==="technical-filter"){this.filter=target.value;this.page=0;this.renderInventory();}
     if(target.dataset.window!==undefined&&this.editor){this.editor.windows[Number(target.dataset.window)][Number(target.dataset.edge)]=target.value;this.editor.review=null;this.render();}
   }
   click(event){
+    const summary=event.target.closest("summary[data-object-summary]");
+    if(summary){event.preventDefault();const card=summary.parentElement;card.open=!card.open;this.object=card.open?summary.dataset.objectSummary:this.object===summary.dataset.objectSummary?"":this.object;this.render();return;}
     const button=event.target.closest("button");if(!button||button.disabled)return;
     const d=button.dataset;
     if(d.haMenu!==undefined){this.dispatchEvent(new CustomEvent("hass-toggle-menu",{bubbles:true,composed:true}));return;}
     if(d.inspect){this.inspect(this.row(d.inspect));return;}
     if(d.refresh!==undefined){this.load();if(this.tab==="engineering")this.engineering();}
     else if(d.tab)this.selectTab(d.tab);
-    else if(d.allSources!==undefined){this.object="";this.selectTab("overview");}
-    else if(d.objectSettings&&this.current()?.settings&&this.objectsForTab("settings").some(asset=>asset.id===d.objectSettings)){this.object=d.objectSettings;this.selectTab("settings");}
-    else if(d.parameterEntity){const asset=this.current()?.objects.find(item=>item.capabilities.some(row=>row.entity_id===d.parameterEntity));const row=this.row(d.parameterEntity);if(asset&&row){this.object=asset.id;this.tab=row.depth==="engineering"?"engineering":row.depth==="settings"?"settings":"overview";this.editor=null;this.render();}}
-    else if(d.sourceObject){this.object=d.sourceObject;this.tab="overview";this.editor=null;this.render();}
-    else if(d.object)this.selectObject(d.object);
+    else if(d.networkObject){this.networkSelection=this.networkSelection===d.networkObject?"":d.networkObject;this.render();}
+    else if(d.openObject)this.openObject(d.openObject);
+    else if(d.category){this.objectCategory=d.category;this.render();}
+    else if(d.renameObject){const asset=this.current()?.objects.find(item=>item.id===d.renameObject);if(asset?.rename_allowed){this.renameObject=asset.id;this.renameDraft=asset.name||"";this.render();}}
+    else if(d.renameCancel!==undefined){this.renameObject="";this.render();}
+    else if(d.renameSave){const input=this.shadowRoot.querySelector("#rename-input");if(input)this.renameDevice(d.renameSave,input.value);}
+    else if(d.parameterEntity){const asset=this.current()?.objects.find(item=>item.capabilities.some(row=>row.entity_id===d.parameterEntity));const row=this.row(d.parameterEntity);if(asset&&row){if(row.depth==="engineering"){this.object=asset.id;this.tab="engineering";this.editor=null;this.render();}else this.openObject(asset.id);}}
+    else if(d.sourceObject)this.openObject(d.sourceObject);
+    else if(d.object)this.openObject(d.object);
     else if(d.changeAction){this.changeSetting(this.row(d.changeEntity),d.changeAction);}
-    else if(d.edit){this.edit(this.row(d.edit));}
+    else if(d.edit){this.edit(this.row(d.edit),button.closest("[data-device-card]")?.dataset.deviceCard||this.object);}
     else if(d.action){this.action(this.row(d.action),JSON.parse(d.value));}
     else if(d.apply){
       const inputs=Array.from(button.closest(".entity-row")?.querySelectorAll("[data-input]")||[]).filter(node=>node.dataset.input===d.apply);

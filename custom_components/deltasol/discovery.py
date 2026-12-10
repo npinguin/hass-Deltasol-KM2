@@ -1544,13 +1544,9 @@ class ConfigurationCapture:
             and ERROR_CODES.get(self.error) == "authentication"
         )
 
-    @cached_property
+    @property
     def sensitive_indices(self):
-        return {
-            d.index
-            for d in self.catalog.definitions
-            if d.index is not None and is_sensitive(d)
-        }
+        return self.catalog.sensitive_indices
 
     @cached_property
     def base_candidates(self):
@@ -2368,6 +2364,10 @@ class ConfigurationCapture:
                 "type": definition.type_id,
             }
             item.update(configuration_evidence(definition, definitions))
+            if definition.name in self.catalog.zero_hash_names:
+                item["native_hash_addressability"] = "absent"
+                if observed and observed.status == "not_resolved":
+                    item["read_evidence"] = "native_hash_absent_no_live_value"
             if context := contexts.get(definition.name):
                 item.update(context)
                 if not current:

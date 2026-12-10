@@ -23,7 +23,7 @@ function journey(){
   const rows=[
     {entity_id:"sensor.temp",name:"Buffer temperature",section:"overview",depth:"status",kind:"sensor"},
     {entity_id:"select.mode",name:"Heating mode",section:"heating",depth:"controls",kind:"select",control:true},
-    {entity_id:"text.week",name:"Monday",section:"schedule",depth:"settings",kind:"text",control:true,schedule:true,shared_references:["Heating"]},
+    {entity_id:"text.week",name:"Monday",section:"schedule",depth:"settings",kind:"text",control:true,schedule:true,program:1,day:"Mo",shared_references:["Heating"]},
     {entity_id:"button.discovery",name:"Discovery",section:"overview",depth:"engineering",kind:"button",control:true},
     {entity_id:"number.solar",name:"Solar store 1 target temperature",section:"solar",depth:"settings",kind:"number",control:true},
     {entity_id:"number.dhw",name:"Heating function 2 loading on temperature",section:"hot_water",depth:"settings",kind:"number",control:true},
@@ -32,12 +32,13 @@ function journey(){
     {entity_id:"sensor.output",name:"Pump",renamed:true,section:"outputs",depth:"status",kind:"sensor",role:"actual_speed",output_number:1},
     {entity_id:"select.relay2",name:"Return",renamed:true,section:"outputs",depth:"controls",kind:"select",role:"relay_mode",output_number:2,control:true}
   ];
-  let admin=true,engineering=true,delayedAction=null,extraObjects=[];
+  let admin=true,engineering=true,delayedAction=null,extraObjects=[],controllerName="Hoxter";
   let coverage={total:16,attempted:16,observed:12,unresolved:3,refused:1,layout_mismatch:0,pending:0};
   let hass={language:"en",themes:{darkMode:getComputedStyle(document.body).getPropertyValue("--primary-text-color").trim()==="white"},states:{"sensor.temp":state("42",{unit_of_measurement:"°C"}),"select.mode":state("Auto",{options:["Auto","Off"]}),"text.week":state("08:00-10:00"),"button.discovery":state("unknown"),"number.solar":state("60",{min:30,max:85,step:1,unit_of_measurement:"°C"}),"number.dhw":state("45",{min:10,max:80,step:1,unit_of_measurement:"°C"}),"sensor.yield":state("1200",{unit_of_measurement:"Wh"}),"select.relay":state("Auto",{options:["Auto","Off","On"]}),"sensor.output":state("100",{unit_of_measurement:"%",freshness:"stale_last_known",source:"http",observed_at:"2026-12-08T09:00:00Z"}),"select.relay2":state("Auto",{options:["Auto","Off","On"]})},callWS:async request=>{
     calls.push(request);
     if(request.type==="brands/access_token")return {token:"test-brand"};
-    if(request.type.endsWith("/list"))return structuredClone([{id:"one",name:"System 1",settings:admin,engineering:admin&&engineering,health:{telemetry:true,parameter_access:true,catalogue:true,selector_coverage:coverage,checkpoint:"checkpoint_incompatible"},objects:[{id:"native",name:"RESOL Arrangement function 1",object_kind:"solid_fuel",object_number:1,capabilities:rows.filter(row=>!["solar","hot_water","energy","outputs"].includes(row.section)&&(admin||row.depth!=="engineering"&&row.depth!=="settings"))},{id:"solar_store",name:"RESOL Solar store 1",object_kind:"store",object_number:1,capabilities:rows.filter(row=>row.section==="solar"&&admin)},{id:"dhw",name:"RESOL Heating function 2",object_kind:"heating_function",object_number:2,capabilities:rows.filter(row=>row.section==="hot_water"&&admin)},{id:"meter",name:"RESOL HQM 1",object_kind:"meter",object_number:1,capabilities:rows.filter(row=>row.section==="energy")},{id:"outputs",name:"Controller outputs",capabilities:rows.filter(row=>row.section==="outputs")},...extraObjects]},{id:"two",name:"System 2",settings:admin,engineering:false,objects:[]}]);
+    if(request.type.endsWith("/list"))return structuredClone([{id:"one",name:"System 1",settings:admin,engineering:admin&&engineering,health:{telemetry:true,parameter_access:true,catalogue:true,selector_coverage:coverage,checkpoint:"checkpoint_incompatible"},objects:[{id:"gateway",name:"KM2",native_name:"KM2",native_serial:"gateway-serial",category:"gateway",network_status:"active",capabilities:[]},{id:"controller",name:controllerName,native_name:"DeltaSol BX Plus",category:"physical",network_status:"active",rename_allowed:admin,capabilities:[]},{id:"native",name:"RESOL Arrangement function 1",category:"logical",physical_owner:"controller",network_status:"active",object_kind:"solid_fuel",object_number:1,capabilities:rows.filter(row=>!["solar","hot_water","energy","outputs"].includes(row.section)&&(admin||row.depth!=="engineering"&&row.depth!=="settings"))},{id:"solar_store",name:"RESOL Solar store 1",category:"logical",physical_owner:"controller",network_status:"active",object_kind:"store",object_number:1,capabilities:rows.filter(row=>row.section==="solar"&&admin)},{id:"dhw",name:"RESOL Heating function 2",category:"logical",physical_owner:"controller",network_status:"active",object_kind:"heating_function",object_number:2,capabilities:rows.filter(row=>row.section==="hot_water"&&admin)},{id:"meter",name:"RESOL HQM 1",category:"logical",physical_owner:"controller",network_status:"active",object_kind:"meter",object_number:1,capabilities:rows.filter(row=>row.section==="energy")},{id:"outputs",name:"Extension module 1",native_name:"EM #1",category:"physical",network_status:"active",capabilities:rows.filter(row=>row.section==="outputs")},{id:"inactive",name:"Inactive function",category:"logical",physical_owner:"controller",network_status:"inactive",capabilities:[]},{id:"unresolved",name:"Unresolved function",category:"logical",network_status:"unresolved",capabilities:[]},{id:"unavailable",name:"Unavailable device",category:"physical",network_status:"unavailable",capabilities:[]},...extraObjects]},{id:"two",name:"System 2",settings:admin,engineering:false,objects:[]}]);
+    if(request.type==="config/device_registry/update"){if(!admin||request.device_id!=="controller")throw Error("denied");controllerName=request.name_by_user;return {id:"controller",name_by_user:controllerName};}
     if(request.type.endsWith("/engineering"))return {configuration_discovery:{parameters:{Schema:{status:"read"}}}};
     if(request.type.endsWith("/action")&&request.entity_id==="select.mode"&&delayedAction)return new Promise(resolve=>{delayedAction.resolve=resolve;});
     if(request.type.endsWith("/action"))return request.preview?{value:request.value,expected:"08:00-10:00",references:["Heating"],reference_token:"known-links"}:{outcome:"observed",value:request.value};
@@ -63,13 +64,98 @@ function journey(){
   };
   const click=selector=>{const element=query(selector);check(element,"Missing "+selector);element.click();};
   const choose=(selector,value)=>{const element=root.querySelector(selector);element.value=value;element.dispatchEvent(new Event("change",{bubbles:true}));};
+  const open=id=>{if(!active("overview"))click('[data-tab="overview"]');click('[data-open-object="'+id+'"]');check(active("devices")&&query('[data-device-card="'+id+'"]')?.open,"Wrong network destination "+id);};
+  const card=id=>query('[data-device-card="'+id+'"]');
+  async function verifySharedRelayOwnership(){
+    // Two native functions refer to one physical relay. Its reference is
+    // readable in both cards, but only the selected object owns an editor.
+    const relation={kind:"relay_assignment",number:15,source_object:"shared_module",source_output_number:1,resolution:"linked"};
+    extraObjects=[
+      {id:"shared_a",name:"Shared function A",object_kind:"solid_fuel",object_number:2,capabilities:[
+        {entity_id:"sensor.shared_a",name:"Function A status",section:"heating",depth:"status",kind:"sensor"},
+        {entity_id:"number.shared_a",name:"Function A target",section:"overview",depth:"settings",kind:"number",control:true}],relations:[relation]},
+      {id:"shared_b",name:"Shared function B",object_kind:"solid_fuel",object_number:3,capabilities:[
+        {entity_id:"sensor.shared_b",name:"Function B status",section:"heating",depth:"status",kind:"sensor"}],relations:[relation]},
+      {id:"shared_module",name:"Shared module",capabilities:[
+        {entity_id:"select.shared_relay",name:"Shared relay",section:"outputs",depth:"controls",kind:"select",role:"relay_mode",output_number:1,control:true},
+        {entity_id:"sensor.shared_speed",name:"Shared speed",section:"outputs",depth:"status",kind:"sensor",role:"actual_speed",output_number:1},
+        {entity_id:"select.independent_relay",name:"Independent relay",section:"outputs",depth:"controls",kind:"select",role:"relay_mode",output_number:2,control:true}]}
+    ];
+    publish("sensor.shared_a",state("41",{unit_of_measurement:"°C"}));
+    publish("sensor.shared_b",state("39",{unit_of_measurement:"°C"}));
+    publish("number.shared_a",state("60",{min:30,max:85,step:1,unit_of_measurement:"°C"}));
+    publish("select.shared_relay",state("Auto",{options:["Auto","Off","On"]}));
+    publish("sensor.shared_speed",state("100",{unit_of_measurement:"%"}));
+    publish("select.independent_relay",state("Auto",{options:["Auto","Off","On"]}));
+    click('[data-tab="overview"]');
+    click("[data-refresh]");
+    await until(()=>query('[data-network-object="shared_a"]'),"Shared function inventory missing");
+    open("shared_a");
+    click('[data-object-summary="shared_b"]');
+    check(card("shared_a").open&&card("shared_b").open,"Shared cards not independently expanded");
+    check(card("shared_a").querySelector('[data-inspect="select.shared_relay"]')&&card("shared_b").querySelector('[data-inspect="select.shared_relay"]'),"Shared relay missing from both function cards");
+    check(!card("shared_a").querySelector('[data-input="select.shared_relay"]'),"Unselected function duplicates shared editor");
+    check(card("shared_a").querySelector('[data-input="number.shared_a"]'),"Complete configuration missing in function card");
+    const functionCard=card("shared_a");
+    check(functionCard.querySelector(".function-measurements")&&functionCard.querySelector(".function-configuration"),"Common function layout missing");
+    check(functionCard.textContent.includes("Outputs & operation"),"Linked relay is not in operation section");
+    check(card("shared_b").querySelector('[data-input="select.shared_relay"]'),"Selected second function lost shared relay editor");
+    click('[data-object-summary="shared_a"]');click('[data-object-summary="shared_a"]');
+    check(card("shared_a").querySelector('[data-input="select.shared_relay"]')&&!card("shared_b").querySelector('[data-input="select.shared_relay"]'),"Selected function editor missing or duplicated");
+    // A physical card may remain expanded beside the selected logical card.
+    // The native relay must have one editor, without disabling its sibling.
+    click('[data-object-summary="shared_module"]');
+    check(card("shared_module").open&&card("shared_a").open&&card("shared_b").open,"Physical and logical cards not independently expanded");
+    check(card("shared_module").querySelector('[data-input="select.shared_relay"]')&&!card("shared_a").querySelector('[data-input="select.shared_relay"]'),"Physical selection did not reclaim the shared editor");
+    click('[data-object-summary="shared_a"]');click('[data-object-summary="shared_a"]');
+    check(root.querySelectorAll('[data-input="select.shared_relay"]').length===1&&card("shared_a").querySelector('[data-input="select.shared_relay"]'),"Physical and logical cards duplicate the native relay editor");
+    check(card("shared_module").querySelector('[data-inspect="select.shared_relay"]')&&card("shared_module").querySelector('[data-input="select.independent_relay"]'),"Physical readback or independent sibling editor lost");
+    click('[data-category="physical"]');
+    check(card("shared_module").querySelector('[data-input="select.shared_relay"]'),"Hidden logical selection blocked physical control");
+    click('[data-category="all"]');
+    check(root.querySelectorAll('[data-input="select.shared_relay"]').length===1&&card("shared_a").querySelector('[data-input="select.shared_relay"]'),"Returning to the logical selection duplicates control");
+    choose('[data-input="select.shared_relay"]',"Off");
+    click('[data-apply="select.shared_relay"]');
+    await until(()=>calls.some(x=>x.type.endsWith("/action")&&x.entity_id==="select.shared_relay"&&x.value==="Off")&&!visible("Working…"),"Selected relay value was not dispatched and completed");
+    check(!card("shared_b").querySelector('[data-input="number.shared_a"]'),"Parameter leaked into another function");
+    extraObjects=[];
+    click("[data-refresh]");
+    await until(()=>!card("shared_a")&&!card("shared_b")&&!card("shared_module"),"Shared relay fixture not cleared");
+  }
+  async function verifySharedScheduleOwnership(){
+    extraObjects=[
+      {id:"other_controller",name:"Second controller",category:"physical",network_status:"active",capabilities:[]},
+      {id:"schedule_function",name:"Scheduled function",category:"logical",physical_owner:"controller",network_status:"active",capabilities:[
+        {entity_id:"sensor.schedule_link",name:"Schedule assignment",depth:"status",section:"overview",kind:"sensor",linked_program:3}]},
+      {id:"weekly_owner",name:"Week programme 3",category:"logical",physical_owner:"controller",object_kind:"weekly_program",object_number:3,network_status:"active",capabilities:[
+        {entity_id:"text.linked_week",name:"Monday",depth:"settings",section:"schedule",kind:"text",control:true,schedule:true,program:3,day:"Mo"}]},
+      {id:"weekly_other",name:"Other controller programme 3",category:"logical",physical_owner:"other_controller",object_kind:"weekly_program",object_number:3,network_status:"active",capabilities:[
+        {entity_id:"text.other_week",name:"Monday",depth:"settings",section:"schedule",kind:"text",control:true,schedule:true,program:3,day:"Mo"}]}
+    ];
+    publish("sensor.schedule_link",state("3"));
+    publish("text.linked_week",state("08:00-10:00"));
+    publish("text.other_week",state("11:00-12:00"));
+    click("[data-refresh]");
+    await until(()=>card("schedule_function"),"Schedule inventory missing");
+    open("weekly_owner");click('[data-object-summary="weekly_other"]');
+    click('[data-object-summary="schedule_function"]');
+    check(card("schedule_function").querySelector('[data-edit="text.linked_week"]')&&!card("schedule_function").querySelector('[data-edit="text.other_week"]'),"Schedule link crossed physical controllers");
+    check(root.querySelectorAll('[data-edit="text.linked_week"]').length===1&&!card("weekly_owner").querySelector('[data-edit="text.linked_week"]'),"Duplicate native schedule editor");
+    check(card("weekly_owner").textContent.includes("08:00-10:00")&&card("weekly_other").querySelector('[data-edit="text.other_week"]'),"Native schedule readback or sibling schedule lost");
+    click('[data-object-summary="schedule_function"]');
+    check(card("weekly_owner").querySelector('[data-edit="text.linked_week"]'),"Native schedule editor did not return");
+    extraObjects=[];
+    click("[data-refresh]");
+    await until(()=>!card("schedule_function")&&!card("weekly_owner")&&!card("weekly_other")&&!card("other_controller"),"Shared schedule fixture not cleared");
+  }
   async function run(){
     panel.hass=hass;
     await until(()=>active("overview")&&query("header .brand"),"Initial dashboard or native brand missing");
     check(brandRequest?.startsWith("/api/brands/integration/deltasol/"),"HA brand source not used");
     check(query("header .brand")?.getAttribute("src"),"Native brand not available");
     const logo=root.querySelector("header .brand");
-    check(logo.getBoundingClientRect().width>=60&&logo.getBoundingClientRect().height>=60,"Brand still too small");
+    check(logo.getBoundingClientRect().width>=100&&logo.getBoundingClientRect().height>=80,"Brand still too small");
+    check(!query("header h1")&&logo.getAttribute("alt")==="RESOL","Duplicate or inaccessible branding");
     const menu=root.querySelector("header [data-ha-menu]");
     check(menu?.getBoundingClientRect().width>=44&&menu.getAttribute("aria-label"),"Accessible menu target missing");
     let menuEvents=0;
@@ -80,9 +166,22 @@ function journey(){
     check(root.textContent.includes("Gateway connected"),"Missing understandable connection status");
     check(!root.textContent.includes("Historical discovery needs attention; live capabilities are checked separately."),"Technical checkpoint leaked into overview");
     check(!root.textContent.includes("16 / 16"),"Technical discovery counts leaked into overview");
-    check(root.querySelectorAll('[data-input="select.mode"]').length===1,"Daily mode control missing or duplicated");
+    check(!query('[data-input="select.mode"]'),"Operational controls leaked into Overview");
+    check(!query('[data-network-object="inactive"]')&&query('[data-network-object="unresolved"]')&&query('[data-network-object="unavailable"]'),"Default visibility incorrect");
+    click("#show-inactive");check(query('[data-network-object="inactive"]'),"Inactive toggle failed");
+    click("#show-inactive");check(!query('[data-network-object="inactive"]'),"Inactive remained visible");
+    click("#show-unresolved");check(!query('[data-network-object="unresolved"]')&&query('[data-network-object="unavailable"]'),"Unresolved toggle hid unavailable");
+    click("#show-unresolved");
+    click('[data-network-object="native"]');
+    check(query('[data-network-object="controller"]').closest(".network-card").classList.contains("related"),"Native owner not highlighted");
+    check(query('[data-network-object="native"]').textContent.includes("Hoxter"),"Native owner name missing");
+    open("controller");click('[data-rename-object="controller"]');
+    choose("#rename-input","Renamed Hoxter");click('[data-rename-save="controller"]');
+    await until(()=>card("controller")?.textContent.includes("Renamed Hoxter"),"Native device rename not projected");
+    click('[data-tab="overview"]');
+    check(query('[data-network-object="native"]').textContent.includes("Renamed Hoxter"),"Owner alias not updated");
     check(!root.textContent.includes("No current attention items among the visible operational capabilities."),"Normal operation has unnecessary attention text");
-    click('[data-tab="outputs"]');
+    open("outputs");
     const groups=root.querySelectorAll(".relay-group");
     check(groups.length===2,"Missing functional relay groups");
     check(groups[0].querySelector('[data-inspect="select.relay"]')&&groups[0].querySelector('[data-inspect="sensor.output"]'),"Mode and output not grouped");
@@ -90,7 +189,14 @@ function journey(){
     check(!groups[0].querySelector("[data-observed]"),"Routine observation timestamps clutter relay view");
     check(getComputedStyle(groups[0].querySelector(".entity-row")).borderBottomWidth==="0px","Divider inside relay group");
     check(getComputedStyle(groups[1]).borderTopWidth!=="0px","No divider between relays");
-    click('[data-tab="overview"]');
+    open("native");
+    check(query('[data-input="select.mode"]'),"Inline daily mode missing");
+    const measurementFold=card("native").querySelector(".object-group");
+    measurementFold.open=false;publish("sensor.temp",state("41",{unit_of_measurement:"°C"}));
+    await until(()=>query('[data-live-value="sensor.temp"]')?.textContent.includes("41 °C"),"Live measurement update failed");
+    check(!card("native").querySelector(".object-group").open,"Closed measurement fold reopened");
+    card("native").querySelector(".object-group").open=true;
+    publish("sensor.temp",state("42",{unit_of_measurement:"°C"}));
     // The host can deliver state and dashboard projection in either order.
     rows[0].availability="telemetry_unavailable";
     click("[data-refresh]");
@@ -116,21 +222,18 @@ function journey(){
     await until(()=>query('[data-input="select.mode"]')?.disabled===false,"Native control did not recover");
     publish("sensor.temp",state("43",{unit_of_measurement:"°C",freshness:"fresh",source:"http",observed_at:"2026-12-08T09:00:01Z"}));
     await until(()=>query('[data-live-value="sensor.temp"]')?.textContent==="43 °C","New native observation did not replace retained value");
-    click('[data-tab="solar"]');
-    check(root.textContent.includes("Solar store 1"),"Solar preference missing");
-    check(root.querySelector('[data-input="number.solar"]'),"Solar owner control must be inline");
-    check(!root.querySelector("[data-object-settings]"),"Unexpected mandatory Settings navigation");
-    check(active("solar"),"Inline parameter moved to another tab");
-    click('[data-tab="hot_water"]');
-    check(root.textContent.includes("Heating function 2"),"Hot water preference missing");
-    check(!root.querySelector('[data-input="number.solar"]'),"Solar setting leaked into hot water");
-    choose("#object","");
-    click('[data-tab="energy"]');
-    check(active("energy"),"Energy navigation missing");
-    check(root.querySelector('[data-inspect="sensor.yield"]')&&visible("1200 Wh"),"Observed heat yield missing");
-    check(!root.querySelector('[data-inspect="sensor.temp"]'),"Non-energy measurement leaked into energy");
-    check(!root.querySelector('[data-input="select.mode"]'),"Unrelated heating control in energy view");
-    click('[data-all-sources]');
+    open("solar_store");
+    check(card("solar_store").textContent.includes("Solar store 1"),"Solar preference missing");
+    check(card("solar_store").querySelector('[data-input="number.solar"]'),"Solar owner control must be inline");
+    check(!query('[data-object-settings]'),"Unexpected mandatory Settings navigation");
+    click('[data-object-summary="dhw"]');
+    check(card("dhw").open&&card("solar_store").open,"Multiple inline objects cannot be expanded");
+    check(card("dhw").querySelector('[data-input="number.dhw"]')&&!card("dhw").querySelector('[data-input="number.solar"]'),"Wrong object owns parameter");
+    open("meter");
+    check(card("meter").querySelector('[data-inspect="sensor.yield"]')&&visible("1200 Wh"),"Observed heat yield missing");
+    check(!card("meter").querySelector('[data-inspect="sensor.temp"]'),"Non-energy measurement leaked into meter");
+    check(!card("meter").querySelector('[data-input="select.mode"]'),"Unrelated heating control in meter");
+    open("native");
     let inspected;
     panel.addEventListener("hass-more-info",event=>{inspected=event.detail.entityId;},{once:true});
     click('[data-inspect="sensor.temp"]');
@@ -143,11 +246,10 @@ function journey(){
     check(inspected==="sensor.temp","Clicking the displayed measurement must open native HA inspection");
     check(!root.querySelector("[data-history],svg[role=img]"),"Duplicate history UI remains");
     check(root.textContent.includes("Buffer temperature"),"Native temperature missing from source overview");
-    click('[data-tab="heating"]');
-    const nav=query('[data-tab="heating"]');nav.focus();
+    const nav=query('[data-tab="devices"]');nav.focus();
     publish("select.mode",state("Off",{options:["Auto","Off"]}));
     await until(()=>query('[data-input="select.mode"]')?.value==="Off","External mode did not update");
-    check(root.activeElement?.dataset.tab==="heating","Lost keyboard focus on live update");
+    check(root.activeElement?.dataset.tab==="devices","Lost keyboard focus on live update");
     publish("select.mode",state("Auto",{options:["Auto","Off"]}));
     await until(()=>query('[data-input="select.mode"]')?.value==="Auto","External mode did not restore");
     check(root.textContent.includes("Heating mode"),"Missing routine control");
@@ -162,6 +264,7 @@ function journey(){
     check(calls.filter(x=>x.entity_id==="select.mode").length===count,"Duplicate action");
     click('[data-tab="overview"]');
     check(active("overview"),"Pending action blocked navigation");
+    open("native");
     let during;
     panel.addEventListener("hass-more-info",event=>{during=event.detail.entityId;},{once:true});
     click('[data-inspect="sensor.temp"]');
@@ -173,46 +276,10 @@ function journey(){
     check(selectedInstallation()==="two","Late action changed installation");
     choose("#installation","one");
     check(calls.some(x=>x.entity_id==="select.mode"&&x.value==="Off"),"Missing native action");
-    // Two native functions refer to one physical relay. Its reference is
-    // readable in both cards, but only the selected object owns an editor.
-    const relation={kind:"relay_assignment",number:15,source_object:"shared_module",source_output_number:1,resolution:"linked"};
-    extraObjects=[
-      {id:"shared_a",name:"Shared function A",object_kind:"solid_fuel",object_number:2,capabilities:[
-        {entity_id:"sensor.shared_a",name:"Function A status",section:"heating",depth:"status",kind:"sensor"},
-        {entity_id:"number.shared_a",name:"Function A target",section:"overview",depth:"settings",kind:"number",control:true}],relations:[relation]},
-      {id:"shared_b",name:"Shared function B",object_kind:"solid_fuel",object_number:3,capabilities:[
-        {entity_id:"sensor.shared_b",name:"Function B status",section:"heating",depth:"status",kind:"sensor"}],relations:[relation]},
-      {id:"shared_module",name:"Shared module",capabilities:[
-        {entity_id:"select.shared_relay",name:"Shared relay",section:"outputs",depth:"controls",kind:"select",role:"relay_mode",output_number:1,control:true},
-        {entity_id:"sensor.shared_speed",name:"Shared speed",section:"outputs",depth:"status",kind:"sensor",role:"actual_speed",output_number:1}]}
-    ];
-    publish("sensor.shared_a",state("41",{unit_of_measurement:"°C"}));
-    publish("sensor.shared_b",state("39",{unit_of_measurement:"°C"}));
-    publish("number.shared_a",state("60",{min:30,max:85,step:1,unit_of_measurement:"°C"}));
-    publish("select.shared_relay",state("Auto",{options:["Auto","Off","On"]}));
-    publish("sensor.shared_speed",state("100",{unit_of_measurement:"%"}));
-    click('[data-tab="heating"]');
-    click("[data-refresh]");
-    await until(()=>root.querySelectorAll('[data-inspect="select.shared_relay"]').length===2,"Shared relay missing from both function cards");
-    check(!query('[data-input="select.shared_relay"]'),"Duplicate linked relay editor");
-    check(query('[data-input="number.shared_a"]'),"Complete configuration missing in function list");
-    const functionCard=query('[data-inspect="sensor.shared_a"]').closest(".function-card");
-    check(functionCard&&functionCard.querySelector(".function-measurements")&&functionCard.querySelector(".function-configuration"),"Common function layout missing");
-    check(functionCard.textContent.includes("Outputs & operation"),"Linked relay is not in operation section");
-    choose("#object","shared_a");
-    check(root.querySelectorAll('[data-input="select.shared_relay"]').length===1,"Selected function relay editor missing or duplicated");
-    check(query('[data-input="number.shared_a"]'),"Cross-section function parameter missing");
-    choose('[data-input="select.shared_relay"]',"Off");
-    click('[data-apply="select.shared_relay"]');
-    await until(()=>calls.some(x=>x.type.endsWith("/action")&&x.entity_id==="select.shared_relay"&&x.value==="Off")&&!visible("Working…"),"Selected relay value was not dispatched and completed");
-    choose("#object","shared_b");
-    check(root.querySelectorAll('[data-input="select.shared_relay"]').length===1,"Second function lost shared relay editor");
-    check(!query('[data-input="number.shared_a"]'),"Parameter leaked into another function");
-    choose("#object","");
-    extraObjects=[];
-    click("[data-refresh]");
-    await until(()=>!query('[data-inspect="select.shared_relay"]'),"Temporary function inventory not cleared");
-    click('[data-tab="settings"]');click('[data-edit="text.week"]');
+    await verifySharedRelayOwnership();
+    await verifySharedScheduleOwnership();
+    open("native");click('[data-edit="text.week"]');
+    check(card("native").querySelector("[data-preview]"),"Schedule editor not inline");
     click("[data-preview]");await tick();
     check(root.textContent.includes("Heating"),"Shared schedule references missing");
     click("[data-save]");await tick();
@@ -244,6 +311,7 @@ function journey(){
     await until(()=>!query('[data-tab="settings"]'),"Updated permissions not reflected");
     choose("#installation","one");
     check(!query('[data-tab="settings"]')&&!query('[data-tab="engineering"]'),"Role tabs leaked");
+    open("controller");check(!query("[data-rename-object]"),"Resident can rename device");
     check(root.querySelector("main").scrollWidth<=innerWidth+1,"Horizontal overflow");
     document.body.dataset.result="PASS";
   }

@@ -1037,8 +1037,14 @@ class VBusHandler(socketserver.StreamRequestHandler):
                     Peer.module_temperature_reads += 1
                 if index in (17279, 17280, 17283, 17284, 17291, 17292, 17315, 17346):
                     Peer.hqm_reads += 1
-                value = peer_scalar(index)
                 refused = index == 225 and Peer.temperature_refused
+                try:
+                    value = peer_scalar(index)
+                except KeyError:
+                    # An unmapped peer index is a correlated read refusal, not
+                    # a socket failure or an invented successful zero value.
+                    value = 0
+                    refused = True
                 fault = Peer.refuse_after_save
                 if fault is not None and index == fault[0] and Peer.saves >= fault[1]:
                     if fault[2]:
@@ -2270,6 +2276,52 @@ async def qualify_native_browser(
                             "const d=find(document,'ha-drawer,app-drawer');"
                             "return !!d&&!d.open;"
                         )
+                network_view = await panel(
+                    "return !!p.shadowRoot.querySelector('[data-tab=devices]');"
+                )
+
+                async def open_entity(entity_id, legacy_tab):
+                    """Follow public navigation in both exact packaged versions."""
+                    if not network_view:
+                        await panel(
+                            f"p.shadowRoot.querySelector('[data-tab={legacy_tab}]')"
+                            ".click();return true;"
+                        )
+                        return
+                    target = json.dumps(entity_id)
+                    await panel(
+                        "p.shadowRoot.querySelector('[data-tab=overview]').click();"
+                        "return true;"
+                    )
+                    assert await panel(
+                        "const asset=p.current().objects.find(a=>"
+                        f"a.capabilities.some(row=>row.entity_id==={target}));"
+                        "if(!asset)return false;"
+                        "const show=asset.network_status==='inactive'?'#show-inactive':"
+                        "asset.network_status==='unresolved'?'#show-unresolved':null;"
+                        "const filter=show&&p.shadowRoot.querySelector(show);"
+                        "if(filter&&!filter.checked)filter.click();"
+                        "const button=[...p.shadowRoot.querySelectorAll('[data-open-object]')]"
+                        ".find(node=>node.dataset.openObject===asset.id);"
+                        "if(!button)return false;button.click();"
+                        "const card=[...p.shadowRoot.querySelectorAll('[data-device-card]')]"
+                        ".find(node=>node.dataset.deviceCard===asset.id);"
+                        "return !!card?.open&&p.tab==='devices'&&"
+                        "card.querySelectorAll('.object-group').length===5;"
+                    ), f"Exact network object did not open for {entity_id}"
+
+                if network_view:
+                    assert await panel(
+                        "const r=p.shadowRoot;"
+                        "return !!r.querySelector('.network-columns')&&"
+                        "!!r.querySelector('#show-inactive')&&"
+                        "!r.querySelector('#show-inactive').checked&&"
+                        "r.querySelector('#show-unresolved').checked&&"
+                        "!r.querySelector('[data-input]')&&"
+                        "!r.querySelector('header h1')&&"
+                        "!['solar','heating','hot_water','outputs','energy'].some("
+                        "tab=>r.querySelector('[data-tab='+tab+']'));"
+                    ), "Network overview or page ownership contract is incorrect"
                 if generic:
                     from homeassistant.helpers import entity_registry as er
 
@@ -2290,7 +2342,7 @@ async def qualify_native_browser(
                         + json.dumps(json.dumps([recalibrate] if user.is_admin else []))
                         + ";"
                     ), "Generic controller permits only authorized recalibration"
-                else:
+                elif not network_view:
                     assert await panel(
                         "return !!p.shadowRoot.querySelector('[data-tab=energy]');"
                     )
@@ -2313,6 +2365,8 @@ async def qualify_native_browser(
                         assert energy_sensor
                         energy = json.dumps(energy_sensor)
                         energy_button = json.dumps(f'[data-inspect="{energy_sensor}"]')
+                        if network_view:
+                            await open_entity(energy_sensor, "energy")
                         assert await panel(
                             f"return p.row({energy})?.section==='energy' && "
                             f"p.row({energy})?.role==='power' && "
@@ -2320,29 +2374,31 @@ async def qualify_native_browser(
                         ), "Native power entity missing from Energy"
                     target = json.dumps(history_sensor)
                     inspect_button = json.dumps(f'[data-inspect="{history_sensor}"]')
-                    # Energy is an energy-only view. Follow the actual source
-                    # navigation and native object filter to inspect temperature.
-                    if not generic:
+                    if network_view:
+                        await open_entity(history_sensor, "overview")
+                    else:
+                        # Preserve the predecessor's separate energy/source journey.
+                        if not generic:
+                            assert await panel(
+                                f"return p.row({target})?.section==='overview' && "
+                                f"!p.shadowRoot.querySelector({inspect_button}) && "
+                                "!!p.shadowRoot.querySelector('[data-all-sources]');"
+                            )
+                            await panel(
+                                "p.shadowRoot.querySelector('[data-all-sources]').click();"
+                                "return true;"
+                            )
+                        assert await panel("return p.tab==='overview';")
                         assert await panel(
-                            f"return p.row({target})?.section==='overview' && "
-                            f"!p.shadowRoot.querySelector({inspect_button}) && "
-                            "!!p.shadowRoot.querySelector('[data-all-sources]');"
+                            "const asset=p.current().objects.find(a=>"
+                            f"a.capabilities.some(row=>row.entity_id==={target}));"
+                            "const input=p.shadowRoot.querySelector('#object');"
+                            "if(!asset||![...input.options].some(o=>o.value===asset.id))"
+                            "return false;"
+                            "input.value=asset.id;"
+                            "input.dispatchEvent(new Event('change',{bubbles:true}));"
+                            "return p.object===asset.id;"
                         )
-                        await panel(
-                            "p.shadowRoot.querySelector('[data-all-sources]').click();"
-                            "return true;"
-                        )
-                    assert await panel("return p.tab==='overview';")
-                    assert await panel(
-                        "const asset=p.current().objects.find(a=>"
-                        f"a.capabilities.some(row=>row.entity_id==={target}));"
-                        "const input=p.shadowRoot.querySelector('#object');"
-                        "if(!asset||![...input.options].some(o=>o.value===asset.id))"
-                        "return false;"
-                        "input.value=asset.id;"
-                        "input.dispatchEvent(new Event('change',{bubbles:true}));"
-                        "return p.object===asset.id;"
-                    )
                     await ready(
                         f"return !!p?.shadowRoot.querySelector({inspect_button});"
                     )
@@ -2360,10 +2416,14 @@ async def qualify_native_browser(
                     )
                     await panel(
                         "find(document,'ha-more-info-dialog').closeDialog();"
-                        "const input=p.shadowRoot.querySelector('#object');"
-                        "input.value='';"
-                        "input.dispatchEvent(new Event('change',{bubbles:true}));"
-                        "return true;"
+                        + (
+                            "p.shadowRoot.querySelector('[data-tab=overview]').click();"
+                            if network_view
+                            else "const input=p.shadowRoot.querySelector('#object');"
+                            "input.value='';"
+                            "input.dispatchEvent(new Event('change',{bubbles:true}));"
+                        )
+                        + "return true;"
                     )
                     assert await panel("return p.object==='';")
                     # Closing the native dialog is asynchronous in HA. Do
@@ -2446,10 +2506,7 @@ async def qualify_native_browser(
                 if relay_output:
                     target = json.dumps(relay_output)
                     selector = json.dumps(f'[data-input="{relay_output}"]')
-                    await panel(
-                        "p.shadowRoot.querySelector('[data-tab=outputs]').click();"
-                        "return true;"
-                    )
+                    await open_entity(relay_output, "outputs")
                     await ready(f"return !!p?.row({target});")
                     relay_number = 1 if module_relay else 4
                     assert await panel(
@@ -2584,10 +2641,7 @@ async def qualify_native_browser(
                                 assert hass.states.get(relay_output).state == "On"
                                 assert getattr(Peer, peer_attribute) == 4
                                 assert Peer.writes == mutations[0] + 1
-                                await panel(
-                                    "p.shadowRoot.querySelector("
-                                    "'[data-tab=outputs]').click();return true;"
-                                )
+                                await open_entity(relay_output, "outputs")
                                 await ready(
                                     f"const input=p?.shadowRoot.querySelector({selector});"
                                     f"const restore=p?.shadowRoot.querySelector({restore});"
@@ -2651,10 +2705,7 @@ async def qualify_native_browser(
                             f"!p.shadowRoot.querySelector({selector});"
                         )
                 if readonly_control:
-                    await panel(
-                        "p.shadowRoot.querySelector('[data-tab=heating]').click();"
-                        "return true;"
-                    )
+                    await open_entity(readonly_control, "heating")
                     target = json.dumps(readonly_control)
                     selector = json.dumps(f'[data-input="{readonly_control}"]')
                     await ready(f"return !!p?.row({target});")
@@ -2665,10 +2716,7 @@ async def qualify_native_browser(
                 if heating_mode:
                     selector = json.dumps(f'[data-input="{heating_mode}"]')
                     apply = json.dumps(f'[data-apply="{heating_mode}"]')
-                    await panel(
-                        "p.shadowRoot.querySelector('[data-tab=heating]').click();"
-                        "return true;"
-                    )
+                    await open_entity(heating_mode, "heating")
                     await ready(f"return !!p?.shadowRoot.querySelector({selector});")
                     assert await panel(
                         f"const input=p.shadowRoot.querySelector({selector});"
@@ -2685,10 +2733,7 @@ async def qualify_native_browser(
                     selector = json.dumps(f'[data-input="{entity_id}"]')
                     apply = json.dumps(f'[data-apply="{entity_id}"]')
                     tab = "settings" if user.is_admin else "heating"
-                    await panel(
-                        f"p.shadowRoot.querySelector('[data-tab={tab}]').click();"
-                        "return true;"
-                    )
+                    await open_entity(entity_id, tab)
                     await ready(f"return !!p?.shadowRoot.querySelector({selector});")
                     for value in values:
                         before_save = Peer.saves
@@ -2712,10 +2757,7 @@ async def qualify_native_browser(
                 if schedule_control:
                     entity_id, starts = schedule_control
                     edit = json.dumps(f'[data-edit="{entity_id}"]')
-                    await panel(
-                        "p.shadowRoot.querySelector('[data-tab=settings]').click();"
-                        "return true;"
-                    )
+                    await open_entity(entity_id, "settings")
                     for start in starts:
                         before_save = Peer.bulk_saves
                         await ready(f"return !!p?.shadowRoot.querySelector({edit});")
@@ -3574,6 +3616,67 @@ async def qualify(directory, phase):
         ]
         assert len(projected_entities) == len(set(projected_entities))
         assert set(projected_entities) == expected_entities
+        # The previous artifact retains its old projection contract. The
+        # candidate additionally proves real registry identity and rename ACL.
+        if any("network_status" in asset for asset in admin_view["objects"]):
+            physical = next(
+                asset
+                for asset in admin_view["objects"]
+                if any(row["entity_id"] == select for row in asset["capabilities"])
+            )
+            assert physical["category"] == "physical"
+            linked = [
+                asset
+                for asset in admin_view["objects"]
+                if asset["category"] == "logical"
+                and asset["physical_owner"] == physical["id"]
+            ]
+            assert linked, "No native logical owner resolved to the controller"
+            assert all(
+                not asset["rename_allowed"] for asset in resident_view["objects"]
+            )
+            assert all(not asset["rename_allowed"] for asset in reader_view["objects"])
+            old_name = devices.async_get(physical["id"]).name_by_user
+            denied = await dashboard_request(
+                resident,
+                "config/device_registry/update",
+                device_id=physical["id"],
+                name_by_user="Denied qualification rename",
+            )
+            assert not denied["success"]
+            assert devices.async_get(physical["id"]).name_by_user == old_name
+            try:
+                renamed = await dashboard_request(
+                    admin,
+                    "config/device_registry/update",
+                    device_id=physical["id"],
+                    name_by_user="Qualification controller alias",
+                )
+                assert renamed["success"]
+                view = dashboard_objects(hass, admin)[0]
+                by_id = {asset["id"]: asset for asset in view["objects"]}
+                assert by_id[physical["id"]]["name"] == "Qualification controller alias"
+                assert all(
+                    by_id[asset["id"]]["physical_owner"] == physical["id"]
+                    for asset in linked
+                )
+                assert {
+                    row["entity_id"]
+                    for asset in by_id.values()
+                    for row in asset["capabilities"]
+                } == expected_entities
+            finally:
+                restored = await dashboard_request(
+                    admin,
+                    "config/device_registry/update",
+                    device_id=physical["id"],
+                    name_by_user=old_name,
+                )
+                assert restored["success"]
+            print(
+                "NATIVE_CONTRACT network owner and registry rename ACL PASS",
+                flush=True,
+            )
         admin_sensor = next(
             row
             for asset in admin_view["objects"]

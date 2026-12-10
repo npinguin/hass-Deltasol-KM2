@@ -3880,6 +3880,55 @@ class DiscoveryTests(unittest.TestCase):
                     catalog.download_catalog(path, source)
                 self.assertEqual(path.read_bytes(), raw)
 
+    def test_verified_stored_index_selection_preserves_unknown_and_sensitive(self):
+        source = catalog.CATALOG_SOURCES[0]
+        parsed = catalog.parse_menu(menu(), source.digest)
+        trusted = replace(parsed, source=source)
+        names = {"TemperatureLimit": 17, "UnknownType": 19}
+        self.assertEqual(
+            trusted.verified_index_names(source.address, source.changeset, names),
+            {"TemperatureLimit"},
+        )
+        self.assertFalse(
+            parsed.verified_index_names(source.address, source.changeset, names)
+        )
+        for address, changeset, expected in (
+            (source.address + 1, source.changeset, names),
+            (source.address, source.changeset + 1, names),
+            (source.address, source.changeset, {"TemperatureLimit": 19}),
+            (source.address, source.changeset, {"Password": 18}),
+        ):
+            with self.assertRaises(catalog.CatalogError):
+                trusted.verified_index_names(address, changeset, expected)
+        self.assertEqual(
+            trusted.verified_index_names(
+                source.address,
+                source.changeset,
+                {"TemperatureLimit": 17, "Unlisted": 99},
+                allow_unknown=True,
+            ),
+            {"TemperatureLimit"},
+        )
+        with self.assertRaises(catalog.CatalogError):
+            trusted.verified_index_names(
+                source.address, source.changeset, {"Unlisted": 18}, allow_unknown=True
+            )
+        alias = replace(
+            trusted.by_name["TemperatureLimit"], name="OtherLimit", index=18
+        )
+        aliased = replace(trusted, definitions=(*trusted.definitions, alias))
+        with self.assertRaises(catalog.CatalogError):
+            aliased.verified_index_names(
+                source.address, source.changeset, {"OtherLimit": 18}
+            )
+        duplicate = replace(alias, index=17)
+        ambiguous = replace(trusted, definitions=(*trusted.definitions, duplicate))
+        self.assertFalse(
+            ambiguous.verified_index_names(
+                source.address, source.changeset, {"TemperatureLimit": 17}
+            )
+        )
+
     def test_normalized_catalogue_rejects_conflicting_definitions(self):
         first = catalog.Definition("Limit", 17, "unspecified", "Number", {})
         second = catalog.Definition("Limit", 18, "unspecified", "Number", {})
@@ -4003,8 +4052,84 @@ class DiscoveryTests(unittest.TestCase):
         self.assertEqual(len(values), 15680)
         ids = sorted(set(values.values()) | {54, 57, 58})
         self.assertEqual(len(ids), 15683)
+        # The registered DLL is a distinct build: locate the native hash
+        # table by its full XML-derived suffix, not the supplied-build RVA.
+        expected_hashes = {}
+        volatile_zero = set()
+        native_counts = Counter()
+        for node in root.iter("value"):
+            name, index = node.get("id"), int(node.get("index"))
+            storage = node.get("storage", "preferences")
+            hashed = storage != "struct" and (
+                storage != "volatile" or node.get("allowParameterization") == "true"
+            )
+            expected_hashes[index] = vbus.parameter_hash(name) if hashed else 0
+            native_counts[storage, hashed] += 1
+            if storage == "volatile" and not hashed:
+                volatile_zero.add(name)
+        self.assertEqual(
+            native_counts,
+            {
+                ("preferences", True): 7492,
+                ("persistent", True): 712,
+                ("abstract", True): 2438,
+                ("volatile", True): 7,
+                ("volatile", False): 3116,
+                ("struct", False): 1915,
+            },
+        )
+        start = 1 + max(
+            i for i, index in enumerate(ids) if index not in expected_hashes
+        )
+        suffix = [expected_hashes[index] for index in ids[start:]]
+        needle = struct.pack(f"<{len(suffix)}I", *suffix)
+        self.assertEqual(binary.count(needle), 1)
+        hash_offset = binary.index(needle) - 4 * start
+        self.assertGreaterEqual(hash_offset, 0)
+        hashes = dict(
+            zip(
+                ids,
+                struct.unpack_from(f"<{len(ids)}I", binary, hash_offset),
+                strict=True,
+            )
+        )
+        self.assertEqual(
+            {index: hashes[index] for index in expected_hashes}, expected_hashes
+        )
+        self.assertEqual(
+            catalog.load_catalog(archive_path).zero_hash_names, volatile_zero
+        )
+        print(
+            "NATIVE_HASH_TABLE",
+            f"offset={hash_offset:#x}",
+            f"volatile_zero={len(volatile_zero)}",
+            flush=True,
+        )
         table = struct.pack(f"<{len(ids)}H", *ids)
         self.assertEqual(binary.count(table), 1)
+        native = catalog.load_catalog(archive_path)
+        capture = discovery.ConfigurationCapture(native, None)
+        requested = {
+            definition.name: definition.index for definition in capture.candidates
+        }
+        direct = native.verified_index_names(
+            native.source.address, native.source.changeset, requested
+        )
+        self.assertGreater(len(direct), 7000)
+        self.assertNotIn("Schema", direct)
+        for name in direct:
+            self.assertEqual(requested[name], values[name])
+            self.assertNotIn(values[name], native.sensitive_indices)
+            self.assertIn(
+                native.by_name[name].metadata["rpt_storage"],
+                ("preferences", "persistent"),
+            )
+        print(
+            "NATIVE_INDEX_CAPTURE",
+            f"eligible={len(direct)}",
+            f"candidates={len(requested)}",
+            flush=True,
+        )
         index_offset = binary.index(table)
         pointer_offset = (index_offset + len(table) + 31) & ~31
         pointers = struct.unpack_from(f"<{len(ids)}I", binary, pointer_offset)

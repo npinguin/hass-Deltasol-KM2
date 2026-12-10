@@ -8,6 +8,7 @@ import struct
 import tempfile
 import xml.etree.ElementTree as ET
 import zipfile
+from collections import Counter
 from dataclasses import dataclass, field, replace
 from decimal import Decimal, InvalidOperation
 from functools import cached_property, lru_cache
@@ -399,6 +400,79 @@ class Catalog:
                 raise CatalogError("Conflicting parameter definitions")
             result[definition.name] = definition
         return result
+
+    @cached_property
+    def sensitive_indices(self):
+        return frozenset(
+            definition.index
+            for definition in self.definitions
+            if definition.index is not None and is_sensitive(definition)
+        )
+
+    @cached_property
+    def exact_index_names(self):
+        """Exact static scalar/packed IDs, never cached device observations."""
+        counts = Counter(definition.index for definition in self.definitions)
+        return frozenset(
+            definition.name
+            for definition in self.definitions
+            if definition.excluded is None
+            and not is_sensitive(definition)
+            and type(definition.index) is int
+            and 0 < definition.index <= 65535
+            and counts[definition.index] == 1
+            and definition.metadata.get("type_chain")
+            and not definition.metadata.get("unresolved_base")
+        )
+
+    @cached_property
+    def zero_hash_names(self):
+        """BX Plus native table classification, independently checked in tests."""
+        if (
+            self.source is None
+            or not self.matches(self.source.address, self.source.changeset)
+            or self.digest != BX_PLUS_SHA256
+        ):
+            return frozenset()
+        return frozenset(
+            definition.name
+            for definition in self.definitions
+            if definition.metadata.get("rpt_storage") == "volatile"
+            and definition.metadata.get("allow_parameterization") != "true"
+        )
+
+    def verified_index_names(
+        self, address, changeset, expected, *, allow_unknown=False, runtime_names=()
+    ):
+        """Select exact stored or explicitly reviewed zero-hash runtime reads."""
+        if self.source is None:
+            return frozenset()
+        if not self.matches(address, changeset):
+            raise CatalogError("Unrecognized controller parameter layout")
+        direct = set()
+        for name, index in expected.items():
+            definition = self.by_name.get(name)
+            if index in self.sensitive_indices:
+                raise CatalogError("Conflicting configuration parameter layout")
+            if definition is None and allow_unknown:
+                continue
+            if (
+                definition is None
+                or definition.index != index
+                or is_sensitive(definition)
+            ):
+                raise CatalogError("Conflicting configuration parameter layout")
+            storage = definition.metadata.get("rpt_storage", definition.storage)
+            if (
+                name != "Schema"
+                and name in self.exact_index_names
+                and (
+                    storage in ("preferences", "persistent")
+                    or (name in runtime_names and name in self.zero_hash_names)
+                )
+            ):
+                direct.add(name)
+        return frozenset(direct)
 
 
 def _number(text):
