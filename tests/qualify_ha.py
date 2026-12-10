@@ -2453,6 +2453,21 @@ async def qualify_native_browser(
                         "!!p.shadowRoot.querySelector('[data-tab=engineering]');"
                     )
                     await panel(
+                        "p.shadowRoot.querySelector('[data-tab=settings]').click();"
+                        "return true;"
+                    )
+                    assert await panel(
+                        "const root=p.shadowRoot,options=p.current().installation_configuration;"
+                        "return !!options && typeof options.http_credentials==='boolean'"
+                        "&& typeof options.vbus_credentials==='boolean'"
+                        "&& root.textContent.includes(p.t('gateway_connection'))"
+                        "&& root.textContent.includes(p.t('communication_preferences'))"
+                        "&& root.textContent.includes(p.t('application_preferences'))"
+                        "&&!root.querySelector('[data-input]')"
+                        "&&!['local-test','http-test','test-auth'].some("
+                        "secret=>JSON.stringify(options).includes(secret));"
+                    )
+                    await panel(
                         "p.shadowRoot.querySelector('[data-tab=diagnostics]').click();"
                         "return true;"
                     )
@@ -2464,7 +2479,9 @@ async def qualify_native_browser(
                     )
                     assert await panel(
                         "return !p.shadowRoot.querySelector('#inventory') && "
-                        "!!p.shadowRoot.querySelector('[data-inspect]');"
+                        "!!p.shadowRoot.querySelector('[data-inspect]') && "
+                        "p.shadowRoot.querySelector('[data-disclosure=advanced-protocol]')"
+                        "?.open===false;"
                     )
                     await panel(
                         "p.shadowRoot.querySelector('[data-tab=engineering]').click();"
@@ -2472,7 +2489,9 @@ async def qualify_native_browser(
                     )
                     await ready("return !!p?.report && p.tab==='engineering';")
                     assert await panel(
-                        "return !!p.shadowRoot.querySelector('#inventory');"
+                        "const root=p.shadowRoot;return !!root.querySelector('#inventory')"
+                        "&& ['discovery','functions','mapping'].every(key=>"
+                        "root.querySelector('[data-engineering-'+key+']')?.open===false);"
                     )
                     if not generic:
                         # One representative native journey validates the

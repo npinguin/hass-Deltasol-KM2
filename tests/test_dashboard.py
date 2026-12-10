@@ -112,7 +112,9 @@ class DashboardTests(unittest.TestCase):
 
     def test_installation_configuration_uses_native_options_without_credentials(self):
         project = self.ns["installation_configuration"]
-        api = SimpleNamespace(dedicated_passive_stream=True, product_details={"name": "KM2"})
+        api = SimpleNamespace(
+            dedicated_passive_stream=True, product_details={"name": "KM2"}
+        )
         entry = SimpleNamespace(
             options={
                 "enable_dashboard": True,
@@ -218,7 +220,9 @@ class DashboardTests(unittest.TestCase):
         }
         project(objects, functions, profile, controller, [controller], visible, True)
         self.assertNotIn("native_function", objects["foreign"])
-        self.assertEqual(objects["existing"]["native_function"], functions["Anlage_Wf1"])
+        self.assertEqual(
+            objects["existing"]["native_function"], functions["Anlage_Wf1"]
+        )
 
     def test_native_type_and_activity_override_historical_property_hints(self):
         status = self.ns["network_object_status"]

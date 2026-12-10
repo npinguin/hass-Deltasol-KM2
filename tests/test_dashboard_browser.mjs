@@ -290,6 +290,13 @@ function journey(){
     check(menuEvents===2&&active("engineering"),"Menu missing in Engineering");
     check(root.textContent.includes("Schema"),"Missing native parameter inventory");
     check(!root.querySelector("[data-device-card]"),"Duplicate device cards in Engineering");
+    for(const attr of ["data-engineering-discovery","data-engineering-functions","data-engineering-mapping"]){
+      const selector="["+attr+"]";
+      check(query(selector)&&!query(selector).open,"Engineering inventory not independently collapsed: "+attr);
+      click(selector+">summary");
+      await until(()=>query(selector)?.querySelector("[data-inventory-content]"),"Engineering inventory missing on expansion: "+attr);
+      click(selector+">summary");
+    }
     check(!root.querySelector('[data-input="select.mode"]'),"Duplicate native editor in Engineering");
     const search=root.querySelector("#technical-search");
     search.focus();
