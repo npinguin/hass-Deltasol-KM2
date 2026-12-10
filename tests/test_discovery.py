@@ -4052,6 +4052,57 @@ class DiscoveryTests(unittest.TestCase):
         self.assertEqual(len(values), 15680)
         ids = sorted(set(values.values()) | {54, 57, 58})
         self.assertEqual(len(ids), 15683)
+        # The registered DLL is a distinct build: locate the native hash
+        # table by its full XML-derived suffix, not the supplied-build RVA.
+        expected_hashes = {}
+        volatile_zero = set()
+        native_counts = Counter()
+        for node in root.iter("value"):
+            name, index = node.get("id"), int(node.get("index"))
+            storage = node.get("storage", "preferences")
+            hashed = storage != "struct" and (
+                storage != "volatile" or node.get("allowParameterization") == "true"
+            )
+            expected_hashes[index] = vbus.parameter_hash(name) if hashed else 0
+            native_counts[storage, hashed] += 1
+            if storage == "volatile" and not hashed:
+                volatile_zero.add(name)
+        self.assertEqual(
+            native_counts,
+            {
+                ("preferences", True): 7492,
+                ("persistent", True): 712,
+                ("abstract", True): 2438,
+                ("volatile", True): 7,
+                ("volatile", False): 3116,
+                ("struct", False): 1915,
+            },
+        )
+        start = 1 + max(i for i, index in enumerate(ids) if index not in expected_hashes)
+        suffix = [expected_hashes[index] for index in ids[start:]]
+        needle = struct.pack(f"<{len(suffix)}I", *suffix)
+        self.assertEqual(binary.count(needle), 1)
+        hash_offset = binary.index(needle) - 4 * start
+        self.assertGreaterEqual(hash_offset, 0)
+        hashes = dict(
+            zip(
+                ids,
+                struct.unpack_from(f"<{len(ids)}I", binary, hash_offset),
+                strict=True,
+            )
+        )
+        self.assertEqual(
+            {index: hashes[index] for index in expected_hashes}, expected_hashes
+        )
+        self.assertEqual(
+            catalog.load_catalog(archive_path).zero_hash_names, volatile_zero
+        )
+        print(
+            "NATIVE_HASH_TABLE",
+            f"offset={hash_offset:#x}",
+            f"volatile_zero={len(volatile_zero)}",
+            flush=True,
+        )
         table = struct.pack(f"<{len(ids)}H", *ids)
         self.assertEqual(binary.count(table), 1)
         native = catalog.load_catalog(archive_path)

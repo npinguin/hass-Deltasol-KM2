@@ -1725,6 +1725,14 @@ class ParameterTests(unittest.TestCase):
         expected = self.session.read_parameter_observations.call_args.args[1]
         self.assertEqual(len(expected), 6)
         self.assertNotIn("Sensor_Regler_S1_Wert_C", expected)
+        self.assertEqual(
+            set(self.session.read_parameter_observations.call_args.kwargs["direct"]),
+            {
+                "Sensor_Regler_S1_Type",
+                "Sensor_Virtuell_Hk1_Moeglich",
+                "Sensor_Virtuell_Hk1_Status",
+            },
+        )
         previous = parameters.RelayDiscovery(profile, {}, {}, **hardware)
         lost = parameters.read_hardware_registry(
             self.session, profile, profile.configuration_changeset, None, previous
@@ -7769,6 +7777,60 @@ class ParameterTests(unittest.TestCase):
                 for call in self.session.read_parameter_observations.call_args_list
             )
         )
+        self.session.write_verified.assert_not_called()
+
+    def test_zero_hash_capture_only_reads_reviewed_runtime_roles(self):
+        catalogue = importlib.import_module(f"{PACKAGE}.catalog")
+        source = catalogue.source_for(0x7112, 0x2734DABC)
+        self.session.read.return_value = source.changeset
+        initial = self.api.discover(telemetry())
+        role = catalogue.Definition(
+            "Sensor_Virtuell_Hk1_Moeglich",
+            1697,
+            "volatile",
+            "Boolean",
+            {
+                "type_chain": ("Boolean",),
+                "rpt_storage": "volatile",
+                "struct_ref": "Sensor_Virtuell_Hk1",
+            },
+        )
+        unknown = replace(role, name="UnreviewedRuntime", index=1234)
+        explicit = replace(
+            role,
+            name="HeatingStatus",
+            index=1235,
+            metadata={**role.metadata, "allow_parameterization": "true"},
+        )
+        trusted = catalogue.Catalog(source.digest, (role, unknown, explicit), source)
+        names = {row.name: row.index for row in trusted.definitions}
+        self.values.update(
+            {role.name: (role.index, 1), explicit.name: (explicit.index, 0)}
+        )
+        self.session.read_parameter_observations.reset_mock()
+        result = self.api.read_configuration_batch(
+            telemetry(), initial.controller, names, source.changeset, catalog=trusted
+        )
+        call = self.session.read_parameter_observations.call_args
+        self.assertEqual(set(call.args[1]), {role.name, explicit.name})
+        self.assertEqual(set(call.kwargs["direct"]), {role.name})
+        self.assertEqual(result[role.name].value, 1)
+        self.assertEqual(result[explicit.name].value, 0)
+        self.assertEqual(
+            result[unknown.name],
+            parameters.ParameterObservation(None, None, "not_resolved"),
+        )
+        capture = importlib.import_module(f"{PACKAGE}.discovery").ConfigurationCapture(
+            trusted, initial.controller, source.changeset
+        )
+        capture.apply(capture.candidates, result)
+        report = capture.export(True)["parameters"]
+        self.assertEqual(report[unknown.name]["native_hash_addressability"], "absent")
+        self.assertEqual(
+            report[unknown.name]["read_evidence"], "native_hash_absent_no_live_value"
+        )
+        self.assertNotIn("raw_value", report[unknown.name])
+        self.assertEqual(report[role.name]["raw_value"], 1)
         self.session.write_verified.assert_not_called()
 
     def test_capture_owner_selects_only_verified_catalogue_indices(self):
