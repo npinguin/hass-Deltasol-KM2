@@ -1462,6 +1462,13 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
                     ),
                 },
                 stored_assignments.get(asset["id"], ()),
+                (
+                    snapshot.native_reference_quality(
+                        catalog, stored_assignments.get(asset["id"], ())
+                    )
+                    if engineering and parameter_current and catalog is not None
+                    else {}
+                ),
             )
         capture = entry.runtime_data.capture if engineering else None
         if objects:

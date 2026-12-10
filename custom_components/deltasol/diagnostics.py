@@ -629,6 +629,7 @@ def controller_discovery_summary(runtime, target):
                     confirmed | references, snapshot, catalog, {}
                 ),
                 stored=references,
+                reference_quality=snapshot.native_reference_quality(catalog, references),
             )
 
     return {

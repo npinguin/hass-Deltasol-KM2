@@ -1271,6 +1271,7 @@ def project_assignments(
     retained=(),
     reference_sources=None,
     stored=(),
+    reference_quality=None,
 ):
     """One read-only relation per native reference, with no new entity."""
     grouped = {}
@@ -1344,6 +1345,11 @@ def project_assignments(
                 ),
                 **({"candidate_numbers": sorted(numbers)} if ambiguous else {}),
                 **({"parameter": name} if engineering else {}),
+                **(
+                    {"reference_quality": reference_quality[name]}
+                    if engineering and reference_quality and name in reference_quality
+                    else {}
+                ),
             }
         )
     return result

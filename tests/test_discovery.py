@@ -5194,6 +5194,7 @@ class DiscoveryTests(unittest.TestCase):
             if row["parameter"] == "Solar_Kol1_Sensor1_Nr"
         )
         self.assertEqual(first["number"], 13)
+        self.assertEqual(first["reference_quality"], "read")
         self.assertEqual(first["source_slot"], "controller/S13")
         self.assertEqual(first["source_port"], "input/S9")
         self.assertIsNone(first["source_object"])
@@ -5213,6 +5214,7 @@ class DiscoveryTests(unittest.TestCase):
             if row["parameter"] == "Solar_Kol1_Sensor1_Nr"
         )
         self.assertEqual(first["resolution"], "unresolved")
+        self.assertEqual(first["reference_quality"], "cached")
         self.assertIsNone(first["source_object"])
         self.assertNotIn("source_slot", first)
         relay.last_update_success = False

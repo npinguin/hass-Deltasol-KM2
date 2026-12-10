@@ -1134,9 +1134,30 @@ class RelayDiscovery:
                     and type(row.value) is int
                 ):
                     result.setdefault(slot, set()).add((kind, name, row.value))
-                elif row is not None:
-                    # An attempted but unverified reference is not zero.
+                else:
+                    # Pending, refused and historical reads are not zero.
                     result.setdefault(slot, set()).add((kind, name, None))
+        return result
+
+    def native_reference_quality(self, catalog, observations):
+        """Independent read provenance, not admission or source authority."""
+        result = {}
+        for _, name, _ in observations:
+            definition = catalog.by_name.get(name)
+            if definition is None:
+                continue
+            row = self.selector_hints.get(name)
+            result[name] = (
+                "cached"
+                if name in self.cached_selectors
+                else "not_confirmed"
+                if row is None
+                else "layout_mismatch"
+                if row.index is not None and row.index != definition.index
+                else "invalid_value"
+                if row.status == "read" and type(row.value) is not int
+                else row.status
+            )
         return result
 
     def native_verified_references(self, catalog, functions, stored):

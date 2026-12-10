@@ -13917,6 +13917,41 @@ class NativeFunctionInventoryTests(unittest.TestCase):
             snapshot.native_reference_observations(vendor, functions),
             {root: {("sensor_reference", reference.name, 3)}},
         )
+        for row, cached_names, quality in (
+            (None, frozenset(), "not_confirmed"),
+            (
+                parameters.ParameterObservation(8076, None, "read_refused"),
+                frozenset(),
+                "read_refused",
+            ),
+            (
+                parameters.ParameterObservation(8075, 3, "read"),
+                frozenset(),
+                "layout_mismatch",
+            ),
+            (
+                parameters.ParameterObservation(8076, 3, "read"),
+                frozenset({reference.name}),
+                "cached",
+            ),
+        ):
+            with self.subTest(quality=quality):
+                current = replace(
+                    snapshot,
+                    selector_hints={
+                        **hints,
+                        **({reference.name: row} if row is not None else {}),
+                    },
+                    cached_selectors=cached_names,
+                )
+                observed = current.native_reference_observations(vendor, functions)
+                self.assertEqual(
+                    observed, {root: {("sensor_reference", reference.name, None)}}
+                )
+                self.assertEqual(
+                    current.native_reference_quality(vendor, observed[root]),
+                    {reference.name: quality},
+                )
         expanded = parameters.reference_selector_layout(
             layout, vendor, snapshot.selector_hints, profile=profile
         )

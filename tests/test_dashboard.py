@@ -1400,8 +1400,22 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(actor["resolution"], "unassigned")
         self.assertIsNone(actor["source_object"])
         (unresolved,) = project(
-            (), {}, True, stored=(("sensor_reference", sensor[1], None),)
+            (),
+            {},
+            True,
+            stored=(("sensor_reference", sensor[1], None),),
+            reference_quality={sensor[1]: "read_refused"},
         )
+        self.assertEqual(unresolved["reference_quality"], "read_refused")
+        (resident,) = project(
+            (),
+            {},
+            False,
+            stored=(("sensor_reference", sensor[1], None),),
+            reference_quality={sensor[1]: "read_refused"},
+        )
+        self.assertNotIn("reference_quality", resident)
+        self.assertNotIn("parameter", resident)
         (zero,) = project((), {}, True, stored=(("sensor_reference", sensor[1], 0),))
         self.assertEqual(zero["resolution"], "unassigned")
         self.assertIsNone(zero["source_object"])
