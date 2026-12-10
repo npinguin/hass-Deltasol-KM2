@@ -342,7 +342,8 @@ def project_assignments(
     for kind, name, number in stored:
         stored_groups.setdefault((kind, name), set()).add(number)
     current_groups = {
-        key: grouped.get(key, set()) | stored_groups.get(key, set())
+        key: (grouped.get(key, set()) | stored_groups.get(key, set())) - {None}
+        or {None}
         for key in grouped.keys() | stored_groups.keys()
     }
     result = []
@@ -357,11 +358,21 @@ def project_assignments(
         unassigned = number == 0 and kind in ("weekly_reference", "output_reference")
         source = None
         reference = {}
-        if admitted and not ambiguous and not unassigned:
-            if kind.startswith("relay_"):
-                source = output_sources.get(number)
+        if current and not ambiguous and not unassigned and number is not None:
+            if admitted:
+                if kind.startswith("relay_"):
+                    source = output_sources.get(number)
+                else:
+                    reference = (reference_sources or {}).get((kind, name, number), {})
             else:
-                reference = (reference_sources or {}).get((kind, name, number), {})
+                # A stored reference can explain its native namespace, not
+                # grant a relationship to an operational entity.
+                evidence = (reference_sources or {}).get((kind, name, number), {})
+                reference = {
+                    key: evidence[key]
+                    for key in ("source_slot", "source_port")
+                    if key in evidence
+                }
         result.append(
             {
                 "kind": kind,
@@ -378,6 +389,8 @@ def project_assignments(
                     if ambiguous
                     else "unassigned"
                     if unassigned
+                    else "unresolved"
+                    if number is None
                     else "linked"
                     if source or reference.get("source_object")
                     else "native_reference_only"
@@ -412,12 +425,13 @@ def native_reference_sources(observations, snapshot, catalog, semantic_sources):
     addresses = {group.key: group.address for group in profile.groups}
     result = {}
     for kind, name, number in observations:
+        if type(number) is not int:
+            continue
         record = {}
         if kind == "sensor_reference":
             slot = profile.native_sensor_reference(number)
             if slot is None:
                 continue
-            record["source_slot"] = slot
             definition = catalog.by_name.get(name)
             chain = definition.metadata.get("type_chain", ()) if definition else ()
             measurement = {
@@ -429,6 +443,7 @@ def native_reference_sources(observations, snapshot, catalog, semantic_sources):
             }.get(chain[-1] if chain else None)
             if measurement == "irradiance":
                 slot = slot.replace("controller/", "controller/irradiance/")
+            record["source_slot"] = slot
             physical = ports.get(slot, set())
             if (
                 snapshot.input_catalog_status == "catalog_verified"
@@ -1506,6 +1521,27 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
                 stored = snapshot.native_reference_observations(
                     catalog, native_functions
                 )
+                admitted_by_slot = {}
+                for cap in snapshot.configuration.values():
+                    setting = cap.setting
+                    if (
+                        cap.controller != controller
+                        or cap.changeset != snapshot.changeset
+                        or not setting.native_slot
+                    ):
+                        continue
+                    admitted = admitted_by_slot.setdefault(
+                        setting.native_slot[0], set()
+                    )
+                    admitted.update(cap.assignment_observations)
+                    if setting.timer_reference and cap.program_reference:
+                        admitted.add(
+                            (
+                                "weekly_reference",
+                                setting.timer_reference.name,
+                                cap.program_reference,
+                            )
+                        )
                 for slot, function in native_functions.items():
                     if function["status"] != "configured":
                         continue
@@ -1523,23 +1559,7 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
                     # whether HA registered a setting entity. Source targets
                     # remain limited to the exact readable native projection.
                     admitted = assignments.setdefault(asset_id, set())
-                    for cap in snapshot.configuration.values():
-                        setting = cap.setting
-                        if (
-                            cap.controller == controller
-                            and cap.changeset == snapshot.changeset
-                            and setting.native_slot
-                            and setting.native_slot[0] == slot
-                        ):
-                            admitted.update(cap.assignment_observations)
-                            if setting.timer_reference and cap.program_reference:
-                                admitted.add(
-                                    (
-                                        "weekly_reference",
-                                        setting.timer_reference.name,
-                                        cap.program_reference,
-                                    )
-                                )
+                    admitted.update(admitted_by_slot.get(slot, ()))
                     admitted_names = {name for _, name, _ in admitted}
                     # Actor IDs/encoded references are not physical output
                     # numbers. Do not duplicate an already resolved relation.
@@ -1560,12 +1580,16 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
         )
         reference_sources = (
             native_reference_sources(
-                {relation for rows in assignments.values() for relation in rows},
+                {
+                    relation
+                    for rows in (*assignments.values(), *stored_assignments.values())
+                    for relation in rows
+                },
                 snapshot,
                 catalog,
                 semantic_sources,
             )
-            if parameter_current and assignments
+            if parameter_current and (assignments or stored_assignments)
             else {}
         )
         for asset in objects.values():

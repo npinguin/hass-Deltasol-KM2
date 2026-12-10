@@ -8197,15 +8197,20 @@ async def representative_refresh(hass, entry, registry, directory, button):
             # before measuring a stable periodic rotation.
             known_controls = set(relay.data.configuration)
             bootstrap_before = (Peer.writes, Peer.saves, Peer.bulk_saves)
-            pending = relay.data.selector_coverage["pending"]
-            while pending:
+            coverage = relay.data.selector_coverage
+            while coverage["pending"]:
+                prior = coverage
                 await relay.async_refresh()
                 await hass.async_block_till_done()
                 assert relay.last_update_success
                 assert known_controls <= relay.data.configuration.keys()
                 coverage = relay.data.selector_coverage
-                assert 0 <= coverage["pending"] < pending, coverage
-                pending = coverage["pending"]
+                # A newly established installed type extends its reference
+                # scope. Actual attempts must still advance on every turn.
+                assert 0 <= coverage["pending"], coverage
+                assert coverage["attempted"] > prior["attempted"], coverage
+                if coverage["total"] == prior["total"]:
+                    assert coverage["pending"] < prior["pending"], coverage
             assert (Peer.writes, Peer.saves, Peer.bulk_saves) == bootstrap_before
             assert not relay._control_recovery and not relay._pending_relay_recovery
             assert not relay._pending_names and not relay._pending_weekly_owners

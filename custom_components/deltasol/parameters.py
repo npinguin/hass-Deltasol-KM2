@@ -1073,15 +1073,20 @@ class RelayDiscovery:
 
     def native_reference_observations(self, catalog, functions):
         """Project independent stored references from the same live rotation."""
-        if not functions or not isinstance(catalog, Catalog):
+        if (
+            not functions
+            or not isinstance(catalog, Catalog)
+            or self.controller is None
+            or not catalog.matches(self.controller.address, self.changeset)
+        ):
             return {}
         result = {}
         for slot, function in functions.items():
             if function["status"] != "configured":
                 continue
-            for name, (kind, definition) in (
-                catalog.function_reference_fields.get(slot, {}).items()
-            ):
+            for name, (kind, definition) in catalog.function_reference_fields.get(
+                slot, {}
+            ).items():
                 row = self.selector_hints.get(name)
                 if (
                     name not in self.cached_selectors
@@ -1091,6 +1096,9 @@ class RelayDiscovery:
                     and type(row.value) is int
                 ):
                     result.setdefault(slot, set()).add((kind, name, row.value))
+                elif row is not None:
+                    # An attempted but unverified reference is not zero.
+                    result.setdefault(slot, set()).add((kind, name, None))
         return result
 
     @property
@@ -2038,7 +2046,10 @@ def reference_selector_layout(selectors, catalog, hints):
     result = dict(selectors)
     if not isinstance(catalog, Catalog):
         return list(result.items())
-    for slot, (_, _, selector) in catalog.function_selectors.items():
+    for slot, fields in catalog.function_inventory_fields.items():
+        selector = fields.get("type")
+        if selector is None:
+            continue
         row = hints.get(selector.name)
         if (
             row is None
@@ -4419,7 +4430,11 @@ class RelayParameters:
             cached_selectors = frozenset()
             if catalog is not None:
                 exact_catalog = (
-                    catalog if changeset == profile.configuration_changeset else None
+                    catalog
+                    if isinstance(catalog, Catalog)
+                    and changeset == profile.configuration_changeset
+                    and catalog.matches(profile.address, changeset)
+                    else None
                 )
                 base_selectors = selector_layout(profile, contracts, exact_catalog)
                 selectors = base_selectors

@@ -13701,6 +13701,12 @@ class NativeFunctionInventoryTests(unittest.TestCase):
             replace(snapshot, cached_selectors=cached).native_reference_observations(
                 vendor, functions
             ),
+            {root: {("sensor_reference", reference.name, None)}},
+        )
+        self.assertEqual(
+            replace(snapshot, changeset=0).native_reference_observations(
+                vendor, functions
+            ),
             {},
         )
 

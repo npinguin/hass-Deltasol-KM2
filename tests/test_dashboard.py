@@ -1280,6 +1280,12 @@ class DashboardTests(unittest.TestCase):
         self.assertIsNone(rows[0]["source_object"])
         self.assertEqual(rows[1]["resolution"], "unassigned")
         self.assertIsNone(rows[1]["source_object"])
+        (unresolved,) = project(
+            (), {}, True, stored=(("sensor_reference", sensor[1], None),)
+        )
+        self.assertEqual(unresolved["resolution"], "unresolved")
+        self.assertIsNone(unresolved["number"])
+        self.assertIsNone(unresolved["source_object"])
         (confirmed,) = project(
             (sensor,), {}, True, reference_sources={sensor: source}, stored=(sensor,)
         )
