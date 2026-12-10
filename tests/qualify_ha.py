@@ -8219,6 +8219,85 @@ async def representative_refresh(hass, entry, registry, directory, button):
                 f"coverage={relay.data.selector_coverage}",
                 flush=True,
             )
+            # RES-02/03: the actual native HA state and the optional
+            # application consume the same verified controller relationships.
+            # The exact published predecessor has no live relationship view.
+            if hasattr(relay.data, "native_function_relationships"):
+                from homeassistant.auth.const import GROUP_ID_ADMIN
+
+                from custom_components.deltasol import dashboard
+
+                native = hass.states.get(discovery).attributes["hardware_discovery"][
+                    "native_function_inventory"
+                ]
+                collector = native["functions"]["Solar_Kol1"]
+                assert collector["status"] == "configured", collector
+                assert collector["primary_reference"] == 1, collector
+                program = native["functions"]["Wsu1"]
+                assert program["status"] == "configured", program
+                assert program["initialized"] is True, program
+
+                def primary(rows):
+                    matches = [
+                        row
+                        for row in rows
+                        if row["parameter"] == "Solar_Kol1_Sensor1_Nr"
+                    ]
+                    assert len(matches) == 1, matches
+                    return matches[0]
+
+                reference = primary(native["relationships"]["Solar_Kol1"])
+                assert reference["number"] == 1, reference
+                assert reference["reference_quality"] == "read", reference
+                assert reference["source_slot"] == "controller/S1", reference
+                assert reference["source_port"] == "input/S1", reference
+                assert reference["resolution"] == "native_reference_only", reference
+                assert reference["source_object"] is None, reference
+                # Native diagnostics identify the exact port without leaking
+                # registry targets. Only the permission-filtered app links it.
+                if dashboard.enabled(entry) and entry.options.get("show_engineering"):
+                    user = await hass.auth.async_create_user(
+                        "Native relationship qualification", group_ids=[GROUP_ID_ADMIN]
+                    )
+                    traffic = (Peer.sessions, Peer.writes, Peer.saves, Peer.bulk_saves)
+                    view = next(
+                        item
+                        for item in dashboard.dashboard_objects(hass, user)
+                        if item["id"] == entry.entry_id
+                    )
+                    matches = [
+                        obj
+                        for obj in view["objects"]
+                        if obj.get("native_slot") == "Solar_Kol1"
+                    ]
+                    assert len(matches) == 1, matches
+                    relation = primary(matches[0]["relations"])
+                    for key in (
+                        "number",
+                        "reference_quality",
+                        "source_slot",
+                        "source_port",
+                    ):
+                        assert relation[key] == reference[key], relation
+                    sensor = registry.async_get_entity_id(
+                        "sensor", "deltasol", f"isolated-gateway_{SENSOR_UID}"
+                    )
+                    assert sensor, "Missing native controller temperature"
+                    assert relation["resolution"] == "linked", relation
+                    assert relation["source_entity"] == sensor, relation
+                    assert (
+                        relation["source_object"] == registry.async_get(sensor).device_id
+                    )
+                    assert (
+                        Peer.sessions,
+                        Peer.writes,
+                        Peer.saves,
+                        Peer.bulk_saves,
+                    ) == traffic
+                print(
+                    "NATIVE_CONTRACT RES-02/03 native relationship parity PASS",
+                    flush=True,
+                )
             relay.data = replace(relay.data, inventory_cursor=None)
             # The same coordinator must retain all installed capabilities,
             # including any discovered during the selector bootstrap.
