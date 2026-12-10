@@ -13893,7 +13893,6 @@ class NativeFunctionInventoryTests(unittest.TestCase):
             {},
         )
 
-
     def test_actor_registry_resolution_requires_exact_current_role(self):
         from dataclasses import replace
 
