@@ -549,6 +549,10 @@ test("ambiguous native assignments stay visible without source navigation or edi
     assert.ok(!html.includes("data-source-object"));
     assert.ok(!html.includes('data-input="select.relay"'));
   }
+  p.tab="engineering";
+  assert.ok(p.relationView(asset).includes(p.t("mapping_ambiguous")));
+  assert.ok(!p.relationView(asset).includes("data-source-object"));
+  p.tab="devices";
   assert.ok(!p.relatedObjects(asset.id).has(module.id));
   asset.relations[0].resolution="last_known";
   assert.ok(p.relationView(asset).includes(p.t("last_known")));
@@ -1422,6 +1426,8 @@ test("approved Engineering page separates function and assignment evidence from 
   for(const heading of ["Hardware inventory","Functional inventory","Input &amp; output mapping","Native parameter catalogue","Configuration capture &amp; comparison"])assert.ok(html.includes(heading),heading);
   assert.ok(!html.includes("Wmz1_Sensor1_Nr"));
   assert.ok(p.mappingInventory(true).includes("Wmz1_Sensor1_Nr"));
+  asset.relations.push({kind:"relay_assignment",parameter:"Relay",number:15,source_object:asset.id,source_output_number:1,resolution:"linked"});
+  const mapping=p.mappingInventory(true);assert.ok(mapping.includes("Verified link"));assert.ok(mapping.includes("R1"));
   assert.ok(!html.includes("data-device-card"));
   assert.ok(!html.includes("data-input"));
   assert.ok(!html.includes("data-export"));
