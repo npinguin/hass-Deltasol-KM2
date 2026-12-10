@@ -3,6 +3,7 @@
 import ast
 import base64
 import gzip
+import hashlib
 import importlib
 import json
 import re
@@ -65,6 +66,7 @@ class DashboardTests(unittest.TestCase):
             "dashboard_aggregate_device",
             "native_reference_sources",
             "weekly_reference_sources",
+            "project_native_inventory",
         }
         cls.ns = {
             "ConfigEntryState": SimpleNamespace(LOADED="loaded"),
@@ -81,6 +83,7 @@ class DashboardTests(unittest.TestCase):
             "Dependency": configuration.Dependency,
             "AnyDependencies": configuration.AnyDependencies,
             "re": re,
+            "sha256": hashlib.sha256,
             "base64": base64,
             "gzip": gzip,
             "json": json,
@@ -91,6 +94,60 @@ class DashboardTests(unittest.TestCase):
             if isinstance(node, ast.FunctionDef) and node.name in functions
         ]
         exec(compile(tree, str(PATH), "exec"), cls.ns)  # noqa: S102
+
+    def test_installed_native_slot_without_settings_is_read_only(self):
+        project = self.ns["project_native_inventory"]
+        controller = configuration.DeviceIdentity(0, 0x7112, "Controller", "gateway")
+        profile = parameters.PROFILES[0]
+        physical = SimpleNamespace(id="controller")
+        visible = {
+            ("deltasol", "vbus:" + controller.native_key): {"controller": physical}
+        }
+        functions = {
+            "Anlage_Wf1": {
+                "type": "Funktionsblock",
+                "family": "arrangement",
+                "slot": 1,
+                "number": 3,
+                "status": "configured",
+                "activity_mode": "enabled",
+            },
+            "Anlage_Wf2": {
+                "type": "Frei",
+                "family": "arrangement",
+                "slot": 2,
+                "number": None,
+                "status": "unused",
+                "activity_mode": None,
+            },
+        }
+        objects = {"controller": {"id": "controller", "category": "physical"}}
+        project(objects, functions, profile, controller, [controller], visible, False)
+        self.assertEqual(len(objects), 1)
+        project(objects, functions, profile, controller, [controller], visible, True)
+        self.assertEqual(len(objects), 2)
+        card = next(value for key, value in objects.items() if key != "controller")
+        self.assertEqual(card["native_slot"], "Anlage_Wf1")
+        self.assertEqual(card["physical_owner"], "controller")
+        self.assertEqual(card["object_number"], 3)
+        self.assertEqual(card["network_status"], "active")
+        self.assertFalse(card["rename_allowed"])
+        self.assertEqual(card["capabilities"], [])
+        project(objects, functions, profile, controller, [controller], visible, True)
+        self.assertEqual(len(objects), 2)
+        objects.pop(card["id"])
+        objects["existing"] = {
+            "id": "existing",
+            "category": "logical",
+            "physical_owner": "controller",
+            "native_slot": "Anlage_Wf1",
+            "name": "Custom name",
+            "capabilities": [{"entity_id": "number.setting"}],
+        }
+        project(objects, functions, profile, controller, [controller], visible, True)
+        self.assertEqual(len(objects), 2)
+        self.assertEqual(objects["existing"]["name"], "Custom name")
+        self.assertEqual(objects["existing"]["object_number"], 3)
 
     def test_native_type_and_activity_override_historical_property_hints(self):
         status = self.ns["network_object_status"]

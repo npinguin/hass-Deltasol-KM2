@@ -709,6 +709,94 @@ def dashboard_meter_device(setting, binding, profile, inventory, visible_targets
     return next(iter(targets.values())) if len(targets) == 1 else None
 
 
+def project_native_inventory(
+    objects, functions, profile, controller, inventory, visible_targets, admin
+):
+    """Reuse exact visible assets; show other configured slots without entities."""
+    if not functions or controller is None or profile is None:
+        return
+    physical = visible_native_device(controller, visible_targets)
+    if physical is None or objects.get(physical.id, {}).get("category") != "physical":
+        return
+    prefix = f"{controller.serial}_{controller.channel:02X}_{controller.address:04X}"
+    for slot, function in functions.items():
+        candidates = {
+            asset["id"]
+            for asset in objects.values()
+            if asset.get("native_slot") == slot
+            and asset.get("physical_owner") == physical.id
+        }
+        candidates.update(
+            key
+            for key in visible_targets.get(
+                (DOMAIN, f"{prefix}_function_{slot}"), {}
+            )
+            if key in objects and key != physical.id
+        )
+        if function["family"] == "heat_meter" and function["type"] == "Wmz":
+            addresses = {
+                setting.owner_address
+                for setting in profile.settings
+                if setting.owner_address is not None
+                and setting.native_slot
+                and setting.native_slot[0] == slot
+            }
+            if len(addresses) == 1:
+                for device in inventory:
+                    if (
+                        device.address in addresses
+                        and device.channel == controller.channel
+                        and device.serial == controller.serial
+                        and (meter := visible_native_device(device, visible_targets))
+                        and meter.id in objects
+                        and meter.id != physical.id
+                    ):
+                        candidates.add(meter.id)
+        if len(candidates) > 1:
+            continue
+        if candidates:
+            asset = objects[next(iter(candidates))]
+            if asset.get("physical_owner") not in (None, physical.id):
+                continue
+        elif admin and function["status"] == "configured":
+            # A view of a positively read slot, not a second registry entry.
+            # Never grant a rename/action or reveal a hidden native entity.
+            key = "native:" + sha256(
+                f"{controller.native_key}/{slot}".encode()
+            ).hexdigest()
+            asset = objects.setdefault(
+                key,
+                {
+                    "id": key,
+                    "name": "",
+                    "renamed": False,
+                    "native_name": slot,
+                    "rename_allowed": False,
+                    "capabilities": [],
+                    "object_confirmed": True,
+                    "network_status": "unresolved",
+                },
+            )
+        else:
+            continue
+        asset["category"] = "logical"
+        asset["physical_owner"] = physical.id
+        asset["native_serial"] = None
+        asset["native_slot"] = slot
+        asset["native_function"] = function
+        asset["object_kind"] = {
+            "arrangement": "function",
+            "heating_optional": "heating_function",
+            "heating_circuit": "circuit",
+            "heat_meter": "meter",
+        }.get(function["family"], "solar_function")
+        asset["object_number"] = function["number"] or function["slot"]
+        if function["status"] == "unused" or function["activity_mode"] == "disabled":
+            asset["network_status"] = "inactive"
+        elif function["activity_mode"] in ("enabled", "switch_controlled"):
+            asset["network_status"] = "active"
+
+
 def dashboard_objects(hass, user, target_entry=None, target_entity=None):
     """One scoped projection of existing device and entity registry objects."""
     registry = er.async_get(hass)
@@ -1334,18 +1422,26 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
                     asset["physical_owner"] = next(iter(owners))
                 asset["native_serial"] = None
             slots = asset.pop("_native_slots", set())
-            if (
-                len(slots) == 1
-                and asset["category"] == "logical"
-                and asset["physical_owner"] is not None
-                and (native := native_functions.get(next(iter(slots))))
-            ):
-                asset["native_function"] = native
+            if len(slots) == 1 and asset["category"] == "logical":
+                asset["native_slot"] = next(iter(slots))
+                if asset["physical_owner"] is not None and (
+                    native := native_functions.get(asset["native_slot"])
+                ):
+                    asset["native_function"] = native
             asset["network_status"] = network_object_status(
                 asset, telemetry_current, parameter_current
             )
             asset.pop("native_present", None)
             inherit_object_section(asset)
+        project_native_inventory(
+            objects,
+            native_functions,
+            profile,
+            controller,
+            telemetry.observed_inventory,
+            visible_targets,
+            user.is_admin,
+        )
         for asset in objects.values():
             current_assignments = assignments.get(asset["id"], ())
             asset["relations"] = project_assignments(

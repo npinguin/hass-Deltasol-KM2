@@ -13635,9 +13635,7 @@ class NativeFunctionInventoryTests(unittest.TestCase):
                 self.assertIsNone(item["activity_mode"])
                 self.assertIsNone(item["number"])
         self.assertEqual(replace(snapshot, changeset=0).native_functions(vendor), {})
-        changed = {
-            root + "_Type": parameters.ParameterObservation(8065, 1, "read")
-        }
+        changed = {root + "_Type": parameters.ParameterObservation(8065, 1, "read")}
         cached = parameters.invalidate_native_function_context(
             vendor, hints, changed, frozenset()
         )
