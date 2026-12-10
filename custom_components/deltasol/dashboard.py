@@ -1575,7 +1575,7 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
             relation_maps=(assignments, retained_assignments),
         )
         stored_assignments = {}
-        if native_functions:
+        if engineering and native_functions:
             physical = visible_native_device(controller, visible_targets)
             if physical is not None:
                 admitted_by_slot, stored = snapshot.native_function_relationships(
@@ -1599,8 +1599,7 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
                     # remain limited to the exact readable native projection.
                     admitted = assignments.setdefault(asset_id, set())
                     admitted.update(admitted_by_slot.get(slot, ()))
-                    if engineering:
-                        stored_assignments[asset_id] = stored.get(slot, ())
+                    stored_assignments[asset_id] = stored.get(slot, ())
         output_sources = (
             relay_output_sources(
                 relays,
@@ -1624,17 +1623,23 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
             if parameter_current and (assignments or stored_assignments)
             else {}
         )
+        parameter_names = {
+            row.entity_id: setting.name
+            for row, _, _, _, _, setting, *_ in visible_rows
+            if setting
+        }
         for asset in objects.values():
             function = asset.get("native_function")
             presentation = None
             if profile and profile.native_function_presentation and function:
+
                 def presentation(name, asset=asset, function=function):
                     return profile.native_function_presentation(
                         asset.get("native_slot"), function, name
                     )
 
                 for row in asset["capabilities"]:
-                    row.update(presentation(row.get("parameter")))
+                    row.update(presentation(parameter_names.get(row["entity_id"])))
             current_assignments = assignments.get(asset["id"], ())
             asset["relations"] = project_assignments(
                 current_assignments,
