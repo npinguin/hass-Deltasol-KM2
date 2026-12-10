@@ -1807,9 +1807,8 @@ class HttpHandler(BaseHTTPRequestHandler):
             if Peer.unused_module_commands or Peer.observed_module_commands:
                 # The actual KM2 bulk HTTP representation: BX Plus emits
                 # commands even to module addresses that never return data.
-                addresses = (
-                    ([0x6651] if Peer.observed_module_commands else [])
-                    + (list(range(0x6652, 0x6656)) if Peer.unused_module_commands else [])
+                addresses = ([0x6651] if Peer.observed_module_commands else []) + (
+                    list(range(0x6652, 0x6656)) if Peer.unused_module_commands else []
                 )
                 for address in addresses:
                     fields = {}
@@ -8858,9 +8857,9 @@ async def native_registry_cleanup_prepare(hass, entry, registry, controller_devi
     )
     assert row["action"] == "hide" and row["can_disable"]
     assert not (await request("preview", user=resident))["success"]
-    assert not (
-        await request("hide", selection={legacy.entity_id: "foreign-id"})
-    )["success"]
+    assert not (await request("hide", selection={legacy.entity_id: "foreign-id"}))[
+        "success"
+    ]
     assert (await request("hide", selection=selection))["success"]
     assert registry.async_get(legacy.entity_id).hidden_by.value == "integration"
     assert hass.states.get(legacy.entity_id) is not None
