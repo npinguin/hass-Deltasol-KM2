@@ -51,6 +51,7 @@ class DashboardTests(unittest.TestCase):
             "engineering_catalogue",
             "pack_engineering_report",
             "object_kind",
+            "network_object_status",
             "observed_result",
             "action_error_code",
             "scoped_control",
@@ -81,6 +82,41 @@ class DashboardTests(unittest.TestCase):
             if isinstance(node, ast.FunctionDef) and node.name in functions
         ]
         exec(compile(tree, str(PATH), "exec"), cls.ns)  # noqa: S102
+
+    def test_network_status_distinguishes_configuration_from_loss(self):
+        status = self.ns["network_object_status"]
+
+        def asset(category, activity=(), rows=(), present=False):
+            return {
+                "category": category,
+                "_activity": set(activity),
+                "capabilities": list(rows),
+                "native_present": present,
+            }
+
+        self.assertEqual(status(asset("logical", ["active"]), True, True), "active")
+        self.assertEqual(
+            status(asset("logical", ["inactive"]), True, True), "inactive"
+        )
+        self.assertEqual(
+            status(asset("logical", ["active", "inactive"]), True, True),
+            "unresolved",
+        )
+        self.assertEqual(
+            status(asset("logical", ["inactive"]), True, False), "unavailable"
+        )
+        self.assertEqual(status(asset("logical"), True, True), "unresolved")
+        row = {
+            "depth": "status",
+            "availability": "parameter_unavailable",
+            "last_observed_at": "previous",
+        }
+        self.assertEqual(
+            status(asset("logical", rows=[row]), True, True), "unavailable"
+        )
+        self.assertEqual(status(asset("physical", present=True), True, False), "active")
+        self.assertEqual(status(asset("physical"), True, False), "unresolved")
+        self.assertEqual(status(asset("gateway"), False, False), "unavailable")
 
     def test_diagnostics_snapshot_retains_coherent_capture_without_copying_catalogue(
         self,
