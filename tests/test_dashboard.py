@@ -224,6 +224,50 @@ class DashboardTests(unittest.TestCase):
             objects["existing"]["native_function"], functions["Anlage_Wf1"]
         )
 
+    def test_weekly_inventory_reuses_exact_registry_identity(self):
+        project = self.ns["project_native_inventory"]
+        controller = configuration.DeviceIdentity(0, 0x7112, "Controller", "gateway")
+        profile = parameters.PROFILES[0]
+        physical = SimpleNamespace(id="controller")
+        weekly = SimpleNamespace(id="week")
+        visible = {
+            ("deltasol", "vbus:" + controller.native_key): {"controller": physical},
+            ("deltasol", "gateway_00_7112_weekly_1"): {"week": weekly},
+        }
+        objects = {
+            "controller": {"id": "controller", "category": "physical"},
+            "week": {
+                "id": "week",
+                "category": "logical",
+                "physical_owner": "controller",
+                "name": "Custom week",
+                "object_kind": "weekly_program",
+                "capabilities": [],
+            },
+        }
+        functions = {
+            "Wsu1": {
+                "slot": 1,
+                "family": "weekly",
+                "type": "weekly_program",
+                "status": "configured",
+                "number": 1,
+                "activity_mode": None,
+                "initialized": True,
+            }
+        }
+        project(objects, functions, profile, controller, [controller], visible, True)
+        self.assertEqual(set(objects), {"controller", "week"})
+        self.assertEqual(objects["week"]["name"], "Custom week")
+        self.assertEqual(objects["week"]["native_slot"], "Wsu1")
+        self.assertEqual(objects["week"]["object_kind"], "weekly_program")
+        objects.pop("week")
+        project(objects, functions, profile, controller, [controller], visible, True)
+        read_only = next(asset for key, asset in objects.items() if key != "controller")
+        self.assertFalse(read_only["rename_allowed"])
+        self.assertEqual(read_only["capabilities"], [])
+        self.assertEqual(read_only["object_kind"], "weekly_program")
+
     def test_native_type_and_activity_override_historical_property_hints(self):
         status = self.ns["network_object_status"]
 
@@ -1283,6 +1327,11 @@ class DashboardTests(unittest.TestCase):
         (unresolved,) = project(
             (), {}, True, stored=(("sensor_reference", sensor[1], None),)
         )
+        (zero,) = project(
+            (), {}, True, stored=(("sensor_reference", sensor[1], 0),)
+        )
+        self.assertEqual(zero["resolution"], "unassigned")
+        self.assertIsNone(zero["source_object"])
         self.assertEqual(unresolved["resolution"], "unresolved")
         self.assertIsNone(unresolved["number"])
         self.assertIsNone(unresolved["source_object"])

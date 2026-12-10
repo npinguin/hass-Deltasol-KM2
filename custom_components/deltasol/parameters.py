@@ -21,6 +21,7 @@ from time import monotonic, sleep
 from .bx_plus import (
     SETTINGS,
     WEEKLY_OWNERS,
+    bx_plus_additional_function_inventory,
     bx_plus_hardware_layout,
     bx_plus_input_registry,
     bx_plus_output_registry,
@@ -115,6 +116,7 @@ class ControllerProfile:
     native_sensor_reference: Callable | None = None
     native_input_definition_count: int | None = None
     native_input_read_count: int | None = None
+    additional_function_inventory: Callable | None = None
 
     @property
     def module_registry(self):
@@ -256,6 +258,7 @@ PROFILES = (
         # Exact descriptor/menu verification, not physical port counts.
         native_input_definition_count=279,
         native_input_read_count=134,
+        additional_function_inventory=bx_plus_additional_function_inventory,
         additional_module_flags=(
             ("M3", (("Modul3_Aktiviert", 203), ("Modul3_Vorhanden", 205))),
             ("M4", (("Modul4_Aktiviert", 209), ("Modul4_Vorhanden", 211))),
@@ -1069,6 +1072,10 @@ class RelayDiscovery:
                     else None
                 ),
             }
+        if self.profile and self.profile.additional_function_inventory:
+            functions.update(
+                self.profile.additional_function_inventory(catalog, observed)
+            )
         return functions
 
     def native_reference_observations(self, catalog, functions):
@@ -1084,6 +1091,10 @@ class RelayDiscovery:
         for slot, function in functions.items():
             if function["status"] != "configured":
                 continue
+            if "primary_reference" in function:
+                result.setdefault(slot, set()).add(
+                    ("sensor_reference", slot + "_Sensor1_Nr", function["primary_reference"])
+                )
             for name, (kind, definition) in catalog.function_reference_fields.get(
                 slot, {}
             ).items():
@@ -2038,6 +2049,16 @@ def selector_layout(profile, contracts, catalog=None):
                     if pair not in known:
                         selectors.append(pair)
                         known.add(pair)
+        if profile.additional_function_inventory:
+
+            def collect(definition):
+                pair = (definition.name, definition.index)
+                if pair not in known:
+                    selectors.append(pair)
+                    known.add(pair)
+                return None
+
+            profile.additional_function_inventory(catalog, collect)
     return selectors
 
 

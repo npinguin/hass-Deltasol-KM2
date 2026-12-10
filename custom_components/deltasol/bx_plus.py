@@ -828,6 +828,87 @@ def _weekly_owners():
 WEEKLY_OWNERS = tuple(_weekly_owners())
 
 
+def bx_plus_additional_function_inventory(catalog, observed):
+    """Native solar topology and allocated weekly slots, independent of editors."""
+
+    def exact(name, index):
+        definition = catalog.by_name.get(name)
+        return (
+            definition
+            if definition is not None
+            and definition.index == index
+            and name in catalog.exact_index_names
+            and index not in catalog.sensitive_indices
+            else None
+        )
+
+    def read(name, index):
+        definition = exact(name, index)
+        return observed(definition) if definition is not None else None
+
+    result = {}
+    system = read("Solar_SystemId", 3416)
+    if type(system) is not int or system not in BX_PLUS_SOLAR_SYSTEMS:
+        system = None
+    for family, kind, count, base, stride in (
+        ("Solar_Kol", "collector", 3, 3536, 14),
+        ("Solar_Sp", "store", 5, 3576, 36),
+    ):
+        for slot in range(1, count + 1):
+            root = f"{family}{slot}"
+            sensor = root + "_Sensor1_Nr"
+            index = base + stride * (slot - 1)
+            if exact(sensor, index) is None:
+                continue
+            reference = read(sensor, index)
+            installed = (
+                None
+                if system is None
+                else slot <= (system // (10000 if kind == "collector" else 100)) % 100
+            )
+            mode = (
+                read(root + "_Aktiviert_Modus", 3604 + stride * (slot - 1))
+                if kind == "store"
+                else None
+            )
+            result[root] = {
+                "slot": slot,
+                "family": "solar_" + kind,
+                "type": kind,
+                "status": (
+                    "unknown" if installed is None else "configured" if installed else "unused"
+                ),
+                "number": slot if installed else None,
+                "activity_mode": (
+                    {0: "disabled", 1: "enabled", 2: "switch_controlled"}.get(mode)
+                    if installed
+                    else None
+                ),
+                "primary_reference": (
+                    reference if type(reference) is int and 0 <= reference <= 65 else None
+                ) if installed else None,
+            }
+    for slot in range(1, 51):
+        root = f"Wsu{slot}"
+        allocation, _ = WeeklyProgram.layout(slot)
+        allocated, initialized = allocation.items()
+        if exact(*allocated) is None or exact(*initialized) is None:
+            continue
+        present, ready = read(*allocated), read(*initialized)
+        result[root] = {
+            "slot": slot,
+            "family": "weekly",
+            "type": "weekly_program",
+            "status": (
+                "configured" if present == 1 else "unused" if present == 0 else "unknown"
+            ),
+            "number": slot if present == 1 else None,
+            "activity_mode": None,
+            "initialized": bool(ready) if present == 1 and ready in (0, 1) else None,
+        }
+    return result
+
+
 def weekly_settings_for(definitions):
     """Only bind schedules against the full exact native ownership layout."""
     for owner in WEEKLY_OWNERS:

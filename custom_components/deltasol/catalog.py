@@ -472,7 +472,10 @@ class Catalog:
             root = re.match(r"^(.+?[1-9][0-9]*)_", name)
             if (
                 root is None
-                or root[1] not in roots
+                or (
+                    root[1] not in roots
+                    and not re.fullmatch(r"Solar_(?:Kol[1-3]|Sp[1-5])", root[1])
+                )
                 or name not in self.exact_index_names
                 or definition.index in self.sensitive_indices
                 or definition.metadata.get("rpt_storage") != "preferences"
@@ -483,6 +486,11 @@ class Catalog:
                 for native in definition.metadata.get("type_chain", ())
                 if native in FUNCTION_REFERENCE_TYPES
             }
+            # The audited BX Plus terminal Sensor*Nr definitions share
+            # one native sensor-ID namespace, not one measurement kind.
+            chain = definition.metadata.get("type_chain", ())
+            if chain and re.fullmatch(r"Sensor[A-Za-z0-9_]*Nr", chain[-1]):
+                kinds.add("sensor_reference")
             if len(kinds) == 1:
                 result.setdefault(root[1], {})[name] = (
                     kinds.pop(),

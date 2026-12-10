@@ -13537,6 +13537,75 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
 
 
 class NativeFunctionInventoryTests(unittest.TestCase):
+    def test_topology_and_weekly_allocation_without_editable_settings(self):
+        from dataclasses import replace
+
+        catalog = importlib.import_module(f"{PACKAGE}.catalog")
+        config = parameters_configuration
+        source = catalog.source_for(0x7112, 0x2734DABC)
+        values = {
+            "Solar_SystemId": (3416, 20201),
+            "Solar_Kol1_Sensor1_Nr": (3536, 0),
+            "Solar_Kol2_Sensor1_Nr": (3550, 3),
+            "Solar_Kol3_Sensor1_Nr": (3564, 4),
+            "Solar_Sp1_Sensor1_Nr": (3576, 2),
+            "Solar_Sp1_Aktiviert_Modus": (3604, 0),
+            "Wsu1_Belegt": (18414, 1),
+            "Wsu1_Schaltuhr_Woche_Initialisiert": (18418, 0),
+            "Wsu2_Belegt": (18427, 0),
+            "Wsu2_Schaltuhr_Woche_Initialisiert": (18431, 1),
+        }
+        definitions = tuple(
+            catalog.Definition(
+                name,
+                index,
+                "unspecified",
+                "Number",
+                {"type_chain": ["Number"], "rpt_storage": "preferences"},
+            )
+            for name, (index, _) in values.items()
+        )
+        vendor = catalog.Catalog(source.digest, definitions, source)
+        profile = replace(parameters.PROFILES[0], settings=(), weekly_owners=())
+        controller = config.DeviceIdentity(0, 0x7112, "Controller", "gateway")
+        layout = dict(parameters.selector_layout(profile, (), vendor))
+        self.assertEqual(layout, {name: index for name, (index, _) in values.items()})
+        hints = {
+            name: parameters.ParameterObservation(index, raw, "read")
+            for name, (index, raw) in values.items()
+        }
+        snapshot = parameters.RelayDiscovery(
+            profile,
+            {},
+            {},
+            controller=controller,
+            changeset=0x2734DABC,
+            selector_hints=hints,
+            selector_total=len(layout),
+        )
+        functions = snapshot.native_functions(vendor)
+        self.assertEqual(functions["Solar_Kol1"]["status"], "configured")
+        self.assertEqual(functions["Solar_Kol1"]["primary_reference"], 0)
+        self.assertEqual(functions["Solar_Kol3"]["status"], "unused")
+        self.assertEqual(functions["Solar_Sp1"]["activity_mode"], "disabled")
+        self.assertEqual(functions["Wsu1"]["status"], "configured")
+        self.assertFalse(functions["Wsu1"]["initialized"])
+        self.assertEqual(functions["Wsu2"]["status"], "unused")
+        self.assertIsNone(functions["Wsu2"]["initialized"])
+        self.assertNotIn("Wsu0", functions)
+        references = snapshot.native_reference_observations(vendor, functions)
+        self.assertIn(
+            ("sensor_reference", "Solar_Kol1_Sensor1_Nr", 0),
+            references["Solar_Kol1"],
+        )
+        unknown = replace(
+            snapshot,
+            cached_selectors=frozenset({"Solar_SystemId", "Wsu1_Belegt"}),
+        ).native_functions(vendor)
+        self.assertEqual(unknown["Solar_Kol1"]["status"], "unknown")
+        self.assertEqual(unknown["Wsu1"]["status"], "unknown")
+        self.assertIsNone(unknown["Wsu1"]["initialized"])
+
     def test_inventory_without_settings_and_cached_or_mismatched_selectors(self):
         from dataclasses import replace
 
