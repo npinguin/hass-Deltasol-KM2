@@ -2263,9 +2263,7 @@ def reference_selector_layout(selectors, catalog, hints, *, profile=None):
             number = selector_observed_value(hints, definition)
             if kind == "actor_reference" and ActorReferences.actor_layout(number):
                 reference = ActorReferences(name, definition.index, ())
-                include_exact(
-                    {**reference.expected, **reference.actor_layout(number)}
-                )
+                include_exact({**reference.expected, **reference.actor_layout(number)})
             elif kind == "weekly_reference" and name in owners and number:
                 include_exact(owners[name].expected)
     return list(result.items())
