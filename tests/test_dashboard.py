@@ -61,6 +61,9 @@ class DashboardTests(unittest.TestCase):
             "device_belongs_to_entry",
             "canonical_dashboard_device",
             "dashboard_meter_device",
+            "visible_native_device",
+            "dashboard_aggregate_device",
+            "native_reference_sources",
         }
         cls.ns = {
             "ConfigEntryState": SimpleNamespace(LOADED="loaded"),
@@ -73,6 +76,7 @@ class DashboardTests(unittest.TestCase):
             "isclose": isclose,
             "is_operating_control": configuration.is_operating_control,
             "capability_device_key": configuration.capability_device_key,
+            "http_field_identity": configuration.http_field_identity,
             "Dependency": configuration.Dependency,
             "AnyDependencies": configuration.AnyDependencies,
             "re": re,
@@ -628,6 +632,94 @@ class DashboardTests(unittest.TestCase):
             project(row, old, observations, identities, {key: {"native": native}}),
             old,
         )
+
+    def test_native_sensor_references_link_only_exact_measurement_and_visible_owner(self):
+        project = self.ns["native_reference_sources"]
+        controller = configuration.DeviceIdentity(0, 0x7112, "Controller", "gateway")
+        profile = parameters.PROFILES[0]
+        snapshot = SimpleNamespace(
+            profile=profile,
+            controller=controller,
+            changeset=0x2734DABC,
+            input_catalog_status="catalog_verified",
+            input_layout={
+                "Sensor_Regler_S13_Wert_C": (
+                    "controller/S13",
+                    429,
+                    ("controller", "input/S9"),
+                    None,
+                    None,
+                ),
+                "Sensor_Modul1_S1_Wert_C": (
+                    "M1/S1",
+                    920,
+                    ("M1", "input/S1"),
+                    None,
+                    None,
+                ),
+            },
+        )
+        catalog = SimpleNamespace(
+            matches=lambda *_: True,
+            by_name={
+                "temperature": SimpleNamespace(
+                    metadata={"type_chain": ["SensorNr"]}
+                ),
+                "flow": SimpleNamespace(
+                    metadata={"type_chain": ["SensorVolumenstromNr"]}
+                ),
+                "switch": SimpleNamespace(
+                    metadata={"type_chain": ["SensorSchalterNr"]}
+                ),
+            },
+        )
+        observations = (
+            ("sensor_reference", "temperature", 22),
+            ("sensor_reference", "flow", 13),
+            ("sensor_reference", "switch", 13),
+            ("sensor_reference", "temperature", 52),
+            ("analog_assignment", "actor", 1),
+        )
+        sources = {
+            "gateway/00/6651/input/S1/temperature": {("module", "sensor.temp")},
+            "gateway/00/7112/input/S9/flow": {("controller", "sensor.flow")},
+            "gateway/00/7112/output/A/signal": {("controller", "sensor.pwm")},
+        }
+        result = project(observations, snapshot, catalog, sources)
+        self.assertEqual(result[observations[0]]["source_entity"], "sensor.temp")
+        self.assertEqual(result[observations[1]]["source_entity"], "sensor.flow")
+        self.assertNotIn("source_entity", result[observations[2]])
+        self.assertEqual(result[observations[3]], {"source_slot": "virtual/Hk1"})
+        self.assertEqual(result[observations[4]]["source_entity"], "sensor.pwm")
+        sources["gateway/00/6651/input/S1/temperature"].add(("other", "sensor.alias"))
+        self.assertNotIn(
+            "source_object",
+            project(observations, snapshot, catalog, sources)[observations[0]],
+        )
+        self.assertNotIn(
+            "source_object",
+            project(observations, snapshot, catalog, {})[observations[1]],
+        )
+        self.assertEqual(project(observations, snapshot, None, sources), {})
+
+    def test_aggregate_packet_does_not_create_an_unobserved_module(self):
+        project = self.ns["dashboard_aggregate_device"]
+        controller = configuration.DeviceIdentity(0, 0x7112, "Controller", "gateway")
+        module = configuration.DeviceIdentity(0, 0x6652, "EM2", "gateway")
+        endpoint = SimpleNamespace(
+            product_details={"serial": "gateway"}, bus_src="Modules", unit="°C"
+        )
+        routes = [("00_0010_7113_10_0100__012_2_0", endpoint, None)]
+        device = SimpleNamespace(id="controller")
+        targets = {("deltasol", "gateway_Controller"): {"controller": device}}
+        profile = parameters.PROFILES[0]
+        self.assertIs(
+            project(routes, profile, controller, (controller,), targets), device
+        )
+        self.assertIsNone(
+            project(routes, profile, controller, (controller, module), targets)
+        )
+        self.assertIsNone(project(routes, profile, controller, (controller,), {}))
 
     def test_hqm_projection_keeps_controller_identity_and_requires_unique_owner(self):
         from dataclasses import replace

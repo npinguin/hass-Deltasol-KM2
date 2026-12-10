@@ -305,7 +305,9 @@ def inherit_object_section(asset):
             row["section"] = section
 
 
-def project_assignments(observations, output_sources, engineering, retained=()):
+def project_assignments(
+    observations, output_sources, engineering, retained=(), reference_sources=None
+):
     """One read-only relation per native reference, with no new entity."""
     grouped = {}
     for kind, name, number in observations:
@@ -321,17 +323,24 @@ def project_assignments(observations, output_sources, engineering, retained=()):
         number = None if ambiguous else next(iter(numbers))
         current = (kind, name) in grouped
         source = None
-        if current and not ambiguous and kind.startswith("relay_"):
-            source = output_sources.get(number)
+        reference = {}
+        if current and not ambiguous:
+            if kind.startswith("relay_"):
+                source = output_sources.get(number)
+            else:
+                reference = (reference_sources or {}).get((kind, name, number), {})
         result.append(
             {
                 "kind": kind,
                 "number": number,
-                "source_object": source[0] if source else None,
+                "source_object": (
+                    source[0] if source else reference.get("source_object")
+                ),
                 "source_output_number": source[1] if source else None,
+                **reference,
                 "resolution": (
                     "linked"
-                    if source
+                    if source or reference.get("source_object")
                     else "ambiguous"
                     if current and ambiguous
                     else "native_reference_only"
@@ -342,6 +351,81 @@ def project_assignments(observations, output_sources, engineering, retained=()):
                 **({"parameter": name} if engineering else {}),
             }
         )
+    return result
+
+
+def native_reference_sources(observations, snapshot, catalog, semantic_sources):
+    """Link only exact admitted native references to unique readable sources."""
+    profile = snapshot.profile if snapshot else None
+    controller = snapshot.controller if snapshot else None
+    if (
+        profile is None
+        or controller is None
+        or not profile.native_sensor_reference
+        or catalog is None
+        or not catalog.matches(controller.address, snapshot.changeset)
+    ):
+        return {}
+    # Reuse the hardware owner's exact catalogue layout. Native reference
+    # numbers are not physical terminals, nor interchangeable measurement kinds.
+    ports = {}
+    for slot, _, physical, _, _ in snapshot.input_layout.values():
+        if physical is not None:
+            ports.setdefault(slot, set()).add(physical)
+    addresses = {group.key: group.address for group in profile.groups}
+    result = {}
+    for kind, name, number in observations:
+        record = {}
+        if kind == "sensor_reference":
+            slot = profile.native_sensor_reference(number)
+            if slot is None:
+                continue
+            record["source_slot"] = slot
+            definition = catalog.by_name.get(name)
+            chain = definition.metadata.get("type_chain", ()) if definition else ()
+            measurement = {
+                "SensorNr": "temperature",
+                "SensorVolumenstromNr": "flow",
+                "SensorDurchflussNr": "flow",
+                "SensorDruckNr": "pressure",
+                "SensorEinstrahlungNr": "irradiance",
+            }.get(chain[-1] if chain else None)
+            if measurement == "irradiance":
+                slot = slot.replace("controller/", "controller/irradiance/")
+            physical = ports.get(slot, set())
+            if (
+                snapshot.input_catalog_status == "catalog_verified"
+                and len(physical) == 1
+                and measurement
+            ):
+                group, port = next(iter(physical))
+                if group in addresses:
+                    record["source_port"] = port
+                    identity = (
+                        f"{controller.key_for_address(addresses[group])}/"
+                        f"{port}/{measurement}"
+                    )
+                else:
+                    identity = None
+            else:
+                identity = None
+        elif kind.startswith("analog_") and profile.native_output_registry:
+            slot = f"analog/A{number}"
+            record["source_slot"] = slot
+            output = profile.native_output_registry().get(slot)
+            identity = None
+            if output and output[2] in addresses and output[3]:
+                record["source_port"] = output[3]
+                identity = (
+                    f"{controller.key_for_address(addresses[output[2]])}/"
+                    f"{output[3]}/signal"
+                )
+        else:
+            continue
+        sources = semantic_sources.get(identity, set()) if identity else set()
+        if len(sources) == 1:
+            record["source_object"], record["source_entity"] = next(iter(sources))
+        result[(kind, name, number)] = record
     return result
 
 
@@ -496,7 +580,20 @@ def device_belongs_to_entry(device, entry_id):
     return entry_id in device.config_entries
 
 
-def canonical_dashboard_device(row, device, observations, identities, visible_targets):
+def visible_native_device(native, visible_targets):
+    """Find one already readable registry device by exact native/legacy identity."""
+    targets = {}
+    for identifier in (
+        f"vbus:{native.native_key}",
+        f"{native.serial}_{native.source}",
+    ):
+        targets.update(visible_targets.get((DOMAIN, identifier), {}))
+    return next(iter(targets.values())) if len(targets) == 1 else None
+
+
+def canonical_dashboard_device(
+    row, device, observations, identities, visible_targets, inventory=()
+):
     """Project a permitted sensor under its unique visible physical owner.
 
     Registry identity and command scope remain the original native entity.
@@ -510,8 +607,43 @@ def canonical_dashboard_device(row, device, observations, identities, visible_ta
     owners = {capability_device_key(identities[key]) for key, _, _ in routes}
     if len(owners) != 1:
         return device
-    targets = visible_targets.get((DOMAIN, f"vbus:{next(iter(owners))}"), {})
+    owner = next(iter(owners))
+    targets = dict(visible_targets.get((DOMAIN, f"vbus:{owner}"), {}))
+    for native in inventory:
+        if native.native_key == owner:
+            targets.update(
+                visible_targets.get((DOMAIN, f"{native.serial}_{native.source}"), {})
+            )
     return next(iter(targets.values())) if len(targets) == 1 else device
+
+
+def dashboard_aggregate_device(
+    routes, profile, controller, inventory, visible_targets
+):
+    """An aggregate packet is a transport source, not a physical module.
+
+    Retain unobserved module fields on the readable controller's technical
+    view; an observed module keeps its own exact canonical projection.
+    """
+    if not routes or controller is None or profile is None:
+        return None
+    if not profile.telemetry_binding or not profile.telemetry_route_role:
+        return None
+    for key, endpoint, _ in routes:
+        route = http_field_identity(key, endpoint)
+        binding = profile.telemetry_binding(key, endpoint, controller)
+        if (
+            route is None
+            or binding is None
+            or profile.telemetry_route_role(binding, route[0].address)
+            != "module_aggregate_temperature"
+            or any(
+                native.native_key == controller.key_for_address(binding[0])
+                for native in inventory
+            )
+        ):
+            return None
+    return visible_native_device(controller, visible_targets)
 
 
 def dashboard_meter_device(setting, binding, profile, inventory, visible_targets):
@@ -600,6 +732,7 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
         }
         assignments = {}
         retained_assignments = {}
+        semantic_sources = {}
         visible_devices = {}
         observations = {}
         capability_identities = {}
@@ -898,7 +1031,22 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
                 observations,
                 capability_identities,
                 visible_targets,
+                telemetry.observed_inventory,
             )
+            aggregate = (
+                dashboard_aggregate_device(
+                    routes,
+                    profile,
+                    controller,
+                    telemetry.observed_inventory,
+                    visible_targets,
+                )
+                if row.entity_id.startswith("sensor.")
+                and presence == {"not_observed"}
+                else None
+            )
+            if aggregate is not None:
+                device = aggregate
             kind = object_kind(setting)
             if kind and kind[0] == "meter":
                 meter = dashboard_meter_device(
@@ -956,6 +1104,18 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
             for domain, identifier in device.identifiers:
                 if domain == DOMAIN:
                     visible_devices.setdefault(identifier, set()).add(device.id)
+            if (
+                aggregate is None
+                and row.entity_id.startswith("sensor.")
+                and availability == "available"
+                and routes
+                and all(key in capability_identities for key, _, _ in routes)
+            ):
+                identities = {capability_identities[key] for key, _, _ in routes}
+                if len(identities) == 1:
+                    semantic_sources.setdefault(next(iter(identities)), set()).add(
+                        (device.id, row.entity_id)
+                    )
             confirmed = bool(cap and availability == "available")
             if confirmed:
                 assignments.setdefault(device.id, set()).update(
@@ -1003,6 +1163,7 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
                     "depth": depth,
                     "role": role,
                     "output_number": output_number,
+                    "transport_only": aggregate is not None,
                     "priority": priority,
                     "linked_program": (
                         cap.program_reference
@@ -1091,6 +1252,16 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
             if assignments
             else {}
         )
+        reference_sources = (
+            native_reference_sources(
+                {relation for rows in assignments.values() for relation in rows},
+                snapshot,
+                catalog,
+                semantic_sources,
+            )
+            if parameter_current and assignments
+            else {}
+        )
         for asset in objects.values():
             device = devices.async_get(asset["id"])
             if device and asset["category"] == "physical":
@@ -1144,6 +1315,7 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
                 output_sources,
                 engineering,
                 retained_assignments.get(asset["id"], ()),
+                reference_sources,
             )
         capture = entry.runtime_data.capture if engineering else None
         if objects:
@@ -1169,9 +1341,7 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
                             if snapshot and snapshot.observed_at
                             else None
                         ),
-                        "catalogue": bool(
-                            relay and relay._configuration_catalog() is not None
-                        ),
+                        "catalogue": catalog is not None,
                         "selector_coverage": (
                             snapshot.selector_coverage if snapshot else {}
                         ),

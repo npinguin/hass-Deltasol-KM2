@@ -275,6 +275,20 @@ def _temperature_reference(catalog, owner, number, suffix):
     return name, index
 
 
+def bx_plus_sensor_reference_slot(number):
+    """Native 1..65 dispatch, verified against the DLL's sensor root records."""
+    if type(number) is not int or not 1 <= number <= 65:
+        return None
+    if number <= 21:
+        return f"controller/S{number}"
+    if number <= 51:
+        module, sensor = divmod(number - 22, 6)
+        return f"M{module + 1}/S{sensor + 1}"
+    if number <= 58:
+        return f"virtual/Hk{number - 51}"
+    return f"virtual/Fv{number - 58}"
+
+
 def bx_plus_input_registry(catalog):
     """Exact 2.08 input references, separate from installed hardware."""
     layout = {}

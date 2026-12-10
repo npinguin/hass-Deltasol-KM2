@@ -4196,6 +4196,35 @@ class DiscoveryTests(unittest.TestCase):
         def descriptor(name):
             return descriptors[values[name]]
 
+        # Independently locate the native sensor switch table in the
+        # registered DLL. Do not copy addresses from the supplied build.
+        cases = []
+        _, text_rva, text_size, text_offset = sections[".text"]
+        code = binary[text_offset : text_offset + text_size]
+        for number in range(1, 66):
+            slot = bx_plus.bx_plus_sensor_reference_slot(number)
+            group, port = slot.split("/")
+            owner = (
+                "Regler"
+                if group == "controller"
+                else "Virtuell"
+                if group == "virtual"
+                else "Modul" + group[1:]
+            )
+            root = descriptor(f"Sensor_{owner}_{port}")[0]
+            needle = bytes.fromhex("c745fc") + struct.pack("<I", root)
+            self.assertEqual(code.count(needle), 1, slot)
+            cases.append(base + text_rva + code.index(needle))
+        table = struct.pack("<65I", *cases)
+        self.assertEqual(binary.count(table), 1)
+        null_target = struct.unpack_from("<I", binary, binary.index(table) - 4)[0]
+        null_offset = locate(null_target, 7, ".text")
+        self.assertEqual(
+            binary[null_offset : null_offset + 7], bytes.fromhex("c745fc00000000")
+        )
+        self.assertIsNone(bx_plus.bx_plus_sensor_reference_slot(0))
+        self.assertIsNone(bx_plus.bx_plus_sensor_reference_slot(66))
+
         for circuit in range(1, 8):
             name = f"Heizung_Heizkreis{circuit}_Betriebsart"
             self.assertEqual(values[name], 14014 + 495 * (circuit - 1))

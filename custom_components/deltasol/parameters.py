@@ -24,6 +24,7 @@ from .bx_plus import (
     bx_plus_hardware_layout,
     bx_plus_input_registry,
     bx_plus_output_registry,
+    bx_plus_sensor_reference_slot,
     bx_plus_telemetry_binding,
     bx_plus_telemetry_parameter_candidates,
     bx_plus_telemetry_route_role,
@@ -111,6 +112,7 @@ class ControllerProfile:
     additional_module_flags: tuple[tuple[str, tuple[tuple[str, int], ...]], ...] = ()
     native_output_registry: Callable | None = None
     native_input_registry: Callable | None = None
+    native_sensor_reference: Callable | None = None
     native_input_definition_count: int | None = None
     native_input_read_count: int | None = None
 
@@ -250,6 +252,7 @@ PROFILES = (
         hardware_layout=bx_plus_hardware_layout,
         native_output_registry=bx_plus_output_registry,
         native_input_registry=bx_plus_input_registry,
+        native_sensor_reference=bx_plus_sensor_reference_slot,
         # Exact descriptor/menu verification, not physical port counts.
         native_input_definition_count=279,
         native_input_read_count=134,
