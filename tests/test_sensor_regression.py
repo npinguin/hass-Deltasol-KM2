@@ -780,8 +780,7 @@ class TelemetryContinuityTests(unittest.TestCase):
         method = next(
             node
             for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
-            if isinstance(node, ast.FunctionDef)
-            and node.name == "_background_read_gap"
+            if isinstance(node, ast.FunctionDef) and node.name == "_background_read_gap"
         )
         namespace = {"MIN_SCAN_INTERVAL": 5, "DISCOVERY_BATCH_GAP_SECONDS": 1}
         exec(  # noqa: S102
