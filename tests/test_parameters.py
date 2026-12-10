@@ -13695,6 +13695,7 @@ class NativeFunctionInventoryTests(unittest.TestCase):
         source = catalog.source_for(0x7112, 0x2734DABC)
         root = "Solar_Wf4"
         alias = "Solar_Wf2_Bypass"
+        other = "Solar_Wf4_ExtWT_Sensor1_Nr"
         definitions = (
             catalog.Definition(
                 root + "_Type",
@@ -13721,6 +13722,13 @@ class NativeFunctionInventoryTests(unittest.TestCase):
                 "SensorNr",
                 {"type_chain": ["SensorNr"], "rpt_storage": "preferences"},
             ),
+            catalog.Definition(
+                other,
+                4241,
+                "unspecified",
+                "SensorNr",
+                {"type_chain": ["SensorNr"], "rpt_storage": "preferences"},
+            ),
         )
         vendor = catalog.Catalog(source.digest, definitions, source)
         profile = replace(parameters.PROFILES[0], settings=(), weekly_owners=())
@@ -13729,7 +13737,7 @@ class NativeFunctionInventoryTests(unittest.TestCase):
             definition.name: parameters.ParameterObservation(
                 definition.index, value, "read"
             )
-            for definition, value in zip(definitions, (1, 2, 4), strict=True)
+            for definition, value in zip(definitions, (1, 2, 4, 8), strict=True)
         }
         layout = parameters.selector_layout(profile, (), vendor)
         self.assertEqual(
@@ -13754,12 +13762,11 @@ class NativeFunctionInventoryTests(unittest.TestCase):
             {root: {("sensor_reference", alias + "_Sensor1_Nr", 4)}},
         )
         fresh = {root + "_Nr": parameters.ParameterObservation(4770, 1, "read")}
-        self.assertIn(
-            alias + "_Sensor1_Nr",
-            parameters.invalidate_native_function_context(
-                vendor, hints, fresh, frozenset(), profile=profile
-            ),
+        invalidated = parameters.invalidate_native_function_context(
+            vendor, hints, fresh, frozenset(), profile=profile
         )
+        self.assertIn(alias + "_Sensor1_Nr", invalidated)
+        self.assertNotIn(other, invalidated)
 
     def test_dedicated_solar_aliases_cover_exact_instance_limits(self):
         for kind, limit in (
@@ -13781,9 +13788,7 @@ class NativeFunctionInventoryTests(unittest.TestCase):
                 self.assertIsNone(
                     bx_plus.bx_plus_function_alias("solar_optional", kind, number)
                 )
-            self.assertIsNone(
-                bx_plus.bx_plus_function_alias("arrangement", kind, 1)
-            )
+            self.assertIsNone(bx_plus.bx_plus_function_alias("arrangement", kind, 1))
 
     def test_inventory_without_settings_and_cached_or_mismatched_selectors(self):
         from dataclasses import replace

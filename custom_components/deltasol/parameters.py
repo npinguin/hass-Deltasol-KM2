@@ -34,7 +34,7 @@ from .bx_plus import (
     native_menu_review_reason,
     weekly_settings_for,
 )
-from .catalog import Catalog, CatalogError, decoded_value, ordinal_options
+from .catalog import SOLAR_DEDICATED, Catalog, CatalogError, decoded_value, ordinal_options
 from .configuration import (
     ActorReferences,
     ConfigurationCapability,
@@ -2616,13 +2616,16 @@ def invalidate_native_function_context(catalog, hints, fresh, cached, *, profile
                 )
                 if alias is not None:
                     roots.add(alias)
-        for root in roots:
-            prefix = root + "_"
-            invalidated.update(
-                name
-                for name in hints
-                if name.startswith(prefix) and name != selector.name
-            )
+        for name in hints:
+            if name == selector.name:
+                continue
+            dedicated = SOLAR_DEDICATED.match(name)
+            if dedicated:
+                # A dedicated instance number is not its registration slot.
+                if dedicated[1] in roots:
+                    invalidated.add(name)
+            elif any(name.startswith(root + "_") for root in roots):
+                invalidated.add(name)
     # Additional profile objects have native presence selectors rather than
     # a Type/Nr pair. An allocation change invalidates their old companions
     # just as a typed slot change does; same-turn reads remain current.

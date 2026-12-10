@@ -4206,9 +4206,7 @@ class DiscoveryTests(unittest.TestCase):
         }
         for root in dedicated_roots:
             expected = {
-                name
-                for name in expected_references
-                if name.startswith(root + "_")
+                name for name in expected_references if name.startswith(root + "_")
             }
             self.assertEqual(
                 set(native.function_reference_fields.get(root, {})), expected, root
