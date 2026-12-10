@@ -3900,6 +3900,19 @@ class DiscoveryTests(unittest.TestCase):
         ):
             with self.assertRaises(catalog.CatalogError):
                 trusted.verified_index_names(address, changeset, expected)
+        self.assertEqual(
+            trusted.verified_index_names(
+                source.address,
+                source.changeset,
+                {"TemperatureLimit": 17, "Unlisted": 99},
+                allow_unknown=True,
+            ),
+            {"TemperatureLimit"},
+        )
+        with self.assertRaises(catalog.CatalogError):
+            trusted.verified_index_names(
+                source.address, source.changeset, {"Unlisted": 18}, allow_unknown=True
+            )
         alias = replace(
             trusted.by_name["TemperatureLimit"], name="OtherLimit", index=18
         )

@@ -2357,6 +2357,28 @@ def _checked_parameters(session, profile, changeset, expected, *, schema=None):
     return values
 
 
+def _read_operational_observations(
+    session, profile, changeset, expected, catalog, *, exclude=(), **kwargs
+):
+    """Reuse the capture's exact stored layout for authorized read-only plans."""
+    direct = ()
+    if isinstance(catalog, Catalog) and catalog.matches(profile.address, changeset):
+        try:
+            direct = catalog.verified_index_names(
+                profile.address, changeset, expected, allow_unknown=True
+            ) - set(exclude)
+        except CatalogError as error:
+            raise VBusError(str(error)) from error
+    if direct:
+        if kwargs.get("schema") is None:
+            # VBus proves same-grant reuse or performs a fresh anchor check.
+            kwargs.update(schema=profile.schema_index, reuse_schema=True)
+        kwargs["direct"] = direct
+    return session.read_parameter_observations(
+        profile.address, expected, changeset, expected=expected, **kwargs
+    )
+
+
 def _read_actor_dependencies(
     session,
     profile,
@@ -2486,8 +2508,9 @@ def _read_settings(
     reasons=None,
     *,
     schema_verified=False,
+    catalog=None,
 ):
-    """Re-read exact hashes and conditional dependencies, never probe writes."""
+    """Re-read exact layout and conditional dependencies, never probe writes."""
     # Reuse only same-grant relay registration evidence. Both polling and
     # actions independently verify the relay and the exact EM exception.
     contracts = tuple(settings)
@@ -2550,6 +2573,11 @@ def _read_settings(
                 continue
         eligible.append(setting)
     settings = eligible
+    # Some optional-role contracts deliberately distinguish an unresolved
+    # name from a refused index. Keep their native hash semantics unchanged.
+    optional_roles = {
+        setting.optional_role.name for setting in settings if setting.optional_role
+    }
     expected = {}
     for setting in settings:
         for name, index in setting.expected.items():
@@ -2591,11 +2619,13 @@ def _read_settings(
     selected_types = {}
     pruned = {}
     if selectors:
-        observed_types = session.read_parameter_observations(
-            profile.address,
-            selectors,
+        observed_types = _read_operational_observations(
+            session,
+            profile,
             changeset,
-            expected=selectors,
+            selectors,
+            catalog,
+            exclude=optional_roles,
             schema=None if schema_verified else profile.schema_index,
         )
         schema_verified = True
@@ -2621,14 +2651,15 @@ def _read_settings(
                 for setting in settings
                 for name, index in setting.expected.items()
             }
-    # Only an explicitly verified anchor in this same read-only grant
-    # may replace the duplicate Schema check. All hashes and values still
-    # receive their live changeset checks; actions never use this shortcut.
-    observed = session.read_parameter_observations(
-        profile.address,
-        expected,
+    # Only a verified anchor in this same read-only grant may replace the
+    # duplicate Schema check. Independent actions have no catalogue shortcut.
+    observed = _read_operational_observations(
+        session,
+        profile,
         changeset,
-        expected=expected,
+        expected,
+        catalog,
+        exclude=optional_roles,
         schema=None if schema_verified else profile.schema_index,
     )
     values = _observed_values(observed, expected)
@@ -2674,11 +2705,12 @@ def _read_settings(
             program_expected.update(days)
             packed.update({name: allocation for name in days})
     if program_expected:
-        programs = session.read_parameter_observations(
-            profile.address,
-            program_expected,
+        programs = _read_operational_observations(
+            session,
+            profile,
             changeset,
-            expected=program_expected,
+            program_expected,
+            catalog,
             schema=followup_schema,
             packed=packed or None,
         )
@@ -2698,11 +2730,12 @@ def _read_settings(
                 values[name] = struct.pack("<iii", *row.packed_words)
         # Detect a reassignment during the additional program reads.
         links = {reference.name: reference.index for reference in references}
-        observed_links = session.read_parameter_observations(
-            profile.address,
-            links,
+        observed_links = _read_operational_observations(
+            session,
+            profile,
             changeset,
-            expected=links,
+            links,
+            catalog,
             schema=followup_schema,
         )
         for name, index in links.items():
@@ -2808,6 +2841,7 @@ def _read_weekly_settings(
     complete=False,
     reasons=None,
     known_owners=(),
+    catalog=None,
 ):
     """Read live program context through the same owner; full proof on mutation."""
     slots = {setting.weekly_slot for setting in settings}
@@ -2828,11 +2862,12 @@ def _read_weekly_settings(
         # The first phase verifies the live layout; every phase still
         # validates the changeset and resolves its own exact semantic IDs.
         # Complete action/readback keeps its independent checks unchanged.
-        return session.read_parameter_observations(
-            profile.address,
-            expected,
+        return _read_operational_observations(
+            session,
+            profile,
             changeset,
-            expected=expected,
+            expected,
+            None if complete else catalog,
             schema=profile.schema_index if complete or first else None,
             packed=packed,
         )
@@ -4287,8 +4322,8 @@ class RelayParameters:
                     # Both planning paths have already positively checked
                     # Schema in this same grant. Retain the live changeset
                     # and exact selector index checks in the read primitive.
-                    fresh_selectors = session.read_parameter_observations(
-                        profile.address, batch, changeset, expected=batch
+                    fresh_selectors = _read_operational_observations(
+                        session, profile, changeset, batch, catalog
                     )
                     selector_hints.update(fresh_selectors)
             return (
@@ -4744,6 +4779,7 @@ class RelayParameters:
                         inventory,
                         reasons=quality,
                         schema_verified=True,
+                        catalog=catalog,
                     )
                     completed = batch, observed, quality, datetime.now(UTC)
             return snapshot, settings, hints, completed
@@ -4968,6 +5004,7 @@ class RelayParameters:
                         hints,
                         reasons=quality,
                         known_owners=known_weekly_owners.get(batch[0].weekly_slot, ()),
+                        catalog=catalog,
                     ),
                     quality,
                 )
@@ -4979,6 +5016,7 @@ class RelayParameters:
                 controller,
                 inventory,
                 reasons=quality,
+                catalog=catalog,
             )
             return observed, quality
 

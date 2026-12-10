@@ -828,6 +828,59 @@ class VBusTests(unittest.TestCase):
         self.assertEqual(old.read_requests, session.read_requests)
         self.assertEqual(legacy.sendall.call_count - connection.sendall.call_count, 1)
 
+    def test_direct_schema_proof_is_reused_only_inside_the_acquired_grant(self):
+        conn = Mock()
+        # First grant: normal legacy layout anchor, then two live direct reads.
+        # Second grant: repeat the anchor before any direct value.
+        conn.recv.side_effect = [
+            response(0x0500),
+            response(0x0100, 0, 123),
+            response(0x1101, 86, vbus.parameter_hash("Schema")),
+            response(0x0100, 86, 1),
+            response(0x0100, 0, 123),
+            response(0x0100, 0, 123),
+            response(0x0100, 10, 7),
+            response(0x0100, 0, 123),
+            response(0x0100, 0, 123),
+            response(0x0100, 10, 8),
+            response(0x0100, 0, 123),
+            live_packet(),
+            response(0x0500),
+            response(0x0100, 0, 123),
+            response(0x1101, 86, vbus.parameter_hash("Schema")),
+            response(0x0100, 86, 1),
+            response(0x0100, 10, 9),
+            response(0x0100, 0, 123),
+            live_packet(),
+        ]
+        session = vbus.VBusSession(conn)
+        names = {"Known": 10}
+
+        def direct():
+            return session.read_parameter_observations(
+                ADDRESS,
+                names,
+                123,
+                expected=names,
+                schema=86,
+                direct={"Known"},
+                reuse_schema=True,
+            )["Known"]
+
+        with session.bus(ADDRESS):
+            session.read_parameter_observations(
+                ADDRESS, {"Schema": 86}, 123, expected={"Schema": 86}, strict=True
+            )
+            self.assertEqual(direct().value, 7)
+            self.assertEqual(direct().value, 8)
+            self.assertEqual(session.lookup_requests, 1)
+        self.assertIsNone(session._verified_read_schema)
+        with session.bus(ADDRESS):
+            self.assertEqual(direct().value, 9)
+        self.assertEqual(session.lookup_requests, 2)
+        self.assertEqual(session.mutation_requests, 0)
+        self.assertIsNone(session._verified_read_schema)
+
     def test_direct_reads_stop_on_invalid_layout_or_changeset(self):
         names = {"Known": 10}
         for schema_index, changeset, refusal in (

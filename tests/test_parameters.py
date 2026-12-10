@@ -7727,6 +7727,50 @@ class ParameterTests(unittest.TestCase):
         )
         self.assertEqual(result[NAME].status, "read")
 
+    def test_operational_index_reads_preserve_fresh_values_and_action_lookup(self):
+        catalogue = importlib.import_module(f"{PACKAGE}.catalog")
+        source = catalogue.source_for(0x7112, 0x2734DABC)
+        self.session.read.return_value = source.changeset
+        definition = catalogue.Definition(
+            "AutoSommerWinterzeit",
+            56,
+            "unspecified",
+            "Boolean",
+            {"type_chain": ["Boolean"], "rpt_storage": "preferences"},
+        )
+        trusted = catalogue.Catalog(source.digest, (definition,), source)
+        data = telemetry()
+        self.values[definition.name] = (56, 1)
+        legacy = self.api.discover(data)
+        self.session.read_parameter_observations.reset_mock()
+        direct = self.api.discover(data, catalog=trusted)
+        self.assertEqual(legacy.configuration, direct.configuration)
+        calls = self.session.read_parameter_observations.call_args_list
+        self.assertTrue(
+            any(definition.name in call.kwargs.get("direct", ()) for call in calls)
+        )
+        self.assertFalse(
+            any("Schema" in call.kwargs.get("direct", ()) for call in calls)
+        )
+        self.values[definition.name] = (56, 0)
+        renewed = self.api.discover(data, catalog=trusted)
+        cap = next(
+            row
+            for row in renewed.configuration.values()
+            if row.setting.name == definition.name
+        )
+        self.assertFalse(cap.value)
+        self.session.read_parameter_observations.reset_mock()
+        # A no-op action independently verifies its current native contract.
+        self.assertFalse(self.api.set_configuration(data, cap, False, trusted).value)
+        self.assertFalse(
+            any(
+                call.kwargs.get("direct")
+                for call in self.session.read_parameter_observations.call_args_list
+            )
+        )
+        self.session.write_verified.assert_not_called()
+
     def test_capture_owner_selects_only_verified_catalogue_indices(self):
         catalogue = importlib.import_module(f"{PACKAGE}.catalog")
         source = catalogue.source_for(0x7112, 0x2734DABC)

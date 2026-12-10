@@ -427,7 +427,9 @@ class Catalog:
             and not definition.metadata.get("unresolved_base")
         )
 
-    def verified_index_names(self, address, changeset, expected):
+    def verified_index_names(
+        self, address, changeset, expected, *, allow_unknown=False
+    ):
         """Select stored reads only from the exact digest-bound layout."""
         if self.source is None:
             return frozenset()
@@ -435,11 +437,14 @@ class Catalog:
             raise CatalogError("Unrecognized controller parameter layout")
         for name, index in expected.items():
             definition = self.by_name.get(name)
+            if index in self.sensitive_indices:
+                raise CatalogError("Conflicting configuration parameter layout")
+            if definition is None and allow_unknown:
+                continue
             if (
                 definition is None
                 or definition.index != index
                 or is_sensitive(definition)
-                or index in self.sensitive_indices
             ):
                 raise CatalogError("Conflicting configuration parameter layout")
         return (self.stored_index_names & expected.keys()) - {"Schema"}

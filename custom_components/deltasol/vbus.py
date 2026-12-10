@@ -335,6 +335,7 @@ class VBusSession:
         self._last_frame_started_at = None
         self._last_frame_received_at = None
         self._read_lookup_cache = None
+        self._verified_read_schema = None
         self._initial_changeset = None
         self._offer_received = None
         self._master_address = None
@@ -1179,6 +1180,7 @@ class VBusSession:
         master = address if master_address is None else master_address
         single_release = raw_test or self.single_release
         self._initial_changeset = None
+        self._verified_read_schema = None
         started = monotonic()
         self._acquisition_address = master
         received_before = self._reader_bytes
@@ -1280,6 +1282,7 @@ class VBusSession:
             self._release(master, **({"single": True} if single_release else {}))
         finally:
             self._initial_changeset = None
+            self._verified_read_schema = None
             self._master_address = None
             self._target_address = None
             self._master_contacted_at = None
@@ -1364,6 +1367,7 @@ class VBusSession:
         packed=None,
         stable=None,
         direct=(),
+        reuse_schema=False,
     ):
         """Read exact IDs or resolve names; refusal is not a bus outage.
 
@@ -1381,8 +1385,19 @@ class VBusSession:
             )
         ):
             raise VBusError("Conflicting configuration parameter layout")
+        # Reuse only layout proof from this exact acquired grant, never a
+        # cached Schema value, a previous grant, or an action's lookup cache.
+        reused_schema = (
+            direct
+            and reuse_schema
+            and "Schema" not in names
+            and self._target_address == address
+            and self._verified_read_schema == (address, changeset, schema)
+        )
         indices = {}
-        if schema is not None:
+        if not reused_schema and (schema is not None or "Schema" in names):
+            self._verified_read_schema = None
+        if schema is not None and not reused_schema:
             try:
                 index = self.resolve(address, "Schema")
             except VBusTransientError as error:
@@ -1416,7 +1431,7 @@ class VBusSession:
         if self.read(address, 0) != changeset:
             raise VBusError("Controller changeset changed during discovery")
         observations = {}
-        if schema is not None:
+        if schema is not None and not reused_schema:
             # Read the known layout anchor once before other values.
             observations["Schema"] = ParameterObservation(
                 schema, self.read(address, schema), "read"
@@ -1486,7 +1501,17 @@ class VBusSession:
                             row.index, None, "read_refused"
                         )
         if self.read(address, 0) != changeset:
+            self._verified_read_schema = None
             raise VBusError("Controller changeset changed during discovery")
+        anchor = observations.get("Schema")
+        if (
+            self._target_address == address
+            and anchor is not None
+            and anchor.status == "read"
+            and anchor.index
+            == (schema if schema is not None else (expected or {}).get("Schema"))
+        ):
+            self._verified_read_schema = (address, changeset, anchor.index)
         return {name: observations[name] for name in names}
 
     def read_parameters(self, address, names, changeset):
