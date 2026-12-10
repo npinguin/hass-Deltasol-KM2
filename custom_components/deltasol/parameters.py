@@ -27,6 +27,7 @@ from .bx_plus import (
     bx_plus_hardware_layout,
     bx_plus_input_registry,
     bx_plus_output_registry,
+    bx_plus_reference_conditions,
     bx_plus_sensor_reference_slot,
     bx_plus_telemetry_binding,
     bx_plus_telemetry_parameter_candidates,
@@ -129,6 +130,7 @@ class ControllerProfile:
     additional_function_inventory: Callable | None = None
     native_function_alias: Callable | None = None
     native_function_presentation: Callable | None = None
+    native_reference_conditions: Callable | None = None
 
     @property
     def module_registry(self):
@@ -287,6 +289,7 @@ PROFILES = (
         additional_function_inventory=bx_plus_additional_function_inventory,
         native_function_alias=bx_plus_function_alias,
         native_function_presentation=bx_plus_function_presentation,
+        native_reference_conditions=bx_plus_reference_conditions,
         additional_module_flags=(
             ("M3", (("Modul3_Aktiviert", 203), ("Modul3_Vorhanden", 205))),
             ("M4", (("Modul4_Aktiviert", 209), ("Modul4_Vorhanden", 211))),
@@ -1283,6 +1286,31 @@ class RelayDiscovery:
                 matches.add(targets)
         return next(iter(matches)) if len(matches) == 1 else ()
 
+    def native_sensor_role_applicable(self, catalog, slot, function, name, number):
+        """Resolve only a profile-confirmed role with exact current predicates."""
+        if (
+            not self.profile
+            or not self.profile.native_reference_conditions
+            or not self.profile.native_sensor_reference
+            or not self.profile.native_sensor_reference(number)
+        ):
+            return False
+        conditions = self.profile.native_reference_conditions(
+            slot, function.get("type_value"), name
+        )
+        if conditions is None:
+            return False
+        values = {
+            dep.name: selector_observed_value(self.selector_hints, definition)
+            for dep in conditions
+            if dep.name not in self.cached_selectors
+            and (definition := catalog.by_name.get(dep.name)) is not None
+            and definition.index == dep.index
+            and dep.name in catalog.exact_index_names
+            and dep.index not in catalog.sensitive_indices
+        }
+        return all(dep.matches(values) for dep in conditions)
+
     def native_verified_references(self, catalog, functions, stored):
         """Independent read-only applicability from exact profile predicates."""
         if (
@@ -1302,8 +1330,15 @@ class RelayDiscovery:
                     continue
                 if (
                     kind == "sensor_reference"
-                    and name == slot + "_Sensor1_Nr"
-                    and function.get("primary_reference") == number
+                    and (
+                        (
+                            name == slot + "_Sensor1_Nr"
+                            and function.get("primary_reference") == number
+                        )
+                        or self.native_sensor_role_applicable(
+                            catalog, slot, function, name, number
+                        )
+                    )
                 ):
                     result.setdefault(slot, set()).add((kind, name, number))
                 elif kind == "function_reference":
@@ -2529,6 +2564,7 @@ def reference_selector_layout(selectors, catalog, hints, *, profile=None):
     if not isinstance(catalog, Catalog):
         return list(result.items())
     roots = {}
+    native_types = {}
     aliases = Counter()
     for slot, fields in catalog.function_inventory_fields.items():
         selector = fields.get("type")
@@ -2538,6 +2574,7 @@ def reference_selector_layout(selectors, catalog, hints, *, profile=None):
         if kind in (None, "Frei"):
             continue
         roots[slot] = kind
+        native_types[slot] = selector_observed_value(hints, selector)
         if profile and profile.native_function_alias:
             _, family, _ = catalog.function_selectors[slot]
             alias = profile.native_function_alias(
@@ -2593,6 +2630,16 @@ def reference_selector_layout(selectors, catalog, hints, *, profile=None):
             root, roots[root]
         ).items():
             result.setdefault(name, definition.index)
+            if (
+                kind == "sensor_reference"
+                and profile
+                and profile.native_reference_conditions
+            ):
+                conditions = profile.native_reference_conditions(
+                    root, native_types.get(root), name
+                )
+                if conditions is not None:
+                    include_exact({dep.name: dep.index for dep in conditions})
             number = selector_observed_value(hints, definition)
             if kind == "actor_reference" and ActorReferences.actor_layout(number):
                 reference = ActorReferences(name, definition.index, ())

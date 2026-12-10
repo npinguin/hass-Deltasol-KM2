@@ -14033,6 +14033,75 @@ class NativeFunctionInventoryTests(unittest.TestCase):
             {},
         )
 
+    def test_native_function_block_roles_do_not_require_registered_setting(self):
+        from dataclasses import replace
+
+        catalog = importlib.import_module(f"{PACKAGE}.catalog")
+        config = parameters_configuration
+        source = catalog.source_for(0x7112, 0x2734DABC)
+        profile = parameters.PROFILES[0]
+        controller = config.DeviceIdentity(0, 0x7112, "Controller", "gateway")
+        root = "Anlage_Wf6"
+        offset = 5 * 251
+        words = {
+            root + "_Sensor1_Nr": (6576 + offset, 22),
+            root + "_Sensor2_Nr": (6580 + offset, 22),
+            root + "_Sensor3_Nr": (6584 + offset, 1),
+            root + "_Sensor4_Nr": (6588 + offset, 22),
+            root + "_Funktionsblock_OThermostat1": (6705 + offset, 1),
+            root + "_Funktionsblock_OThermostat2": (6706 + offset, 0),
+            root + "_Funktionsblock_ODifferenz": (6704 + offset, 1),
+        }
+        definitions = tuple(
+            catalog.Definition(
+                name,
+                index,
+                "unspecified",
+                "Number",
+                {"type_chain": ["Number"], "rpt_storage": "preferences"},
+            )
+            for name, (index, _) in words.items()
+        )
+        vendor = catalog.Catalog(source.digest, definitions, source)
+        hints = {
+            name: parameters.ParameterObservation(index, raw, "read")
+            for name, (index, raw) in words.items()
+        }
+        snapshot = parameters.RelayDiscovery(
+            profile,
+            {},
+            {},
+            controller=controller,
+            changeset=0x2734DABC,
+            selector_hints=hints,
+        )
+        fn = {root: {"status": "configured", "type": "Funktionsblock", "type_value": 9}}
+        stored = {
+            root: {
+                ("sensor_reference", root + f"_Sensor{n}_Nr", raw)
+                for n, raw in ((1, 22), (2, 22), (3, 1), (4, 22))
+            }
+        }
+        expected = stored[root] - {("sensor_reference", root + "_Sensor2_Nr", 22)}
+        self.assertEqual(
+            snapshot.native_verified_references(vendor, fn, stored),
+            {root: expected},
+        )
+        stale = replace(
+            snapshot,
+            cached_selectors=frozenset({root + "_Funktionsblock_ODifferenz"}),
+        )
+        self.assertEqual(
+            stale.native_verified_references(vendor, fn, stored),
+            {root: {("sensor_reference", root + "_Sensor1_Nr", 22)}},
+        )
+        self.assertEqual(
+            replace(snapshot, changeset=0).native_verified_references(
+                vendor, fn, stored
+            ),
+            {},
+        )
+
     def test_reference_rotation_excludes_only_proven_other_types(self):
         from dataclasses import replace
 

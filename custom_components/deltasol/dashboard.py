@@ -1575,7 +1575,7 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
             relation_maps=(assignments, retained_assignments),
         )
         stored_assignments = {}
-        if engineering and native_functions:
+        if user.is_admin and native_functions:
             physical = visible_native_device(controller, visible_targets)
             if physical is not None:
                 admitted_by_slot, stored = snapshot.native_function_relationships(
@@ -1599,7 +1599,8 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
                     # remain limited to the exact readable native projection.
                     admitted = assignments.setdefault(asset_id, set())
                     admitted.update(admitted_by_slot.get(slot, ()))
-                    stored_assignments[asset_id] = stored.get(slot, ())
+                    if engineering:
+                        stored_assignments[asset_id] = stored.get(slot, ())
         output_sources = (
             relay_output_sources(
                 relays,

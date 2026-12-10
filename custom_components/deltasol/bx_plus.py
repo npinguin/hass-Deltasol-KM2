@@ -828,6 +828,39 @@ def _weekly_owners():
 WEEKLY_OWNERS = tuple(_weekly_owners())
 
 
+def bx_plus_reference_conditions(slot, type_value, name):
+    """Exact read-only role applicability, independent of editable settings."""
+    match = re.fullmatch(r"Anlage_Wf([1-9]|1[0-6])", slot)
+    if not match or not name.startswith(slot + "_"):
+        return None
+    offset = (int(match[1]) - 1) * 251
+    suffix = name.removeprefix(slot + "_")
+    if suffix == "Aktiviert_SensorSchalter_Nr":
+        return (Dependency(slot + "_Aktiviert_Modus", 6566 + offset, (2,)),)
+    if type_value == 9:
+        prefix = slot + "_Funktionsblock_"
+        flags = {
+            "Sensor1_Nr": ("OThermostat1", 6705),
+            "Sensor2_Nr": ("OThermostat2", 6706),
+            "Sensor3_Nr": ("ODifferenz", 6704),
+            "Sensor4_Nr": ("ODifferenz", 6704),
+            "SensorVolumenstrom1_Nr": ("OVolumenstrom", 6747),
+        }
+        if suffix in flags:
+            flag, index = flags[suffix]
+            return (Dependency(prefix + flag, index + offset, (1,)),)
+    elif type_value in (5, 6):
+        if suffix in ("Sensor1_Nr", "Sensor2_Nr"):
+            return ()
+        if type_value == 6 and suffix == "Sensor3_Nr":
+            return (
+                Dependency(
+                    slot + "_Feststoffkessel_OZieltemperatur", 6681 + offset, (1,)
+                ),
+            )
+    return None
+
+
 def bx_plus_function_presentation(slot, function, name):
     """Native RPT groups for verified roles, never runtime predicate truth."""
     if (
