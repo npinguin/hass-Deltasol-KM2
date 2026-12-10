@@ -4346,7 +4346,11 @@ class RelayParameters:
             # installer change is discovered without a new 12,812-item scan.
             cached_selectors = frozenset()
             if catalog is not None:
-                selectors = selector_layout(profile, contracts, catalog)
+                selectors = selector_layout(
+                    profile,
+                    contracts,
+                    catalog if changeset == profile.configuration_changeset else None,
+                )
                 if (
                     previous is not None
                     and previous.controller == controller

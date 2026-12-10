@@ -87,6 +87,40 @@ class DashboardTests(unittest.TestCase):
         ]
         exec(compile(tree, str(PATH), "exec"), cls.ns)  # noqa: S102
 
+    def test_native_type_and_activity_override_historical_property_hints(self):
+        status = self.ns["network_object_status"]
+
+        def asset(native):
+            return {
+                "category": "logical",
+                "_activity": {"active"},
+                "capabilities": [],
+                "native_function": native,
+            }
+
+        self.assertEqual(status(asset({"status": "unused"}), True, True), "inactive")
+        for mode, expected in (
+            ("disabled", "inactive"),
+            ("enabled", "active"),
+            ("switch_controlled", "active"),
+        ):
+            self.assertEqual(
+                status(
+                    asset({"status": "configured", "activity_mode": mode}),
+                    True,
+                    True,
+                ),
+                expected,
+            )
+        self.assertEqual(
+            status(
+                asset({"status": "configured", "activity_mode": "enabled"}),
+                True,
+                False,
+            ),
+            "unavailable",
+        )
+
     def test_native_activity_reuses_positive_slot_contract(self):
         activity = self.ns["network_activity"]
         collector = bx_plus.BX_PLUS_SOLAR_COLLECTOR_SETTINGS[0]

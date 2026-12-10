@@ -196,6 +196,16 @@ def network_object_status(asset, telemetry_current, parameter_current):
     rows = [row for row in asset["capabilities"] if row["depth"] != "diagnostics"]
     activity = asset.pop("_activity", set())
     if asset["category"] == "logical":
+        native = asset.get("native_function") or {}
+        if parameter_current:
+            if native.get("status") == "unused":
+                return "inactive"
+            if native.get("status") == "configured":
+                mode = native.get("activity_mode")
+                if mode == "disabled":
+                    return "inactive"
+                if mode in ("enabled", "switch_controlled"):
+                    return "active"
         if parameter_current and len(activity) == 1:
             return next(iter(activity))
         if activity:
@@ -568,6 +578,12 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
             and relay.last_update_success
             and snapshot
             and snapshot.controller == controller
+        )
+        catalog = relay._configuration_catalog() if relay else None
+        native_functions = (
+            snapshot.native_functions(catalog)
+            if parameter_current and target_entity is None
+            else {}
         )
         controls = snapshot.configuration if snapshot else {}
         relays = snapshot.capabilities if snapshot else {}
@@ -951,6 +967,8 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
                 )
             if kind:
                 asset["category"] = "logical"
+                if setting.native_slot:
+                    asset.setdefault("_native_slots", set()).add(setting.native_slot[0])
                 binding = cap or known
                 owner = getattr(binding, "controller", None)
                 if owner is not None:
@@ -1108,6 +1126,14 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
                 if len(owners) == 1:
                     asset["physical_owner"] = next(iter(owners))
                 asset["native_serial"] = None
+            slots = asset.pop("_native_slots", set())
+            if (
+                len(slots) == 1
+                and asset["category"] == "logical"
+                and asset["physical_owner"] is not None
+                and (native := native_functions.get(next(iter(slots))))
+            ):
+                asset["native_function"] = native
             asset["network_status"] = network_object_status(
                 asset, telemetry_current, parameter_current
             )
