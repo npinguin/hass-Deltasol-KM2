@@ -801,8 +801,7 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
                                 domain == DOMAIN and identifier.startswith("gateway:")
                                 for domain, identifier in device.identifiers
                             )
-                            or device.serial_number
-                            != gateway_serial
+                            or device.serial_number != gateway_serial
                         )
                         else None
                     ),
