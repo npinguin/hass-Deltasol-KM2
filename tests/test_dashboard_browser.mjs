@@ -292,12 +292,14 @@ function journey(){
     check(!root.querySelector('[data-input="select.mode"]'),"Duplicate native editor in Engineering");
     const search=root.querySelector("#technical-search");
     search.focus();
+    search.value="Schema";search.dispatchEvent(new Event("input",{bubbles:true}));search.setSelectionRange(2,2);
     check(root.activeElement===search,"Inventory search did not acquire initial focus");
     coverage={...coverage,observed:13,unresolved:2};
     publish("sensor.temp",state("44",{unit_of_measurement:"°C"}));
     await until(()=>visible("Live confirmed: 13"),"Updated native discovery evidence not presented");
     const replaced=query("#technical-search");
     check(root.activeElement===replaced,"Inventory search lost focus on update");
+    check(replaced.value==="Schema"&&replaced.selectionStart===2,"Inventory search caret or value lost");
     choose("#object","native");
     check(!root.querySelector('[data-input="select.mode"]'),"Object filter introduced a duplicate editor");
     check(!root.textContent.includes("Buffer temperature"),"Operational measurement duplicated in Engineering");

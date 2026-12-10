@@ -2460,7 +2460,7 @@ async def qualify_native_browser(
                         "return p.tab==='diagnostics' && "
                         "p.rows().some(row=>row.role==='http_communication' && "
                         f"p.state(row)?.attributes?.desired_poll_interval_seconds==={minimum_http})"
-                        " && !p.report && !p.engineeringRequest;"
+                        " && !p.engineeringRequest;"
                     )
                     assert await panel(
                         "return !p.shadowRoot.querySelector('#inventory') && "
@@ -2479,41 +2479,60 @@ async def qualify_native_browser(
                         # shared interaction contract. Gateway-specific journeys
                         # above still exercise inspection and report access.
                         await ready(
-                            "const detail=p?.shadowRoot.querySelector("
-                            "'[data-disclosure=transport]');"
-                            "if(!detail||find(document,'ha-more-info-dialog')?._open)"
+                            "const search=p?.shadowRoot.querySelector('#technical-search');"
+                            "if(!search||find(document,'ha-more-info-dialog')?._open)"
                             "return false;"
-                            "detail.open=true;"
-                            "detail.querySelector('summary').focus({preventScroll:true});"
-                            "return p.shadowRoot.activeElement===detail.querySelector('summary');"
+                            "search.focus({preventScroll:true});"
+                            "return p.shadowRoot.activeElement===search;"
                         )
                         interaction = await panel(
-                            "const selector='[data-disclosure=transport]';"
-                            "const detail=p.shadowRoot.querySelector(selector);"
-                            "const before={open:detail.open,"
-                            "focused:p.shadowRoot.activeElement===detail.querySelector('summary')};"
+                            "const search=p.shadowRoot.querySelector('#technical-search');"
+                            "search.value='Schema';"
+                            "search.dispatchEvent(new Event('input',{bubbles:true}));"
+                            "search.setSelectionRange(2,2);"
                             "const notice=p.notice;p.notice='Structural refresh';p.render();"
-                            "const updated=p.shadowRoot.querySelector(selector);"
-                            "const after={open:!!updated?.open,"
-                            "focused:p.shadowRoot.activeElement===updated?.querySelector('summary')};"
-                            "p.notice=notice;p.render();return {before,after};"
+                            "const updated=p.shadowRoot.querySelector('#technical-search');"
+                            "const result={value:updated.value,caret:updated.selectionStart,"
+                            "focused:p.shadowRoot.activeElement===updated};"
+                            "p.notice=notice;p.render();return result;"
                         )
                         assert interaction == {
-                            "before": {"open": True, "focused": True},
-                            "after": {"open": True, "focused": True},
+                            "value": "Schema",
+                            "caret": 2,
+                            "focused": True,
                         }, f"Native interaction continuity: {interaction}"
-                    # Observe the bytes produced by the real export handler.
                     assert await panel(
-                        "const original=URL.createObjectURL;"
-                        "let exported;"
+                        "return !p.shadowRoot.querySelector('[data-device-card]')"
+                        "&&!p.shadowRoot.querySelector('[data-export]');"
+                    )
+                    # Export belongs to Diagnostics; the existing native report
+                    # is requested only when the user explicitly exports it.
+                    await panel(
+                        "p.shadowRoot.querySelector('[data-tab=diagnostics]').click();"
+                        "return true;"
+                    )
+                    await ready(
+                        "return p.tab==='diagnostics' && "
+                        "!!p.shadowRoot.querySelector('[data-export]');"
+                    )
+                    assert await panel(
+                        "return (async()=>{const original=URL.createObjectURL;"
+                        "const action=p.exportDiagnostics,decode=p.decodeEngineeringReport;"
+                        "let exported,request,source;"
                         "URL.createObjectURL=blob=>{exported=blob.text();"
                         "return original.call(URL,blob);};"
+                        "p.decodeEngineeringReport=async payload=>"
+                        "(source=await decode.call(p,payload));"
+                        "p.exportDiagnostics=()=>request=action.call(p);"
                         "try{p.shadowRoot.querySelector('[data-export]').click();"
-                        "return exported.then(data=>"
-                        "JSON.stringify(JSON.parse(data))===JSON.stringify(p.engineeringExport())"
+                        "await request;if(!exported||!source)return false;"
+                        "const data=await exported;"
+                        "return JSON.stringify(JSON.parse(data))"
+                        "===JSON.stringify(p.engineeringExport(source))"
                         "&&!['local-test','http-test','test-auth'].some("
-                        "secret=>data.includes(secret)));}"
-                        "finally{URL.createObjectURL=original;}"
+                        "secret=>data.includes(secret));}"
+                        "finally{URL.createObjectURL=original;"
+                        "p.exportDiagnostics=action;p.decodeEngineeringReport=decode;}})();"
                     )
                 else:
                     assert await panel(
@@ -2570,9 +2589,8 @@ async def qualify_native_browser(
                                 "?.textContent.includes('Working…')"
                             )
                             report_expression = (
-                                "const node=p?.shadowRoot?.querySelector("
-                                "'[data-disclosure=transport] pre');"
-                                "return node?JSON.parse(node.textContent):null;"
+                                "return p?.report ? {telemetry:p.report.telemetry,"
+                                "parameter_access:p.report.parameter_access}:null;"
                             )
                             try:
                                 Peer.all_packet_timestamps = True
@@ -2626,9 +2644,12 @@ async def qualify_native_browser(
                                         "'[data-tab=engineering]').click();"
                                         "return true;"
                                     )
+                                    await panel(
+                                        "p.shadowRoot.querySelector("
+                                        "'[data-report-refresh]').click();return true;"
+                                    )
                                     await ready(
-                                        "return !!p?.shadowRoot.querySelector("
-                                        "'[data-disclosure=transport] pre');",
+                                        "return !!p?.report && p.engineeringRequest?.complete;",
                                         timeout=7,
                                     )
                                     report = await panel(report_expression)

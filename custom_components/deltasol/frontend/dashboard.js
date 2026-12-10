@@ -1124,7 +1124,7 @@ class ResolDashboard extends HTMLElement {
     const rows=this.rows();
     // Compatibility fallback for a connection without native subscriptions.
     if(!this.projectionSubscription&&!this.projectionUnavailable&&this.installations.some(installation=>installation.objects.some(asset=>asset.capabilities.some(row=>previous?.states?.[row.entity_id]!==hass.states?.[row.entity_id])))){this.load();return;}
-    if(this.editor||this.shadowRoot.activeElement?.matches("input,select,textarea")){this.updateObservationLabels();return;}
+    if(this.editingNativeValue()){this.updateObservationLabels();return;}
     if(previous?.language!==hass.language){this.render();return;}
     if(rows.some(row=>previous?.states?.[row.entity_id]!==hass.states?.[row.entity_id])){
       this.scheduleRender();
@@ -1227,7 +1227,7 @@ class ResolDashboard extends HTMLElement {
     }
     this.loaded=true;
     if(scopeChanged||reviewChanged||wasUnavailable)this.render();
-    else if(!this.editor&&!this.shadowRoot?.activeElement?.matches("input,select,textarea"))this.scheduleRender();
+    else if(!this.editingNativeValue())this.scheduleRender();
     else this.updateObservationLabels();
     if(this.tab==="engineering"&&current?.engineering&&!this.report&&!this.engineeringRequest)this.engineering();
     if(this.tab==="diagnostics"&&current?.engineering&&!this.protocolState().checked&&!this.protocolState().checking)this.protocolRefresh(true);
@@ -1976,6 +1976,10 @@ class ResolDashboard extends HTMLElement {
     const fields=Object.entries(node.dataset||{}).sort(([a],[b])=>a.localeCompare(b));
     return fields.length?JSON.stringify([node.tagName,fields]):null;
   }
+  editingNativeValue(){
+    const focused=this.shadowRoot?.activeElement;
+    return Boolean(this.editor||focused?.matches("input,select,textarea")&&!["technical-search","object-search"].includes(focused.id));
+  }
   captureInteraction(root,sameView=true){
     const focused=this.shadowRoot.activeElement;
     const inRoot=focused&&(root===this.shadowRoot||root.contains(focused));
@@ -1983,7 +1987,8 @@ class ResolDashboard extends HTMLElement {
     return {
       open:new Set(sameView?Array.from(root.querySelectorAll("[data-disclosure]")).filter(node=>node.open).map(node=>node.dataset.disclosure):[]),
       closed:new Set(sameView?Array.from(root.querySelectorAll("[data-disclosure]")).filter(node=>!node.open).map(node=>node.dataset.disclosure):[]),
-      focus:inRoot&&(sameView||navigation)?this.interactionKey(focused):null
+      focus:inRoot&&(sameView||navigation)?this.interactionKey(focused):null,
+      caret:inRoot&&sameView&&["technical-search","object-search"].includes(focused?.id)&&Number.isInteger(focused.selectionStart)?[focused.value,focused.selectionStart,focused.selectionEnd,focused.selectionDirection]:null
     };
   }
   restoreInteraction(root,snapshot){
@@ -1993,7 +1998,10 @@ class ResolDashboard extends HTMLElement {
     }
     if(!snapshot.focus)return;
     const matches=Array.from(root.querySelectorAll("button,input,select,textarea,summary")).filter(node=>this.interactionKey(node)===snapshot.focus&&!node.disabled);
-    if(matches.length===1)matches[0].focus({preventScroll:true});
+    if(matches.length===1){
+      const node=matches[0];node.focus({preventScroll:true});
+      if(snapshot.caret&&node.value===snapshot.caret[0])node.setSelectionRange?.(...snapshot.caret.slice(1));
+    }
   }
   scheduleRender(){
     // Native measurement text stays immediate, even in a hidden/throttled tab.
@@ -2243,7 +2251,7 @@ class ResolDashboard extends HTMLElement {
     const d=button.dataset;
     if(d.haMenu!==undefined){this.dispatchEvent(new CustomEvent("hass-toggle-menu",{bubbles:true,composed:true}));return;}
     if(d.inspect){this.inspect(this.row(d.inspect));return;}
-    if(d.refresh!==undefined){this.failedSubscription=null;this.subscribeProjection();this.load();if(this.tab==="engineering"&&!this.projectionUnavailable)this.engineering();}
+    if(d.refresh!==undefined){this.failedSubscription=null;this.subscribeProjection();this.load();if(this.tab==="engineering"&&!this.projectionUnavailable&&(!this.engineeringRequest||this.engineeringRequest.complete||this.engineeringRequest.failed))this.engineering();}
     else if(d.tab)this.selectTab(d.tab);
     else if(d.networkObject){this.networkSelection=this.networkSelection===d.networkObject?"":d.networkObject;this.render();}
     else if(d.openObject)this.openObject(d.openObject);
