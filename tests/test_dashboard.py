@@ -299,7 +299,11 @@ class DashboardTests(unittest.TestCase):
             unobserved_module_keys=set(),
             stale_http_keys=set(),
         )
-        relay = SimpleNamespace(data=snapshot, last_update_success=True)
+        relay = SimpleNamespace(
+            data=snapshot,
+            last_update_success=True,
+            _configuration_catalog=lambda: None,
+        )
         runtime = SimpleNamespace(coordinator=telemetry, vbus_coordinator=relay)
         telemetry.api = SimpleNamespace(product_details=details)
         inventory_summary = diagnostics.native_source_inventory

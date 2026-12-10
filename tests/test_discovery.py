@@ -5098,7 +5098,11 @@ class DiscoveryTests(unittest.TestCase):
         snapshot = replace(
             snapshot, controller=controller, changeset=profile.configuration_changeset
         )
-        relay = SimpleNamespace(data=snapshot, last_update_success=True)
+        relay = SimpleNamespace(
+            data=snapshot,
+            last_update_success=True,
+            _configuration_catalog=lambda: parsed,
+        )
         runtime = SimpleNamespace(
             coordinator=SimpleNamespace(
                 observed_inventory=inventory,
@@ -5115,6 +5119,7 @@ class DiscoveryTests(unittest.TestCase):
         self.assertEqual(
             report["groups"]["controller"]["virtual_port_inventory"], "unresolved"
         )
+        self.assertEqual(len(report["native_function_inventory"]["functions"]), 62)
         self.assertEqual(report["hardware_coverage"]["inputs"]["pending"], 0)
         self.assertEqual(report["hardware_coverage"]["outputs"]["pending"], 0)
         _, stamp = snapshot.input_roles[refused]
