@@ -2216,8 +2216,7 @@ async def qualify_native_browser(
                 # browser focus. Wait for that native lifecycle, not just
                 # the request flag; never remove a modal or override focus.
                 await panel(
-                    "find(document,'ha-more-info-dialog').closeDialog();"
-                    "return true;"
+                    "find(document,'ha-more-info-dialog').closeDialog();return true;"
                 )
                 await ready(
                     "const dialog=find(document,'ha-more-info-dialog');"
