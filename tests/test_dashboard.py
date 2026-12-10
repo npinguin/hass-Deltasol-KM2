@@ -3,6 +3,7 @@
 import ast
 import base64
 import gzip
+import hashlib
 import importlib
 import json
 import re
@@ -47,7 +48,6 @@ class DashboardTests(unittest.TestCase):
             "capability_role",
             "capability_availability",
             "inherit_object_section",
-            "project_assignments",
             "engineering_catalogue",
             "pack_engineering_report",
             "object_kind",
@@ -60,21 +60,47 @@ class DashboardTests(unittest.TestCase):
             "telemetry_evidence",
             "device_belongs_to_entry",
             "canonical_dashboard_device",
+            "dashboard_meter_device",
+            "visible_native_device",
+            "dashboard_aggregate_device",
+            "weekly_reference_sources",
+            "function_reference_sources",
+            "project_native_inventory",
+            "installation_configuration",
         }
         cls.ns = {
             "ConfigEntryState": SimpleNamespace(LOADED="loaded"),
             "DOMAIN": "deltasol",
             "CONF_DASHBOARD": "enable_dashboard",
             "CONF_ENGINEERING": "show_engineering",
+            "CONF_KEEP_CONNECTED": "keep_connected",
+            "CONF_SCAN_INTERVAL": "scan_interval",
+            "CONF_HOST": "host",
+            "CONF_PORT": "port",
+            "CONF_PASSWORD": "password",
+            "CONF_API_KEY": "api_key",
+            "CONF_VBUS_PASSWORD": "vbus_password",
+            "CONF_VBUS_COMMAND_ONLY": "vbus_command_only_test",
+            "CONF_VBUS_MAX_LOAD": "vbus_maximum_load",
+            "CONF_VBUS_PERFORMANCE": "periodic_vbus_performance_test",
+            "DEFAULT_HTTP_MINIMUM_INTERVAL": 0,
+            "communication_options": importlib.import_module(
+                f"{package.__name__}.const"
+            ).communication_options,
             "POLICY_CONTROL": "control",
             "OBSERVED_MODES": {0: "Off", 1: "Min", 2: "Auto", 3: "Max", 4: "On"},
             "HomeAssistantError": ValueError,
             "isclose": isclose,
             "is_operating_control": configuration.is_operating_control,
             "capability_device_key": configuration.capability_device_key,
+            "http_field_identity": configuration.http_field_identity,
             "Dependency": configuration.Dependency,
             "AnyDependencies": configuration.AnyDependencies,
+            "ActorReferences": configuration.ActorReferences,
+            "project_assignments": configuration.project_assignments,
+            "native_reference_sources": parameters.native_reference_sources,
             "re": re,
+            "sha256": hashlib.sha256,
             "base64": base64,
             "gzip": gzip,
             "json": json,
@@ -85,6 +111,296 @@ class DashboardTests(unittest.TestCase):
             if isinstance(node, ast.FunctionDef) and node.name in functions
         ]
         exec(compile(tree, str(PATH), "exec"), cls.ns)  # noqa: S102
+
+    def test_installation_configuration_uses_native_options_without_credentials(self):
+        project = self.ns["installation_configuration"]
+        api = SimpleNamespace(
+            dedicated_passive_stream=True, product_details={"name": "KM2"}
+        )
+        entry = SimpleNamespace(
+            options={
+                "enable_dashboard": True,
+                "show_engineering": True,
+                "vbus_maximum_load": 20,
+                "vbus_password": "not-exposed",
+                "keep_connected": False,
+            },
+            data={
+                "scan_interval": 15,
+                "password": "not-exposed",
+                "host": "gateway.local",
+                "port": 80,
+            },
+            runtime_data=SimpleNamespace(coordinator=SimpleNamespace(api=api)),
+        )
+        self.assertEqual(
+            project(entry),
+            {
+                "gateway_type": "KM2",
+                "gateway_host": "gateway.local",
+                "gateway_port": 80,
+                "http_credentials": True,
+                "vbus_credentials": True,
+                "dashboard_option": True,
+                "engineering_option": True,
+                "http_minimum": 15,
+                "vbus_maximum": 20,
+                "performance_option": True,
+                "command_only_option": False,
+            },
+        )
+        self.assertNotIn("not-exposed", repr(project(entry)))
+        entry.options.pop("vbus_password")
+        entry.data.pop("password")
+        self.assertFalse(project(entry)["vbus_credentials"])
+        self.assertFalse(project(entry)["http_credentials"])
+        api.dedicated_passive_stream = False
+        self.assertFalse(project(entry)["keep_connected_option"])
+        entry.options["vbus_maximum_load"] = 999
+        self.assertEqual(project(entry)["vbus_maximum"], 0)
+
+    def test_installed_native_slot_without_settings_is_read_only(self):
+        project = self.ns["project_native_inventory"]
+        controller = configuration.DeviceIdentity(0, 0x7112, "Controller", "gateway")
+        profile = parameters.PROFILES[0]
+        physical = SimpleNamespace(id="controller")
+        visible = {
+            ("deltasol", "vbus:" + controller.native_key): {"controller": physical}
+        }
+        functions = {
+            "Anlage_Wf1": {
+                "type": "Funktionsblock",
+                "family": "arrangement",
+                "slot": 1,
+                "number": 3,
+                "status": "configured",
+                "activity_mode": "enabled",
+            },
+            "Anlage_Wf2": {
+                "type": "Frei",
+                "family": "arrangement",
+                "slot": 2,
+                "number": None,
+                "status": "unused",
+                "activity_mode": None,
+            },
+        }
+        objects = {"controller": {"id": "controller", "category": "physical"}}
+        project(objects, functions, profile, controller, [controller], visible, False)
+        self.assertEqual(len(objects), 1)
+        project(objects, functions, profile, controller, [controller], visible, True)
+        self.assertEqual(len(objects), 2)
+        card = next(value for key, value in objects.items() if key != "controller")
+        self.assertEqual(card["native_slot"], "Anlage_Wf1")
+        self.assertEqual(card["physical_owner"], "controller")
+        self.assertEqual(card["object_number"], 3)
+        self.assertEqual(card["network_status"], "active")
+        self.assertFalse(card["rename_allowed"])
+        self.assertEqual(card["capabilities"], [])
+        project(objects, functions, profile, controller, [controller], visible, True)
+        self.assertEqual(len(objects), 2)
+        objects.pop(card["id"])
+        objects["existing"] = {
+            "id": "existing",
+            "category": "logical",
+            "physical_owner": "controller",
+            "native_slot": "Anlage_Wf1",
+            "name": "Custom name",
+            "capabilities": [{"entity_id": "number.setting"}],
+        }
+        project(objects, functions, profile, controller, [controller], visible, True)
+        self.assertEqual(len(objects), 2)
+        self.assertEqual(objects["existing"]["name"], "Custom name")
+        self.assertEqual(objects["existing"]["object_number"], 3)
+        objects["foreign"] = {
+            "id": "foreign",
+            "category": "logical",
+            "physical_owner": "different-controller",
+            "native_slot": "Anlage_Wf1",
+            "name": "Different controller",
+            "capabilities": [],
+        }
+        project(objects, functions, profile, controller, [controller], visible, True)
+        self.assertNotIn("native_function", objects["foreign"])
+        self.assertEqual(
+            objects["existing"]["native_function"], functions["Anlage_Wf1"]
+        )
+
+    def test_shared_heating_view_moves_only_permitted_existing_controls(self):
+        project = self.ns["project_native_inventory"]
+        controller = configuration.DeviceIdentity(0, 0x7112, "Controller", "gateway")
+        profile = parameters.PROFILES[0]
+        physical = SimpleNamespace(id="controller")
+        visible = {
+            ("deltasol", "vbus:" + controller.native_key): {"controller": physical}
+        }
+        root = "Heizung_RelaisPumpe1"
+        function = {
+            "type": "heating_pump",
+            "family": "heating_shared",
+            "slot": 1,
+            "number": 1,
+            "status": "configured",
+            "activity_mode": "enabled",
+        }
+        relay = {"entity_id": "select.pump", "control": True}
+        sensor = {"entity_id": "sensor.temperature", "control": False}
+        objects = {
+            "controller": {
+                "id": "controller",
+                "category": "physical",
+                "capabilities": [sensor, relay],
+            }
+        }
+        link = ("relay_assignment", root + "_Relais1_Nr", 15)
+        unrelated = ("relay_assignment", "Anlage_Wf1_Relais1_Nr", 2)
+        assignments = {"controller": {link, unrelated}}
+        # No positive registration means the existing control stays put.
+        project(
+            objects,
+            {root: {**function, "status": "unknown"}},
+            profile,
+            controller,
+            [controller],
+            visible,
+            False,
+            shared_controls={"select.pump": root},
+            relation_maps=(assignments,),
+        )
+        self.assertEqual(objects["controller"]["capabilities"], [sensor, relay])
+        project(
+            objects,
+            {root: function},
+            profile,
+            controller,
+            [controller],
+            visible,
+            False,
+            shared_controls={"select.pump": root, "select.denied": root},
+            relation_maps=(assignments,),
+        )
+        self.assertEqual(objects["controller"]["capabilities"], [sensor])
+        card = next(value for key, value in objects.items() if key != "controller")
+        self.assertEqual(card["capabilities"], [relay])
+        self.assertIs(card["capabilities"][0], relay)
+        self.assertFalse(card["rename_allowed"])
+        self.assertEqual(card["physical_owner"], "controller")
+        self.assertEqual(assignments["controller"], {unrelated})
+        self.assertEqual(assignments[card["id"]], {link})
+
+    def test_solar_instance_reuses_existing_dedicated_object(self):
+        project = self.ns["project_native_inventory"]
+        controller = configuration.DeviceIdentity(0, 0x7112, "Controller", "gateway")
+        profile = parameters.PROFILES[0]
+        physical = SimpleNamespace(id="controller")
+        visible = {
+            ("deltasol", "vbus:" + controller.native_key): {"controller": physical}
+        }
+        objects = {
+            "controller": {"id": "controller", "category": "physical"},
+            "bypass": {
+                "id": "bypass",
+                "category": "logical",
+                "physical_owner": "controller",
+                "native_slot": "Solar_Wf2_Bypass",
+                "name": "Custom bypass",
+                "capabilities": [],
+            },
+        }
+        functions = {
+            "Solar_Wf4": {
+                "slot": 4,
+                "family": "solar_optional",
+                "type": "Bypass",
+                "status": "configured",
+                "number": 2,
+                "native_alias": "Solar_Wf2_Bypass",
+                "activity_mode": "enabled",
+            }
+        }
+        project(objects, functions, profile, controller, [controller], visible, True)
+        self.assertEqual(set(objects), {"controller", "bypass"})
+        self.assertEqual(objects["bypass"]["name"], "Custom bypass")
+        self.assertEqual(objects["bypass"]["native_slot"], "Solar_Wf4")
+        self.assertEqual(objects["bypass"]["object_number"], 2)
+
+    def test_weekly_inventory_reuses_exact_registry_identity(self):
+        project = self.ns["project_native_inventory"]
+        controller = configuration.DeviceIdentity(0, 0x7112, "Controller", "gateway")
+        profile = parameters.PROFILES[0]
+        physical = SimpleNamespace(id="controller")
+        weekly = SimpleNamespace(id="week")
+        visible = {
+            ("deltasol", "vbus:" + controller.native_key): {"controller": physical},
+            ("deltasol", "gateway_00_7112_weekly_1"): {"week": weekly},
+        }
+        objects = {
+            "controller": {"id": "controller", "category": "physical"},
+            "week": {
+                "id": "week",
+                "category": "logical",
+                "physical_owner": "controller",
+                "name": "Custom week",
+                "object_kind": "weekly_program",
+                "capabilities": [],
+            },
+        }
+        functions = {
+            "Wsu1": {
+                "slot": 1,
+                "family": "weekly",
+                "type": "weekly_program",
+                "status": "configured",
+                "number": 1,
+                "activity_mode": None,
+                "initialized": True,
+            }
+        }
+        project(objects, functions, profile, controller, [controller], visible, True)
+        self.assertEqual(set(objects), {"controller", "week"})
+        self.assertEqual(objects["week"]["name"], "Custom week")
+        self.assertEqual(objects["week"]["native_slot"], "Wsu1")
+        self.assertEqual(objects["week"]["object_kind"], "weekly_program")
+        objects.pop("week")
+        project(objects, functions, profile, controller, [controller], visible, True)
+        read_only = next(asset for key, asset in objects.items() if key != "controller")
+        self.assertFalse(read_only["rename_allowed"])
+        self.assertEqual(read_only["capabilities"], [])
+        self.assertEqual(read_only["object_kind"], "weekly_program")
+
+    def test_native_type_and_activity_override_historical_property_hints(self):
+        status = self.ns["network_object_status"]
+
+        def asset(native):
+            return {
+                "category": "logical",
+                "_activity": {"active"},
+                "capabilities": [],
+                "native_function": native,
+            }
+
+        self.assertEqual(status(asset({"status": "unused"}), True, True), "inactive")
+        for mode, expected in (
+            ("disabled", "inactive"),
+            ("enabled", "active"),
+            ("switch_controlled", "active"),
+        ):
+            self.assertEqual(
+                status(
+                    asset({"status": "configured", "activity_mode": mode}),
+                    True,
+                    True,
+                ),
+                expected,
+            )
+        self.assertEqual(
+            status(
+                asset({"status": "configured", "activity_mode": "enabled"}),
+                True,
+                False,
+            ),
+            "unavailable",
+        )
 
     def test_native_activity_reuses_positive_slot_contract(self):
         activity = self.ns["network_activity"]
@@ -202,7 +518,11 @@ class DashboardTests(unittest.TestCase):
             unobserved_module_keys=set(),
             stale_http_keys=set(),
         )
-        relay = SimpleNamespace(data=snapshot, last_update_success=True)
+        relay = SimpleNamespace(
+            data=snapshot,
+            last_update_success=True,
+            _configuration_catalog=lambda: None,
+        )
         runtime = SimpleNamespace(coordinator=telemetry, vbus_coordinator=relay)
         telemetry.api = SimpleNamespace(product_details=details)
         inventory_summary = diagnostics.native_source_inventory
@@ -594,6 +914,239 @@ class DashboardTests(unittest.TestCase):
             old,
         )
 
+    def test_native_sensor_references_link_only_exact_measurement_and_visible_owner(
+        self,
+    ):
+        project = self.ns["native_reference_sources"]
+        controller = configuration.DeviceIdentity(0, 0x7112, "Controller", "gateway")
+        profile = parameters.PROFILES[0]
+        snapshot = SimpleNamespace(
+            profile=profile,
+            controller=controller,
+            changeset=0x2734DABC,
+            input_catalog_status="catalog_verified",
+            input_layout={
+                "Sensor_Regler_S13_Wert_C": (
+                    "controller/S13",
+                    429,
+                    ("controller", "input/S9"),
+                    None,
+                    None,
+                ),
+                "Sensor_Modul1_S1_Wert_C": (
+                    "M1/S1",
+                    920,
+                    ("M1", "input/S1"),
+                    None,
+                    None,
+                ),
+            },
+        )
+        catalog = SimpleNamespace(
+            matches=lambda *_: True,
+            by_name={
+                "temperature": SimpleNamespace(metadata={"type_chain": ["SensorNr"]}),
+                "flow": SimpleNamespace(
+                    metadata={"type_chain": ["SensorVolumenstromNr"]}
+                ),
+                "switch": SimpleNamespace(
+                    metadata={"type_chain": ["SensorSchalterNr"]}
+                ),
+            },
+        )
+        observations = (
+            ("sensor_reference", "temperature", 22),
+            ("sensor_reference", "flow", 13),
+            ("sensor_reference", "switch", 13),
+            ("sensor_reference", "temperature", 52),
+            ("analog_assignment", "actor", 1),
+            ("output_reference", "encoded", 0x128),
+        )
+        sources = {
+            "gateway/00/6651/input/S1/temperature": {("module", "sensor.temp")},
+            "gateway/00/7112/input/S9/flow": {("controller", "sensor.flow")},
+            "gateway/00/7112/output/A/signal": {("controller", "sensor.pwm")},
+        }
+        result = project(observations, snapshot, catalog, sources)
+        self.assertEqual(result[observations[0]]["source_entity"], "sensor.temp")
+        self.assertEqual(result[observations[1]]["source_entity"], "sensor.flow")
+        self.assertNotIn("source_entity", result[observations[2]])
+        self.assertEqual(result[observations[3]], {"source_slot": "virtual/Hk1"})
+        self.assertEqual(result[observations[4]]["source_entity"], "sensor.pwm")
+        self.assertEqual(result[observations[5]], {"source_slot": "virtual/R1"})
+        relay = ("relay_dependency", "relay", 15)
+        relay_source = "gateway/00/6651/output/R1/actual_speed"
+        sources[relay_source] = {("module", "sensor.speed")}
+        linked = project((relay,), snapshot, catalog, sources)
+        self.assertEqual(linked[relay]["source_entity"], "sensor.speed")
+        self.assertEqual(linked[relay]["source_port"], "output/R1")
+        sources["gateway/00/6651/input/S1/temperature"].add(("other", "sensor.alias"))
+        self.assertNotIn(
+            "source_object",
+            project(observations, snapshot, catalog, sources)[observations[0]],
+        )
+        self.assertNotIn(
+            "source_object",
+            project(observations, snapshot, catalog, {})[observations[1]],
+        )
+        self.assertEqual(project(observations, snapshot, None, sources), {})
+
+    def test_shared_function_mask_links_all_unique_controller_local_targets(self):
+        project = self.ns["function_reference_sources"]
+        relation = ("function_reference", "mask", 5)
+        asset = {"id": "owner", "physical_owner": "controller"}
+        targets = [
+            {
+                "id": f"target{n}",
+                "physical_owner": "controller",
+                "native_slot": f"Anlage_Wf{n}",
+                "native_function": {"status": "configured"},
+            }
+            for n in (4, 9)
+        ]
+        evidence = {relation: {"source_slots": ["Anlage_Wf4", "Anlage_Wf9"]}}
+        result = project(asset, targets, (relation,), evidence)
+        self.assertEqual(result[relation]["source_objects"], ["target4", "target9"])
+        (row,) = self.ns["project_assignments"](
+            (relation,), {}, True, reference_sources=result
+        )
+        self.assertEqual(row["resolution"], "linked")
+        self.assertEqual(row["source_objects"], ["target4", "target9"])
+        for invalid in (
+            targets[:1],
+            [targets[0], {**targets[1], "physical_owner": "other"}],
+            [*targets, {**targets[1], "id": "duplicate"}],
+        ):
+            self.assertEqual(project(asset, invalid, (relation,), evidence), {})
+
+    def test_weekly_reference_source_is_controller_local_and_readable(self):
+        project = self.ns["weekly_reference_sources"]
+        relation = ("weekly_reference", "native_timer", 2)
+        asset = {"physical_owner": "controller"}
+        program = {
+            "id": "weekly",
+            "physical_owner": "controller",
+            "object_kind": "weekly_program",
+            "object_number": 2,
+            "capabilities": [{"schedule": True, "availability": "available"}],
+        }
+        other = {**program, "physical_owner": "other", "id": "other_weekly"}
+        self.assertEqual(
+            project(asset, [program, other], (relation,)),
+            {relation: {"source_object": "weekly"}},
+        )
+        self.assertEqual(project(asset, [other], (relation,)), {})
+        self.assertEqual(
+            project(asset, [program, {**program, "id": "duplicate"}], (relation,)),
+            {},
+        )
+        self.assertEqual(
+            project(asset, [{**program, "capabilities": []}], (relation,)), {}
+        )
+        read_only = {
+            **program,
+            "capabilities": [],
+            "native_function": {
+                "family": "weekly",
+                "status": "configured",
+                "initialized": True,
+                "number": 2,
+            },
+        }
+        self.assertEqual(
+            project(asset, [read_only], (relation,)),
+            {relation: {"source_object": "weekly"}},
+        )
+        for changes in ({"initialized": False}, {"status": "unused"}, {"number": 3}):
+            self.assertEqual(
+                project(
+                    asset,
+                    [
+                        {
+                            **read_only,
+                            "native_function": {
+                                **read_only["native_function"],
+                                **changes,
+                            },
+                        }
+                    ],
+                    (relation,),
+                ),
+                {},
+            )
+        self.assertEqual(project({"physical_owner": None}, [program], (relation,)), {})
+
+    def test_aggregate_packet_does_not_create_an_unobserved_module(self):
+        project = self.ns["dashboard_aggregate_device"]
+        controller = configuration.DeviceIdentity(0, 0x7112, "Controller", "gateway")
+        module = configuration.DeviceIdentity(0, 0x6652, "EM2", "gateway")
+        endpoint = SimpleNamespace(
+            product_details={"serial": "gateway"}, bus_src="Modules", unit="°C"
+        )
+        routes = [("00_0010_7113_10_0100__012_2_0", endpoint, None)]
+        device = SimpleNamespace(id="controller")
+        targets = {("deltasol", "gateway_Controller"): {"controller": device}}
+        profile = parameters.PROFILES[0]
+        self.assertIs(
+            project(routes, profile, controller, (controller,), targets), device
+        )
+        self.assertIsNone(
+            project(routes, profile, controller, (controller, module), targets)
+        )
+        self.assertIsNone(project(routes, profile, controller, (controller,), {}))
+
+    def test_hqm_projection_keeps_controller_identity_and_requires_unique_owner(self):
+        from dataclasses import replace
+
+        project = self.ns["dashboard_meter_device"]
+        setting = bx_plus.BX_PLUS_HQM_SETTINGS[0]
+        activity = replace(setting, owner_address=None)
+        controller = configuration.DeviceIdentity(0, 0x7112, "Controller", "gateway")
+        meter = configuration.DeviceIdentity(0, 0x7131, "HQM", "gateway")
+        other = configuration.DeviceIdentity(1, 0x7131, "Other HQM", "gateway")
+        physical = SimpleNamespace(id="controller")
+        logical = SimpleNamespace(id="meter")
+        duplicate = SimpleNamespace(id="duplicate")
+        profile = SimpleNamespace(address=0x7112, settings=(setting, activity))
+        binding = SimpleNamespace(controller=controller, device=controller)
+        key = ("deltasol", "vbus:gateway/00/7131")
+        legacy = ("deltasol", "gateway_HQM")
+        targets = {
+            ("deltasol", "vbus:gateway/00/7112"): {"controller": physical},
+            key: {"meter": logical},
+            legacy: {"meter": logical},
+        }
+        self.assertIs(
+            project(activity, binding, profile, (controller, meter), targets),
+            logical,
+        )
+        self.assertIs(binding.device, controller)
+        self.assertIsNone(project(activity, binding, profile, (controller,), targets))
+        self.assertIsNone(project(activity, binding, profile, (other,), targets))
+        self.assertIsNone(project(activity, binding, profile, (meter,), {}))
+        self.assertIsNone(
+            project(
+                activity,
+                binding,
+                profile,
+                (meter,),
+                {**targets, legacy: {"duplicate": duplicate}},
+            )
+        )
+        counter = replace(
+            activity,
+            installed_by=configuration.Dependency(
+                setting.installed_by.name, setting.installed_by.index, (2,)
+            ),
+        )
+        self.assertIsNone(project(counter, binding, profile, (meter,), targets))
+        # A retained meter-owned property stays on its original visible device.
+        meter_binding = SimpleNamespace(controller=controller, device=meter)
+        self.assertIs(
+            project(setting, meter_binding, profile, (), targets),
+            logical,
+        )
+
     def test_opt_in_and_admin_are_independent(self):
         entry = SimpleNamespace(
             domain="deltasol",
@@ -907,12 +1460,17 @@ class DashboardTests(unittest.TestCase):
             ("sensor_reference", "conflict", 5),
         ]
         rows = project(observations, {15: ("module", 1)}, False)
-        self.assertEqual(len(rows), 2)
-        self.assertEqual(rows[0]["source_object"], "module")
-        self.assertEqual(rows[0]["source_output_number"], 1)
-        self.assertNotIn("parameter", rows[0])
-        self.assertEqual(rows[1]["resolution"], "native_reference_only")
-        self.assertIsNone(rows[1]["source_object"])
+        self.assertEqual(len(rows), 3)
+        linked, conflict, sensor = rows
+        self.assertEqual(linked["source_object"], "module")
+        self.assertEqual(linked["source_output_number"], 1)
+        self.assertNotIn("parameter", linked)
+        self.assertEqual(conflict["resolution"], "ambiguous")
+        self.assertEqual(conflict["candidate_numbers"], [4, 5])
+        self.assertIsNone(conflict["number"])
+        self.assertIsNone(conflict["source_object"])
+        self.assertEqual(sensor["resolution"], "native_reference_only")
+        self.assertIsNone(sensor["source_object"])
         self.assertEqual(project(observations, {}, True)[0]["parameter"], "actor")
         retained = [("relay_assignment", "actor", 15), ("sensor_reference", "old", 2)]
         historical = project((), {15: ("module", 1)}, False, retained)
@@ -920,6 +1478,112 @@ class DashboardTests(unittest.TestCase):
         self.assertTrue(all(row["source_object"] is None for row in historical))
         latest = project(observations, {15: ("module", 1)}, False, retained)
         self.assertEqual(latest[0]["resolution"], "linked")
+
+    def test_stored_reference_is_not_a_live_link_or_a_command(self):
+        project = self.ns["project_assignments"]
+        sensor = ("sensor_reference", "Anlage_Wf1_Sensor1_Nr", 3)
+        weekly = ("weekly_reference", "Anlage_Wf1_SchaltuhrNr", 0)
+        source = {"source_object": "controller", "source_entity": "sensor.source"}
+        rows = project(
+            (), {}, True, reference_sources={sensor: source}, stored=(sensor, weekly)
+        )
+        self.assertEqual(rows[0]["resolution"], "stored_reference")
+        self.assertIsNone(rows[0]["source_object"])
+        self.assertEqual(rows[1]["resolution"], "unassigned")
+        self.assertIsNone(rows[1]["source_object"])
+        (actor,) = project(
+            (), {}, True, stored=(("actor_reference", "Anlage_Wf1_Aktor1_Nr", 0),)
+        )
+        (resolved_actor,) = project(
+            (("relay_assignment", "Anlage_Wf1_Aktor1_Nr", 15),),
+            {15: ("module", 1)},
+            True,
+            stored=(("actor_reference", "Anlage_Wf1_Aktor1_Nr", 4),),
+        )
+        self.assertEqual(resolved_actor["kind"], "relay_assignment")
+        self.assertEqual(resolved_actor["source_object"], "module")
+        conflict = project(
+            (("relay_assignment", "Anlage_Wf1_Aktor1_Nr", 15),),
+            {15: ("module", 1)},
+            True,
+            stored=(("actor_reference", "Anlage_Wf1_Aktor1_Nr", 0),),
+        )
+        self.assertEqual({row["number"] for row in conflict}, {0, 15})
+        self.assertTrue(all(row["resolution"] == "ambiguous" for row in conflict))
+        self.assertTrue(all(row["source_object"] is None for row in conflict))
+        self.assertEqual(actor["resolution"], "unassigned")
+        self.assertIsNone(actor["source_object"])
+        (unresolved,) = project(
+            (),
+            {},
+            True,
+            stored=(("sensor_reference", sensor[1], None),),
+            reference_quality={sensor[1]: "read_refused"},
+        )
+        self.assertEqual(unresolved["reference_quality"], "read_refused")
+        (resident,) = project(
+            (),
+            {},
+            False,
+            stored=(("sensor_reference", sensor[1], None),),
+            reference_quality={sensor[1]: "read_refused"},
+        )
+        self.assertNotIn("reference_quality", resident)
+        self.assertNotIn("parameter", resident)
+        (zero,) = project((), {}, True, stored=(("sensor_reference", sensor[1], 0),))
+        self.assertEqual(zero["resolution"], "unassigned")
+        self.assertIsNone(zero["source_object"])
+        self.assertEqual(unresolved["resolution"], "unresolved")
+        self.assertIsNone(unresolved["number"])
+        self.assertIsNone(unresolved["source_object"])
+        (confirmed,) = project(
+            (sensor,), {}, True, reference_sources={sensor: source}, stored=(sensor,)
+        )
+        self.assertEqual(confirmed["resolution"], "linked")
+        self.assertEqual(confirmed["source_object"], "controller")
+        (conflict,) = project(
+            (sensor,),
+            {},
+            True,
+            reference_sources={sensor: source},
+            stored=(("sensor_reference", sensor[1], 4),),
+        )
+        self.assertEqual(conflict["resolution"], "ambiguous")
+        self.assertIsNone(conflict["source_object"])
+
+    def test_conflicting_relay_references_never_link_and_recover_on_unique_read(self):
+        project = self.ns["project_assignments"]
+        sources = {15: ("module", 1), 16: ("module", 2)}
+        conflict = [("relay_assignment", "actor", n) for n in (15, 16)]
+        (row,) = project(conflict, sources, True)
+        self.assertEqual(row["resolution"], "ambiguous")
+        self.assertEqual(row["candidate_numbers"], [15, 16])
+        self.assertIsNone(row["source_object"])
+        self.assertIsNone(row["source_output_number"])
+        (historical,) = project((), sources, True, conflict)
+        self.assertEqual(historical["resolution"], "last_known")
+        self.assertEqual(historical["candidate_numbers"], [15, 16])
+        self.assertIsNone(historical["source_object"])
+        (recovered,) = project(conflict[:1], sources, True, conflict)
+        self.assertEqual(recovered["resolution"], "linked")
+        self.assertEqual(recovered["source_object"], "module")
+        self.assertNotIn("candidate_numbers", recovered)
+        (different_source,) = project(
+            conflict[:1],
+            sources,
+            True,
+            reference_sources={
+                conflict[0]: {
+                    "source_object": "other",
+                    "source_entity": "sensor.speed",
+                    "source_slot": "M1/R1",
+                }
+            },
+        )
+        self.assertEqual(different_source["resolution"], "ambiguous")
+        self.assertIsNone(different_source["source_object"])
+        self.assertNotIn("source_entity", different_source)
+        self.assertEqual(different_source["source_slot"], "M1/R1")
 
     def test_reference_inventory_redacts_sensitive_aliases_and_never_grants_access(
         self,

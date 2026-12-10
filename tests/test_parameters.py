@@ -3612,7 +3612,14 @@ class ParameterTests(unittest.TestCase):
         # One real existing program, with actual grant reads counted. Once
         # detached, only its selector rotates; a new link restores the same
         # capability and does not rely on its historical packed value.
-        profile = replace(prior.profile, settings=(), weekly_owners=(owner,))
+        # This narrow legacy journey deliberately isolates the owner selector.
+        # Full allocation discovery has its own independent inventory cases.
+        profile = replace(
+            prior.profile,
+            settings=(),
+            weekly_owners=(owner,),
+            additional_function_inventory=None,
+        )
         isolated = replace(
             prior,
             profile=profile,
@@ -13536,17 +13543,933 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
         operation.assert_called_once()
 
 
+class NativeFunctionInventoryTests(unittest.TestCase):
+    def test_topology_and_weekly_allocation_without_editable_settings(self):
+        from dataclasses import replace
+
+        catalog = importlib.import_module(f"{PACKAGE}.catalog")
+        config = parameters_configuration
+        source = catalog.source_for(0x7112, 0x2734DABC)
+        values = {
+            "Solar_SystemId": (3416, 20201),
+            "Solar_Kol1_Sensor1_Nr": (3536, 0),
+            "Solar_Kol2_Sensor1_Nr": (3550, 3),
+            "Solar_Kol3_Sensor1_Nr": (3564, 4),
+            "Solar_Sp1_Sensor1_Nr": (3576, 2),
+            "Solar_Sp1_Aktiviert_Modus": (3604, 0),
+            "Wsu1_Belegt": (18414, 1),
+            "Wsu1_Schaltuhr_Woche_Initialisiert": (18418, 0),
+            "Wsu2_Belegt": (18427, 0),
+            "Wsu2_Schaltuhr_Woche_Initialisiert": (18431, 1),
+        }
+        definitions = tuple(
+            catalog.Definition(
+                name,
+                index,
+                "unspecified",
+                "Number",
+                {"type_chain": ["Number"], "rpt_storage": "preferences"},
+            )
+            for name, (index, _) in values.items()
+        )
+        vendor = catalog.Catalog(source.digest, definitions, source)
+        profile = replace(parameters.PROFILES[0], settings=(), weekly_owners=())
+        controller = config.DeviceIdentity(0, 0x7112, "Controller", "gateway")
+        layout = dict(parameters.selector_layout(profile, (), vendor))
+        self.assertEqual(layout, {name: index for name, (index, _) in values.items()})
+        hints = {
+            name: parameters.ParameterObservation(index, raw, "read")
+            for name, (index, raw) in values.items()
+        }
+        snapshot = parameters.RelayDiscovery(
+            profile,
+            {},
+            {},
+            controller=controller,
+            changeset=0x2734DABC,
+            selector_hints=hints,
+            selector_total=len(layout),
+        )
+        functions = snapshot.native_functions(vendor)
+        self.assertEqual(functions["Solar_Kol1"]["status"], "configured")
+        self.assertEqual(functions["Solar_Kol1"]["primary_reference"], 0)
+        self.assertEqual(functions["Solar_Kol3"]["status"], "unused")
+        self.assertEqual(functions["Solar_Sp1"]["activity_mode"], "disabled")
+        self.assertEqual(functions["Wsu1"]["status"], "configured")
+        self.assertFalse(functions["Wsu1"]["initialized"])
+        self.assertEqual(functions["Wsu2"]["status"], "unused")
+        self.assertIsNone(functions["Wsu2"]["initialized"])
+        self.assertNotIn("Wsu0", functions)
+        references = snapshot.native_reference_observations(vendor, functions)
+        self.assertIn(
+            ("sensor_reference", "Solar_Kol1_Sensor1_Nr", 0),
+            references["Solar_Kol1"],
+        )
+        verified = snapshot.native_verified_references(vendor, functions, references)
+        self.assertNotIn("Solar_Kol1", verified)
+        self.assertEqual(
+            verified["Solar_Kol2"], {("sensor_reference", "Solar_Kol2_Sensor1_Nr", 3)}
+        )
+        unknown = replace(
+            snapshot,
+            cached_selectors=frozenset({"Solar_SystemId", "Wsu1_Belegt"}),
+        ).native_functions(vendor)
+        self.assertEqual(unknown["Solar_Kol1"]["status"], "unknown")
+        self.assertEqual(unknown["Wsu1"]["status"], "unknown")
+        self.assertIsNone(unknown["Wsu1"]["initialized"])
+        empty = replace(
+            snapshot,
+            selector_hints={
+                **hints,
+                "Solar_SystemId": parameters.ParameterObservation(3416, 1, "read"),
+            },
+        ).native_functions(vendor)
+        self.assertEqual(empty["Solar_Kol1"]["status"], "unused")
+        self.assertEqual(empty["Solar_Sp1"]["status"], "unused")
+
+        # A newly configured object must not inherit a previously read
+        # sensor assignment, store mode or weekly initialization.
+        old_hints = {
+            **hints,
+            "Solar_SystemId": parameters.ParameterObservation(3416, 1, "read"),
+        }
+        fresh = {
+            "Solar_SystemId": parameters.ParameterObservation(3416, 20201, "read"),
+            "Wsu2_Belegt": parameters.ParameterObservation(18427, 1, "read"),
+            "Solar_Kol1_Sensor1_Nr": hints["Solar_Kol1_Sensor1_Nr"],
+        }
+        cached = parameters.invalidate_native_function_context(
+            vendor, old_hints, fresh, frozenset(), profile=profile
+        )
+        self.assertIn("Solar_Kol2_Sensor1_Nr", cached)
+        self.assertIn("Solar_Sp1_Aktiviert_Modus", cached)
+        self.assertIn("Wsu2_Schaltuhr_Woche_Initialisiert", cached)
+        self.assertNotIn("Wsu1_Schaltuhr_Woche_Initialisiert", cached)
+        self.assertNotIn("Solar_Kol1_Sensor1_Nr", cached)
+        reconfigured = replace(
+            snapshot,
+            selector_hints={**old_hints, **fresh},
+            cached_selectors=cached,
+        )
+        functions = reconfigured.native_functions(vendor)
+        self.assertEqual(functions["Solar_Kol1"]["primary_reference"], 0)
+        self.assertIsNone(functions["Solar_Kol2"]["primary_reference"])
+        self.assertIsNone(functions["Solar_Sp1"]["activity_mode"])
+        self.assertEqual(functions["Wsu2"]["status"], "configured")
+        self.assertIsNone(functions["Wsu2"]["initialized"])
+        references = reconfigured.native_reference_observations(vendor, functions)
+        verified = reconfigured.native_verified_references(
+            vendor, functions, references
+        )
+        self.assertNotIn("Solar_Kol2", verified)
+
+        reread = {
+            "Solar_Kol2_Sensor1_Nr": parameters.ParameterObservation(3550, 4, "read"),
+            "Wsu2_Schaltuhr_Woche_Initialisiert": parameters.ParameterObservation(
+                18431, 0, "read"
+            ),
+        }
+        recovered = replace(
+            reconfigured,
+            selector_hints={**reconfigured.selector_hints, **reread},
+            cached_selectors=parameters.invalidate_native_function_context(
+                vendor, reconfigured.selector_hints, reread, cached, profile=profile
+            ),
+        )
+        functions = recovered.native_functions(vendor)
+        self.assertEqual(functions["Solar_Kol2"]["primary_reference"], 4)
+        self.assertFalse(functions["Wsu2"]["initialized"])
+        references = recovered.native_reference_observations(vendor, functions)
+        self.assertEqual(
+            recovered.native_verified_references(vendor, functions, references)[
+                "Solar_Kol2"
+            ],
+            {("sensor_reference", "Solar_Kol2_Sensor1_Nr", 4)},
+        )
+
+    def test_solar_instance_uses_native_number_not_registration_position(self):
+        from dataclasses import replace
+
+        catalog = importlib.import_module(f"{PACKAGE}.catalog")
+        config = parameters_configuration
+        source = catalog.source_for(0x7112, 0x2734DABC)
+        root = "Solar_Wf4"
+        alias = "Solar_Wf2_Bypass"
+        other = "Solar_Wf4_ExtWT_Sensor1_Nr"
+        definitions = (
+            catalog.Definition(
+                root + "_Type",
+                4769,
+                "unspecified",
+                "Solar_WfX_Type",
+                {
+                    "type_chain": ["Solar_WfX_Type"],
+                    "rpt_storage": "preferences",
+                    "value_text": [{"id": "Frei"}, {"id": "Bypass"}],
+                },
+            ),
+            catalog.Definition(
+                root + "_Nr",
+                4770,
+                "unspecified",
+                "Number",
+                {"type_chain": ["Number"], "rpt_storage": "preferences"},
+            ),
+            catalog.Definition(
+                alias + "_Sensor1_Nr",
+                3927,
+                "unspecified",
+                "SensorNr",
+                {"type_chain": ["SensorNr"], "rpt_storage": "preferences"},
+            ),
+            catalog.Definition(
+                other,
+                4241,
+                "unspecified",
+                "SensorNr",
+                {"type_chain": ["SensorNr"], "rpt_storage": "preferences"},
+            ),
+            catalog.Definition(
+                alias + "_Aktiviert_Modus",
+                3919,
+                "unspecified",
+                "ActivityMode",
+                {"type_chain": ["ActivityMode"], "rpt_storage": "preferences"},
+            ),
+        )
+        vendor = catalog.Catalog(source.digest, definitions, source)
+        profile = replace(parameters.PROFILES[0], settings=(), weekly_owners=())
+        controller = config.DeviceIdentity(0, 0x7112, "Controller", "gateway")
+        hints = {
+            definition.name: parameters.ParameterObservation(
+                definition.index, value, "read"
+            )
+            for definition, value in zip(definitions, (1, 2, 4, 8, 2), strict=True)
+        }
+        layout = parameters.selector_layout(profile, (), vendor)
+        self.assertEqual(
+            parameters.reference_selector_layout(
+                layout, vendor, hints, profile=profile
+            ),
+            [
+                *layout,
+                (alias + "_Aktiviert_Modus", 3919),
+                (alias + "_Sensor1_Nr", 3927),
+            ],
+        )
+        snapshot = parameters.RelayDiscovery(
+            profile,
+            {},
+            {},
+            controller=controller,
+            changeset=0x2734DABC,
+            selector_hints=hints,
+            selector_total=len(hints),
+        )
+        functions = snapshot.native_functions(vendor)
+        self.assertEqual(functions[root]["native_alias"], alias)
+        self.assertEqual(functions[root]["activity_mode"], "switch_controlled")
+        historical = replace(
+            snapshot, cached_selectors=frozenset({alias + "_Aktiviert_Modus"})
+        ).native_functions(vendor)
+        self.assertIsNone(historical[root]["activity_mode"])
+        self.assertEqual(
+            snapshot.native_reference_observations(vendor, functions),
+            {root: {("sensor_reference", alias + "_Sensor1_Nr", 4)}},
+        )
+        fresh = {root + "_Nr": parameters.ParameterObservation(4770, 1, "read")}
+        invalidated = parameters.invalidate_native_function_context(
+            vendor, hints, fresh, frozenset(), profile=profile
+        )
+        self.assertIn(alias + "_Sensor1_Nr", invalidated)
+        self.assertNotIn(other, invalidated)
+
+    def test_dedicated_solar_aliases_cover_exact_instance_limits(self):
+        for kind, limit in (
+            ("Roehrenkollektor", 3),
+            ("Bypass", 3),
+            ("CsBypass", 1),
+            ("Frostschutz", 3),
+            ("ExtWT", 5),
+            ("Zieltemperatur", 1),
+            ("Bereitschaft", 1),
+            ("DrainBack", 1),
+        ):
+            for number in range(1, limit + 1):
+                self.assertEqual(
+                    bx_plus.bx_plus_function_alias("solar_optional", kind, number),
+                    f"Solar_Wf{number}_{kind}",
+                )
+            for number in (None, 0, limit + 1):
+                self.assertIsNone(
+                    bx_plus.bx_plus_function_alias("solar_optional", kind, number)
+                )
+            self.assertIsNone(bx_plus.bx_plus_function_alias("arrangement", kind, 1))
+
+    def test_inventory_without_settings_and_cached_or_mismatched_selectors(self):
+        from dataclasses import replace
+
+        catalog = importlib.import_module(f"{PACKAGE}.catalog")
+        config = parameters_configuration
+        root = "Anlage_Wf7"
+        source = catalog.source_for(0x7112, 0x2734DABC)
+        definitions = (
+            catalog.Definition(
+                root + "_Type",
+                8065,
+                "unspecified",
+                "Anlage_WfX_Type",
+                {
+                    "type_chain": ["Anlage_WfX_Type"],
+                    "rpt_storage": "preferences",
+                    "value_text": [
+                        {"id": "Frei"},
+                        {"id": "Parallelrelais"},
+                        {"id": "Mischer"},
+                        {"id": "Boilerladung"},
+                        {"id": "Fehlerrelais"},
+                        {"id": "Waermeaustausch"},
+                        {"id": "Feststoffkessel"},
+                        {"id": "ZirkulationDeprecated"},
+                        {"id": "Ruecklaufanhebung"},
+                        {"id": "Funktionsblock"},
+                    ],
+                },
+            ),
+            catalog.Definition(
+                root + "_Nr",
+                8066,
+                "unspecified",
+                "Number",
+                {"type_chain": ["Number"], "rpt_storage": "preferences"},
+            ),
+            catalog.Definition(
+                root + "_Aktiviert_Modus",
+                8072,
+                "unspecified",
+                "ActivityMode",
+                {"type_chain": ["ActivityMode"], "rpt_storage": "preferences"},
+            ),
+        )
+        vendor = catalog.Catalog(source.digest, definitions, source)
+        profile = replace(parameters.PROFILES[0], settings=(), weekly_owners=())
+        controller = config.DeviceIdentity(0, 0x7112, "Controller", "gateway")
+        layout = parameters.selector_layout(profile, (), vendor)
+        self.assertEqual(layout, [(d.name, d.index) for d in definitions])
+        hints = {
+            d.name: parameters.ParameterObservation(d.index, raw, "read")
+            for d, raw in zip(definitions, (9, 4, 2), strict=True)
+        }
+        snapshot = parameters.RelayDiscovery(
+            profile,
+            {},
+            {},
+            controller=controller,
+            changeset=0x2734DABC,
+            selector_hints=hints,
+            selector_total=len(layout),
+        )
+        expected = {
+            "slot": 7,
+            "family": "arrangement",
+            "type": "Funktionsblock",
+            "type_index": 8065,
+            "type_value": 9,
+            "status": "configured",
+            "number": 4,
+            "activity_mode": "switch_controlled",
+        }
+        self.assertEqual(snapshot.native_functions(vendor), {root: expected})
+        cached = replace(
+            snapshot, cached_selectors=frozenset({root + "_Type"})
+        ).native_functions(vendor)[root]
+        self.assertEqual(cached["status"], "unknown")
+        self.assertIsNone(cached["activity_mode"])
+        self.assertIsNone(cached["number"])
+        for value, index, state, status in (
+            (0, 8065, "read", "unused"),
+            (9, 8064, "read", "unknown"),
+            (None, 8065, "read_refused", "unknown"),
+            (99, 8065, "read", "unknown"),
+        ):
+            with self.subTest(value=value, index=index, state=state):
+                item = replace(
+                    snapshot,
+                    selector_hints={
+                        **hints,
+                        root + "_Type": parameters.ParameterObservation(
+                            index, value, state
+                        ),
+                    },
+                ).native_functions(vendor)[root]
+                self.assertEqual(item["status"], status)
+                self.assertIsNone(item["activity_mode"])
+                self.assertIsNone(item["number"])
+        self.assertEqual(replace(snapshot, changeset=0).native_functions(vendor), {})
+        changed = {root + "_Type": parameters.ParameterObservation(8065, 1, "read")}
+        cached = parameters.invalidate_native_function_context(
+            vendor, hints, changed, frozenset()
+        )
+        self.assertEqual(cached, {root + "_Nr", root + "_Aktiviert_Modus"})
+        current = replace(
+            snapshot,
+            selector_hints={**hints, **changed},
+            cached_selectors=cached,
+        ).native_functions(vendor)[root]
+        self.assertEqual(current["type"], "Parallelrelais")
+        self.assertIsNone(current["number"])
+        self.assertIsNone(current["activity_mode"])
+        changed[root + "_Nr"] = parameters.ParameterObservation(8066, 2, "read")
+        self.assertEqual(
+            parameters.invalidate_native_function_context(
+                vendor, hints, changed, frozenset()
+            ),
+            {root + "_Aktiviert_Modus"},
+        )
+        reference = catalog.Definition(
+            root + "_Sensor1_Nr",
+            8076,
+            "unspecified",
+            "SensorNr",
+            {"type_chain": ["SensorNr"], "rpt_storage": "preferences"},
+        )
+        vendor = catalog.Catalog(source.digest, (*definitions, reference), source)
+        self.assertEqual(
+            parameters.reference_selector_layout(layout, vendor, {}),
+            layout,
+        )
+        self.assertEqual(
+            parameters.reference_selector_layout(layout, vendor, hints),
+            [*layout, (reference.name, reference.index)],
+        )
+        self.assertEqual(
+            parameters.reference_selector_layout(
+                layout,
+                vendor,
+                {root + "_Type": parameters.ParameterObservation(8065, 0, "read")},
+            ),
+            layout,
+        )
+        snapshot = replace(
+            snapshot,
+            selector_hints={
+                **hints,
+                reference.name: parameters.ParameterObservation(8076, 3, "read"),
+            },
+        )
+        functions = snapshot.native_functions(vendor)
+        self.assertEqual(
+            snapshot.native_reference_observations(vendor, functions),
+            {root: {("sensor_reference", reference.name, 3)}},
+        )
+        for row, cached_names, quality in (
+            (None, frozenset(), "not_confirmed"),
+            (
+                parameters.ParameterObservation(8076, None, "read_refused"),
+                frozenset(),
+                "read_refused",
+            ),
+            (
+                parameters.ParameterObservation(8075, 3, "read"),
+                frozenset(),
+                "layout_mismatch",
+            ),
+            (
+                parameters.ParameterObservation(8076, 3, "read"),
+                frozenset({reference.name}),
+                "cached",
+            ),
+        ):
+            with self.subTest(quality=quality):
+                current = replace(
+                    snapshot,
+                    selector_hints={
+                        **hints,
+                        **({reference.name: row} if row is not None else {}),
+                    },
+                    cached_selectors=cached_names,
+                )
+                observed = current.native_reference_observations(vendor, functions)
+                self.assertEqual(
+                    observed, {root: {("sensor_reference", reference.name, None)}}
+                )
+                self.assertEqual(
+                    current.native_reference_quality(vendor, observed[root]),
+                    {reference.name: quality},
+                )
+        expanded = parameters.reference_selector_layout(
+            layout, vendor, snapshot.selector_hints, profile=profile
+        )
+        snapshot = replace(snapshot, selector_total=len(expanded))
+        stored = snapshot.inventory_checkpoint()
+        restored = parameters.RelayDiscovery.restore_inventory(
+            stored, profile, controller, snapshot.changeset, vendor
+        )
+        self.assertEqual(restored.selector_hints, snapshot.selector_hints)
+        self.assertEqual(restored.cached_selectors, snapshot.selector_hints.keys())
+        self.assertEqual(restored.selector_coverage["observed"], 0)
+        self.assertEqual(restored.selector_coverage["pending"], 0)
+        self.assertEqual(restored.native_functions(vendor)[root]["status"], "unknown")
+        stored["selectors"][reference.name][0] += 1
+        restored = parameters.RelayDiscovery.restore_inventory(
+            stored, profile, controller, snapshot.changeset, vendor
+        )
+        self.assertNotIn(reference.name, restored.selector_hints)
+        self.assertEqual(restored.selector_coverage["pending"], 1)
+        cached = parameters.invalidate_native_function_context(
+            vendor, snapshot.selector_hints, changed, frozenset()
+        )
+        self.assertIn(reference.name, cached)
+        self.assertEqual(
+            replace(snapshot, cached_selectors=cached).native_reference_observations(
+                vendor, functions
+            ),
+            {root: {("sensor_reference", reference.name, None)}},
+        )
+        self.assertEqual(
+            replace(snapshot, changeset=0).native_reference_observations(
+                vendor, functions
+            ),
+            {},
+        )
+
+    def test_reference_rotation_excludes_only_proven_other_types(self):
+        from dataclasses import replace
+
+        catalog = importlib.import_module(f"{PACKAGE}.catalog")
+        config = parameters_configuration
+        source = catalog.source_for(0x7112, 0x2734DABC)
+        root = "Anlage_Wf1"
+        selector = catalog.Definition(
+            root + "_Type",
+            6559,
+            "unspecified",
+            "Anlage_WfX_Type",
+            {
+                "type_chain": ["Anlage_WfX_Type"],
+                "rpt_storage": "preferences",
+                "value_text": [
+                    {"id": "Frei"},
+                    {"id": "Parallelrelais"},
+                    {"id": "Mischer"},
+                ],
+            },
+        )
+        references = tuple(
+            catalog.Definition(
+                f"{root}_Sensor{number}_Nr",
+                6570 + number,
+                "unspecified",
+                "SensorNr",
+                {
+                    "type_chain": ["SensorNr"],
+                    "rpt_storage": "preferences",
+                    "menu_refs": menus,
+                },
+            )
+            for number, menus in enumerate(
+                (
+                    [{"menu": root + "_Mischer"}],
+                    [{"menu": root + "_Parallelrelais"}],
+                    [
+                        {"menu": root + "_Parallelrelais"},
+                        {"menu": root + "_Mischer"},
+                    ],
+                    [{"menu": root + "_Mischer"}, {"menu": root}],
+                    [{"menu": root + "_Parallelrelais", "mask": "1"}],
+                    [],
+                ),
+                1,
+            )
+        )
+        vendor = catalog.Catalog(source.digest, (selector, *references), source)
+        profile = replace(parameters.PROFILES[0], settings=(), weekly_owners=())
+        controller = config.DeviceIdentity(0, 0x7112, "Controller", "gateway")
+        layout = parameters.selector_layout(profile, (), vendor)
+        hints = {
+            selector.name: parameters.ParameterObservation(6559, 1, "read"),
+            **{
+                row.name: parameters.ParameterObservation(row.index, 3, "read")
+                for row in references
+            },
+        }
+        snapshot = parameters.RelayDiscovery(
+            profile,
+            {},
+            {},
+            controller=controller,
+            changeset=0x2734DABC,
+            selector_hints=hints,
+            selector_total=len(hints),
+        )
+        for raw, excluded in (
+            (1, {references[0].name}),
+            (2, {references[1].name, references[4].name}),
+        ):
+            with self.subTest(raw=raw):
+                current = replace(
+                    snapshot,
+                    selector_hints={
+                        **hints,
+                        selector.name: parameters.ParameterObservation(
+                            6559, raw, "read"
+                        ),
+                    },
+                )
+                expected = {row.name for row in references} - excluded
+                planned = dict(
+                    parameters.reference_selector_layout(
+                        layout, vendor, current.selector_hints, profile=profile
+                    )
+                )
+                self.assertEqual(set(planned) - {selector.name}, expected)
+                observed = current.native_reference_observations(
+                    vendor, current.native_functions(vendor)
+                )
+                self.assertEqual({name for _, name, _ in observed[root]}, expected)
+                self.assertEqual(
+                    current.native_verified_references(
+                        vendor, current.native_functions(vendor), observed
+                    ),
+                    {},
+                )
+
+    def test_shared_heating_registry_inventory_preserves_physical_controls(self):
+        from dataclasses import replace
+
+        catalog = importlib.import_module(f"{PACKAGE}.catalog")
+        config = parameters_configuration
+        source = catalog.source_for(0x7112, 0x2734DABC)
+        profile = replace(parameters.PROFILES[0], settings=(), weekly_owners=())
+        controller = config.DeviceIdentity(0, 0x7112, "Controller", "gateway")
+        definitions = []
+        values = {}
+        roots = {}
+        for family, base, stride, kind in (
+            ("Anforderung", 10724, 221, 1),
+            ("Pumpe", 11166, 29, 2),
+            ("Ventil", 11224, 21, 3),
+        ):
+            for slot in (1, 2):
+                root = f"Heizung_Relais{family}{slot}"
+                index = base + stride * (slot - 1)
+                roots[root] = kind
+                for suffix, offset, raw in (
+                    ("Type", 0, kind),
+                    ("Aktiviert_Modus", 3, 1 if slot == 1 else 0),
+                ):
+                    name = f"{root}_{suffix}"
+                    definitions.append(
+                        catalog.Definition(
+                            name,
+                            index + offset,
+                            "unspecified",
+                            "Number",
+                            {"type_chain": ["Number"], "rpt_storage": "preferences"},
+                        )
+                    )
+                    values[name] = parameters.ParameterObservation(
+                        index + offset, raw, "read"
+                    )
+        vendor = catalog.Catalog(source.digest, tuple(definitions), source)
+        layout = dict(parameters.selector_layout(profile, (), vendor))
+        self.assertEqual(layout, {row.name: row.index for row in definitions})
+        snapshot = parameters.RelayDiscovery(
+            profile,
+            {},
+            {},
+            controller=controller,
+            changeset=0x2734DABC,
+            selector_hints=values,
+        )
+        functions = snapshot.native_functions(vendor)
+        self.assertEqual(functions.keys(), roots.keys())
+        for root, kind in roots.items():
+            current = functions[root]
+            self.assertEqual(current["type_value"], kind)
+            self.assertEqual(
+                current["status"], "configured" if root.endswith("1") else "unused"
+            )
+            self.assertEqual(
+                current["activity_mode"],
+                "enabled" if root.endswith("1") else "disabled",
+            )
+            setting = next(
+                setting
+                for setting in parameters.PROFILES[0].settings
+                if setting.name == root + "_Handbetrieb"
+            )
+            self.assertEqual(setting.native_slot[0], root)
+            self.assertEqual(setting.object_key(controller.address), ("device", 0x7112))
+        root = "Heizung_RelaisPumpe1"
+        for raw, status, cached in (
+            (0, "unused", frozenset()),
+            (2, "unknown", frozenset()),
+            (1, "unknown", frozenset({root + "_Type"})),
+            (1, "unknown", frozenset({root + "_Aktiviert_Modus"})),
+        ):
+            changed = replace(
+                snapshot,
+                selector_hints={
+                    **values,
+                    root + "_Aktiviert_Modus": parameters.ParameterObservation(
+                        11169, raw, "read"
+                    ),
+                },
+                cached_selectors=cached,
+            )
+            self.assertEqual(changed.native_functions(vendor)[root]["status"], status)
+
+    def test_independent_shared_function_mask_uses_native_instances(self):
+        from dataclasses import replace
+
+        catalog = importlib.import_module(f"{PACKAGE}.catalog")
+        config = parameters_configuration
+        source = catalog.source_for(0x7112, 0x2734DABC)
+        root = "Heizung_Wf1"
+        mask = config.FunctionSelection(root + "_FeststoffkesselMaske", 11286)
+        setting = config.Setting(
+            root + "_OFeststoffkesselAus",
+            11285,
+            "Solid fuel suppression",
+            "switch",
+            True,
+            installed_by=config.Dependency(root + "_Type", 11266, (2,)),
+            requested_conditions=(config.RequestedCondition(1, (mask,)),),
+        )
+        profile = replace(parameters.PROFILES[0], settings=(setting,), weekly_owners=())
+        controller = config.DeviceIdentity(0, 0x7112, "Controller", "gateway")
+        values = {name: 0 for name in setting.expected}
+        values.update(
+            {
+                setting.name: 1,
+                root + "_Type": 2,
+                mask.name: 5,
+                "Anlage_Wf4_Type": 6,
+                "Anlage_Wf4_Nr": 1,
+                "Anlage_Wf9_Type": 6,
+                "Anlage_Wf9_Nr": 3,
+            }
+        )
+        definitions = tuple(
+            catalog.Definition(
+                name,
+                index,
+                "unspecified",
+                "Number",
+                {
+                    "type_chain": ["Number"],
+                    "rpt_storage": "preferences",
+                    **(
+                        {
+                            "type_chain": ["Heizung_WfX_Type"],
+                            "value_text": [
+                                {"id": "Frei"},
+                                {"id": "ThDesinfektion"},
+                                {"id": "ThBwErwaermung"},
+                            ],
+                        }
+                        if name == root + "_Type"
+                        else {}
+                    ),
+                },
+            )
+            for name, index in setting.expected.items()
+        )
+        vendor = catalog.Catalog(source.digest, definitions, source)
+        hints = {
+            name: parameters.ParameterObservation(index, values[name], "read")
+            for name, index in setting.expected.items()
+        }
+        snapshot = parameters.RelayDiscovery(
+            profile,
+            {},
+            {},
+            controller=controller,
+            changeset=0x2734DABC,
+            selector_hints=hints,
+        )
+        planned = dict(
+            parameters.reference_selector_layout(
+                parameters.selector_layout(profile, (setting,), vendor),
+                vendor,
+                hints,
+                profile=profile,
+            )
+        )
+        self.assertEqual(planned, setting.expected)
+        functions = snapshot.native_functions(vendor)
+        stored = snapshot.native_reference_observations(vendor, functions)
+        relation = ("function_reference", mask.name, 5)
+        self.assertEqual(stored[root], {relation})
+        self.assertEqual(
+            snapshot.native_verified_references(vendor, functions, stored),
+            {root: {relation}},
+        )
+        self.assertEqual(
+            snapshot.native_function_targets(vendor, mask.name, 5),
+            ("Anlage_Wf4", "Anlage_Wf9"),
+        )
+        for field, raw in (
+            (setting.name, 0),
+            ("Anlage_Wf9_Nr", 1),
+        ):
+            # Resolve the fixture index from the actual existing contract.
+            index = setting.expected[field]
+            current = replace(
+                snapshot,
+                selector_hints={
+                    **hints,
+                    field: parameters.ParameterObservation(index, raw, "read"),
+                },
+            )
+            self.assertEqual(current.native_function_targets(vendor, mask.name, 5), ())
+        cached = replace(snapshot, cached_selectors=frozenset({"Anlage_Wf9_Nr"}))
+        self.assertEqual(cached.native_function_targets(vendor, mask.name, 5), ())
+
+    def test_actor_registry_resolution_requires_exact_current_role(self):
+        from dataclasses import replace
+
+        catalog = importlib.import_module(f"{PACKAGE}.catalog")
+        config = parameters_configuration
+        source = catalog.source_for(0x7112, 0x2734DABC)
+        name = "Anlage_Wf1_Aktor1_Nr"
+        values = {
+            name: (100, 1),
+            name.removesuffix("_Nr") + "_Funktion": (101, 2),
+            "Aktor1_Funktion": (2660, 2),
+            "Aktor1_RelaisNr": (2661, 1),
+            "Aktor1_AusgangNr": (2662, 0),
+        }
+        definitions = tuple(
+            catalog.Definition(
+                key,
+                index,
+                "unspecified",
+                "Number",
+                {"type_chain": ["Number"], "rpt_storage": "preferences"},
+            )
+            for key, (index, _) in values.items()
+        )
+        vendor = catalog.Catalog(source.digest, definitions, source)
+        controller = config.DeviceIdentity(0, 0x7112, "Controller", "gateway")
+        hints = {
+            key: parameters.ParameterObservation(index, raw, "read")
+            for key, (index, raw) in values.items()
+        }
+        evidence = parameters.ParameterObservation(1971, 2, "read")
+        snapshot = parameters.RelayDiscovery(
+            parameters.PROFILES[0],
+            {},
+            {},
+            controller=controller,
+            changeset=0x2734DABC,
+            selector_hints=hints,
+            output_roles={"controller/R1": (evidence, None)},
+        )
+        self.assertEqual(
+            snapshot.native_actor_outputs(vendor, name, 1), (("relay", 1),)
+        )
+        self.assertEqual(snapshot.native_actor_outputs(vendor, name, 0), ())
+        self.assertEqual(snapshot.native_actor_outputs(vendor, name, 2), ())
+        functions = {
+            "Anlage_Wf1": {
+                "status": "configured",
+                "type": "Funktionsblock",
+            }
+        }
+        stored = {"Anlage_Wf1": {("actor_reference", name, 1)}}
+        self.assertEqual(
+            snapshot.native_verified_references(vendor, functions, stored),
+            {"Anlage_Wf1": {("relay_assignment", name, 1)}},
+        )
+        self.assertEqual(
+            replace(
+                snapshot, cached_selectors=frozenset({"Aktor1_Funktion"})
+            ).native_actor_outputs(vendor, name, 1),
+            (),
+        )
+        for wrong in (
+            parameters.ParameterObservation(1972, 2, "read"),
+            parameters.ParameterObservation(1971, 3, "read"),
+            parameters.ParameterObservation(1971, None, "read_refused"),
+        ):
+            self.assertEqual(
+                replace(
+                    snapshot, output_roles={"controller/R1": (wrong, None)}
+                ).native_actor_outputs(vendor, name, 1),
+                (),
+            )
+
+        # The same actor can point to an analogue output as well as a
+        # physical or virtual relay. Preserve both namespaces independently.
+        def observation(index, value):
+            return parameters.ParameterObservation(index, value, "read")
+
+        dual = replace(
+            snapshot,
+            selector_hints={
+                **hints,
+                "Aktor1_RelaisNr": observation(2661, 40),
+                "Aktor1_AusgangNr": observation(2662, 1),
+            },
+            output_roles={
+                "virtual/R1": (observation(2517, 2), None),
+                "analog/A1": (observation(2602, 2), None),
+            },
+        )
+        self.assertEqual(
+            dual.native_verified_references(vendor, functions, stored),
+            {
+                "Anlage_Wf1": {
+                    ("relay_assignment", name, 40),
+                    ("analog_assignment", name, 1),
+                }
+            },
+        )
+        module = replace(
+            snapshot,
+            selector_hints={**hints, "Aktor1_RelaisNr": observation(2661, 15)},
+            output_roles={"M1/R1": (observation(2167, 2), None)},
+        )
+        self.assertEqual(module.native_actor_outputs(vendor, name, 1), ())
+        module = replace(
+            module,
+            module_flags={
+                "M1": {
+                    "Modul1_Aktiviert": observation(191, 1),
+                    "Modul1_Vorhanden": observation(193, 1),
+                }
+            },
+        )
+        self.assertEqual(module.native_actor_outputs(vendor, name, 1), (("relay", 15),))
+        inactive = replace(
+            module,
+            module_flags={
+                "M1": {
+                    **module.module_flags["M1"],
+                    "Modul1_Vorhanden": observation(193, 0),
+                }
+            },
+        )
+        self.assertEqual(inactive.native_actor_outputs(vendor, name, 1), ())
+
+
 class AssignmentProjectionTests(unittest.TestCase):
     def test_native_sensor_reference_does_not_become_a_telemetry_mapping(self):
         config = parameters_configuration
-        setting = SimpleNamespace(
-            native_slot=("Anlage_Wf1", "Anlage_Wf", 1),
-            expected={
-                "Anlage_Wf1_Sensor1_Nr": 1,
-                "Anlage_Wf2_Sensor1_Nr": 2,
-                "Anlage_Wf1_Sensor2_Nr": 3,
-            },
-            actor_references=lambda: (),
+        setting = config.Setting(
+            "Anlage_Wf1_Test",
+            4,
+            "Test",
+            "switch",
+            True,
+            installed_by=config.Dependency("Anlage_Wf1_Type", 5, (1,)),
+            dependencies=(
+                config.RangeDependency("Anlage_Wf1_Sensor1_Nr", 1, 1, 65),
+                config.RangeDependency("Anlage_Wf2_Sensor1_Nr", 2, 1, 65),
+                config.RangeDependency("Anlage_Wf1_Sensor2_Nr", 3, 0, 65),
+            ),
         )
         self.assertEqual(
             config.observed_function_assignments(
@@ -13560,13 +14483,78 @@ class AssignmentProjectionTests(unittest.TestCase):
             (("sensor_reference", "Anlage_Wf1_Sensor1_Nr", 3),),
         )
 
+    def test_specialized_native_sensor_roles_reuse_admitted_reference_values(self):
+        config = parameters_configuration
+        cases = (
+            ("Anlage_Wf1", "Anlage_Wf", "SensorSchalter1_Nr", 6800),
+            ("Anlage_Wf1", "Anlage_Wf", "SensorVolumenstrom1_Nr", 6804),
+            (
+                "Heizung_Wf1",
+                "Heizung_Wf",
+                "SensorBetriebsartenschalter1_Nr",
+                11307,
+            ),
+            ("Heizung_Wf1", "Heizung_Wf", "SensorDurchfluss1_Nr", 11315),
+            (
+                "Heizung_Heizkreis1",
+                "Heizung_Heizkreis",
+                "Fernzugriff_SensorBAS_Nr",
+                14047,
+            ),
+            (
+                "Heizung_Heizkreis1",
+                "Heizung_Heizkreis",
+                "Fernzugriff_SensorFV_Nr",
+                14051,
+            ),
+            (
+                "Heizung_Heizkreis1",
+                "Heizung_Heizkreis",
+                "Kuehlung_Taupunkt_SensorLuftfeuchtigkeit1_Nr",
+                14110,
+            ),
+        )
+        for root, family, suffix, index in cases:
+            with self.subTest(reference=suffix):
+                name = f"{root}_{suffix}"
+                other = f"{root}_UnreviewedSensor_Nr"
+                setting = config.Setting(
+                    root + "_Test",
+                    index + 2,
+                    "Test",
+                    "switch",
+                    True,
+                    installed_by=config.Dependency(root + "_Type", index + 3, (1,)),
+                    dependencies=(
+                        config.RangeDependency(name, index, 1, 65),
+                        config.RangeDependency(other, index + 1, 1, 65),
+                    ),
+                )
+                self.assertEqual(setting.native_slot[1], family)
+                for value in (1, 65):
+                    self.assertEqual(
+                        config.observed_function_assignments(
+                            setting, {name: value, other: 2}
+                        ),
+                        (("sensor_reference", name, value),),
+                    )
+                for value in (None, 0, 66, True, "1"):
+                    self.assertEqual(
+                        config.observed_function_assignments(setting, {name: value}),
+                        (),
+                    )
+
     def test_actor_relation_requires_positive_native_role_match(self):
         config = parameters_configuration
         ref = config.ActorReferences("Anlage_Wf1_Aktor1_Nr", 100, ())
-        setting = SimpleNamespace(
-            native_slot=("Anlage_Wf1", "Anlage_Wf", 1),
-            expected=ref.expected,
-            actor_references=lambda: (ref,),
+        setting = config.Setting(
+            "Anlage_Wf1_Test",
+            99,
+            "Test",
+            "switch",
+            True,
+            installed_by=config.Dependency("Anlage_Wf1_Type", 98, (1,)),
+            dependencies=(ref,),
         )
         values = {
             "Anlage_Wf1_Aktor1_Nr": 1,
@@ -13584,3 +14572,81 @@ class AssignmentProjectionTests(unittest.TestCase):
         )
         values["Relais_Modul1_R1_AktorFunktion"] = 3
         self.assertEqual(config.observed_function_assignments(setting, values), ())
+
+    def test_inactive_alternative_and_requested_reference_are_not_admitted(self):
+        config = parameters_configuration
+        first = "Anlage_Wf1_Sensor1_Nr"
+        second = "Anlage_Wf1_Sensor2_Nr"
+        third = "Anlage_Wf1_Sensor3_Nr"
+        setting = config.Setting(
+            "Anlage_Wf1_Test",
+            10,
+            "Test",
+            "switch",
+            True,
+            installed_by=config.Dependency("Anlage_Wf1_Type", 11, (1,)),
+            dependencies=(
+                config.AnyDependencies(
+                    (
+                        (
+                            config.Dependency("Mode", 12, (1,)),
+                            config.RangeDependency(first, 1, 1, 65),
+                        ),
+                        (
+                            config.Dependency("Mode", 12, (2,)),
+                            config.RangeDependency(second, 2, 1, 65),
+                        ),
+                    )
+                ),
+            ),
+            requested_conditions=(
+                config.RequestedCondition(
+                    1, (config.RangeDependency(third, 3, 1, 65),)
+                ),
+            ),
+        )
+        values = {setting.name: 0, "Mode": 1, first: 3, second: 4, third: 5}
+        self.assertEqual(
+            config.observed_function_assignments(setting, values),
+            (("sensor_reference", first, 3),),
+        )
+        values[setting.name] = 1
+        self.assertEqual(
+            set(config.observed_function_assignments(setting, values)),
+            {("sensor_reference", first, 3), ("sensor_reference", third, 5)},
+        )
+        values["Mode"] = 2
+        self.assertEqual(
+            set(config.observed_function_assignments(setting, values)),
+            {("sensor_reference", second, 4), ("sensor_reference", third, 5)},
+        )
+
+    def test_solar_selection_uses_exact_topology_and_selected_assignments(self):
+        config = parameters_configuration
+        collectors = config.SolarSelection("CollectorMask", 10)
+        values = {
+            "Solar_SystemId": 20101,
+            "CollectorMask": 3,
+            "Solar_Kol1_Sensor1_Nr": 1,
+            "Solar_Kol2_Sensor1_Nr": 2,
+        }
+        self.assertEqual(
+            collectors.selected_slots(values), ("Solar_Kol1", "Solar_Kol2")
+        )
+        self.assertTrue(collectors.matches(values))
+        values["Solar_Kol2_Sensor1_Nr"] = 0
+        self.assertEqual(collectors.selected_slots(values), ())
+        values["CollectorMask"] = 4
+        self.assertEqual(collectors.selected_slots(values), ())
+        stores = config.SolarSelection("StoreMask", 11, stores=True)
+        values.update(
+            {
+                "Solar_SystemId": 10201,
+                "StoreMask": 2,
+                "Solar_Sp2_Sensor1_Nr": 3,
+                "Solar_Sp2_Aktiviert_Modus": 1,
+            }
+        )
+        self.assertEqual(stores.selected_slots(values), ("Solar_Sp2",))
+        values["Solar_Sp2_Aktiviert_Modus"] = 0
+        self.assertEqual(stores.selected_slots(values), ())

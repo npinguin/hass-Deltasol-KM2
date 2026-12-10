@@ -14,10 +14,10 @@ from math import ceil, isfinite
 
 from .catalog import (
     BX_PLUS_CHANGESET,
+    SOLAR_DEDICATED,
     configuration_evidence,
     decoded_value,
     explicit_options,
-    function_selector,
     is_sensitive,
     ordinal_options,
 )
@@ -31,13 +31,6 @@ _LOGGER = logging.getLogger(__name__)
 BATCH_SIZE = 16
 CHECKPOINT_INTERVAL = 128
 RETRY_DELAYS = (2, 5, 10, 20, 30, 60)
-# Exact BX Plus 2.08 descriptor selects MX2Filter. These native families
-# depend on Solar_SystemId, not the generic optional-function type.
-SOLAR_DEDICATED = re.compile(
-    r"^(Solar_Wf([1-9][0-9]*)_(Roehrenkollektor|Bypass|CsBypass|"
-    r"Frostschutz|ExtWT|Zieltemperatur|Bereitschaft|DrainBack))(?:_|$)"
-)
-
 PERFORMANCE_PERIOD = timedelta(days=7)
 PERFORMANCE_REPEATS = 3
 PERFORMANCE_COUNTERS = (
@@ -2166,12 +2159,7 @@ class ConfigurationCapture:
     @cached_property
     def function_slots(self):
         """Index catalogue-defined slots and their members once per capture."""
-        slots = {}
-        for definition in self.catalog.definitions:
-            selector = function_selector(definition)
-            if selector:
-                name, slot, family = selector
-                slots[name] = (slot, family, definition)
+        slots = dict(self.catalog.function_selectors)
         system = self.catalog.by_name.get("Solar_SystemId")
         if (
             self.catalog.matches(self.controller.address, self.changeset)

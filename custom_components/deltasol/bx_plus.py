@@ -275,6 +275,20 @@ def _temperature_reference(catalog, owner, number, suffix):
     return name, index
 
 
+def bx_plus_sensor_reference_slot(number):
+    """Native 1..65 dispatch, verified against the DLL's sensor root records."""
+    if type(number) is not int or not 1 <= number <= 65:
+        return None
+    if number <= 21:
+        return f"controller/S{number}"
+    if number <= 51:
+        module, sensor = divmod(number - 22, 6)
+        return f"M{module + 1}/S{sensor + 1}"
+    if number <= 58:
+        return f"virtual/Hk{number - 51}"
+    return f"virtual/Fv{number - 58}"
+
+
 def bx_plus_input_registry(catalog):
     """Exact 2.08 input references, separate from installed hardware."""
     layout = {}
@@ -812,6 +826,153 @@ def _weekly_owners():
 
 
 WEEKLY_OWNERS = tuple(_weekly_owners())
+
+
+def bx_plus_function_alias(family, kind, number):
+    """Dedicated solar instance identity, separate from its registry position."""
+    limits = {
+        "Roehrenkollektor": 3,
+        "Bypass": 3,
+        "CsBypass": 1,
+        "Zieltemperatur": 1,
+        "Frostschutz": 3,
+        "ExtWT": 5,
+        "Bereitschaft": 1,
+        "DrainBack": 1,
+    }
+    if (
+        family == "solar_optional"
+        and type(number) is int
+        and 1 <= number <= limits.get(kind, 0)
+    ):
+        return f"Solar_Wf{number}_{kind}"
+    return None
+
+
+def bx_plus_additional_function_inventory(catalog, observed):
+    """Native topology, shared heating and weekly slots, independent of editors."""
+
+    def exact(name, index):
+        definition = catalog.by_name.get(name)
+        return (
+            definition
+            if definition is not None
+            and definition.index == index
+            and name in catalog.exact_index_names
+            and index not in catalog.sensitive_indices
+            else None
+        )
+
+    def read(name, index):
+        definition = exact(name, index)
+        return observed(definition) if definition is not None else None
+
+    result = {}
+    system = read("Solar_SystemId", 3416)
+    # The native topology table also contains ID 1 (no topology).
+    # It is valid read-only evidence, never an operational write contract.
+    if type(system) is not int or (system != 1 and system not in BX_PLUS_SOLAR_SYSTEMS):
+        system = None
+    for family, kind, count, base, stride in (
+        ("Solar_Kol", "collector", 3, 3536, 14),
+        ("Solar_Sp", "store", 5, 3576, 36),
+    ):
+        for slot in range(1, count + 1):
+            root = f"{family}{slot}"
+            sensor = root + "_Sensor1_Nr"
+            index = base + stride * (slot - 1)
+            if exact(sensor, index) is None:
+                continue
+            reference = read(sensor, index)
+            installed = (
+                None
+                if system is None
+                else slot <= (system // (10000 if kind == "collector" else 100)) % 100
+            )
+            mode = (
+                read(root + "_Aktiviert_Modus", 3604 + stride * (slot - 1))
+                if kind == "store"
+                else None
+            )
+            result[root] = {
+                "slot": slot,
+                "family": "solar_" + kind,
+                "type": kind,
+                "status": (
+                    "unknown"
+                    if installed is None
+                    else "configured"
+                    if installed
+                    else "unused"
+                ),
+                "number": slot if installed else None,
+                "activity_mode": (
+                    {0: "disabled", 1: "enabled", 2: "switch_controlled"}.get(mode)
+                    if installed
+                    else None
+                ),
+                "primary_reference": (
+                    reference
+                    if installed and type(reference) is int and 0 <= reference <= 65
+                    else None
+                ),
+            }
+    # Group 4 native registry classes 1–3 have two instances each.
+    # Their activity flag adds/removes the registration, unlike ordinary
+    # three-state function activity. See research §§4.42–4.44.
+    for family, kind, base, stride, native_type in (
+        ("Anforderung", "heating_demand", 10724, 221, 1),
+        ("Pumpe", "heating_pump", 11166, 29, 2),
+        ("Ventil", "heating_valve", 11224, 21, 3),
+    ):
+        for slot in (1, 2):
+            root = f"Heizung_Relais{family}{slot}"
+            index = base + stride * (slot - 1)
+            selector = root + "_Type"
+            activity = root + "_Aktiviert_Modus"
+            if exact(selector, index) is None or exact(activity, index + 3) is None:
+                continue
+            raw_type = read(selector, index)
+            mode = read(activity, index + 3)
+            configured = raw_type == native_type and mode == 1
+            unused = raw_type in (0, native_type) and mode == 0
+            result[root] = {
+                "slot": slot,
+                "family": "heating_shared",
+                "type": kind if raw_type == native_type else None,
+                "type_index": index,
+                "type_value": raw_type,
+                "status": (
+                    "configured" if configured else "unused" if unused else "unknown"
+                ),
+                "number": slot if configured else None,
+                "activity_mode": (
+                    "enabled" if configured else "disabled" if unused else None
+                ),
+            }
+    for slot in range(1, 51):
+        root = f"Wsu{slot}"
+        allocation, _ = WeeklyProgram.layout(slot)
+        allocated, initialized = allocation.items()
+        if exact(*allocated) is None or exact(*initialized) is None:
+            continue
+        present, ready = read(*allocated), read(*initialized)
+        result[root] = {
+            "slot": slot,
+            "family": "weekly",
+            "type": "weekly_program",
+            "status": (
+                "configured"
+                if present == 1
+                else "unused"
+                if present == 0
+                else "unknown"
+            ),
+            "number": slot if present == 1 else None,
+            "activity_mode": None,
+            "initialized": bool(ready) if present == 1 and ready in (0, 1) else None,
+        }
+    return result
 
 
 def weekly_settings_for(definitions):

@@ -199,6 +199,13 @@ CONFIG_SELECTORS = {
     "InbetriebnahmeAbgeschlossen": (68, 1),
     "Wmz1_Type": (17260, 1),
     "Wmz1_Aktiviert_Modus": (17263, 1),
+    # A configured measured HQM, not just an activity value. These exact
+    # native prerequisites belong to the controller-owned activity contract.
+    "Wmz1_OVolumenstromSensor": (17270, 1),
+    "Wmz1_Sensor1_Nr": (17359, 1),
+    "Wmz1_Sensor2_Nr": (17363, 2),
+    "Wmz1_Sensor3_Nr": (17367, 3),
+    "Wmz1_OBezugsrelais1": (17371, 0),
     "Relais_Modul1_R1_AktorFunktion": (2167, 2),
     "Solar_SystemId": (3416, 20201),
     "Solar_ParallelbeladungMoeglich": (3439, 1),
@@ -2190,13 +2197,76 @@ async def qualify_native_browser(
                         "panel:!!p,loaded:!!p?.loaded,loading:!!p?.loading,"
                         "connected:!!p?.isConnected,context:!!p?.current(),"
                         "installations:p?.installations?.length??0,"
-                        "notice:p?.notice||'',"
+                        "notice:p?.notice||'',tab:p?.tab||null,"
+                        "haConnected:p?._hass?.connected??null,"
+                        "projectionUnavailable:!!p?.projectionUnavailable,"
+                        "documentFocused:document.hasFocus(),"
+                        "visibility:document.visibilityState,"
+                        "search:!!p?.shadowRoot?.querySelector('#technical-search'),"
+                        "searchInert:!!p?.shadowRoot?.querySelector('#technical-search')"
+                        "?.closest('[inert]'),"
+                        "activeElement:document.activeElement?.localName,"
+                        "panelActiveElement:p?.shadowRoot?.activeElement?.id||null,"
+                        "nativeDialogOpen:!!find(document,'ha-more-info-dialog')?._open,"
+                        "nativeDialogEntity:!!find(document,'ha-more-info-dialog')?._entityId,"
+                        "nativeModal:!!find(document,'dialog:modal'),"
                         "nativeFrontend:!!find(document,'home-assistant')};"
                     )
                     raise AssertionError(
                         f"Native browser condition not reached: {expression}; "
                         f"last evaluation error: {last_error}; state: {details}"
                     ) from err
+
+            async def close_native_more_info():
+                # HA's close request changes _open before the adaptive
+                # dialog finishes closing, clears its entity and releases
+                # browser focus. Wait for that native lifecycle, not just
+                # the request flag; never remove a modal or override focus.
+                await panel(
+                    "find(document,'ha-more-info-dialog').closeDialog();return true;"
+                )
+                await ready(
+                    "const dialog=find(document,'ha-more-info-dialog');"
+                    "return !dialog||(!dialog._open&&!dialog._entityId"
+                    "&&!find(dialog.shadowRoot,'dialog:modal'));"
+                )
+
+            async def focus_native_search():
+                # Exercise a genuine browser pointer action after HA has
+                # completed its native modal transition. A successful
+                # programmatic click of an element behind a modal would
+                # not establish usability.
+                await cdp("Page.bringToFront")
+                await ready(
+                    "const search=p?.shadowRoot.querySelector('#technical-search');"
+                    "return !!search&&!search.disabled&&!search.closest('[inert]')"
+                    "&&!p.projectionUnavailable&&document.hasFocus()"
+                    "&&!find(document,'dialog:modal');"
+                )
+                point = await panel(
+                    "const search=p.shadowRoot.querySelector('#technical-search');"
+                    "search.scrollIntoView({block:'center',inline:'nearest'});"
+                    "const r=search.getBoundingClientRect();"
+                    "return {x:r.x+r.width/2,y:r.y+r.height/2};"
+                )
+                await cdp(
+                    "Input.dispatchMouseEvent",
+                    type="mousePressed",
+                    button="left",
+                    clickCount=1,
+                    **point,
+                )
+                await cdp(
+                    "Input.dispatchMouseEvent",
+                    type="mouseReleased",
+                    button="left",
+                    clickCount=1,
+                    **point,
+                )
+                await ready(
+                    "const search=p?.shadowRoot.querySelector('#technical-search');"
+                    "return !!search&&p.shadowRoot.activeElement===search;"
+                )
 
             await cdp("Page.enable")
             # Seed only this isolated browser's native HA authentication
@@ -2414,9 +2484,21 @@ async def qualify_native_browser(
                         "const dialog=find(document,'ha-more-info-dialog');"
                         f"return !!dialog?._open && dialog._entityId==={json.dumps(history_sensor)};"
                     )
+                    if network_view:
+                        # Both parts of the same native entity button must
+                        # open HA's dialog, not a local dashboard inspector.
+                        await close_native_more_info()
+                        await panel(
+                            f"p.shadowRoot.querySelector({inspect_button}).click();"
+                            "return true;"
+                        )
+                        await ready(
+                            "const dialog=find(document,'ha-more-info-dialog');"
+                            f"return !!dialog?._open && dialog._entityId==={target};"
+                        )
+                    await close_native_more_info()
                     await panel(
-                        "find(document,'ha-more-info-dialog').closeDialog();"
-                        + (
+                        (
                             "p.shadowRoot.querySelector('[data-tab=overview]').click();"
                             if network_view
                             else "const input=p.shadowRoot.querySelector('#object');"
@@ -2426,13 +2508,25 @@ async def qualify_native_browser(
                         + "return true;"
                     )
                     assert await panel("return p.object==='';")
-                    # Closing the native dialog is asynchronous in HA. Do
-                    # not test a different focus owner while it is closing.
-                    await ready("return !find(document,'ha-more-info-dialog')?._open;")
                 if user.is_admin:
                     assert await panel(
                         "return !!p.shadowRoot.querySelector('[data-tab=diagnostics]') && "
                         "!!p.shadowRoot.querySelector('[data-tab=engineering]');"
+                    )
+                    await panel(
+                        "p.shadowRoot.querySelector('[data-tab=settings]').click();"
+                        "return true;"
+                    )
+                    assert await panel(
+                        "const root=p.shadowRoot,options=p.current().installation_configuration;"
+                        "return !!options && typeof options.http_credentials==='boolean'"
+                        "&& typeof options.vbus_credentials==='boolean'"
+                        "&& root.textContent.includes(p.t('gateway_connection'))"
+                        "&& root.textContent.includes(p.t('communication_preferences'))"
+                        "&& root.textContent.includes(p.t('application_preferences'))"
+                        "&&!root.querySelector('[data-input]')"
+                        "&&!['local-test','http-test','test-auth'].some("
+                        "secret=>JSON.stringify(options).includes(secret));"
                     )
                     await panel(
                         "p.shadowRoot.querySelector('[data-tab=diagnostics]').click();"
@@ -2442,11 +2536,13 @@ async def qualify_native_browser(
                         "return p.tab==='diagnostics' && "
                         "p.rows().some(row=>row.role==='http_communication' && "
                         f"p.state(row)?.attributes?.desired_poll_interval_seconds==={minimum_http})"
-                        " && !p.report && !p.engineeringRequest;"
+                        " && !p.engineeringRequest;"
                     )
                     assert await panel(
                         "return !p.shadowRoot.querySelector('#inventory') && "
-                        "!!p.shadowRoot.querySelector('[data-inspect]');"
+                        "!!p.shadowRoot.querySelector('[data-inspect]') && "
+                        "p.shadowRoot.querySelector('[data-disclosure=advanced-protocol]')"
+                        "?.open===false;"
                     )
                     await panel(
                         "p.shadowRoot.querySelector('[data-tab=engineering]').click();"
@@ -2454,48 +2550,63 @@ async def qualify_native_browser(
                     )
                     await ready("return !!p?.report && p.tab==='engineering';")
                     assert await panel(
-                        "return !!p.shadowRoot.querySelector('#inventory');"
+                        "const root=p.shadowRoot;return !!root.querySelector('#inventory')"
+                        "&& ['discovery','functions','mapping'].every(key=>"
+                        "root.querySelector('[data-engineering-'+key+']')?.open===false);"
                     )
                     if not generic:
                         # One representative native journey validates the
                         # shared interaction contract. Gateway-specific journeys
                         # above still exercise inspection and report access.
-                        await ready(
-                            "const detail=p?.shadowRoot.querySelector("
-                            "'[data-disclosure=transport]');"
-                            "if(!detail||find(document,'ha-more-info-dialog')?._open)"
-                            "return false;"
-                            "detail.open=true;"
-                            "detail.querySelector('summary').focus({preventScroll:true});"
-                            "return p.shadowRoot.activeElement===detail.querySelector('summary');"
-                        )
+                        await focus_native_search()
                         interaction = await panel(
-                            "const selector='[data-disclosure=transport]';"
-                            "const detail=p.shadowRoot.querySelector(selector);"
-                            "const before={open:detail.open,"
-                            "focused:p.shadowRoot.activeElement===detail.querySelector('summary')};"
+                            "const search=p.shadowRoot.querySelector('#technical-search');"
+                            "search.value='Schema';"
+                            "search.dispatchEvent(new Event('input',{bubbles:true}));"
+                            "search.setSelectionRange(2,2);"
                             "const notice=p.notice;p.notice='Structural refresh';p.render();"
-                            "const updated=p.shadowRoot.querySelector(selector);"
-                            "const after={open:!!updated?.open,"
-                            "focused:p.shadowRoot.activeElement===updated?.querySelector('summary')};"
-                            "p.notice=notice;p.render();return {before,after};"
+                            "const updated=p.shadowRoot.querySelector('#technical-search');"
+                            "const result={value:updated.value,caret:updated.selectionStart,"
+                            "focused:p.shadowRoot.activeElement===updated};"
+                            "p.notice=notice;p.render();return result;"
                         )
                         assert interaction == {
-                            "before": {"open": True, "focused": True},
-                            "after": {"open": True, "focused": True},
+                            "value": "Schema",
+                            "caret": 2,
+                            "focused": True,
                         }, f"Native interaction continuity: {interaction}"
-                    # Observe the bytes produced by the real export handler.
                     assert await panel(
-                        "const original=URL.createObjectURL;"
-                        "let exported;"
+                        "return !p.shadowRoot.querySelector('[data-device-card]')"
+                        "&&!p.shadowRoot.querySelector('[data-export]');"
+                    )
+                    # Export belongs to Diagnostics; the existing native report
+                    # is requested only when the user explicitly exports it.
+                    await panel(
+                        "p.shadowRoot.querySelector('[data-tab=diagnostics]').click();"
+                        "return true;"
+                    )
+                    await ready(
+                        "return p.tab==='diagnostics' && "
+                        "!!p.shadowRoot.querySelector('[data-export]');"
+                    )
+                    assert await panel(
+                        "return (async()=>{const original=URL.createObjectURL;"
+                        "const action=p.exportDiagnostics,decode=p.decodeEngineeringReport;"
+                        "let exported,request,source;"
                         "URL.createObjectURL=blob=>{exported=blob.text();"
                         "return original.call(URL,blob);};"
+                        "p.decodeEngineeringReport=async payload=>"
+                        "(source=await decode.call(p,payload));"
+                        "p.exportDiagnostics=()=>request=action.call(p);"
                         "try{p.shadowRoot.querySelector('[data-export]').click();"
-                        "return exported.then(data=>"
-                        "JSON.stringify(JSON.parse(data))===JSON.stringify(p.engineeringExport())"
+                        "await request;if(!exported||!source)return false;"
+                        "const data=await exported;"
+                        "return JSON.stringify(JSON.parse(data))"
+                        "===JSON.stringify(p.engineeringExport(source))"
                         "&&!['local-test','http-test','test-auth'].some("
-                        "secret=>data.includes(secret)));}"
-                        "finally{URL.createObjectURL=original;}"
+                        "secret=>data.includes(secret));}"
+                        "finally{URL.createObjectURL=original;"
+                        "p.exportDiagnostics=action;p.decodeEngineeringReport=decode;}})();"
                     )
                 else:
                     assert await panel(
@@ -2552,9 +2663,8 @@ async def qualify_native_browser(
                                 "?.textContent.includes('Working…')"
                             )
                             report_expression = (
-                                "const node=p?.shadowRoot?.querySelector("
-                                "'[data-disclosure=transport] pre');"
-                                "return node?JSON.parse(node.textContent):null;"
+                                "return p?.report ? {telemetry:p.report.telemetry,"
+                                "parameter_access:p.report.parameter_access}:null;"
                             )
                             try:
                                 Peer.all_packet_timestamps = True
@@ -2608,9 +2718,12 @@ async def qualify_native_browser(
                                         "'[data-tab=engineering]').click();"
                                         "return true;"
                                     )
+                                    await panel(
+                                        "p.shadowRoot.querySelector("
+                                        "'[data-report-refresh]').click();return true;"
+                                    )
                                     await ready(
-                                        "return !!p?.shadowRoot.querySelector("
-                                        "'[data-disclosure=transport] pre');",
+                                        "return !!p?.report && p.engineeringRequest?.complete;",
                                         timeout=7,
                                     )
                                     report = await panel(report_expression)
@@ -6907,6 +7020,67 @@ async def native_hqm_dependencies(hass, registry, *, restore=False):
     print("NATIVE_CONTRACT DS-PAR HQM dependency completion PASS", flush=True)
 
 
+async def native_dashboard_hqm_owner(hass, registry, entry):
+    """Field regression: a meter activity never consumes its controller card."""
+    from homeassistant.auth.const import GROUP_ID_ADMIN
+
+    from custom_components.deltasol import dashboard
+
+    # Exact predecessor qualification uses the original published contract.
+    if not hasattr(dashboard, "dashboard_meter_device") or not dashboard.enabled(entry):
+        return
+    activity = registry.async_get_entity_id(
+        "select", "deltasol", "isolated-gateway_7112_Wmz1_Aktiviert_Modus_configuration"
+    )
+    meter_sensor = registry.async_get_entity_id(
+        "sensor", "deltasol", f"isolated-gateway_{HQM_SENSOR_UID}"
+    )
+    controller_sensor = registry.async_get_entity_id(
+        "sensor", "deltasol", f"isolated-gateway_{SENSOR_UID}"
+    )
+    assert activity and meter_sensor and controller_sensor, (
+        activity,
+        meter_sensor,
+        controller_sensor,
+    )
+    assert hass.states.get(activity).state == "Activated"
+    controller_id = registry.async_get(controller_sensor).device_id
+    meter_id = registry.async_get(meter_sensor).device_id
+    activity_device = registry.async_get(activity).device_id
+    assert controller_id != meter_id
+    user = await hass.auth.async_create_user(
+        "HQM ownership qualification", group_ids=[GROUP_ID_ADMIN]
+    )
+    view = next(
+        item
+        for item in dashboard.dashboard_objects(hass, user)
+        if item["id"] == entry.entry_id
+    )
+    assets = {asset["id"]: asset for asset in view["objects"]}
+    controller, meter = assets[controller_id], assets[meter_id]
+    assert controller["category"] == "physical"
+    assert meter["category"] == "logical"
+    assert meter["object_kind"] == "meter"
+    assert meter["physical_owner"] == controller_id
+    assert any(
+        row["entity_id"] == controller_sensor for row in controller["capabilities"]
+    )
+    assert any(row["role"] == "relay_mode" for row in controller["capabilities"])
+    assert any(row["entity_id"] == activity for row in meter["capabilities"])
+    assert (
+        sum(
+            row["entity_id"] == activity
+            for asset in assets.values()
+            for row in asset["capabilities"]
+        )
+        == 1
+    )
+    assert registry.async_get(activity).device_id == activity_device
+    print(
+        "NATIVE_CONTRACT physical controller and unique HQM projection PASS", flush=True
+    )
+
+
 async def native_pump_dependencies(hass, registry, *, restore=False):
     """DS-REL-02/03/06/07 and DS-PAR: verified mode and dependent recovery."""
     from homeassistant.exceptions import HomeAssistantError
@@ -7907,6 +8081,7 @@ async def representative_refresh(hass, entry, registry, directory, button):
             await native_solar_topology_dependencies(hass, registry, entry)
             await native_heating_room_dependencies(hass, registry, entry)
             await native_hqm_dependencies(hass, registry, restore=True)
+            await native_dashboard_hqm_owner(hass, registry, entry)
             await native_unit_dependencies(hass, registry, restore=True)
             await native_weekly_dependencies(hass, registry, entry, restore=True)
             started = time.monotonic()
@@ -8022,15 +8197,20 @@ async def representative_refresh(hass, entry, registry, directory, button):
             # before measuring a stable periodic rotation.
             known_controls = set(relay.data.configuration)
             bootstrap_before = (Peer.writes, Peer.saves, Peer.bulk_saves)
-            pending = relay.data.selector_coverage["pending"]
-            while pending:
+            coverage = relay.data.selector_coverage
+            while coverage["pending"]:
+                prior = coverage
                 await relay.async_refresh()
                 await hass.async_block_till_done()
                 assert relay.last_update_success
                 assert known_controls <= relay.data.configuration.keys()
                 coverage = relay.data.selector_coverage
-                assert 0 <= coverage["pending"] < pending, coverage
-                pending = coverage["pending"]
+                # A newly established installed type extends its reference
+                # scope. Actual attempts must still advance on every turn.
+                assert 0 <= coverage["pending"], coverage
+                assert coverage["attempted"] > prior["attempted"], coverage
+                if coverage["total"] == prior["total"]:
+                    assert coverage["pending"] < prior["pending"], coverage
             assert (Peer.writes, Peer.saves, Peer.bulk_saves) == bootstrap_before
             assert not relay._control_recovery and not relay._pending_relay_recovery
             assert not relay._pending_names and not relay._pending_weekly_owners
@@ -8039,6 +8219,86 @@ async def representative_refresh(hass, entry, registry, directory, button):
                 f"coverage={relay.data.selector_coverage}",
                 flush=True,
             )
+            # RES-02/03: the actual native HA state and the optional
+            # application consume the same verified controller relationships.
+            # The exact published predecessor has no live relationship view.
+            if hasattr(relay.data, "native_function_relationships"):
+                from homeassistant.auth.const import GROUP_ID_ADMIN
+
+                from custom_components.deltasol import dashboard
+
+                native = hass.states.get(discovery).attributes["hardware_discovery"][
+                    "native_function_inventory"
+                ]
+                collector = native["functions"]["Solar_Kol1"]
+                assert collector["status"] == "configured", collector
+                assert collector["primary_reference"] == 1, collector
+                program = native["functions"]["Wsu1"]
+                assert program["status"] == "configured", program
+                assert program["initialized"] is True, program
+
+                def primary(rows):
+                    matches = [
+                        row
+                        for row in rows
+                        if row["parameter"] == "Solar_Kol1_Sensor1_Nr"
+                    ]
+                    assert len(matches) == 1, matches
+                    return matches[0]
+
+                reference = primary(native["relationships"]["Solar_Kol1"])
+                assert reference["number"] == 1, reference
+                assert reference["reference_quality"] == "read", reference
+                assert reference["source_slot"] == "controller/S1", reference
+                assert reference["source_port"] == "input/S1", reference
+                assert reference["resolution"] == "native_reference_only", reference
+                assert reference["source_object"] is None, reference
+                # Native diagnostics identify the exact port without leaking
+                # registry targets. Only the permission-filtered app links it.
+                if dashboard.enabled(entry) and entry.options.get("show_engineering"):
+                    user = await hass.auth.async_create_user(
+                        "Native relationship qualification", group_ids=[GROUP_ID_ADMIN]
+                    )
+                    traffic = (Peer.sessions, Peer.writes, Peer.saves, Peer.bulk_saves)
+                    view = next(
+                        item
+                        for item in dashboard.dashboard_objects(hass, user)
+                        if item["id"] == entry.entry_id
+                    )
+                    matches = [
+                        obj
+                        for obj in view["objects"]
+                        if obj.get("native_slot") == "Solar_Kol1"
+                    ]
+                    assert len(matches) == 1, matches
+                    relation = primary(matches[0]["relations"])
+                    for key in (
+                        "number",
+                        "reference_quality",
+                        "source_slot",
+                        "source_port",
+                    ):
+                        assert relation[key] == reference[key], relation
+                    sensor = registry.async_get_entity_id(
+                        "sensor", "deltasol", f"isolated-gateway_{SENSOR_UID}"
+                    )
+                    assert sensor, "Missing native controller temperature"
+                    assert relation["resolution"] == "linked", relation
+                    assert relation["source_entity"] == sensor, relation
+                    assert (
+                        relation["source_object"]
+                        == registry.async_get(sensor).device_id
+                    )
+                    assert (
+                        Peer.sessions,
+                        Peer.writes,
+                        Peer.saves,
+                        Peer.bulk_saves,
+                    ) == traffic
+                print(
+                    "NATIVE_CONTRACT RES-02/03 native relationship parity PASS",
+                    flush=True,
+                )
             relay.data = replace(relay.data, inventory_cursor=None)
             # The same coordinator must retain all installed capabilities,
             # including any discovered during the selector bootstrap.

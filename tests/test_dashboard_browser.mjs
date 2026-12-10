@@ -163,7 +163,8 @@ function journey(){
     click("[data-ha-menu]");
     check(menuEvents===1&&active("overview"),"Menu did not delegate to HA");
     check(visible("Solid-fuel heating 1"),"No native function object");
-    check(root.textContent.includes("Gateway connected"),"Missing understandable connection status");
+    check(query('[data-network-object="gateway"] [data-status="active"]'),"Missing native gateway status");
+    check(!root.textContent.includes("Gateway connected"),"Redundant gateway banner in Overview");
     check(!root.textContent.includes("Historical discovery needs attention; live capabilities are checked separately."),"Technical checkpoint leaked into overview");
     check(!root.textContent.includes("16 / 16"),"Technical discovery counts leaked into overview");
     check(!query('[data-input="select.mode"]'),"Operational controls leaked into Overview");
@@ -288,18 +289,28 @@ function journey(){
     click("[data-ha-menu]");
     check(menuEvents===2&&active("engineering"),"Menu missing in Engineering");
     check(root.textContent.includes("Schema"),"Missing native parameter inventory");
-    const transport=root.querySelector('details[data-disclosure="transport"]');
-    check(transport,"Missing Engineering transport disclosure");
-    transport.open=true;transport.querySelector("summary").focus();
-    check(root.activeElement===transport.querySelector("summary"),"Transport summary did not acquire initial focus");
+    check(!root.querySelector("[data-device-card]"),"Duplicate device cards in Engineering");
+    for(const attr of ["data-engineering-discovery","data-engineering-functions","data-engineering-mapping"]){
+      const selector="["+attr+"]";
+      check(query(selector)&&!query(selector).open,"Engineering inventory not independently collapsed: "+attr);
+      click(selector+">summary");
+      await until(()=>query(selector)?.querySelector("[data-inventory-content]"),"Engineering inventory missing on expansion: "+attr);
+      click(selector+">summary");
+    }
+    check(!root.querySelector('[data-input="select.mode"]'),"Duplicate native editor in Engineering");
+    const search=root.querySelector("#technical-search");
+    search.focus();
+    search.value="Schema";search.dispatchEvent(new Event("input",{bubbles:true}));search.setSelectionRange(2,2);
+    check(root.activeElement===search,"Inventory search did not acquire initial focus");
     coverage={...coverage,observed:13,unresolved:2};
     publish("sensor.temp",state("44",{unit_of_measurement:"°C"}));
     await until(()=>visible("Live confirmed: 13"),"Updated native discovery evidence not presented");
-    const replaced=query('details[data-disclosure="transport"]');
-    check(replaced?.open,"Open transport disclosure lost on update");
-    check(root.activeElement===replaced.querySelector("summary"),"Transport summary lost focus on update");
+    const replaced=query("#technical-search");
+    check(root.activeElement===replaced,"Inventory search lost focus on update");
+    check(replaced.value==="Schema"&&replaced.selectionStart===2,"Inventory search caret or value lost");
     choose("#object","native");
-    check(root.textContent.includes("Buffer temperature"),"Engineering cannot trace a readable measurement");
+    check(!root.querySelector('[data-input="select.mode"]'),"Object filter introduced a duplicate editor");
+    check(!root.textContent.includes("Buffer temperature"),"Operational measurement duplicated in Engineering");
     choose("#object","");
     check(root.textContent.includes("Historical discovery needs attention; live capabilities are checked separately."),"Missing engineering checkpoint warning");
     check(visible("Checked: 16 / 16")&&visible("Live confirmed: 13"),"Missing discovery evidence");

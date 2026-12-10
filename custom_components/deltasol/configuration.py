@@ -519,33 +519,40 @@ class FunctionSelection:
                 )
         return result
 
-    def matches(self, values):
+    def selected_slots(self, values):
+        """Resolve every selected native instance, or none on ambiguity."""
         mask = values.get(self.name)
         if type(mask) is not int or not 0 < mask < (1 << len(self.slots)):
-            return False
+            return ()
         available = 0
+        selected = []
         for slot, (root, _) in enumerate(self.slots, 1):
             kind = values.get(root + "_Type")
             if type(kind) is not int:
-                return False
+                return ()
             if kind != (1 if self.heating else 6):
                 continue
             nr = values.get(root + "_Nr")
             if type(nr) is not int or not 1 <= nr <= len(self.slots):
-                return False
+                return ()
             bit = 1 << (nr - 1)
             if available & bit:
-                return False
+                return ()
             if self.heating and mask & bit:
                 # Runtime indexes the internal circuit registry directly.
                 if nr != slot or values.get(root + "_System") not in (0, 2):
-                    return False
+                    return ()
                 for field, maximum in (("Sensor1_Nr", 65), ("Relais1_Nr", 100)):
                     assigned = values.get(root + "_" + field)
                     if type(assigned) is not int or not 1 <= assigned <= maximum:
-                        return False
+                        return ()
             available |= bit
-        return mask & available == mask
+            if mask & bit:
+                selected.append(root)
+        return tuple(selected) if mask & available == mask else ()
+
+    def matches(self, values):
+        return bool(self.selected_slots(values))
 
     def context(self, values):
         return tuple((name, values.get(name)) for name in sorted(self.expected))
@@ -653,21 +660,25 @@ class SolarSelection:
             **_dependency_layout(dep for group in self.assignments for dep in group),
         }
 
-    def matches(self, values):
+    def selected_slots(self, values):
         system = values.get("Solar_SystemId")
         mask = values.get(self.name)
         if type(system) is not int or system not in BX_PLUS_SOLAR_SYSTEMS:
-            return False
+            return ()
         count = (system // 100) % 100 if self.stores else system // 10000
-        return (
-            type(mask) is int
-            and 0 < mask < (1 << count)
-            and all(
-                all(dep.matches(values) for dep in group)
-                for bit, group in enumerate(self.assignments)
-                if mask & (1 << bit)
-            )
-        )
+        if type(mask) is not int or not 0 < mask < (1 << count):
+            return ()
+        prefix = "Solar_Sp" if self.stores else "Solar_Kol"
+        selected = []
+        for bit, group in enumerate(self.assignments):
+            if mask & (1 << bit):
+                if not all(dep.matches(values) for dep in group):
+                    return ()
+                selected.append(f"{prefix}{bit + 1}")
+        return tuple(selected)
+
+    def matches(self, values):
+        return bool(self.selected_slots(values))
 
 
 @dataclass(frozen=True)
@@ -808,6 +819,28 @@ class Setting:
             if requested == condition.raw:
                 yield from walk(condition.alternatives)
 
+    def reference_dependencies(self, values=None, *, raw=None):
+        """Walk existing predicates; live projection uses only matched branches."""
+
+        def walk(dependencies):
+            for dep in dependencies:
+                if isinstance(dep, AnyDependencies):
+                    for group in dep.groups:
+                        if values is None or all(
+                            item.matches(values) for item in group
+                        ):
+                            yield from walk(group)
+                elif values is None or dep.matches(values):
+                    yield dep
+
+        if self.installed_by:
+            yield from walk((self.installed_by,))
+        yield from walk(self.dependencies)
+        for condition in self.requested_conditions:
+            current = raw if values is None else values.get(self.name)
+            if (values is None and raw is None) or current == condition.raw:
+                yield from walk(condition.alternatives)
+
     def function_selections(self):
         def walk(dependencies):
             for dep in dependencies:
@@ -842,7 +875,9 @@ class Setting:
         if not self.installed_by or self.owner_relay is not None:
             return None
         match = re.fullmatch(
-            r"(Anlage_Wf|Solar_Wf|Heizung_Wf|Heizung_Heizkreis|Wmz)([1-9][0-9]*)_Type",
+            r"(Anlage_Wf|Solar_Wf|Heizung_Wf|Heizung_Heizkreis|Wmz|"
+            r"Heizung_RelaisAnforderung|Heizung_RelaisPumpe|Heizung_RelaisVentil)"
+            r"([1-9][0-9]*)_Type",
             self.installed_by.name,
         ) or re.fullmatch(
             r"(Solar_Sp|Solar_Kol)([1-9][0-9]*)_Sensor1_Nr",
@@ -869,7 +904,13 @@ class Setting:
         if self.weekly_slot is not None:
             return ("weekly", self.weekly_slot)
         slot = self.native_slot
-        if slot is not None and slot[1] != "Wmz":
+        # Shared heating controls already belong to the physical controller.
+        # A discovered logical relationship must not migrate their HA device.
+        if (
+            slot is not None
+            and slot[1] != "Wmz"
+            and not slot[1].startswith("Heizung_Relais")
+        ):
             return ("function", slot[0])
         return ("device", self.owner_address or controller_address)
 
@@ -1264,29 +1305,166 @@ def bind_setting(setting, definitions):
     return setting
 
 
-def observed_function_assignments(setting, values):
-    """Project already-read references without inferring wiring or activity.
+def project_assignments(
+    observations,
+    output_sources,
+    engineering,
+    retained=(),
+    reference_sources=None,
+    stored=(),
+    reference_quality=None,
+):
+    """One read-only relation per native reference, with no new entity."""
+    grouped = {}
+    for kind, name, number in observations:
+        grouped.setdefault((kind, name), set()).add(number)
+    historical = {}
+    for kind, name, number in retained:
+        historical.setdefault((kind, name), set()).add(number)
+    stored_groups = {}
+    admitted_names = {name for _, name in grouped}
+    raw_conflicts = {
+        name
+        for kind, name, number in stored
+        if kind in ("actor_reference", "output_reference")
+        and number == 0
+        and name in admitted_names
+    }
+    for kind, name, number in stored:
+        # Actor IDs/encoded references are not physical output numbers.
+        # A resolved native relation replaces the raw reference, not a sensor
+        # or timer read that can independently contradict the same namespace.
+        if (
+            kind in ("sensor_reference", "weekly_reference", "function_reference")
+            or name not in admitted_names
+            or name in raw_conflicts
+        ):
+            stored_groups.setdefault((kind, name), set()).add(number)
+    current_groups = {
+        key: (grouped.get(key, set()) | stored_groups.get(key, set())) - {None}
+        or {None}
+        for key in grouped.keys() | stored_groups.keys()
+    }
+    result = []
+    for (kind, name), numbers in sorted({**historical, **current_groups}.items()):
+        # Keep conflicting native evidence visible, but never select a source
+        # or a command from a non-unique or historical observation.
+        ambiguous = len(numbers) != 1 or name in raw_conflicts
+        number = None if len(numbers) != 1 else next(iter(numbers))
+        key = (kind, name)
+        current = key in current_groups
+        admitted = key in grouped
+        unassigned = number == 0 and kind in (
+            "sensor_reference",
+            "weekly_reference",
+            "output_reference",
+            "actor_reference",
+            "function_reference",
+        )
+        invalid = (reference_quality or {}).get(name) == "invalid_value"
+        source = None
+        reference = {}
+        if (
+            current
+            and not ambiguous
+            and not unassigned
+            and not invalid
+            and number is not None
+        ):
+            if admitted:
+                reference = (reference_sources or {}).get((kind, name, number), {})
+                if kind.startswith("relay_"):
+                    source = output_sources.get(number)
+                    if source and reference.get("source_object") not in (
+                        None,
+                        source[0],
+                    ):
+                        ambiguous = True
+                        source = None
+                        reference = {
+                            key: reference[key]
+                            for key in ("source_slot", "source_port")
+                            if key in reference
+                        }
+            else:
+                # A stored reference can explain its native namespace, not
+                # grant a relationship to an operational entity.
+                evidence = (reference_sources or {}).get((kind, name, number), {})
+                reference = {
+                    key: evidence[key]
+                    for key in ("source_slot", "source_port")
+                    if key in evidence
+                }
+        result.append(
+            {
+                "kind": kind,
+                "number": number,
+                "source_object": (
+                    source[0] if source else reference.get("source_object")
+                ),
+                "source_output_number": source[1] if source else None,
+                **reference,
+                "resolution": (
+                    "last_known"
+                    if not current
+                    else "ambiguous"
+                    if ambiguous
+                    else "unassigned"
+                    if unassigned
+                    else "unresolved"
+                    if number is None or invalid
+                    else "linked"
+                    if source
+                    or reference.get("source_object")
+                    or reference.get("source_objects")
+                    else "native_reference_only"
+                    if admitted
+                    else "stored_reference"
+                ),
+                **({"candidate_numbers": sorted(numbers)} if len(numbers) > 1 else {}),
+                **({"parameter": name} if engineering else {}),
+                **(
+                    {"reference_quality": reference_quality[name]}
+                    if engineering and reference_quality and name in reference_quality
+                    else {}
+                ),
+            }
+        )
+    return result
 
-    Sensor numbers belong to the native input registry, not automatically
-    to a VBus telemetry field. Only a resolved actor can establish an
-    output relation. No additional read or write is performed here.
-    """
+
+def native_sensor_reference_names(slot, fields):
+    """Recognize exact native reference roles, independent of applicability."""
+    return {
+        name
+        for name in fields
+        if name.startswith(slot + "_")
+        and re.search(
+            r"_Sensor(?:[0-9]+|Schalter1?|Einstrahlung|Volumenstrom1|"
+            r"Betriebsartenschalter1|Durchfluss1|BAS|FV|Luftfeuchtigkeit1)_?Nr$",
+            name,
+        )
+    }
+
+
+def observed_function_assignments(setting, values):
+    """Project positively matched native branches, not every stored alternative."""
     slot = setting.native_slot
     if slot is None:
         return ()
     prefix = slot[0] + "_"
+    dependencies = tuple(setting.reference_dependencies(values))
     relations = set()
-    for name in setting.expected:
+    for name in native_sensor_reference_names(
+        slot[0], _dependency_layout(dependencies)
+    ):
         raw = values.get(name)
-        if (
-            name.startswith(prefix)
-            and re.search(r"_Sensor(?:[0-9]+|Schalter|Einstrahlung)_?Nr$", name)
-            and type(raw) is int
-            and 1 <= raw <= 65
-        ):
+        if type(raw) is int and 1 <= raw <= 65:
             relations.add(("sensor_reference", name, raw))
-    for reference in setting.actor_references():
-        if not reference.name.startswith(prefix) or not reference.matches(values):
+    for reference in dependencies:
+        if not isinstance(reference, ActorReferences):
+            continue
+        if not reference.name.startswith(prefix):
             continue
         for kind, number in reference.owner_outputs(values):
             relations.add((kind + "_assignment", reference.name, number))

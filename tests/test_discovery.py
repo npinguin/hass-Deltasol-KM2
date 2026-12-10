@@ -4050,6 +4050,66 @@ class DiscoveryTests(unittest.TestCase):
 
         values = {node.get("id"): int(node.get("index")) for node in root.iter("value")}
         self.assertEqual(len(values), 15680)
+        # Compare actual projection against independent XML type ancestry.
+        # All slots are static candidates, not an installed controller.
+        configuration = importlib.import_module(f"{PACKAGE}.configuration")
+        types_by_id = {
+            node.get("id"): node for node in root.iter("type") if node.get("id")
+        }
+        slots = {}
+        native_references = {}
+        for node in root.iter("value"):
+            name = node.get("id")
+            match = re.match(
+                r"^((Anlage_Wf|Heizung_Wf|Heizung_Heizkreis|Solar_Wf|"
+                r"Solar_Kol|Solar_Sp|Wmz|Heizung_RelaisAnforderung|"
+                r"Heizung_RelaisPumpe|Heizung_RelaisVentil)([0-9]+))_",
+                name,
+            )
+            if not match:
+                continue
+            fields, sensors = slots.setdefault(match.groups(), ({}, set()))
+            fields[name] = values[name]
+            native_type = node.find("type")
+            seen = set()
+            while native_type is not None and native_type.get("id") not in seen:
+                type_id = native_type.get("id")
+                seen.add(type_id)
+                base_type = types_by_id.get(native_type.get("base"))
+                if base_type is None:
+                    if re.fullmatch(r"Sensor\w*Nr", type_id):
+                        sensors.add(name)
+                    break
+                native_type = base_type
+            kinds = {
+                kind
+                for native_type, kind in (
+                    ("AktorNr", "actor_reference"),
+                    ("RelaisOderAusgangAlleNr", "output_reference"),
+                    ("WochenschaltuhrNr", "weekly_reference"),
+                )
+                if native_type in seen
+            }
+            if name in sensors:
+                kinds.add("sensor_reference")
+            if len(kinds) == 1 and node.get("storage", "preferences") == "preferences":
+                native_references[name] = (values[name], kinds.pop())
+        self.assertEqual(
+            sum(
+                len(sensors)
+                for (_, family, _), (_, sensors) in slots.items()
+                if not family.startswith("Heizung_Relais")
+            ),
+            612,
+        )
+        for (slot, family, number), (fields, sensors) in slots.items():
+            if family.startswith("Heizung_Relais"):
+                continue
+            self.assertEqual(
+                configuration.native_sensor_reference_names(slot, fields),
+                sensors,
+                slot,
+            )
         ids = sorted(set(values.values()) | {54, 57, 58})
         self.assertEqual(len(ids), 15683)
         # The registered DLL is a distinct build: locate the native hash
@@ -4108,6 +4168,54 @@ class DiscoveryTests(unittest.TestCase):
         table = struct.pack(f"<{len(ids)}H", *ids)
         self.assertEqual(binary.count(table), 1)
         native = catalog.load_catalog(archive_path)
+        self.assertEqual(len(native.function_inventory_fields), 62)
+        for slot, fields in native.function_inventory_fields.items():
+            self.assertEqual(set(fields), {"type", "number", "activity"}, slot)
+            self.assertEqual(fields["type"].name, slot + "_Type")
+            self.assertEqual(fields["number"].name, slot + "_Nr")
+            self.assertEqual(fields["activity"].name, slot + "_Aktiviert_Modus")
+            for definition in fields.values():
+                self.assertEqual(definition.index, values[definition.name])
+        projected_references = {
+            name: (definition.index, kind)
+            for fields in native.function_reference_fields.values()
+            for name, (kind, definition) in fields.items()
+        }
+        expected_references = {
+            name: evidence
+            for name, evidence in native_references.items()
+            if name in native.exact_index_names
+            and evidence[0] not in native.sensitive_indices
+        }
+        self.assertEqual(projected_references, expected_references)
+        # Exact descriptor contains 18 dedicated instances. Independently
+        # verify ownership, not merely the union of discovered field names.
+        dedicated_roots = {
+            f"Solar_Wf{number}_{kind}"
+            for kind, count in (
+                ("Roehrenkollektor", 3),
+                ("Bypass", 3),
+                ("CsBypass", 1),
+                ("Frostschutz", 3),
+                ("ExtWT", 5),
+                ("Zieltemperatur", 1),
+                ("Bereitschaft", 1),
+                ("DrainBack", 1),
+            )
+            for number in range(1, count + 1)
+        }
+        for root in dedicated_roots:
+            expected = {
+                name for name in expected_references if name.startswith(root + "_")
+            }
+            self.assertEqual(
+                set(native.function_reference_fields.get(root, {})), expected, root
+            )
+            generic = root.rsplit("_", 1)[0]
+            self.assertFalse(
+                expected & native.function_reference_fields.get(generic, {}).keys(),
+                root,
+            )
         capture = discovery.ConfigurationCapture(native, None)
         requested = {
             definition.name: definition.index for definition in capture.candidates
@@ -4143,6 +4251,35 @@ class DiscoveryTests(unittest.TestCase):
 
         def descriptor(name):
             return descriptors[values[name]]
+
+        # Independently locate the native sensor switch table in the
+        # registered DLL. Do not copy addresses from the supplied build.
+        cases = []
+        _, text_rva, text_size, text_offset = sections[".text"]
+        code = binary[text_offset : text_offset + text_size]
+        for number in range(1, 66):
+            slot = bx_plus.bx_plus_sensor_reference_slot(number)
+            group, port = slot.split("/")
+            owner = (
+                "Regler"
+                if group == "controller"
+                else "Virtuell"
+                if group == "virtual"
+                else "Modul" + group[1:]
+            )
+            root = descriptor(f"Sensor_{owner}_{port}")[0]
+            needle = bytes.fromhex("c745fc") + struct.pack("<I", root)
+            self.assertEqual(code.count(needle), 1, slot)
+            cases.append(base + text_rva + code.index(needle))
+        table = struct.pack("<65I", *cases)
+        self.assertEqual(binary.count(table), 1)
+        null_target = struct.unpack_from("<I", binary, binary.index(table) - 4)[0]
+        null_offset = locate(null_target, 7, ".text")
+        self.assertEqual(
+            binary[null_offset : null_offset + 7], bytes.fromhex("c745fc00000000")
+        )
+        self.assertIsNone(bx_plus.bx_plus_sensor_reference_slot(0))
+        self.assertIsNone(bx_plus.bx_plus_sensor_reference_slot(66))
 
         for circuit in range(1, 8):
             name = f"Heizung_Heizkreis{circuit}_Betriebsart"
@@ -5017,7 +5154,11 @@ class DiscoveryTests(unittest.TestCase):
         snapshot = replace(
             snapshot, controller=controller, changeset=profile.configuration_changeset
         )
-        relay = SimpleNamespace(data=snapshot, last_update_success=True)
+        relay = SimpleNamespace(
+            data=snapshot,
+            last_update_success=True,
+            _configuration_catalog=lambda: parsed,
+        )
         runtime = SimpleNamespace(
             coordinator=SimpleNamespace(
                 observed_inventory=inventory,
@@ -5034,6 +5175,39 @@ class DiscoveryTests(unittest.TestCase):
         self.assertEqual(
             report["groups"]["controller"]["virtual_port_inventory"], "unresolved"
         )
+        functions = report["native_function_inventory"]["functions"]
+        expected_functions = {
+            f"{family}{number}"
+            for family, count in (
+                ("Anlage_Wf", 16),
+                ("Heizung_Wf", 16),
+                ("Heizung_Heizkreis", 7),
+                ("Solar_Wf", 16),
+                ("Wmz", 7),
+                ("Solar_Kol", 3),
+                ("Solar_Sp", 5),
+                ("Heizung_RelaisAnforderung", 2),
+                ("Heizung_RelaisPumpe", 2),
+                ("Heizung_RelaisVentil", 2),
+                ("Wsu", 50),
+            )
+            for number in range(1, count + 1)
+        }
+        self.assertEqual(set(functions), expected_functions)
+        self.assertTrue(all(row["status"] == "unknown" for row in functions.values()))
+        for family, base, stride in (
+            ("Anforderung", 10724, 221),
+            ("Pumpe", 11166, 29),
+            ("Ventil", 11224, 21),
+        ):
+            for slot in (1, 2):
+                root = f"Heizung_Relais{family}{slot}"
+                index = base + stride * (slot - 1)
+                self.assertEqual(parsed.by_name[root + "_Type"].index, index)
+                self.assertEqual(
+                    parsed.by_name[root + "_Aktiviert_Modus"].index, index + 3
+                )
+        self.assertEqual(report["native_function_inventory"]["relationships"], {})
         self.assertEqual(report["hardware_coverage"]["inputs"]["pending"], 0)
         self.assertEqual(report["hardware_coverage"]["outputs"]["pending"], 0)
         _, stamp = snapshot.input_roles[refused]
@@ -5048,11 +5222,54 @@ class DiscoveryTests(unittest.TestCase):
         self.assertEqual(
             report["groups"]["controller"]["virtual_port_inventory"], "observed"
         )
+        # The existing native diagnostic entity exposes the same relation
+        # evidence with or without the optional dashboard. Registry links
+        # remain a permission-scoped dashboard concern.
+        hints = {
+            "Solar_SystemId": vbus.ParameterObservation(3416, 20201, "read"),
+            "Solar_Kol1_Sensor1_Nr": vbus.ParameterObservation(3536, 13, "read"),
+            "Solar_Kol2_Sensor1_Nr": vbus.ParameterObservation(3550, 0, "read"),
+        }
+        relay.data = replace(relay.data, selector_hints=hints)
+        report = diagnostics.controller_discovery_summary(runtime, controller)
+        relations = report["native_function_inventory"]["relationships"]
+        first = next(
+            row
+            for row in relations["Solar_Kol1"]
+            if row["parameter"] == "Solar_Kol1_Sensor1_Nr"
+        )
+        self.assertEqual(first["number"], 13)
+        self.assertEqual(first["reference_quality"], "read")
+        self.assertEqual(first["source_slot"], "controller/S13")
+        self.assertEqual(first["source_port"], "input/S9")
+        self.assertIsNone(first["source_object"])
+        second = next(
+            row
+            for row in relations["Solar_Kol2"]
+            if row["parameter"] == "Solar_Kol2_Sensor1_Nr"
+        )
+        self.assertEqual(second["resolution"], "unassigned")
+        relay.data = replace(
+            relay.data, cached_selectors=frozenset({"Solar_Kol1_Sensor1_Nr"})
+        )
+        report = diagnostics.controller_discovery_summary(runtime, controller)
+        first = next(
+            row
+            for row in report["native_function_inventory"]["relationships"][
+                "Solar_Kol1"
+            ]
+            if row["parameter"] == "Solar_Kol1_Sensor1_Nr"
+        )
+        self.assertEqual(first["resolution"], "unresolved")
+        self.assertEqual(first["reference_quality"], "cached")
+        self.assertIsNone(first["source_object"])
+        self.assertNotIn("source_slot", first)
         relay.last_update_success = False
         report = diagnostics.controller_discovery_summary(runtime, controller)
         self.assertEqual(
             report["groups"]["controller"]["virtual_port_inventory"], "not_confirmed"
         )
+        self.assertEqual(report["native_function_inventory"]["relationships"], {})
 
         # Completion is not a permanent monitoring stop; the next turn renews
         # only its selected observations, preserving all other timestamps.

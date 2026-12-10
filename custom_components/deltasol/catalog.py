@@ -22,6 +22,12 @@ from .vbus import Packet, parameter_hash
 BX_PLUS_SHA256 = "1bcc59cac3d4176c68de255fced3b95840bada06db33b0bdae0cddb007a9f079"
 BX_PLUS_MENU = "BXPLUS_2.08/BXPlus_208-Menu.xml"
 BX_PLUS_CHANGESET = 0x2734DABC
+# Exact BX Plus 2.08 descriptor selects MX2Filter. These native families
+# depend on Solar_SystemId, not the generic optional-function type.
+SOLAR_DEDICATED = re.compile(
+    r"^(Solar_Wf([1-9][0-9]*)_(Roehrenkollektor|Bypass|CsBypass|"
+    r"Frostschutz|ExtWT|Zieltemperatur|Bereitschaft|DrainBack))(?:_|$)"
+)
 MAX_ARCHIVE = 32 * 1024 * 1024
 MAX_XML = 64 * 1024 * 1024
 VBUS_SPECIFICATION_SHA256 = (
@@ -424,6 +430,118 @@ class Catalog:
             and definition.metadata.get("type_chain")
             and not definition.metadata.get("unresolved_base")
         )
+
+    @cached_property
+    def function_selectors(self):
+        """One static catalogue index of typed native function slots."""
+        result = {}
+        for definition in self.definitions:
+            if selector := function_selector(definition):
+                name, slot, family = selector
+                result[name] = (slot, family, definition)
+        return result
+
+    @cached_property
+    def function_inventory_fields(self):
+        """Exact stored Type/Nr/activity fields, not observed installation state."""
+        result = {}
+        for name, (_, _, selector) in self.function_selectors.items():
+            fields = (
+                ("type", selector, None),
+                ("number", self.by_name.get(name + "_Nr"), "Number"),
+                (
+                    "activity",
+                    self.by_name.get(name + "_Aktiviert_Modus"),
+                    "ActivityMode",
+                ),
+            )
+            result[name] = {
+                role: definition
+                for role, definition, native_type in fields
+                if definition is not None
+                and definition.name in self.exact_index_names
+                and definition.index not in self.sensitive_indices
+                and definition.metadata.get("rpt_storage") == "preferences"
+                and (
+                    native_type is None
+                    or native_type in definition.metadata.get("type_chain", ())
+                )
+            }
+        return result
+
+    def function_activity_field(self, slot):
+        """Exact dedicated activity, not the generic registration-slot mode."""
+        definition = self.by_name.get(slot + "_Aktiviert_Modus")
+        if (
+            definition is not None
+            and definition.name in self.exact_index_names
+            and definition.index not in self.sensitive_indices
+            and definition.metadata.get("rpt_storage") == "preferences"
+            and "ActivityMode" in definition.metadata.get("type_chain", ())
+        ):
+            return definition
+        return None
+
+    @cached_property
+    def function_reference_fields(self):
+        """Exact stored native reference fields; not applicability or wiring."""
+        result = {}
+        roots = self.function_selectors
+        for name, definition in self.by_name.items():
+            match = SOLAR_DEDICATED.match(name)
+            root = match or re.match(r"^(.+?[1-9][0-9]*)_", name)
+            if (
+                root is None
+                or (
+                    match is None
+                    and root[1] not in roots
+                    and not re.fullmatch(
+                        r"Solar_(?:Kol[1-3]|Sp[1-5])|"
+                        r"Heizung_Relais(?:Anforderung|Pumpe|Ventil)[12]",
+                        root[1],
+                    )
+                )
+                or name not in self.exact_index_names
+                or definition.index in self.sensitive_indices
+                or definition.metadata.get("rpt_storage") != "preferences"
+            ):
+                continue
+            kinds = {
+                FUNCTION_REFERENCE_TYPES[native]
+                for native in definition.metadata.get("type_chain", ())
+                if native in FUNCTION_REFERENCE_TYPES
+            }
+            # The audited BX Plus terminal Sensor*Nr definitions share
+            # one native sensor-ID namespace, not one measurement kind.
+            chain = definition.metadata.get("type_chain", ())
+            if chain and re.fullmatch(r"Sensor[A-Za-z0-9_]*Nr", chain[-1]):
+                kinds.add("sensor_reference")
+            if len(kinds) == 1:
+                result.setdefault(root[1], {})[name] = (
+                    kinds.pop(),
+                    definition,
+                )
+        return result
+
+    def applicable_function_references(self, slot, kind):
+        """Exclude only references belonging exclusively to other native types."""
+        fields = self.function_reference_fields.get(slot, {})
+        selector = self.function_selectors.get(slot)
+        if selector is None or kind is None:
+            return fields
+        options = set(ordinal_options(selector[2]).values()) - {"Frei"}
+        if kind not in options:
+            return fields
+        other_menus = {f"{slot}_{option}" for option in options - {kind}}
+        result = {}
+        for name, row in fields.items():
+            menus = row[1].metadata.get("menu_refs", ())
+            # Selected conditional, common and unclassified fields stay eligible.
+            # Menu membership is not proof of an applicable physical assignment.
+            if menus and all(ref.get("menu") in other_menus for ref in menus):
+                continue
+            result[name] = row
+        return result
 
     @cached_property
     def zero_hash_names(self):
@@ -928,6 +1046,23 @@ FUNCTION_SELECTOR_TYPES = {
     "Heizung_WfX_Type": "heating_optional",
     "Heizung_HeizkreisX_Type": "heating_circuit",
     "WmzX_Type": "heat_meter",
+}
+
+
+# These are distinct native number namespaces. A stored reference alone
+# never proves an applicable function variant, physical terminal or writer.
+FUNCTION_REFERENCE_TYPES = {
+    "SensorNr": "sensor_reference",
+    "SensorSchalterNr": "sensor_reference",
+    "SensorVolumenstromNr": "sensor_reference",
+    "SensorDurchflussNr": "sensor_reference",
+    "SensorDruckNr": "sensor_reference",
+    "SensorEinstrahlungNr": "sensor_reference",
+    "SensorBetriebsartenschalterNr": "sensor_reference",
+    "SensorLuftfeuchtigkeitNr": "sensor_reference",
+    "AktorNr": "actor_reference",
+    "RelaisOderAusgangAlleNr": "output_reference",
+    "WochenschaltuhrNr": "weekly_reference",
 }
 
 
