@@ -588,6 +588,7 @@ class Peer:
     em_actual_speed = None
     em_present = True
     unused_module_commands = False
+    observed_module_commands = False
     presence_lookup = True
     module_packet_timestamp = None
     absent_em_write_attempts = 0
@@ -1803,10 +1804,14 @@ class HttpHandler(BaseHTTPRequestHandler):
                 ):
                     if header["id"].split("_")[2] == "6651":
                         packet["timestamp"] = Peer.module_packet_timestamp
-            if Peer.unused_module_commands:
+            if Peer.unused_module_commands or Peer.observed_module_commands:
                 # The actual KM2 bulk HTTP representation: BX Plus emits
                 # commands even to module addresses that never return data.
-                for address in range(0x6652, 0x6656):
+                addresses = (
+                    ([0x6651] if Peer.observed_module_commands else [])
+                    + (list(range(0x6652, 0x6656)) if Peer.unused_module_commands else [])
+                )
+                for address in addresses:
                     fields = {}
                     for number in range(5):
                         for channel in range(2):
@@ -1873,6 +1878,29 @@ def qualification_origin(hass):
     assert api is not None, "Qualification HTTP API was not configured"
     assert api.port == 18123, f"Unexpected qualification HTTP port: {api.port}"
     return f"http://127.0.0.1:{api.port}"
+
+
+async def native_dashboard_request(hass, user, command, **payload):
+    from aiohttp import ClientSession
+
+    token = await hass.auth.async_create_refresh_token(
+        user, client_id=qualification_origin(hass) + "/"
+    )
+    access_token = hass.auth.async_create_access_token(token)
+    try:
+        async with (
+            ClientSession() as session,
+            session.ws_connect(qualification_origin(hass) + "/api/websocket") as ws,
+        ):
+            assert (await ws.receive_json())["type"] == "auth_required"
+            await ws.send_json({"type": "auth", "access_token": access_token})
+            assert (await ws.receive_json())["type"] == "auth_ok"
+            await ws.send_json({"id": 1, "type": command, **payload})
+            response = await ws.receive_json(timeout=15)
+            assert response["id"] == 1
+            return response
+    finally:
+        hass.auth.async_remove_refresh_token(token)
 
 
 async def confirm_qualification_http(store, *, initial_boot):
@@ -3592,26 +3620,7 @@ async def qualify(directory, phase):
     stopped = False
 
     async def dashboard_request(user, command, **payload):
-        from aiohttp import ClientSession
-
-        token = await hass.auth.async_create_refresh_token(
-            user, client_id=qualification_origin(hass) + "/"
-        )
-        access_token = hass.auth.async_create_access_token(token)
-        try:
-            async with (
-                ClientSession() as session,
-                session.ws_connect(qualification_origin(hass) + "/api/websocket") as ws,
-            ):
-                assert (await ws.receive_json())["type"] == "auth_required"
-                await ws.send_json({"type": "auth", "access_token": access_token})
-                assert (await ws.receive_json())["type"] == "auth_ok"
-                await ws.send_json({"id": 1, "type": command, **payload})
-                response = await ws.receive_json(timeout=15)
-                assert response["id"] == 1
-                return response
-        finally:
-            hass.auth.async_remove_refresh_token(token)
+        return await native_dashboard_request(hass, user, command, **payload)
 
     async def native_matrix():
         # The previous lifecycle, contention, retry and release tests use
@@ -8793,6 +8802,75 @@ async def native_passive_bootstrap(hass, entry, registry, directory):
     assert (Peer.writes, Peer.saves, Peer.bulk_saves) == mutations
 
 
+async def native_registry_cleanup_prepare(hass, entry, registry, controller_device):
+    """Exercise exact command defaults and real admin review before native reload."""
+    from homeassistant.auth.const import GROUP_ID_ADMIN, GROUP_ID_USER
+
+    from custom_components.deltasol import dashboard
+
+    if not hasattr(dashboard, "ws_registry_cleanup"):
+        return None
+    assert dashboard.enabled(entry) and entry.options.get("show_engineering")
+    key = "00_6651_7112_0200__000_1_0"
+    legacy = registry.async_get_or_create(
+        "sensor",
+        "deltasol",
+        key,
+        config_entry=entry,
+        device_id=controller_device,
+        suggested_object_id="legacy_module_command",
+    )
+    assert legacy.disabled_by is None
+    Peer.observed_module_commands = True
+    telemetry = entry.runtime_data.coordinator
+    await telemetry.async_refresh()
+    await hass.async_block_till_done()
+    assert key in telemetry.data
+    assert hass.states.get(legacy.entity_id) is not None
+    fresh = registry.async_get_entity_id(
+        "sensor", "deltasol", "isolated-gateway_00_6651_7112_0200__001_3_0"
+    )
+    assert fresh and fresh != legacy.entity_id
+    fresh_row = registry.async_get(fresh)
+    assert fresh_row.disabled_by is not None
+    assert fresh_row.entity_category.value == "diagnostic"
+    assert hass.states.get(fresh) is None
+    admin = await hass.auth.async_create_user(
+        "Registry cleanup administrator", group_ids=[GROUP_ID_ADMIN]
+    )
+    resident = await hass.auth.async_create_user(
+        "Registry cleanup resident", group_ids=[GROUP_ID_USER]
+    )
+    command = "deltasol/dashboard/registry_cleanup"
+    selection = {legacy.entity_id: legacy.unique_id}
+
+    async def request(action, user=admin, **kwargs):
+        return await native_dashboard_request(
+            hass, user, command, entry_id=entry.entry_id, action=action, **kwargs
+        )
+
+    preview = await request("preview")
+    assert preview["success"]
+    row = next(
+        item
+        for item in preview["result"]["candidates"]
+        if item["entity_id"] == legacy.entity_id
+    )
+    assert row["action"] == "hide" and row["can_disable"]
+    assert not (await request("preview", user=resident))["success"]
+    assert not (
+        await request("hide", selection={legacy.entity_id: "foreign-id"})
+    )["success"]
+    assert (await request("hide", selection=selection))["success"]
+    assert registry.async_get(legacy.entity_id).hidden_by.value == "integration"
+    assert hass.states.get(legacy.entity_id) is not None
+    assert (await request("restore", selection=selection))["success"]
+    assert registry.async_get(legacy.entity_id).hidden_by is None
+    assert (await request("disable", selection=selection))["success"]
+    assert registry.async_get(legacy.entity_id).disabled_by.value == "integration"
+    return legacy, request, selection
+
+
 async def native_monitoring_lifecycle(hass, entry, registry):
     """Native registry disable/re-enable must change optional read demand."""
     from homeassistant.config_entries import ConfigEntryState
@@ -8844,13 +8922,21 @@ async def native_monitoring_lifecycle(hass, entry, registry):
         return runtime.coordinator, vbus_owner(runtime)
 
     Peer.extra_lookups[semantic_hash("Sensor_Regler_S1_Wert_C")] = 225
+    cleanup = None
     try:
+        cleanup = await native_registry_cleanup_prepare(
+            hass, entry, registry, original.device_id
+        )
         registry.async_update_entity(sensor, disabled_by=er.RegistryEntryDisabler.USER)
         registry.async_update_entity(static, disabled_by=er.RegistryEntryDisabler.USER)
         registry.async_update_entity(unit, disabled_by=er.RegistryEntryDisabler.USER)
         telemetry, relay = await reload_healthy()
         assert registry.async_get(sensor).disabled_by == er.RegistryEntryDisabler.USER
         assert hass.states.get(sensor) is None
+        if cleanup:
+            legacy, _, _ = cleanup
+            assert hass.states.get(legacy.entity_id) is None
+            assert registry.async_get(legacy.entity_id).id == legacy.id
         before = (Peer.temperature_reads, Peer.temperature_parent_reads)
         Peer.temperature_missing = True
         await telemetry.async_refresh()
@@ -8883,8 +8969,18 @@ async def native_monitoring_lifecycle(hass, entry, registry):
         assert relay.data.last_observation(static_uid)[1] > stamp
         assert relay.data.configuration[static_uid].raw == Peer.settings[18260]
 
+        if cleanup:
+            legacy, request, selection = cleanup
+            assert (await request("enable", selection=selection))["success"]
         registry.async_update_entity(sensor, disabled_by=None)
         telemetry, relay = await reload_healthy(automatic=True)
+        if cleanup:
+            legacy, _, _ = cleanup
+            restored = registry.async_get(legacy.entity_id)
+            assert restored.id == legacy.id and restored.device_id == legacy.device_id
+            assert restored.disabled_by is None and restored.hidden_by is None
+            assert hass.states.get(legacy.entity_id) is not None
+            print("NATIVE_CONTRACT scoped registry cleanup reload PASS", flush=True)
         assert registry.async_get(sensor).disabled_by is None
         assert float(hass.states.get(sensor).state) == 42
         await relay.async_refresh()
@@ -8911,6 +9007,10 @@ async def native_monitoring_lifecycle(hass, entry, registry):
             "NATIVE_CONTRACT DS-REL/PAR monitoring disable/re-enable PASS", flush=True
         )
     finally:
+        Peer.observed_module_commands = False
+        if cleanup:
+            legacy, _, _ = cleanup
+            registry.async_remove(legacy.entity_id)
         Peer.temperature_missing = False
         Peer.extra_lookups.pop(semantic_hash("Sensor_Regler_S1_Wert_C"), None)
         for entity_id in (sensor, static, unit):
@@ -13796,6 +13896,7 @@ def qualification_peer_state():
     assert not Peer.temperature_missing and not Peer.temperature_refused
     assert not Peer.keep_connected
     assert not Peer.all_packet_timestamps and not Peer.unused_module_commands
+    assert not Peer.observed_module_commands
     assert Peer.packet_timestamp is None and Peer.snapshot_timestamp is None
     return {name: getattr(Peer, name) for name in QUALIFICATION_PEER_FIELDS}
 
