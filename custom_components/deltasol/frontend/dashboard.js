@@ -1686,11 +1686,18 @@ class ResolDashboard extends HTMLElement {
     // telemetry update while its card is collapsed.
     const open=new Set(this.renderedView===JSON.stringify([this.context,"devices",""])?Array.from(this.shadowRoot?.querySelectorAll("[data-device-card]")||[]).filter(card=>card.open).map(card=>card.dataset.deviceCard):[]);
     if(this.object)open.add(this.object);
+    const groups=[["gateway","gateway"],["physical","physical_devices"],["logical","logical_functions"],["source","technical_information"]];
     const categories=[["all","all"],["physical","physical_devices"],["logical","logical_functions"]];
+    if((this.current()?.objects||[]).some(asset=>this.category(asset)==="source"))categories.push(["source","technical_information"]);
     const query=(this.objectQuery||"").toLocaleLowerCase(this.language());
     const assets=(this.current()?.objects||[]).filter(asset=>this.visibleObject(asset)&&(!this.objectCategory||this.objectCategory==="all"||this.category(asset)===this.objectCategory||this.objectCategory==="physical"&&this.category(asset)==="gateway")&&(!query||[this.objectTitle(asset),this.nativeTitle(asset),asset.native_serial].some(value=>String(value||"").toLocaleLowerCase(this.language()).includes(query))));
     const selected=assets.find(asset=>asset.id===this.object)||null;
-    return '<h1>'+escape(this.t("devices"))+'</h1>'+this.visibilityFilters()+'<div class="toolbar"><input id="object-search" type="search" aria-label="'+escape(this.t("search_objects"))+'" placeholder="'+escape(this.t("search_objects"))+'" value="'+escape(this.objectQuery||"")+'">'+categories.map(([category,label])=>'<button data-category="'+category+'" class="'+((this.objectCategory||"all")===category?"active":"")+'">'+escape(this.t(label))+'</button>').join("")+'</div><div class="device-list">'+assets.map(asset=>'<details class="device-card" data-device-card="'+escape(asset.id)+'" data-disclosure="'+escape(JSON.stringify(["object",asset.id]))+'" style="--owner-accent:'+this.ownerAccent(asset)+'" '+(open.has(asset.id)?"open":"")+'><summary data-object-summary="'+escape(asset.id)+'">'+this.identity(asset)+'</summary>'+(open.has(asset.id)?'<div class="object-body">'+this.renameView(asset)+this.objectDetail(asset,selected)+'</div>':"")+'</details>').join("")+'</div>';
+    const renderCard=asset=>'<details class="device-card" data-device-card="'+escape(asset.id)+'" data-disclosure="'+escape(JSON.stringify(["object",asset.id]))+'" style="--owner-accent:'+this.ownerAccent(asset)+'" '+(open.has(asset.id)?"open":"")+'><summary data-object-summary="'+escape(asset.id)+'">'+this.identity(asset)+'</summary>'+(open.has(asset.id)?'<div class="object-body">'+this.renameView(asset)+this.objectDetail(asset,selected)+'</div>':"")+'</details>';
+    const grouped=groups.map(([category,label])=>{
+      const rows=assets.filter(asset=>this.category(asset)===category);
+      return rows.length?'<section data-object-group="'+category+'"><h2>'+escape(this.t(label))+'</h2><div class="device-list">'+rows.map(renderCard).join("")+'</div></section>':"";
+    }).join("");
+    return '<h1>'+escape(this.t("devices"))+'</h1>'+this.visibilityFilters()+'<div class="toolbar"><input id="object-search" type="search" aria-label="'+escape(this.t("search_objects"))+'" placeholder="'+escape(this.t("search_objects"))+'" value="'+escape(this.objectQuery||"")+'">'+categories.map(([category,label])=>'<button data-category="'+category+'" class="'+((this.objectCategory||"all")===category?"active":"")+'">'+escape(this.t(label))+'</button>').join("")+'</div><div class="device-list">'+grouped+'</div>';
   }
   settingsView(){
     const installation=this.current(),options=installation?.installation_configuration||{};

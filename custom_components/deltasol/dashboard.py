@@ -561,6 +561,55 @@ def visible_native_device(native, visible_targets):
     return next(iter(targets.values())) if len(targets) == 1 else None
 
 
+def dashboard_device_matches(device, native):
+    """Match existing registry identifiers, never a user/display name."""
+    return native is not None and any(
+        (DOMAIN, identifier) in device.identifiers
+        for identifier in (
+            f"vbus:{native.native_key}",
+            f"{native.serial}_{native.source}",
+        )
+    )
+
+
+def dashboard_route_category(device, routes, profile, controller, inventory):
+    """Known source-only routes and logical meters are not physical hardware."""
+    if not routes or controller is None or profile is None:
+        return None
+    if not profile.telemetry_binding or not profile.telemetry_route_role:
+        return None
+    physical_addresses = {group.address for group in profile.groups}
+    if any(
+        native.address in physical_addresses
+        and native.serial == controller.serial
+        and native.channel == controller.channel
+        and dashboard_device_matches(device, native)
+        for native in inventory
+    ):
+        return None
+    categories = set()
+    for key, endpoint, _ in routes:
+        route = http_field_identity(key, endpoint)
+        binding = profile.telemetry_binding(key, endpoint, controller)
+        if (
+            route is None
+            or binding is None
+            or not dashboard_device_matches(device, route[0])
+            or route[0].serial != controller.serial
+            or route[0].channel != controller.channel
+        ):
+            return None
+        address = route[0].address
+        role = profile.telemetry_route_role(binding, address)
+        if binding[0] == address and role == "heat_meter":
+            categories.add("logical")
+        elif binding[0] != address and address not in physical_addresses:
+            categories.add("source")
+        else:
+            return None
+    return next(iter(categories)) if len(categories) == 1 else None
+
+
 def canonical_dashboard_device(
     row, device, observations, identities, visible_targets, inventory=()
 ):
@@ -676,23 +725,23 @@ def project_native_inventory(
     for slot, function in functions.items():
         if function.get("identity_conflict"):
             continue
+        native_slots = {slot}
+        if function.get("native_alias"):
+            native_slots.add(function["native_alias"])
         shared_rows = (
             [
                 row
                 for row in objects[physical.id].get("capabilities", ())
-                if (shared_controls or {}).get(row["entity_id"]) == slot
+                if (shared_controls or {}).get(row["entity_id"]) in native_slots
             ]
-            if function["family"] == "heating_shared"
-            and function["status"] == "configured"
+            if function["status"] == "configured"
             else []
         )
-        native_slots = {slot}
-        if function.get("native_alias"):
-            native_slots.add(function["native_alias"])
         candidates = {
             asset["id"]
             for asset in objects.values()
-            if asset.get("native_slot") in native_slots
+            if asset.get("category") == "logical"
+            and asset.get("native_slot") in native_slots
             and asset.get("physical_owner") == physical.id
         }
         identifier = (
@@ -703,7 +752,7 @@ def project_native_inventory(
         candidates.update(
             key
             for key in visible_targets.get((DOMAIN, identifier), {})
-            if key in objects and key != physical.id
+            if key in objects and objects[key]["category"] == "logical"
         )
         if function.get("native_alias"):
             candidates.update(
@@ -711,7 +760,7 @@ def project_native_inventory(
                 for key in visible_targets.get(
                     (DOMAIN, f"{prefix}_function_{function['native_alias']}"), {}
                 )
-                if key in objects and key != physical.id
+                if key in objects and objects[key]["category"] == "logical"
             )
         if function["family"] == "heat_meter" and function["status"] == "configured":
             addresses = {
@@ -781,7 +830,10 @@ def project_native_inventory(
                 moved = {
                     relation
                     for relation in current
-                    if relation[1].startswith(slot + "_")
+                    if any(
+                        relation[1].startswith(native_slot + "_")
+                        for native_slot in native_slots
+                    )
                 }
                 if moved:
                     relations[physical.id] = current - moved
@@ -1206,6 +1258,7 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
             )
             if aggregate is not None:
                 device = aggregate
+            binding = cap or known
             kind = object_kind(setting)
             if kind and kind[0] == "meter":
                 meter = dashboard_meter_device(
@@ -1221,6 +1274,20 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
                     kind = None
                 else:
                     device = meter
+            on_controller = dashboard_device_matches(
+                device, getattr(binding, "controller", None)
+            )
+            if on_controller:
+                # A legacy registry association does not redefine hardware.
+                # Move only positively configured function rows below.
+                kind = None
+            route_category = (
+                dashboard_route_category(
+                    device, routes, profile, controller, telemetry.observed_inventory
+                )
+                if row.entity_id.startswith("sensor.")
+                else None
+            )
             asset = objects.setdefault(
                 device.id,
                 {
@@ -1267,6 +1334,7 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
                 aggregate is None
                 and row.entity_id.startswith("sensor.")
                 and availability == "available"
+                and route_category != "source"
                 and routes
                 and all(key in capability_identities for key, _, _ in routes)
             ):
@@ -1276,16 +1344,25 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
                         (device.id, row.entity_id)
                     )
             confirmed = bool(cap and availability == "available")
-            binding = cap or known
             if (
-                setting
-                and setting.native_slot
-                and setting.native_slot[1].startswith("Heizung_Relais")
-                and binding
+                on_controller
+                and setting
                 and binding.controller == controller
                 and binding.changeset == snapshot.changeset
             ):
-                shared_controls[row.entity_id] = setting.native_slot[0]
+                if setting.weekly_slot is not None:
+                    shared_controls[row.entity_id] = f"Wsu{setting.weekly_slot}"
+                elif setting.native_slot and setting.native_slot[1] != "Wmz":
+                    shared_controls[row.entity_id] = setting.native_slot[0]
+            if route_category and asset["category"] == "physical":
+                asset["category"] = route_category
+                if route_category == "logical":
+                    object_owners.setdefault(device.id, set()).update(
+                        (
+                            f"vbus:{controller.native_key}",
+                            physical_identifier(hass, controller)[1],
+                        )
+                    )
             if confirmed:
                 relations = assignments.setdefault(device.id, set())
                 relations.update(cap.assignment_observations)
@@ -1346,7 +1423,7 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
                     "depth": depth,
                     "role": role,
                     "output_number": output_number,
-                    "transport_only": aggregate is not None,
+                    "transport_only": aggregate is not None or route_category == "source",
                     "priority": priority,
                     "linked_program": (
                         cap.program_reference
@@ -1428,7 +1505,14 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
             )
         for asset in objects.values():
             device = devices.async_get(asset["id"])
-            if device and asset["category"] == "physical":
+            if device and asset["category"] == "physical" and not any(
+                native.serial == controller.serial
+                and native.channel == controller.channel
+                and native.address in {group.address for group in profile.groups}
+                and dashboard_device_matches(device, native)
+                for native in telemetry.observed_inventory
+                if profile and controller
+            ):
                 # Preserve native logical identity even while its settings
                 # are unavailable. This is the existing registry identifier,
                 # not a guessed device based on its display name.
