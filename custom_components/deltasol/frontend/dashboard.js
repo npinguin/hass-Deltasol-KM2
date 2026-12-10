@@ -1725,7 +1725,7 @@ class ResolDashboard extends HTMLElement {
     };
     const owner=asset=>objects.find(item=>item.id===asset?.physical_owner);
     const objectLink=asset=>asset?'<button data-source-object="'+escape(asset.id)+'">'+escape(this.objectTitle(asset))+'</button>':escape(this.t("not_confirmed"));
-    const activity=fn=>fn.status==="unused"?"slot_free":fn.status==="unknown"?"unknown":fn.family==="weekly"?(fn.initialized===true?"program_initialized":fn.initialized===false?"program_not_initialized":"not_confirmed"):["disabled","enabled","switch_controlled"].includes(fn.activity_mode)?"activity_"+fn.activity_mode:"not_confirmed";
+    const activity=fn=>fn.identity_conflict?"mapping_ambiguous":fn.status==="unused"?"slot_free":fn.status==="unknown"?"unknown":fn.family==="weekly"?(fn.initialized===true?"program_initialized":fn.initialized===false?"program_not_initialized":"not_confirmed"):["disabled","enabled","switch_controlled"].includes(fn.activity_mode)?"activity_"+fn.activity_mode:"not_confirmed";
     const family=fn=>["arrangement","heating_optional","heating_circuit","heat_meter","weekly"].includes(fn.family)?fn.family:fn.family?.startsWith("solar")?"solar":"other";
     for(const [slot,fn] of functions){
       // Only the backend's controller-scoped native projection may link a slot.

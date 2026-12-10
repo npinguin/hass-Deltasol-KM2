@@ -828,6 +828,24 @@ def _weekly_owners():
 WEEKLY_OWNERS = tuple(_weekly_owners())
 
 
+def bx_plus_function_alias(family, kind, number):
+    """Dedicated solar instance identity, separate from its registry position."""
+    limits = {
+        "Roehrenkollektor": 3,
+        "Bypass": 3,
+        "CsBypass": 1,
+        "Zieltemperatur": 1,
+        "ExtWT": 3,
+    }
+    if (
+        family == "solar_optional"
+        and type(number) is int
+        and 1 <= number <= limits.get(kind, 0)
+    ):
+        return f"Solar_Wf{number}_{kind}"
+    return None
+
+
 def bx_plus_additional_function_inventory(catalog, observed):
     """Native solar topology and allocated weekly slots, independent of editors."""
 
@@ -848,7 +866,11 @@ def bx_plus_additional_function_inventory(catalog, observed):
 
     result = {}
     system = read("Solar_SystemId", 3416)
-    if type(system) is not int or system not in BX_PLUS_SOLAR_SYSTEMS:
+    # The native topology table also contains ID 1 (no topology).
+    # It is valid read-only evidence, never an operational write contract.
+    if type(system) is not int or (
+        system != 1 and system not in BX_PLUS_SOLAR_SYSTEMS
+    ):
         system = None
     for family, kind, count, base, stride in (
         ("Solar_Kol", "collector", 3, 3536, 14),
@@ -876,7 +898,11 @@ def bx_plus_additional_function_inventory(catalog, observed):
                 "family": "solar_" + kind,
                 "type": kind,
                 "status": (
-                    "unknown" if installed is None else "configured" if installed else "unused"
+                    "unknown"
+                    if installed is None
+                    else "configured"
+                    if installed
+                    else "unused"
                 ),
                 "number": slot if installed else None,
                 "activity_mode": (
@@ -885,8 +911,10 @@ def bx_plus_additional_function_inventory(catalog, observed):
                     else None
                 ),
                 "primary_reference": (
-                    reference if type(reference) is int and 0 <= reference <= 65 else None
-                ) if installed else None,
+                    reference
+                    if installed and type(reference) is int and 0 <= reference <= 65
+                    else None
+                ),
             }
     for slot in range(1, 51):
         root = f"Wsu{slot}"
@@ -900,7 +928,11 @@ def bx_plus_additional_function_inventory(catalog, observed):
             "family": "weekly",
             "type": "weekly_program",
             "status": (
-                "configured" if present == 1 else "unused" if present == 0 else "unknown"
+                "configured"
+                if present == 1
+                else "unused"
+                if present == 0
+                else "unknown"
             ),
             "number": slot if present == 1 else None,
             "activity_mode": None,

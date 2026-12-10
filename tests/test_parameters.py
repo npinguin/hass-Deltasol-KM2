@@ -13605,6 +13605,89 @@ class NativeFunctionInventoryTests(unittest.TestCase):
         self.assertEqual(unknown["Solar_Kol1"]["status"], "unknown")
         self.assertEqual(unknown["Wsu1"]["status"], "unknown")
         self.assertIsNone(unknown["Wsu1"]["initialized"])
+        empty = replace(
+            snapshot,
+            selector_hints={
+                **hints,
+                "Solar_SystemId": parameters.ParameterObservation(3416, 1, "read"),
+            },
+        ).native_functions(vendor)
+        self.assertEqual(empty["Solar_Kol1"]["status"], "unused")
+        self.assertEqual(empty["Solar_Sp1"]["status"], "unused")
+
+    def test_solar_instance_uses_native_number_not_registration_position(self):
+        from dataclasses import replace
+
+        catalog = importlib.import_module(f"{PACKAGE}.catalog")
+        config = parameters_configuration
+        source = catalog.source_for(0x7112, 0x2734DABC)
+        root = "Solar_Wf4"
+        alias = "Solar_Wf2_Bypass"
+        definitions = (
+            catalog.Definition(
+                root + "_Type",
+                4769,
+                "unspecified",
+                "Solar_WfX_Type",
+                {
+                    "type_chain": ["Solar_WfX_Type"],
+                    "rpt_storage": "preferences",
+                    "value_text": [{"id": "Frei"}, {"id": "Bypass"}],
+                },
+            ),
+            catalog.Definition(
+                root + "_Nr",
+                4770,
+                "unspecified",
+                "Number",
+                {"type_chain": ["Number"], "rpt_storage": "preferences"},
+            ),
+            catalog.Definition(
+                alias + "_Sensor1_Nr",
+                3927,
+                "unspecified",
+                "SensorNr",
+                {"type_chain": ["SensorNr"], "rpt_storage": "preferences"},
+            ),
+        )
+        vendor = catalog.Catalog(source.digest, definitions, source)
+        profile = replace(parameters.PROFILES[0], settings=(), weekly_owners=())
+        controller = config.DeviceIdentity(0, 0x7112, "Controller", "gateway")
+        hints = {
+            definition.name: parameters.ParameterObservation(
+                definition.index, value, "read"
+            )
+            for definition, value in zip(definitions, (1, 2, 4), strict=True)
+        }
+        layout = parameters.selector_layout(profile, (), vendor)
+        self.assertEqual(
+            parameters.reference_selector_layout(
+                layout, vendor, hints, profile=profile
+            ),
+            [*layout, (alias + "_Sensor1_Nr", 3927)],
+        )
+        snapshot = parameters.RelayDiscovery(
+            profile,
+            {},
+            {},
+            controller=controller,
+            changeset=0x2734DABC,
+            selector_hints=hints,
+            selector_total=len(hints),
+        )
+        functions = snapshot.native_functions(vendor)
+        self.assertEqual(functions[root]["native_alias"], alias)
+        self.assertEqual(
+            snapshot.native_reference_observations(vendor, functions),
+            {root: {("sensor_reference", alias + "_Sensor1_Nr", 4)}},
+        )
+        fresh = {root + "_Nr": parameters.ParameterObservation(4770, 1, "read")}
+        self.assertIn(
+            alias + "_Sensor1_Nr",
+            parameters.invalidate_native_function_context(
+                vendor, hints, fresh, frozenset(), profile=profile
+            ),
+        )
 
     def test_inventory_without_settings_and_cached_or_mismatched_selectors(self):
         from dataclasses import replace

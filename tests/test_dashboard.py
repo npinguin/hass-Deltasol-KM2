@@ -224,6 +224,42 @@ class DashboardTests(unittest.TestCase):
             objects["existing"]["native_function"], functions["Anlage_Wf1"]
         )
 
+    def test_solar_instance_reuses_existing_dedicated_object(self):
+        project = self.ns["project_native_inventory"]
+        controller = configuration.DeviceIdentity(0, 0x7112, "Controller", "gateway")
+        profile = parameters.PROFILES[0]
+        physical = SimpleNamespace(id="controller")
+        visible = {
+            ("deltasol", "vbus:" + controller.native_key): {"controller": physical}
+        }
+        objects = {
+            "controller": {"id": "controller", "category": "physical"},
+            "bypass": {
+                "id": "bypass",
+                "category": "logical",
+                "physical_owner": "controller",
+                "native_slot": "Solar_Wf2_Bypass",
+                "name": "Custom bypass",
+                "capabilities": [],
+            },
+        }
+        functions = {
+            "Solar_Wf4": {
+                "slot": 4,
+                "family": "solar_optional",
+                "type": "Bypass",
+                "status": "configured",
+                "number": 2,
+                "native_alias": "Solar_Wf2_Bypass",
+                "activity_mode": "enabled",
+            }
+        }
+        project(objects, functions, profile, controller, [controller], visible, True)
+        self.assertEqual(set(objects), {"controller", "bypass"})
+        self.assertEqual(objects["bypass"]["name"], "Custom bypass")
+        self.assertEqual(objects["bypass"]["native_slot"], "Solar_Wf4")
+        self.assertEqual(objects["bypass"]["object_number"], 2)
+
     def test_weekly_inventory_reuses_exact_registry_identity(self):
         project = self.ns["project_native_inventory"]
         controller = configuration.DeviceIdentity(0, 0x7112, "Controller", "gateway")

@@ -22,6 +22,7 @@ from .bx_plus import (
     SETTINGS,
     WEEKLY_OWNERS,
     bx_plus_additional_function_inventory,
+    bx_plus_function_alias,
     bx_plus_hardware_layout,
     bx_plus_input_registry,
     bx_plus_output_registry,
@@ -117,6 +118,7 @@ class ControllerProfile:
     native_input_definition_count: int | None = None
     native_input_read_count: int | None = None
     additional_function_inventory: Callable | None = None
+    native_function_alias: Callable | None = None
 
     @property
     def module_registry(self):
@@ -259,6 +261,7 @@ PROFILES = (
         native_input_definition_count=279,
         native_input_read_count=134,
         additional_function_inventory=bx_plus_additional_function_inventory,
+        native_function_alias=bx_plus_function_alias,
         additional_module_flags=(
             ("M3", (("Modul3_Aktiviert", 203), ("Modul3_Vorhanden", 205))),
             ("M4", (("Modul4_Aktiviert", 209), ("Modul4_Vorhanden", 211))),
@@ -1072,6 +1075,22 @@ class RelayDiscovery:
                     else None
                 ),
             }
+        if self.profile and self.profile.native_function_alias:
+            aliases = {}
+            for function in functions.values():
+                if function["status"] != "configured":
+                    continue
+                alias = self.profile.native_function_alias(
+                    function["family"], function["type"], function["number"]
+                )
+                if alias is not None:
+                    aliases.setdefault(alias, []).append(function)
+            for alias, matches in aliases.items():
+                if len(matches) == 1:
+                    matches[0]["native_alias"] = alias
+                else:
+                    for function in matches:
+                        function["identity_conflict"] = True
         if self.profile and self.profile.additional_function_inventory:
             functions.update(
                 self.profile.additional_function_inventory(catalog, observed)
@@ -1093,11 +1112,19 @@ class RelayDiscovery:
                 continue
             if "primary_reference" in function:
                 result.setdefault(slot, set()).add(
-                    ("sensor_reference", slot + "_Sensor1_Nr", function["primary_reference"])
+                    (
+                        "sensor_reference",
+                        slot + "_Sensor1_Nr",
+                        function["primary_reference"],
+                    )
                 )
-            for name, (kind, definition) in catalog.function_reference_fields.get(
-                slot, {}
-            ).items():
+            fields = {
+                **catalog.function_reference_fields.get(slot, {}),
+                **catalog.function_reference_fields.get(
+                    function.get("native_alias"), {}
+                ),
+            }
+            for name, (kind, definition) in fields.items():
                 row = self.selector_hints.get(name)
                 if (
                     name not in self.cached_selectors
@@ -2056,55 +2083,106 @@ def selector_layout(profile, contracts, catalog=None):
                 if pair not in known:
                     selectors.append(pair)
                     known.add(pair)
-                return None
 
             profile.additional_function_inventory(catalog, collect)
     return selectors
 
 
-def reference_selector_layout(selectors, catalog, hints):
+def selector_observed_value(hints, definition):
+    """An exact positive scalar observation, not an admission or write check."""
+    if definition is None:
+        return None
+    row = hints.get(definition.name)
+    if (
+        row is not None
+        and row.status == "read"
+        and row.index == definition.index
+        and type(row.value) is int
+    ):
+        return row.value
+    return None
+
+
+def reference_selector_layout(selectors, catalog, hints, *, profile=None):
     """Extend the existing bounded turn only for positively typed slots."""
     result = dict(selectors)
     if not isinstance(catalog, Catalog):
         return list(result.items())
+    roots = set()
+    aliases = Counter()
     for slot, fields in catalog.function_inventory_fields.items():
         selector = fields.get("type")
         if selector is None:
             continue
-        row = hints.get(selector.name)
-        if (
-            row is None
-            or row.status != "read"
-            or row.index != selector.index
-            or type(row.value) is not int
-            or ordinal_options(selector).get(row.value) in (None, "Frei")
-        ):
+        kind = ordinal_options(selector).get(
+            selector_observed_value(hints, selector)
+        )
+        if kind in (None, "Frei"):
             continue
+        roots.add(slot)
+        if profile and profile.native_function_alias:
+            _, family, _ = catalog.function_selectors[slot]
+            alias = profile.native_function_alias(
+                family, kind, selector_observed_value(hints, fields.get("number"))
+            )
+            if alias is not None:
+                aliases[alias] += 1
+    roots.update(alias for alias, count in aliases.items() if count == 1)
+    if profile and profile.additional_function_inventory:
+        additional = profile.additional_function_inventory(
+            catalog, partial(selector_observed_value, hints)
+        )
+        roots.update(
+            slot
+            for slot, function in additional.items()
+            if function["status"] == "configured"
+        )
+    for root in sorted(roots):
         for name, (_, definition) in catalog.function_reference_fields.get(
-            slot, {}
+            root, {}
         ).items():
             result.setdefault(name, definition.index)
     return list(result.items())
 
 
-def invalidate_native_function_context(catalog, hints, fresh, cached):
-    """Retain old companions only as historical after a Type change."""
+def invalidate_native_function_context(catalog, hints, fresh, cached, *, profile=None):
+    """Retain old companions only as historical after a native identity change."""
     if not isinstance(catalog, Catalog):
         return cached.difference(fresh)
     invalidated = set()
     for slot, fields in catalog.function_inventory_fields.items():
         selector = fields.get("type")
-        if selector is None or selector.name not in fresh:
+        if selector is None:
             continue
-        if hints.get(selector.name) == fresh[selector.name]:
+        number = fields.get("number")
+        changed = any(
+            definition is not None
+            and definition.name in fresh
+            and hints.get(definition.name) != fresh[definition.name]
+            for definition in (selector, number)
+        )
+        if not changed:
             continue
         for role in ("number", "activity"):
             definition = fields.get(role)
             if definition is not None and definition.name in hints:
                 invalidated.add(definition.name)
-        invalidated.update(
-            catalog.function_reference_fields.get(slot, {}).keys() & hints.keys()
-        )
+        roots = {slot}
+        if profile and profile.native_function_alias:
+            _, family, _ = catalog.function_selectors[slot]
+            for observations in (hints, {**hints, **fresh}):
+                kind = ordinal_options(selector).get(
+                    selector_observed_value(observations, selector)
+                )
+                alias = profile.native_function_alias(
+                    family, kind, selector_observed_value(observations, number)
+                )
+                if alias is not None:
+                    roots.add(alias)
+        for root in roots:
+            invalidated.update(
+                catalog.function_reference_fields.get(root, {}).keys() & hints.keys()
+            )
     return cached.union(invalidated).difference(fresh)
 
 
@@ -4465,7 +4543,10 @@ class RelayParameters:
                     and previous.changeset == changeset
                 ):
                     selectors = reference_selector_layout(
-                        base_selectors, exact_catalog, previous.selector_hints
+                        base_selectors,
+                        exact_catalog,
+                        previous.selector_hints,
+                        profile=profile,
                     )
                     layout = dict(selectors)
                     selector_hints.update(
@@ -4499,7 +4580,7 @@ class RelayParameters:
                 selector_hints.update(historical)
                 cached_selectors = cached_selectors.union(historical)
                 selectors = reference_selector_layout(
-                    base_selectors, exact_catalog, selector_hints
+                    base_selectors, exact_catalog, selector_hints, profile=profile
                 )
                 if selectors:
                     missing = [
@@ -4524,13 +4605,20 @@ class RelayParameters:
                         session, profile, changeset, batch, catalog
                     )
                     cached_selectors = invalidate_native_function_context(
-                        catalog, selector_hints, fresh_selectors, cached_selectors
+                        catalog,
+                        selector_hints,
+                        fresh_selectors,
+                        cached_selectors,
+                        profile=profile,
                     )
                     selector_hints.update(fresh_selectors)
                     # A newly read type may expand the exact stored reference
                     # scope; a free/unknown slot withdraws its reference plan.
                     selectors = reference_selector_layout(
-                        base_selectors, exact_catalog, selector_hints
+                        base_selectors,
+                        exact_catalog,
+                        selector_hints,
+                        profile=profile,
                     )
                     layout = dict(selectors)
                     selector_hints = {
@@ -4912,7 +5000,11 @@ class RelayParameters:
                 times.update(dict.fromkeys(capabilities, relay_stamp))
             if catalog is not None and selector_total:
                 cached_selectors = invalidate_native_function_context(
-                    catalog, selector_hints, observed, cached_selectors
+                    catalog,
+                    selector_hints,
+                    observed,
+                    cached_selectors,
+                    profile=profile,
                 )
                 selector_hints.update(observed)
             hardware = {}

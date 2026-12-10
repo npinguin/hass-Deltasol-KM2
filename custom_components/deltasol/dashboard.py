@@ -776,10 +776,15 @@ def project_native_inventory(
         return
     prefix = f"{controller.serial}_{controller.channel:02X}_{controller.address:04X}"
     for slot, function in functions.items():
+        if function.get("identity_conflict"):
+            continue
+        native_slots = {slot}
+        if function.get("native_alias"):
+            native_slots.add(function["native_alias"])
         candidates = {
             asset["id"]
             for asset in objects.values()
-            if asset.get("native_slot") == slot
+            if asset.get("native_slot") in native_slots
             and asset.get("physical_owner") == physical.id
         }
         identifier = (
@@ -792,6 +797,14 @@ def project_native_inventory(
             for key in visible_targets.get((DOMAIN, identifier), {})
             if key in objects and key != physical.id
         )
+        if function.get("native_alias"):
+            candidates.update(
+                key
+                for key in visible_targets.get(
+                    (DOMAIN, f"{prefix}_function_{function['native_alias']}"), {}
+                )
+                if key in objects and key != physical.id
+            )
         if function["family"] == "heat_meter" and function["status"] == "configured":
             addresses = {
                 setting.owner_address
@@ -1572,6 +1585,10 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
                     # remain limited to the exact readable native projection.
                     admitted = assignments.setdefault(asset_id, set())
                     admitted.update(admitted_by_slot.get(slot, ()))
+                    if function.get("native_alias"):
+                        admitted.update(
+                            admitted_by_slot.get(function["native_alias"], ())
+                        )
                     admitted_names = {name for _, name, _ in admitted}
                     # Actor IDs/encoded references are not physical output
                     # numbers. Do not duplicate an already resolved relation.

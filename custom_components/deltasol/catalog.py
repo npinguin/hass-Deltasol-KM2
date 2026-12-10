@@ -469,11 +469,17 @@ class Catalog:
         result = {}
         roots = self.function_selectors
         for name, definition in self.by_name.items():
-            root = re.match(r"^(.+?[1-9][0-9]*)_", name)
+            match = re.match(
+                r"^(Solar_Wf[1-3]_(?:Roehrenkollektor|Bypass|CsBypass|"
+                r"Zieltemperatur|ExtWT))_",
+                name,
+            )
+            root = match or re.match(r"^(.+?[1-9][0-9]*)_", name)
             if (
                 root is None
                 or (
-                    root[1] not in roots
+                    match is None
+                    and root[1] not in roots
                     and not re.fullmatch(r"Solar_(?:Kol[1-3]|Sp[1-5])", root[1])
                 )
                 or name not in self.exact_index_names
