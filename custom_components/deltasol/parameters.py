@@ -1153,7 +1153,8 @@ class RelayDiscovery:
                 else "not_confirmed"
                 if row is None
                 else "layout_mismatch"
-                if row.index is not None and row.index != definition.index
+                if (row.index is not None or row.status == "read")
+                and row.index != definition.index
                 else "invalid_value"
                 if row.status == "read" and type(row.value) is not int
                 else row.status

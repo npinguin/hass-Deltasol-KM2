@@ -5210,7 +5210,9 @@ class DiscoveryTests(unittest.TestCase):
         report = diagnostics.controller_discovery_summary(runtime, controller)
         first = next(
             row
-            for row in report["native_function_inventory"]["relationships"]["Solar_Kol1"]
+            for row in report["native_function_inventory"]["relationships"][
+                "Solar_Kol1"
+            ]
             if row["parameter"] == "Solar_Kol1_Sensor1_Nr"
         )
         self.assertEqual(first["resolution"], "unresolved")
