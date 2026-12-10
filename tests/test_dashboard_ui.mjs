@@ -1527,3 +1527,23 @@ test("free native slots stay out of both operational views even when inactive ob
   p.showInactive=false;
   assert.ok(!p.devicesView().includes('data-device-card="disabled"'));
 });
+
+
+test("registry cleanup previews and applies only selected same-entry reviewed visibility",async()=>{
+  const p=model(true,true);p._hass.language="en";p.render=()=>{};
+  const calls=[];
+  const rows=[{entity_id:"sensor.command",unique_id:"command",name:"Command",action:"hide",reason:"transport_only"},{entity_id:"sensor.protected",unique_id:"protected",name:"Protected",action:null,reason:"protected"}];
+  p._hass.callWS=async request=>{calls.push(request);return {candidates:rows};};
+  await p.reviewRegistryCleanup("hide");assert.equal(calls.length,0);
+  await p.reviewRegistryCleanup("preview");assert.equal(calls.length,1);
+  assert.ok(p.registryCleanupView().includes("sensor.command"));
+  assert.ok(p.registryCleanupView().includes("sensor.protected"));
+  assert.equal(p.registryCleanup.selected.size,0);
+  p.registryCleanup.selected.add("sensor.command");p.registryCleanup.selected.add("sensor.protected");
+  await p.reviewRegistryCleanup("hide");assert.equal(calls.length,2);
+  assert.equal(JSON.stringify(calls[1].selection),JSON.stringify({"sensor.command":"command"}));
+  assert.equal(p.registryCleanup.selected.size,0);
+  p.current().engineering=false;
+  await p.reviewRegistryCleanup("preview");assert.equal(calls.length,2);
+  assert.equal(p.registryCleanupView(),"");
+});
