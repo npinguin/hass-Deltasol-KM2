@@ -1189,6 +1189,42 @@ class RelayDiscovery:
                         result.setdefault(slot, set()).add((kind, name, number))
         return result
 
+    def native_function_relationships(self, catalog, functions):
+        """One controller-scoped evidence source for native HA and dashboard."""
+        stored = self.native_reference_observations(catalog, functions)
+        verified = self.native_verified_references(catalog, functions, stored)
+        by_slot = {}
+        for cap in self.configuration.values():
+            setting = cap.setting
+            if (
+                cap.controller != self.controller
+                or cap.changeset != self.changeset
+                or not setting.native_slot
+            ):
+                continue
+            admitted = by_slot.setdefault(setting.native_slot[0], set())
+            admitted.update(cap.assignment_observations)
+            if setting.timer_reference and cap.program_reference:
+                admitted.add(
+                    (
+                        "weekly_reference",
+                        setting.timer_reference.name,
+                        cap.program_reference,
+                    )
+                )
+        result = {}
+        for slot, function in functions.items():
+            if function["status"] != "configured" or function.get("identity_conflict"):
+                continue
+            admitted = (
+                by_slot.get(slot, set())
+                | verified.get(slot, set())
+                | by_slot.get(function.get("native_alias"), set())
+            )
+            if admitted:
+                result[slot] = admitted
+        return result, stored
+
     def native_actor_outputs(self, catalog, name, number):
         """Read-only actor registry resolution; never an action admission."""
         if (
@@ -2164,6 +2200,105 @@ def read_hardware_registry(
     for name in selected_inputs:
         lower, upper = (0, 1) if name.endswith("_Moeglich") else (-(2**31), 2**31 - 1)
         result["input_roles"][name] = checked(name, inputs[name], lower, upper)
+    return result
+
+
+def native_reference_sources(observations, snapshot, catalog, semantic_sources):
+    """Link only exact admitted native references to unique readable sources."""
+    profile = snapshot.profile if snapshot else None
+    controller = snapshot.controller if snapshot else None
+    if (
+        profile is None
+        or controller is None
+        or not profile.native_sensor_reference
+        or catalog is None
+        or not catalog.matches(controller.address, snapshot.changeset)
+    ):
+        return {}
+    # Reuse the hardware owner's exact catalogue layout. Native reference
+    # numbers are not physical terminals, nor interchangeable measurement kinds.
+    ports = {}
+    for slot, _, physical, _, _ in snapshot.input_layout.values():
+        if physical is not None:
+            ports.setdefault(slot, set()).add(physical)
+    addresses = {group.key: group.address for group in profile.groups}
+    outputs = profile.native_output_registry() if profile.native_output_registry else {}
+    result = {}
+    for kind, name, number in observations:
+        if type(number) is not int:
+            continue
+        record = {}
+        if kind == "sensor_reference":
+            slot = profile.native_sensor_reference(number)
+            if slot is None:
+                continue
+            definition = catalog.by_name.get(name)
+            chain = definition.metadata.get("type_chain", ()) if definition else ()
+            measurement = {
+                "SensorNr": "temperature",
+                "SensorVolumenstromNr": "flow",
+                "SensorDurchflussNr": "flow",
+                "SensorDruckNr": "pressure",
+                "SensorEinstrahlungNr": "irradiance",
+            }.get(chain[-1] if chain else None)
+            if measurement == "irradiance":
+                slot = slot.replace("controller/", "controller/irradiance/")
+            record["source_slot"] = slot
+            physical = ports.get(slot, set())
+            if (
+                snapshot.input_catalog_status == "catalog_verified"
+                and len(physical) == 1
+                and measurement
+            ):
+                group, port = next(iter(physical))
+                if group in addresses:
+                    record["source_port"] = port
+                    identity = (
+                        f"{controller.key_for_address(addresses[group])}/"
+                        f"{port}/{measurement}"
+                    )
+                else:
+                    identity = None
+            else:
+                identity = None
+        elif kind == "actor_reference":
+            slots = snapshot.native_actor_outputs(catalog, name, number)
+            if not slots:
+                continue
+            record["source_slot"] = " · ".join(slots)
+            identity = None
+        elif kind.startswith(("relay_", "analog_")) or kind == "output_reference":
+            native = (
+                ActorReferences.decode_reference(number)
+                if kind == "output_reference"
+                else (kind.split("_", 1)[0], number)
+            )
+            if native is None:
+                continue
+            expected = ActorReferences.output_layout(native)
+            matches = [
+                (slot, output)
+                for slot, output in outputs.items()
+                if expected.get(output[0]) == output[1]
+            ]
+            if len(matches) != 1:
+                continue
+            slot, output = matches[0]
+            record["source_slot"] = slot
+            identity = None
+            if output[2] in addresses and output[3]:
+                record["source_port"] = output[3]
+                if native[0] == "analog":
+                    identity = (
+                        f"{controller.key_for_address(addresses[output[2]])}/"
+                        f"{output[3]}/signal"
+                    )
+        else:
+            continue
+        sources = semantic_sources.get(identity, set()) if identity else set()
+        if len(sources) == 1:
+            record["source_object"], record["source_entity"] = next(iter(sources))
+        result[(kind, name, number)] = record
     return result
 
 

@@ -5162,6 +5162,7 @@ class DiscoveryTests(unittest.TestCase):
         }
         self.assertEqual(set(functions), expected_functions)
         self.assertTrue(all(row["status"] == "unknown" for row in functions.values()))
+        self.assertEqual(report["native_function_inventory"]["relationships"], {})
         self.assertEqual(report["hardware_coverage"]["inputs"]["pending"], 0)
         self.assertEqual(report["hardware_coverage"]["outputs"]["pending"], 0)
         _, stamp = snapshot.input_roles[refused]
@@ -5176,11 +5177,50 @@ class DiscoveryTests(unittest.TestCase):
         self.assertEqual(
             report["groups"]["controller"]["virtual_port_inventory"], "observed"
         )
+        # The existing native diagnostic entity exposes the same relation
+        # evidence with or without the optional dashboard. Registry links
+        # remain a permission-scoped dashboard concern.
+        hints = {
+            "Solar_SystemId": vbus.ParameterObservation(3416, 20201, "read"),
+            "Solar_Kol1_Sensor1_Nr": vbus.ParameterObservation(3536, 13, "read"),
+            "Solar_Kol2_Sensor1_Nr": vbus.ParameterObservation(3550, 0, "read"),
+        }
+        relay.data = replace(relay.data, selector_hints=hints)
+        report = diagnostics.controller_discovery_summary(runtime, controller)
+        relations = report["native_function_inventory"]["relationships"]
+        first = next(
+            row
+            for row in relations["Solar_Kol1"]
+            if row["parameter"] == "Solar_Kol1_Sensor1_Nr"
+        )
+        self.assertEqual(first["number"], 13)
+        self.assertEqual(first["source_slot"], "controller/S13")
+        self.assertEqual(first["source_port"], "input/S9")
+        self.assertIsNone(first["source_object"])
+        second = next(
+            row
+            for row in relations["Solar_Kol2"]
+            if row["parameter"] == "Solar_Kol2_Sensor1_Nr"
+        )
+        self.assertEqual(second["resolution"], "unassigned")
+        relay.data = replace(
+            relay.data, cached_selectors=frozenset({"Solar_Kol1_Sensor1_Nr"})
+        )
+        report = diagnostics.controller_discovery_summary(runtime, controller)
+        first = next(
+            row
+            for row in report["native_function_inventory"]["relationships"]["Solar_Kol1"]
+            if row["parameter"] == "Solar_Kol1_Sensor1_Nr"
+        )
+        self.assertEqual(first["resolution"], "unresolved")
+        self.assertIsNone(first["source_object"])
+        self.assertNotIn("source_slot", first)
         relay.last_update_success = False
         report = diagnostics.controller_discovery_summary(runtime, controller)
         self.assertEqual(
             report["groups"]["controller"]["virtual_port_inventory"], "not_confirmed"
         )
+        self.assertEqual(report["native_function_inventory"]["relationships"], {})
 
         # Completion is not a permanent monitoring stop; the next turn renews
         # only its selected observations, preserving all other timestamps.

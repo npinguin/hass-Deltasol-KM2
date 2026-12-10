@@ -1264,6 +1264,91 @@ def bind_setting(setting, definitions):
     return setting
 
 
+def project_assignments(
+    observations,
+    output_sources,
+    engineering,
+    retained=(),
+    reference_sources=None,
+    stored=(),
+):
+    """One read-only relation per native reference, with no new entity."""
+    grouped = {}
+    for kind, name, number in observations:
+        grouped.setdefault((kind, name), set()).add(number)
+    historical = {}
+    for kind, name, number in retained:
+        historical.setdefault((kind, name), set()).add(number)
+    stored_groups = {}
+    for kind, name, number in stored:
+        stored_groups.setdefault((kind, name), set()).add(number)
+    current_groups = {
+        key: (grouped.get(key, set()) | stored_groups.get(key, set())) - {None}
+        or {None}
+        for key in grouped.keys() | stored_groups.keys()
+    }
+    result = []
+    for (kind, name), numbers in sorted({**historical, **current_groups}.items()):
+        # Keep conflicting native evidence visible, but never select a source
+        # or a command from a non-unique or historical observation.
+        ambiguous = len(numbers) != 1
+        number = None if ambiguous else next(iter(numbers))
+        key = (kind, name)
+        current = key in current_groups
+        admitted = key in grouped
+        unassigned = number == 0 and kind in (
+            "sensor_reference",
+            "weekly_reference",
+            "output_reference",
+            "actor_reference",
+        )
+        source = None
+        reference = {}
+        if current and not ambiguous and not unassigned and number is not None:
+            if admitted:
+                reference = (reference_sources or {}).get((kind, name, number), {})
+                if kind.startswith("relay_"):
+                    source = output_sources.get(number)
+            else:
+                # A stored reference can explain its native namespace, not
+                # grant a relationship to an operational entity.
+                evidence = (reference_sources or {}).get((kind, name, number), {})
+                reference = {
+                    key: evidence[key]
+                    for key in ("source_slot", "source_port")
+                    if key in evidence
+                }
+        result.append(
+            {
+                "kind": kind,
+                "number": number,
+                "source_object": (
+                    source[0] if source else reference.get("source_object")
+                ),
+                "source_output_number": source[1] if source else None,
+                **reference,
+                "resolution": (
+                    "last_known"
+                    if not current
+                    else "ambiguous"
+                    if ambiguous
+                    else "unassigned"
+                    if unassigned
+                    else "unresolved"
+                    if number is None
+                    else "linked"
+                    if source or reference.get("source_object")
+                    else "native_reference_only"
+                    if admitted
+                    else "stored_reference"
+                ),
+                **({"candidate_numbers": sorted(numbers)} if ambiguous else {}),
+                **({"parameter": name} if engineering else {}),
+            }
+        )
+    return result
+
+
 def observed_function_assignments(setting, values):
     """Project already-read references without inferring wiring or activity.
 

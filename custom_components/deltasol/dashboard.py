@@ -47,6 +47,7 @@ from .configuration import (
     format_weekly_day,
     is_operating_control,
     parse_weekly_day,
+    project_assignments,
 )
 from .configuration_entity import configuration_name
 from .const import (
@@ -73,6 +74,7 @@ from .parameters import (
     device_inventory,
     find_profile,
     http_field_identity,
+    native_reference_sources,
 )
 from .sensor import (
     canonical_sensor_groups,
@@ -321,190 +323,6 @@ def inherit_object_section(asset):
     for row in asset["capabilities"]:
         if row["section"] == "overview":
             row["section"] = section
-
-
-def project_assignments(
-    observations,
-    output_sources,
-    engineering,
-    retained=(),
-    reference_sources=None,
-    stored=(),
-):
-    """One read-only relation per native reference, with no new entity."""
-    grouped = {}
-    for kind, name, number in observations:
-        grouped.setdefault((kind, name), set()).add(number)
-    historical = {}
-    for kind, name, number in retained:
-        historical.setdefault((kind, name), set()).add(number)
-    stored_groups = {}
-    for kind, name, number in stored:
-        stored_groups.setdefault((kind, name), set()).add(number)
-    current_groups = {
-        key: (grouped.get(key, set()) | stored_groups.get(key, set())) - {None}
-        or {None}
-        for key in grouped.keys() | stored_groups.keys()
-    }
-    result = []
-    for (kind, name), numbers in sorted({**historical, **current_groups}.items()):
-        # Keep conflicting native evidence visible, but never select a source
-        # or a command from a non-unique or historical observation.
-        ambiguous = len(numbers) != 1
-        number = None if ambiguous else next(iter(numbers))
-        key = (kind, name)
-        current = key in current_groups
-        admitted = key in grouped
-        unassigned = number == 0 and kind in (
-            "sensor_reference",
-            "weekly_reference",
-            "output_reference",
-            "actor_reference",
-        )
-        source = None
-        reference = {}
-        if current and not ambiguous and not unassigned and number is not None:
-            if admitted:
-                reference = (reference_sources or {}).get((kind, name, number), {})
-                if kind.startswith("relay_"):
-                    source = output_sources.get(number)
-            else:
-                # A stored reference can explain its native namespace, not
-                # grant a relationship to an operational entity.
-                evidence = (reference_sources or {}).get((kind, name, number), {})
-                reference = {
-                    key: evidence[key]
-                    for key in ("source_slot", "source_port")
-                    if key in evidence
-                }
-        result.append(
-            {
-                "kind": kind,
-                "number": number,
-                "source_object": (
-                    source[0] if source else reference.get("source_object")
-                ),
-                "source_output_number": source[1] if source else None,
-                **reference,
-                "resolution": (
-                    "last_known"
-                    if not current
-                    else "ambiguous"
-                    if ambiguous
-                    else "unassigned"
-                    if unassigned
-                    else "unresolved"
-                    if number is None
-                    else "linked"
-                    if source or reference.get("source_object")
-                    else "native_reference_only"
-                    if admitted
-                    else "stored_reference"
-                ),
-                **({"candidate_numbers": sorted(numbers)} if ambiguous else {}),
-                **({"parameter": name} if engineering else {}),
-            }
-        )
-    return result
-
-
-def native_reference_sources(observations, snapshot, catalog, semantic_sources):
-    """Link only exact admitted native references to unique readable sources."""
-    profile = snapshot.profile if snapshot else None
-    controller = snapshot.controller if snapshot else None
-    if (
-        profile is None
-        or controller is None
-        or not profile.native_sensor_reference
-        or catalog is None
-        or not catalog.matches(controller.address, snapshot.changeset)
-    ):
-        return {}
-    # Reuse the hardware owner's exact catalogue layout. Native reference
-    # numbers are not physical terminals, nor interchangeable measurement kinds.
-    ports = {}
-    for slot, _, physical, _, _ in snapshot.input_layout.values():
-        if physical is not None:
-            ports.setdefault(slot, set()).add(physical)
-    addresses = {group.key: group.address for group in profile.groups}
-    outputs = profile.native_output_registry() if profile.native_output_registry else {}
-    result = {}
-    for kind, name, number in observations:
-        if type(number) is not int:
-            continue
-        record = {}
-        if kind == "sensor_reference":
-            slot = profile.native_sensor_reference(number)
-            if slot is None:
-                continue
-            definition = catalog.by_name.get(name)
-            chain = definition.metadata.get("type_chain", ()) if definition else ()
-            measurement = {
-                "SensorNr": "temperature",
-                "SensorVolumenstromNr": "flow",
-                "SensorDurchflussNr": "flow",
-                "SensorDruckNr": "pressure",
-                "SensorEinstrahlungNr": "irradiance",
-            }.get(chain[-1] if chain else None)
-            if measurement == "irradiance":
-                slot = slot.replace("controller/", "controller/irradiance/")
-            record["source_slot"] = slot
-            physical = ports.get(slot, set())
-            if (
-                snapshot.input_catalog_status == "catalog_verified"
-                and len(physical) == 1
-                and measurement
-            ):
-                group, port = next(iter(physical))
-                if group in addresses:
-                    record["source_port"] = port
-                    identity = (
-                        f"{controller.key_for_address(addresses[group])}/"
-                        f"{port}/{measurement}"
-                    )
-                else:
-                    identity = None
-            else:
-                identity = None
-        elif kind == "actor_reference":
-            slots = snapshot.native_actor_outputs(catalog, name, number)
-            if not slots:
-                continue
-            record["source_slot"] = " · ".join(slots)
-            identity = None
-        elif kind.startswith(("relay_", "analog_")) or kind == "output_reference":
-            native = (
-                ActorReferences.decode_reference(number)
-                if kind == "output_reference"
-                else (kind.split("_", 1)[0], number)
-            )
-            if native is None:
-                continue
-            expected = ActorReferences.output_layout(native)
-            matches = [
-                (slot, output)
-                for slot, output in outputs.items()
-                if expected.get(output[0]) == output[1]
-            ]
-            if len(matches) != 1:
-                continue
-            slot, output = matches[0]
-            record["source_slot"] = slot
-            identity = None
-            if output[2] in addresses and output[3]:
-                record["source_port"] = output[3]
-                if native[0] == "analog":
-                    identity = (
-                        f"{controller.key_for_address(addresses[output[2]])}/"
-                        f"{output[3]}/signal"
-                    )
-        else:
-            continue
-        sources = semantic_sources.get(identity, set()) if identity else set()
-        if len(sources) == 1:
-            record["source_object"], record["source_entity"] = next(iter(sources))
-        result[(kind, name, number)] = record
-    return result
 
 
 def weekly_reference_sources(asset, objects, observations):
@@ -1577,33 +1395,9 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
         if engineering and native_functions:
             physical = visible_native_device(controller, visible_targets)
             if physical is not None:
-                stored = snapshot.native_reference_observations(
+                admitted_by_slot, stored = snapshot.native_function_relationships(
                     catalog, native_functions
                 )
-                verified = snapshot.native_verified_references(
-                    catalog, native_functions, stored
-                )
-                admitted_by_slot = {}
-                for cap in snapshot.configuration.values():
-                    setting = cap.setting
-                    if (
-                        cap.controller != controller
-                        or cap.changeset != snapshot.changeset
-                        or not setting.native_slot
-                    ):
-                        continue
-                    admitted = admitted_by_slot.setdefault(
-                        setting.native_slot[0], set()
-                    )
-                    admitted.update(cap.assignment_observations)
-                    if setting.timer_reference and cap.program_reference:
-                        admitted.add(
-                            (
-                                "weekly_reference",
-                                setting.timer_reference.name,
-                                cap.program_reference,
-                            )
-                        )
                 for slot, function in native_functions.items():
                     if function["status"] != "configured":
                         continue
@@ -1622,11 +1416,6 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
                     # remain limited to the exact readable native projection.
                     admitted = assignments.setdefault(asset_id, set())
                     admitted.update(admitted_by_slot.get(slot, ()))
-                    admitted.update(verified.get(slot, ()))
-                    if function.get("native_alias"):
-                        admitted.update(
-                            admitted_by_slot.get(function["native_alias"], ())
-                        )
                     admitted_names = {name for _, name, _ in admitted}
                     # Actor IDs/encoded references are not physical output
                     # numbers. Do not duplicate an already resolved relation.

@@ -7,7 +7,11 @@ from hashlib import sha256
 from math import isfinite
 from types import SimpleNamespace
 
-from .configuration import ActorReferences, capability_device_key
+from .configuration import (
+    ActorReferences,
+    capability_device_key,
+    project_assignments,
+)
 from .const import CONF_VBUS_PASSWORD, DOMAIN
 from .discovery import compare_captures, verified_performance_sample
 from .parameters import (
@@ -17,6 +21,7 @@ from .parameters import (
     find_profile,
     http_field_identity,
     module_source_status,
+    native_reference_sources,
     profile_group_for_device,
     telemetry_parameter_candidates,
     temperature_binding,
@@ -601,6 +606,31 @@ def controller_discovery_summary(runtime, target):
         else "observed"
     )
 
+    catalog = relay._configuration_catalog() if current else None
+    functions = snapshot.native_functions(catalog) if current else {}
+    relationships = {}
+    if functions:
+        admitted, stored = snapshot.native_function_relationships(catalog, functions)
+        for slot in admitted.keys() | stored.keys():
+            if functions[slot].get("identity_conflict"):
+                continue
+            confirmed = admitted.get(slot, set())
+            names = {name for _, name, _ in confirmed}
+            references = {
+                (kind, name, number)
+                for kind, name, number in stored.get(slot, ())
+                if kind in ("sensor_reference", "weekly_reference") or name not in names
+            }
+            relationships[slot] = project_assignments(
+                confirmed,
+                {},
+                True,
+                reference_sources=native_reference_sources(
+                    confirmed | references, snapshot, catalog, {}
+                ),
+                stored=references,
+            )
+
     return {
         "status": (
             "snapshot_observed"
@@ -630,11 +660,8 @@ def controller_discovery_summary(runtime, target):
         "selector_coverage": snapshot.selector_coverage if current else {},
         "native_function_inventory": {
             "value_semantics": "latest_live_selector_observations",
-            "functions": (
-                snapshot.native_functions(relay._configuration_catalog())
-                if current
-                else {}
-            ),
+            "functions": functions,
+            "relationships": relationships,
         },
         "hardware_coverage": {
             "status": registry_status,
