@@ -329,7 +329,9 @@ class DashboardTests(unittest.TestCase):
             )
             self.assertEqual(objects["controller"]["category"], "physical")
             if status == "unknown":
-                self.assertEqual(objects["controller"]["capabilities"], [relay, setting])
+                self.assertEqual(
+                    objects["controller"]["capabilities"], [relay, setting]
+                )
         self.assertEqual(objects["controller"]["capabilities"], [relay])
         logical = next(asset for key, asset in objects.items() if key != "controller")
         self.assertEqual(logical["category"], "logical")

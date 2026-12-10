@@ -1423,7 +1423,8 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
                     "depth": depth,
                     "role": role,
                     "output_number": output_number,
-                    "transport_only": aggregate is not None or route_category == "source",
+                    "transport_only": aggregate is not None
+                    or route_category == "source",
                     "priority": priority,
                     "linked_program": (
                         cap.program_reference
@@ -1505,13 +1506,17 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
             )
         for asset in objects.values():
             device = devices.async_get(asset["id"])
-            if device and asset["category"] == "physical" and not any(
-                native.serial == controller.serial
-                and native.channel == controller.channel
-                and native.address in {group.address for group in profile.groups}
-                and dashboard_device_matches(device, native)
-                for native in telemetry.observed_inventory
-                if profile and controller
+            if (
+                device
+                and asset["category"] == "physical"
+                and not any(
+                    native.serial == controller.serial
+                    and native.channel == controller.channel
+                    and native.address in {group.address for group in profile.groups}
+                    and dashboard_device_matches(device, native)
+                    for native in telemetry.observed_inventory
+                    if profile and controller
+                )
             ):
                 # Preserve native logical identity even while its settings
                 # are unavailable. This is the existing registry identifier,
