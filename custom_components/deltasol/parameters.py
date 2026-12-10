@@ -23,6 +23,7 @@ from .bx_plus import (
     WEEKLY_OWNERS,
     bx_plus_additional_function_inventory,
     bx_plus_function_alias,
+    bx_plus_function_presentation,
     bx_plus_hardware_layout,
     bx_plus_input_registry,
     bx_plus_output_registry,
@@ -127,6 +128,7 @@ class ControllerProfile:
     native_input_read_count: int | None = None
     additional_function_inventory: Callable | None = None
     native_function_alias: Callable | None = None
+    native_function_presentation: Callable | None = None
 
     @property
     def module_registry(self):
@@ -284,6 +286,7 @@ PROFILES = (
         native_input_read_count=134,
         additional_function_inventory=bx_plus_additional_function_inventory,
         native_function_alias=bx_plus_function_alias,
+        native_function_presentation=bx_plus_function_presentation,
         additional_module_flags=(
             ("M3", (("Modul3_Aktiviert", 203), ("Modul3_Vorhanden", 205))),
             ("M4", (("Modul4_Aktiviert", 209), ("Modul4_Vorhanden", 211))),

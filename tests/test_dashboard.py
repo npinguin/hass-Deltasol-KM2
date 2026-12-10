@@ -421,6 +421,36 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(read_only["capabilities"], [])
         self.assertEqual(read_only["object_kind"], "weekly_program")
 
+    def test_rpt_function_group_uses_native_type_and_role_not_display_name(self):
+        group = bx_plus.bx_plus_function_presentation
+        slot = "Anlage_Wf6"
+        fn = {"type": "Funktionsblock", "family": "arrangement", "status": "configured"}
+        for suffix, expected in (
+            ("Sensor1_Nr", "function_thermostat_1"),
+            ("Funktionsblock_TTh1Ein", "function_thermostat_1"),
+            ("Sensor2_Nr", "function_thermostat_2"),
+            ("Sensor3_Nr", "function_differential"),
+            ("Sensor4_Nr", "function_differential"),
+            ("Funktionsblock_dTSoll", "function_differential"),
+            ("Aktiviert_SensorSchalter_Nr", "function_activation"),
+            ("Funktionsblock_Bezugsrelais1_Nr", "function_reference_logic"),
+        ):
+            self.assertEqual(
+                group(slot, fn, f"{slot}_{suffix}")["function_group"], expected
+            )
+        self.assertEqual(group(slot, fn, "Anlage_Wf5_Sensor1_Nr"), {})
+        self.assertEqual(
+            group(slot, {**fn, "status": "unknown"}, slot + "_Sensor1_Nr"), {}
+        )
+        relations = configuration.project_assignments(
+            [("sensor_reference", slot + "_Sensor1_Nr", 22)],
+            {},
+            False,
+            presentation=lambda name: group(slot, fn, name),
+        )
+        self.assertEqual(relations[0]["function_group"], "function_thermostat_1")
+        self.assertNotIn("parameter", relations[0])
+
     def test_native_type_and_activity_override_historical_property_hints(self):
         status = self.ns["network_object_status"]
 

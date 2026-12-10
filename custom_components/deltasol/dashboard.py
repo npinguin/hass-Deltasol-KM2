@@ -1575,7 +1575,7 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
             relation_maps=(assignments, retained_assignments),
         )
         stored_assignments = {}
-        if engineering and native_functions:
+        if native_functions:
             physical = visible_native_device(controller, visible_targets)
             if physical is not None:
                 admitted_by_slot, stored = snapshot.native_function_relationships(
@@ -1599,7 +1599,8 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
                     # remain limited to the exact readable native projection.
                     admitted = assignments.setdefault(asset_id, set())
                     admitted.update(admitted_by_slot.get(slot, ()))
-                    stored_assignments[asset_id] = stored.get(slot, ())
+                    if engineering:
+                        stored_assignments[asset_id] = stored.get(slot, ())
         output_sources = (
             relay_output_sources(
                 relays,
@@ -1624,6 +1625,16 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
             else {}
         )
         for asset in objects.values():
+            function = asset.get("native_function")
+            presentation = None
+            if profile and profile.native_function_presentation and function:
+                def presentation(name, asset=asset, function=function):
+                    return profile.native_function_presentation(
+                        asset.get("native_slot"), function, name
+                    )
+
+                for row in asset["capabilities"]:
+                    row.update(presentation(row.get("parameter")))
             current_assignments = assignments.get(asset["id"], ())
             asset["relations"] = project_assignments(
                 current_assignments,
@@ -1647,6 +1658,7 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
                     if engineering and parameter_current and catalog is not None
                     else {}
                 ),
+                presentation=presentation,
             )
         capture = entry.runtime_data.capture if engineering else None
         if objects:
@@ -1862,7 +1874,9 @@ async def ws_registry_cleanup(hass, connection, msg):
     current = telemetry.data or {} if telemetry.last_update_success else {}
     profile, controller = find_profile(telemetry.observed_inventory if current else {})
     if not current or profile is None or controller is None:
-        connection.send_error(msg["id"], "not_available", "Current controller unverified")
+        connection.send_error(
+            msg["id"], "not_available", "Current controller unverified"
+        )
         return
     registry = er.async_get(hass)
 
