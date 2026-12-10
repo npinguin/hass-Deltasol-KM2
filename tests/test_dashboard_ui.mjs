@@ -1335,3 +1335,28 @@ test("native sensor and analog links show only exact readable source values",()=
   asset.relations[0].resolution="last_known";
   assert.ok(!p.relationView(asset).includes("47.2"));
 });
+
+
+test("native subscription is the initial projection owner; a failed explicit list retains scope without controls",async()=>{
+  const p=model(true,true);p.render=()=>{};p.isConnected=true;
+  let received,subscriptions=0,lists=0;
+  p._hass.connection={subscribeMessage(callback){received=callback;subscriptions++;return Promise.resolve(()=>{});}};
+  p._hass.callWS=async()=>{lists++;throw Error("transport lost");};
+  p.connectProjection();p.connectProjection();
+  assert.equal(subscriptions,1);assert.equal(lists,0);
+  received(p.installations);
+  assert.equal(p.loaded,true);
+  await p.load();
+  assert.equal(lists,1);assert.equal(p.context,"one");assert.equal(p.current().objects.length,1);
+  assert.equal(p.projectionUnavailable,true);
+  assert.equal(p.allowed(p.row("select.heating")),false);
+  p.connectProjection();
+  assert.equal(lists,1);
+  received(p.installations);
+  assert.equal(p.projectionUnavailable,false);
+  assert.equal(p.allowed(p.row("select.heating")),true);
+  p._hass.callWS=async()=>{throw {code:"not_allowed"};};
+  await p.load();
+  assert.equal(p.installations.length,0);
+  assert.equal(p.projectionUnavailable,true);
+});

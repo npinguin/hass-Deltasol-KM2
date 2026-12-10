@@ -871,7 +871,8 @@ const NATIVE_FUNCTION_TYPES={
   de:{"Frei":"Freier Platz","Parallelrelais":"Parallelrelais","Mischer":"Mischer","Boilerladung":"Zonenladung","Fehlerrelais":"Fehlerrelais","Waermeaustausch":"Wärmeaustausch","Feststoffkessel":"Festbrennstoffheizung","ZirkulationDeprecated":"Zirkulation","Ruecklaufanhebung":"Rücklaufanhebung","Funktionsblock":"Funktionsblock","Strahlungsschalter":"Einstrahlungsschalter","RLBeimischung":"Rücklaufbeimischung","Volumenstromueberwachung":"Volumenstromüberwachung","ThDesinfektion":"Thermische Desinfektion","ThBwErwaermung":"Brauchwassererwärmung","BwVorerwaermung":"Brauchwasservorerwärmung","Zirkulation":"Zirkulation","Intern":"Heizkreis","Roehrenkollektor":"Röhrenkollektor","Bypass":"Bypass","CsBypass":"CS-Bypass","Zieltemperatur":"Zieltemperatur","Frostschutz":"Frostschutz","NhUnterdrueckung":"Nachheizungsunterdrückung","Bereitschaft":"Bereitschaft","ExtWT":"Externer Wärmetauscher","Drainback":"Drainback","Zwillingspumpe":"Zwillingspumpe","Ueberwaerme":"Überwärmeabfuhr","Druckueberwachung":"Drucküberwachung","Wmz":"Wärmemengenzähler","Impulszaehler":"Impulszähler"},
   it:{"Frei":"Slot libero","Parallelrelais":"Relè parallelo","Mischer":"Miscelatore","Boilerladung":"Caricamento zona","Fehlerrelais":"Relè di errore","Waermeaustausch":"Scambio termico","Feststoffkessel":"Riscaldamento a combustibile solido","ZirkulationDeprecated":"Circolazione","Ruecklaufanhebung":"Innalzamento del ritorno","Funktionsblock":"Blocco funzione","Strahlungsschalter":"Interruttore di irraggiamento","RLBeimischung":"Miscelazione ritorno","Volumenstromueberwachung":"Monitoraggio portata","ThDesinfektion":"Disinfezione termica","ThBwErwaermung":"Riscaldamento ACS","BwVorerwaermung":"Preriscaldamento ACS","Zirkulation":"Circolazione","Intern":"Circuito di riscaldamento","Roehrenkollektor":"Collettore a tubi","Bypass":"Bypass","CsBypass":"Bypass CS","Zieltemperatur":"Temperatura obiettivo","Frostschutz":"Protezione antigelo","NhUnterdrueckung":"Soppressione integrazione","Bereitschaft":"Standby","ExtWT":"Scambiatore esterno","Drainback":"Drainback","Zwillingspumpe":"Pompa gemella","Ueberwaerme":"Dissipazione calore in eccesso","Druckueberwachung":"Monitoraggio pressione","Wmz":"Contatore di calore","Impulszaehler":"Contatore impulsi"}
 };
-const TEXT_SOURCES=[NATIVE_SLOT_COPY,RECOVERY_COPY,BACKUP_COPY,MENU_COPY,CALIBRATION_COPY,DIAGNOSTIC_COPY,CHANGE_COPY,OUTPUT_COPY,OBSERVATION_COPY,CONTRACT_COPY,EVIDENCE_COPY,TASK_COPY,RELATION_COPY,LIVE_COPY,OBJECT_COPY,WEEK_COPY,ENGINEERING_COPY,STATUS_COPY,COPY,UX_COPY,PUBLIC_COPY,NETWORK_COPY];
+const CONNECTION_COPY={en:{dashboard_unavailable:"Dashboard connection unavailable. Refresh to reconnect.",dashboard_reconnecting:"Reconnecting to Home Assistant",report_loading:"Loading parameter inventory"},nl:{dashboard_unavailable:"Dashboardverbinding niet beschikbaar. Vernieuw om opnieuw te verbinden.",dashboard_reconnecting:"Opnieuw verbinden met Home Assistant",report_loading:"Parameterinventaris laden"},fr:{dashboard_unavailable:"Connexion au tableau de bord indisponible. Actualisez pour vous reconnecter.",dashboard_reconnecting:"Reconnexion à Home Assistant",report_loading:"Chargement de l’inventaire des paramètres"},de:{dashboard_unavailable:"Dashboard-Verbindung nicht verfügbar. Zum erneuten Verbinden aktualisieren.",dashboard_reconnecting:"Erneute Verbindung zu Home Assistant",report_loading:"Parameterinventar wird geladen"},it:{dashboard_unavailable:"Connessione alla dashboard non disponibile. Aggiornare per riconnettersi.",dashboard_reconnecting:"Riconnessione a Home Assistant",report_loading:"Caricamento inventario parametri"}};
+const TEXT_SOURCES=[CONNECTION_COPY,NATIVE_SLOT_COPY,RECOVERY_COPY,BACKUP_COPY,MENU_COPY,CALIBRATION_COPY,DIAGNOSTIC_COPY,CHANGE_COPY,OUTPUT_COPY,OBSERVATION_COPY,CONTRACT_COPY,EVIDENCE_COPY,TASK_COPY,RELATION_COPY,LIVE_COPY,OBJECT_COPY,WEEK_COPY,ENGINEERING_COPY,STATUS_COPY,COPY,UX_COPY,PUBLIC_COPY,NETWORK_COPY];
 const TEXT=Object.fromEntries(["en","nl","fr","de","it"].map(lang=>[lang,Object.assign({},...TEXT_SOURCES.map(source=>source[lang]))]));
 const LABELS={
   en:{"anlage wf# activity":"Arrangement function # · Activity","anlage wf# weekly timer enabled":"Arrangement function # · Weekly timer enabled","anlauf mode":"Startup mode","drainback befuellzeit":"Drainback filling time","drainback drainimpuls_dauer":"Drainback drain pulse duration","drainback drainimpuls_verzoegerung":"Drainback drain pulse delay","drainback erholungszeit":"Drainback recovery time","drainback initialisierungszeit":"Drainback initialization time","feststoffkessel modulation rise":"Solid-fuel boiler modulation rise","feststoffkessel sink maximum temperature":"Solid-fuel boiler sink maximum temperature","feststoffkessel source minimum temperature":"Solid-fuel boiler source minimum temperature","feststoffkessel switch-off differential":"Solid-fuel boiler switch-off differential","feststoffkessel switch-on differential":"Solid-fuel boiler switch-on differential","feststoffkessel target differential":"Solid-fuel boiler target differential","feststoffkessel target temperature":"Solid-fuel boiler target temperature","funktionsblock switch-off differential":"Function block switch-off differential","funktionsblock switch-on differential":"Function block switch-on differential","funktionsblock target differential":"Function block target differential","heating pumpe # manual mode":"Heating pump # · Manual mode","heating ventil # manual mode":"Heating valve # · Manual mode","heizung heizkreis# activity":"Heating circuit # · Activity","heizung heizkreis# nachheizung activity":"Heating circuit # · Supplementary heating activity","heizung heizkreis# raumthermostat# temporary activation":"Heating circuit # · Room thermostat # · Temporary activation","heizung heizkreis# raumthermostat# weekly timer enabled":"Heating circuit # · Room thermostat # · Weekly timer enabled","heizung heizkreis# weekly timer enabled":"Heating circuit # · Weekly timer enabled","heizung wf# activity":"Heating function # · Activity","heizung wf# weekly timer enabled":"Heating function # · Weekly timer enabled","nachlauf mode":"Run-on mode","ruecklaufanhebung switch-off differential":"Return temperature boost switch-off differential","ruecklaufanhebung switch-on differential":"Return temperature boost switch-on differential","solar sp# activity":"Solar store # · Activity","solar wf# activity":"Solar function # · Activity","solar wf# bereitschaft activity":"Solar function # · Standby activity","solar wf# bypass activity":"Solar function # · Bypass activity","solar wf# csbypass activity":"Solar function # · CS bypass activity","solar wf# drainback activity":"Solar function # · Drainback activity","solar wf# roehrenkollektor activity":"Solar function # · Tube collector activity","solar wf# zieltemperatur activity":"Solar function # · Target temperature activity","waermeaustausch modulation rise":"Heat exchange modulation rise","waermeaustausch sink maximum temperature":"Heat exchange sink maximum temperature","waermeaustausch source minimum temperature":"Heat exchange source minimum temperature","waermeaustausch switch-off differential":"Heat exchange switch-off differential","waermeaustausch switch-on differential":"Heat exchange switch-on differential","waermeaustausch target differential":"Heat exchange target differential","wmz# activity":"Heat meter # · Activity"},
@@ -1042,7 +1043,7 @@ class ResolDashboard extends HTMLElement {
       if(event.target.id==="protocol-script"){const state=this.protocolState();state.script=event.target.value;state.confirmed=false;const confirm=this.shadowRoot.querySelector("#protocol-confirm");if(confirm)confirm.checked=false;const start=this.shadowRoot.querySelector("[data-protocol-run]");if(start)start.disabled=state.running||state.checking||!state.checked||!state.script.trim()||!state.raw;}
     });
   }
-  connectedCallback(){this.render();if(this._hass&&!this.loaded)this.load();this.subscribeProjection();this.loadNativeLabels();this.loadBrand();}
+  connectedCallback(){this.render();this.connectProjection();this.loadNativeLabels();this.loadBrand();}
   disconnectedCallback(){
     if(this.brandUrl)URL.revokeObjectURL(this.brandUrl);
     this.brandUrl="";this.brandTheme=null;
@@ -1052,12 +1053,18 @@ class ResolDashboard extends HTMLElement {
     clearTimeout(this.registryTimer);
     this.unsubscribeRegistry?.();this.unsubscribeRegistry=null;
     this.projectionRevision=(this.projectionRevision||0)+1;
-    this.loaded=false;
+    this.projectionUnavailable=Boolean(this.loaded);
+    this.loaded=false;this.loading=false;this.listRequest=null;this.failedSubscription=null;
+  }
+  connectProjection(){
+    if(!this._hass||this._hass.connected===false)return;
+    this.subscribeProjection();
+    if(!this.projectionSubscription&&!this.loaded&&!this.projectionUnavailable)this.load();
   }
   subscribeProjection(){
     const connection=this._hass?.connection;
     if(!connection)return;
-    if(this.projectionSubscription?.connection===connection)return;
+    if(this.projectionSubscription?.connection===connection||this.failedSubscription===connection)return;
     this.projectionSubscription?.unsubscribe?.();
     if(!connection.subscribeMessage){this.subscribeRegistry();return;}
     const subscription={connection};
@@ -1070,7 +1077,10 @@ class ResolDashboard extends HTMLElement {
     },{type:"deltasol/dashboard/subscribe"}).then(unsubscribe=>{
       if(this.isConnected&&this.projectionSubscription===subscription)subscription.unsubscribe=unsubscribe;else unsubscribe();
     }).catch(()=>{
-      if(this.projectionSubscription===subscription){this.projectionSubscription=null;this.subscribeRegistry();}
+      if(this.projectionSubscription===subscription){
+        this.projectionSubscription=null;this.failedSubscription=connection;
+        this.subscribeRegistry();this.load();
+      }
     });
   }
   subscribeRegistry(){
@@ -1088,14 +1098,31 @@ class ResolDashboard extends HTMLElement {
     const previous=this._hass;
     this._hass=hass;
     if(!this.isConnected)return;
-    this.subscribeProjection();
+    if(previous&&previous.user?.id!==hass.user?.id){
+      this.projectionSubscription?.unsubscribe?.();this.projectionSubscription=null;
+      this.failedSubscription=null;this.listRequest=null;this.loading=false;
+      this.projectionRevision=(this.projectionRevision||0)+1;
+      this.installations=[];this.context="";this.object="";this.report=null;this.editor=null;
+      this.engineeringRequest=null;this.loaded=false;this.projectionUnavailable=false;
+    }
+    if(hass.connected===false){
+      if(!this.projectionUnavailable){this.projectionUnavailable=true;this.render();}
+      return;
+    }
+    if(previous?.connected===false||previous&&previous.connection!==hass.connection){
+      this.projectionRevision=(this.projectionRevision||0)+1;
+      this.listRequest=null;this.loading=false;this.failedSubscription=null;
+      this.projectionSubscription?.unsubscribe?.();this.projectionSubscription=null;
+      this.projectionUnavailable=Boolean(this.loaded);this.loaded=false;
+    }
+    this.connectProjection();
     this.loadNativeLabels();
     this.loadBrand();
-    if(!this.loaded&&!this.loading){this.load();return;}
+    if(!this.loaded||this.projectionUnavailable)return;
     if(this.tab==="diagnostics"&&this.current()?.engineering&&previous?.connection!==hass.connection)this.protocolRefresh(true);
     const rows=this.rows();
     // Compatibility fallback for a connection without native subscriptions.
-    if(!this.projectionSubscription&&this.installations.some(installation=>installation.objects.some(asset=>asset.capabilities.some(row=>previous?.states?.[row.entity_id]!==hass.states?.[row.entity_id])))){this.load();return;}
+    if(!this.projectionSubscription&&!this.projectionUnavailable&&this.installations.some(installation=>installation.objects.some(asset=>asset.capabilities.some(row=>previous?.states?.[row.entity_id]!==hass.states?.[row.entity_id])))){this.load();return;}
     if(this.editor||this.shadowRoot.activeElement?.matches("input,select,textarea")){this.updateObservationLabels();return;}
     if(previous?.language!==hass.language){this.render();return;}
     if(rows.some(row=>previous?.states?.[row.entity_id]!==hass.states?.[row.entity_id])){
@@ -1162,19 +1189,25 @@ class ResolDashboard extends HTMLElement {
   rows(){return this.current()?.objects.flatMap(asset=>asset.capabilities)||[];}
   row(id){return this.rows().find(row=>row.entity_id===id);}
   async load(){
-    if(!this._hass||this.loading)return;
+    if(!this._hass||this.loading||this._hass.connected===false)return;
     this.loading=true;
-    const revision=this.projectionRevision||0;
+    const request={connection:this._hass.connection,user:this._hass.user?.id,revision:this.projectionRevision||0};
+    this.listRequest=request;
+    const active=()=>this.listRequest===request&&request.connection===this._hass?.connection&&request.user===this._hass?.user?.id&&request.revision===(this.projectionRevision||0);
     try{
       const installations=await this._hass.callWS({type:"deltasol/dashboard/list"});
-      if(revision===(this.projectionRevision||0))this.applyProjection(installations);
-    }catch{
-      if(revision===(this.projectionRevision||0)){this.notice=this.t("error");this.applyProjection([]);}
-    }finally{this.loading=false;}
+      if(active())this.applyProjection(installations);
+    }catch(error){
+      if(active()){
+        if(["not_allowed","unauthorized","forbidden"].includes(error?.code))this.applyProjection([]);
+        this.projectionUnavailable=true;this.editor=null;this.render();
+      }
+    }finally{if(this.listRequest===request){this.loading=false;this.listRequest=null;}}
   }
   applyProjection(installations){
-    const before=this.current(),oldContext=this.context;
-    const scope=installation=>JSON.stringify((installation?.objects||[]).flatMap(asset=>asset.capabilities.map(row=>[asset.id,row.entity_id,row.depth,row.control,row.return_auto_only])).sort());
+    const before=this.current(),oldContext=this.context,wasUnavailable=this.projectionUnavailable;
+    this.projectionUnavailable=false;
+    const scope=installation=>JSON.stringify((installation?.objects||[]).map(asset=>[asset.id,asset.capabilities.map(row=>[row.entity_id,row.depth,row.control,row.return_auto_only])]).sort((a,b)=>a[0].localeCompare(b[0])));
     this.installations=installations;
     if(!this.current()){this.context=installations[0]?.id||"";this.object="";}
     const current=this.current(),action=this.actions?.get(this.context);
@@ -1192,7 +1225,7 @@ class ResolDashboard extends HTMLElement {
       }
     }
     this.loaded=true;
-    if(scopeChanged||reviewChanged)this.render();
+    if(scopeChanged||reviewChanged||wasUnavailable)this.render();
     else if(!this.editor&&!this.shadowRoot?.activeElement?.matches("input,select,textarea"))this.scheduleRender();
     else this.updateObservationLabels();
     if(this.tab==="engineering"&&current?.engineering&&!this.report&&!this.engineeringRequest)this.engineering();
@@ -1303,7 +1336,7 @@ class ResolDashboard extends HTMLElement {
     const reason=state?.attributes?.["Measurement status"]||state?.attributes?.observation_quality||row.availability;
     return reason&&!["available","unknown"].includes(reason)?reason:"unavailable";
   }
-  canControl(row){const state=this.state(row);return Boolean(row?.control&&state&&state.state!=="unavailable");}
+  canControl(row){const state=this.state(row);return Boolean(!this.projectionUnavailable&&this._hass?.connected!==false&&row?.control&&state&&state.state!=="unavailable");}
   allowed(row){return this.canControl(row)&&!this.pending;}
   actionHint(row){
     const recovery=this.state(row)?.attributes?.relay_recovery;
@@ -1504,8 +1537,6 @@ class ResolDashboard extends HTMLElement {
     if(this.tab!=="engineering"){
       return '<p class="subtle-note" aria-label="'+escape(this.t("summary"))+'">'+escape(this.t(h.telemetry?"telemetry_ok":"telemetry_bad"))+'</p>';
     }
-    const rows=this.rows().filter(row=>!["engineering","diagnostics"].includes(row.depth)&&!["input_unconfirmed","module_not_observed"].includes(this.status(row)));
-    const available=rows.filter(row=>this.valid(row)).length;
     const coverage=h.selector_coverage||{};
     const capture=h.capture;
     const captureButton=this.rows().find(row=>row.kind==="button"&&row.role==="configuration_discovery");
@@ -1513,7 +1544,7 @@ class ResolDashboard extends HTMLElement {
     const captureAction=captureButton?'<div class="line"><div class="grow">'+this.entityLink(captureButton)+'</div>'+this.control(captureButton,captureLabel)+'</div>':"";
     const captureProgress=capture?`<div><strong>${escape(this.t("capture"))}</strong><p class="${["recovering","incomplete"].includes(capture.status)?"warning":""}">${escape(this.t(capture.pause_requested?"capture_pause_requested":"capture_"+capture.status))}</p><p>${capture.scanned} / ${capture.total}</p>${capture.total?`<progress max="${capture.total}" value="${capture.scanned}"></progress>`:""}${capture.error?`<p class="warning">${escape(capture.error)}</p>`:""}${capture.retry_count?`<p>${escape(this.t("capture_retries"))}: ${capture.retry_count}</p>`:""}${capture.retry_in_seconds!=null?`<p>${escape(this.t("capture_retry_delay"))}: ${capture.retry_in_seconds}</p>`:""}</div>`:"";
     const discovery=coverage.total?'<p>'+escape(this.t("selectors_checked"))+': '+coverage.attempted+' / '+coverage.total+'</p><progress max="'+coverage.total+'" value="'+coverage.attempted+'"></progress><p class="muted">'+escape(this.t("selectors_read"))+': '+coverage.observed+' · '+escape(this.t("selectors_unresolved"))+': '+coverage.unresolved+' · '+escape(this.t("selectors_pending"))+': '+coverage.pending+'</p>'+ (coverage.refused?'<p>'+escape(this.t("selectors_refused"))+': '+coverage.refused+'</p>':"")+(coverage.layout_mismatch?'<p class="warning">'+escape(this.t("selectors_mismatch"))+': '+coverage.layout_mismatch+'</p>':"")+(coverage.cached?'<p class="muted">'+escape(this.t("selectors_cached"))+': '+coverage.cached+'</p>':""):"";
-    return '<section class="card" aria-label="'+escape(this.t("summary"))+'"><h2>'+escape(this.t("summary"))+'</h2><div class="grid"><div><strong class="'+(h.telemetry?"":"warning")+'">'+escape(this.t(h.telemetry?"telemetry_ok":"telemetry_bad"))+'</strong><p class="muted">'+available+' / '+rows.length+' '+escape(this.t("available"))+'</p></div>'+(h.parameter_access?'<div><strong>'+escape(this.t("selectors"))+'</strong>'+discovery+(coverage.pending>0&&h.selector_wait_reason?'<p class="muted">'+escape(this.t(h.selector_wait_reason))+'</p>':"")+(!h.catalogue?'<p class="warning">'+escape(this.t("catalogue_pending"))+'</p>':"")+(h.parameter_current===false?'<p class="warning">'+escape(this.t("parameter_pending"))+'</p>':"")+'</div>':"")+captureProgress+captureAction+'</div>'+(h.generic_controller?'<p class="muted">'+escape(this.t("generic_controller"))+'</p>':"")+(h.checkpoint?'<p class="warning">'+escape(this.t("checkpoint"))+'</p>':"")+'</section>';
+    return '<section class="card" aria-label="'+escape(this.t("summary"))+'"><h2>'+escape(this.t("summary"))+'</h2><div class="grid">'+(h.parameter_access?'<div><strong>'+escape(this.t("selectors"))+'</strong>'+discovery+(coverage.pending>0&&h.selector_wait_reason?'<p class="muted">'+escape(this.t(h.selector_wait_reason))+'</p>':"")+(!h.catalogue?'<p class="warning">'+escape(this.t("catalogue_pending"))+'</p>':"")+(h.parameter_current===false?'<p class="warning">'+escape(this.t("parameter_pending"))+'</p>':"")+'</div>':"")+captureProgress+captureAction+'</div>'+(h.generic_controller?'<p class="muted">'+escape(this.t("generic_controller"))+'</p>':"")+(h.checkpoint?'<p class="warning">'+escape(this.t("checkpoint"))+'</p>':"")+'</section>';
   }
   weekPrograms(assetId=this.object){
     const assets=this.current()?.objects||[];
@@ -1988,7 +2019,9 @@ class ResolDashboard extends HTMLElement {
     const sameView=this.renderedView===view;
     const installation=this.current(),tabs=this.tabs();
     const options=this.installations.map(item=>'<option value="'+escape(item.id)+'" '+(item.id===this.context?"selected":"")+'>'+escape(item.name)+'</option>').join("");
-    const markup='<style>'+style+'</style><main><header>'+(!this._hass?.kioskMode?'<button type="button" class="ha-menu" data-ha-menu aria-label="'+escape(this.t("ha_menu"))+'" title="'+escape(this.t("ha_menu"))+'"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 6-6 6 6 6"/></svg></button>':"")+(this.brandUrl?'<img class="brand" alt="RESOL" src="'+escape(this.brandUrl)+'">':'<span class="brand-fallback">RESOL</span>')+'<span class="grow"></span><select id="installation" aria-label="'+escape(this.t("installation"))+'">'+options+'</select><button data-refresh>'+escape(this.t("refresh"))+'</button></header><nav aria-label="'+escape(this.t("navigation"))+'">'+tabs.map(tab=>'<button data-tab="'+tab+'" class="'+(this.tab===tab?"active":"")+'" aria-current="'+(this.tab===tab?"page":"false")+'">'+escape(this.t(tab))+'</button>').join("")+'</nav><div role="status" aria-live="polite" class="notice">'+escape(this.feedback())+'</div>'+(!this.loaded?'<p>'+escape(this.t("loading"))+'</p>':!installation?'<p>'+escape(this.t("empty"))+'</p>':this.pageView())+(this.editor&&this.tab!=="devices"?this.editorView():"")+'</main>';
+    const connectionNotice=this.projectionUnavailable?'<p role="alert" class="warning">'+escape(this.t(this._hass?.connected===false?"dashboard_reconnecting":"dashboard_unavailable"))+'</p>':"";
+    const content=this.projectionUnavailable?connectionNotice+(installation?'<div inert aria-label="'+escape(this.t("last_known"))+'">'+this.pageView()+'</div>':""):!this.loaded?'<p>'+escape(this.t("loading"))+'</p>':!installation?'<p>'+escape(this.t("empty"))+'</p>':this.pageView();
+    const markup='<style>'+style+'</style><main><header>'+(!this._hass?.kioskMode?'<button type="button" class="ha-menu" data-ha-menu aria-label="'+escape(this.t("ha_menu"))+'" title="'+escape(this.t("ha_menu"))+'"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 6-6 6 6 6"/></svg></button>':"")+(this.brandUrl?'<img class="brand" alt="RESOL" src="'+escape(this.brandUrl)+'">':'<span class="brand-fallback">RESOL</span>')+'<span class="grow"></span><select id="installation" aria-label="'+escape(this.t("installation"))+'">'+options+'</select><button data-refresh>'+escape(this.t("refresh"))+'</button></header><nav aria-label="'+escape(this.t("navigation"))+'">'+tabs.map(tab=>'<button data-tab="'+tab+'" class="'+(this.tab===tab?"active":"")+'" aria-current="'+(this.tab===tab?"page":"false")+'">'+escape(this.t(tab))+'</button>').join("")+'</nav><div role="status" aria-live="polite" class="notice">'+escape(this.feedback())+'</div>'+content+(this.editor&&this.tab!=="devices"&&!this.projectionUnavailable?this.editorView():"")+'</main>';
     // Only the text of valid native read-only measurements is dynamic.
     // Availability, warnings, controls and permissions stay in the structure.
     const structure=markup.replace(/(<span class="value" data-live-value="[^"]*">)[^<]*(<\/span>)/g,"$1$2");
@@ -2211,7 +2244,7 @@ class ResolDashboard extends HTMLElement {
     const d=button.dataset;
     if(d.haMenu!==undefined){this.dispatchEvent(new CustomEvent("hass-toggle-menu",{bubbles:true,composed:true}));return;}
     if(d.inspect){this.inspect(this.row(d.inspect));return;}
-    if(d.refresh!==undefined){this.load();if(this.tab==="engineering")this.engineering();}
+    if(d.refresh!==undefined){this.failedSubscription=null;this.subscribeProjection();this.load();if(this.tab==="engineering"&&!this.projectionUnavailable)this.engineering();}
     else if(d.tab)this.selectTab(d.tab);
     else if(d.networkObject){this.networkSelection=this.networkSelection===d.networkObject?"":d.networkObject;this.render();}
     else if(d.openObject)this.openObject(d.openObject);
