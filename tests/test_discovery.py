@@ -4091,10 +4091,7 @@ class DiscoveryTests(unittest.TestCase):
             }
             if name in sensors:
                 kinds.add("sensor_reference")
-            if (
-                len(kinds) == 1
-                and node.get("storage", "preferences") == "preferences"
-            ):
+            if len(kinds) == 1 and node.get("storage", "preferences") == "preferences":
                 native_references[name] = (values[name], kinds.pop())
         self.assertEqual(sum(len(sensors) for _, sensors in slots.values()), 612)
         for (slot, family, number), (fields, sensors) in slots.items():
