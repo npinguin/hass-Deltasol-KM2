@@ -212,6 +212,7 @@ function journey(){
     publish("number.shared_a",state("60",{min:30,max:85,step:1,unit_of_measurement:"°C"}));
     publish("select.shared_relay",state("Auto",{options:["Auto","Off","On"]}));
     publish("sensor.shared_speed",state("100",{unit_of_measurement:"%"}));
+    click('[data-tab="overview"]');
     click("[data-refresh]");
     await until(()=>query('[data-network-object="shared_a"]'),"Shared function inventory missing");
     open("shared_a");
