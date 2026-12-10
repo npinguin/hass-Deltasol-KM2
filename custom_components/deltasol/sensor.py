@@ -106,6 +106,58 @@ def sensor_identity(registry, entry_id, serial, field):
     return None if registry.async_get_entity_id("sensor", DOMAIN, scoped) else scoped
 
 
+def module_command_field(profile, controller, key, endpoint):
+    """Use only the existing exact profile binding, not a sensor label."""
+    if profile is None or controller is None or not profile.telemetry_binding:
+        return False
+    binding = profile.telemetry_binding(key, endpoint, controller)
+    return bool(binding and binding[1].startswith("command/"))
+
+
+def command_registry_candidates(rows, entry_id, current, profile, controller):
+    """Preview exact transport-only sensors; preserve ambiguous and user choices."""
+    routes = {}
+    for key, endpoint in current.items():
+        serial = endpoint.product_details["serial"]
+        for uid in (f"{serial}_{key}", key):
+            routes.setdefault(uid, []).append(
+                module_command_field(profile, controller, key, endpoint)
+            )
+    candidates = []
+    for row in rows:
+        if (
+            row.config_entry_id != entry_id
+            or row.platform != DOMAIN
+            or not row.entity_id.startswith("sensor.")
+        ):
+            continue
+        evidence = routes.get(row.unique_id, ())
+        if not any(evidence):
+            continue
+        options = row.options.get(DOMAIN, {})
+        if not all(evidence):
+            action, reason = None, "ambiguous"
+        elif row.name is not None or options.get("canonical_alias_of"):
+            action, reason = None, "protected"
+        elif row.hidden_by == er.RegistryEntryHider.INTEGRATION and options.get(
+            "command_cleanup_hidden"
+        ):
+            action, reason = "restore", "cleanup_hidden"
+        elif row.hidden_by is not None or row.disabled_by is not None:
+            action, reason = None, "existing_choice"
+        else:
+            action, reason = "hide", "transport_only"
+        candidates.append(
+            {
+                "entity_id": row.entity_id,
+                "name": row.name or row.original_name or row.entity_id,
+                "action": action,
+                "reason": reason,
+            }
+        )
+    return sorted(candidates, key=lambda row: row["entity_id"])
+
+
 def canonical_sensor_groups(rows, entry_id, known, equivalent_groups):
     """Group registered sensors only through existing proven route bindings."""
     by_uid = {
@@ -528,6 +580,9 @@ async def async_setup_entry(
                         data_key=key,
                         device_identifier=identifier,
                         device_name=device_name,
+                        technical_command=module_command_field(
+                            profile, controller, key, endpoint
+                        ),
                     )
                 )
                 registered[uid] = key
@@ -825,6 +880,7 @@ class DeltasolSensor(CoordinatorEntity, SensorEntity):
         data_key: str | None = None,
         device_identifier: tuple[str, str] | None = None,
         device_name: str | None = None,
+        technical_command: bool = False,
     ) -> None:
         """Initialize the sensor."""
         super().__init__(coordinator)
@@ -848,8 +904,9 @@ class DeltasolSensor(CoordinatorEntity, SensorEntity):
         self._attr_icon = DeltasolSensor.icon_mapper[endpoint.unit]
 
         self._unit = endpoint.unit
-        # Set entity category to diagnostic and disabled for sensors with no unit
-        if not endpoint.unit:
+        # Transport command fields are not measured relay output. Default
+        # disable applies only to new registry entries; existing choices stay.
+        if technical_command or not endpoint.unit:
             self._attr_entity_category = EntityCategory.DIAGNOSTIC
             self._attr_entity_registry_enabled_default = False
 

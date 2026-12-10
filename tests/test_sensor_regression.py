@@ -1040,6 +1040,8 @@ class TelemetryContinuityTests(unittest.TestCase):
             "canonical_sensor_groups",
             "canonical_sensor_primary",
             "reconcile_sensor_presentation",
+            "module_command_field",
+            "command_registry_candidates",
         }
         ns = {
             "DOMAIN": "deltasol",
@@ -1117,6 +1119,38 @@ class TelemetryContinuityTests(unittest.TestCase):
             async_update_entity=Mock(side_effect=update),
             async_update_entity_options=Mock(side_effect=update_options),
         )
+        # The profile binding, not a display name or unit, owns classification.
+        profile = SimpleNamespace(
+            telemetry_binding=lambda key, endpoint, controller: (
+                (0x6651, "command/R1/1/speed") if key == "other" else None
+            )
+        )
+        candidates = ns["command_registry_candidates"]
+        self.assertEqual(
+            candidates(rows, "entry", known, profile, object()),
+            [
+                {
+                    "entity_id": distinct.entity_id,
+                    "name": distinct.original_name,
+                    "action": "hide",
+                    "reason": "transport_only",
+                }
+            ],
+        )
+        distinct.name = "User command"
+        self.assertIsNone(
+            candidates(rows, "entry", known, profile, object())[0]["action"]
+        )
+        distinct.name = None
+        self.assertEqual(candidates(rows, "entry", known, None, None), [])
+        distinct.hidden_by = "integration"
+        distinct.options["deltasol"] = {"command_cleanup_hidden": True}
+        self.assertEqual(
+            candidates(rows, "entry", known, profile, object())[0]["action"],
+            "restore",
+        )
+        distinct.hidden_by = None
+        distinct.options.pop("deltasol")
         groups = group_rows(rows, "entry", known, equivalent)
         combined = next(group for group in groups if len(group) == 4)
         self.assertIs(select(combined), primary)
