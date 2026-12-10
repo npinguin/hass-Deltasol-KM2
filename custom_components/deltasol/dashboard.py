@@ -359,6 +359,7 @@ def project_assignments(
             "sensor_reference",
             "weekly_reference",
             "output_reference",
+            "actor_reference",
         )
         source = None
         reference = {}
@@ -507,10 +508,25 @@ def native_reference_sources(observations, snapshot, catalog, semantic_sources):
 
 
 def weekly_reference_sources(asset, objects, observations):
-    """Reuse the exact controller-local weekly program and readable day rows."""
+    """Reuse the exact controller-local initialized program or readable days."""
     owner = asset.get("physical_owner")
     if owner is None:
         return {}
+
+    def ready(program):
+        native = program.get("native_function") or {}
+        if native.get("status") == "unused" or native.get("initialized") is False:
+            return False
+        return (
+            native.get("family") == "weekly"
+            and native.get("status") == "configured"
+            and native.get("initialized") is True
+            and native.get("number") == program["object_number"]
+        ) or any(
+            row["schedule"] and row["availability"] == "available"
+            for row in program["capabilities"]
+        )
+
     result = {}
     for kind, name, number in observations:
         if kind != "weekly_reference":
@@ -521,10 +537,7 @@ def weekly_reference_sources(asset, objects, observations):
             if program["physical_owner"] == owner
             and program["object_kind"] == "weekly_program"
             and program["object_number"] == number
-            and any(
-                row["schedule"] and row["availability"] == "available"
-                for row in program["capabilities"]
-            )
+            and ready(program)
         ]
         if len(matches) == 1:
             result[(kind, name, number)] = {"source_object": matches[0]["id"]}

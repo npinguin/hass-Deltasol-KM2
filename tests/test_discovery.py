@@ -5119,7 +5119,23 @@ class DiscoveryTests(unittest.TestCase):
         self.assertEqual(
             report["groups"]["controller"]["virtual_port_inventory"], "unresolved"
         )
-        self.assertEqual(len(report["native_function_inventory"]["functions"]), 62)
+        functions = report["native_function_inventory"]["functions"]
+        expected_functions = {
+            f"{family}{number}"
+            for family, count in (
+                ("Anlage_Wf", 16),
+                ("Heizung_Wf", 16),
+                ("Heizung_Heizkreis", 7),
+                ("Solar_Wf", 16),
+                ("Wmz", 7),
+                ("Solar_Kol", 3),
+                ("Solar_Sp", 5),
+                ("Wsu", 50),
+            )
+            for number in range(1, count + 1)
+        }
+        self.assertEqual(set(functions), expected_functions)
+        self.assertTrue(all(row["status"] == "unknown" for row in functions.values()))
         self.assertEqual(report["hardware_coverage"]["inputs"]["pending"], 0)
         self.assertEqual(report["hardware_coverage"]["outputs"]["pending"], 0)
         _, stamp = snapshot.input_roles[refused]

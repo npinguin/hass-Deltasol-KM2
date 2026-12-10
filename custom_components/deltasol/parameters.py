@@ -1586,37 +1586,53 @@ class RelayDiscovery:
         contracts = {}
         settings_contracts = tuple(profile.settings_for(changeset, catalog))
         if catalog is not None and changeset == profile.configuration_changeset:
-            layout = dict(selector_layout(profile, settings_contracts, catalog))
+            base = selector_layout(profile, settings_contracts, catalog)
+            layout = dict(base)
             cached = stored.get("selectors")
             if isinstance(cached, dict):
-                for name, row in cached.items():
-                    if name not in layout or not isinstance(row, list) or len(row) != 3:
-                        continue
-                    index, value, status = row
-                    if status == "read":
-                        if (
-                            type(index) is not int
-                            or index != layout[name]
-                            or type(value) is not int
-                            or not -(2**31) <= value < 2**31
-                        ):
+                # Restore typed roots first, then the exact reference and
+                # registry fields permitted by those historical roots. They
+                # remain cached, never current or command-authorizing.
+                while True:
+                    for name, expected_index in layout.items():
+                        if name in snapshot.selector_hints:
                             continue
-                    elif status == "read_refused":
-                        if (
-                            type(index) is not int
-                            or index != layout[name]
+                        row = cached.get(name)
+                        if not isinstance(row, list) or len(row) != 3:
+                            continue
+                        index, value, status = row
+                        if status == "read":
+                            if (
+                                type(index) is not int
+                                or index != expected_index
+                                or type(value) is not int
+                                or not -(2**31) <= value < 2**31
+                            ):
+                                continue
+                        elif status == "read_refused":
+                            if (
+                                type(index) is not int
+                                or index != expected_index
+                                or value is not None
+                            ):
+                                continue
+                        elif (
+                            status != "not_resolved"
+                            or index is not None
                             or value is not None
                         ):
                             continue
-                    elif (
-                        status != "not_resolved"
-                        or index is not None
-                        or value is not None
-                    ):
-                        continue
-                    snapshot.selector_hints[name] = ParameterObservation(
-                        index, value, status
+                        snapshot.selector_hints[name] = ParameterObservation(
+                            index, value, status
+                        )
+                    expanded = dict(
+                        reference_selector_layout(
+                            base, catalog, snapshot.selector_hints, profile=profile
+                        )
                     )
+                    if expanded == layout:
+                        break
+                    layout = expanded
                 cursor = stored.get("selector_cursor")
                 valid_cursor = (
                     type(cursor) is int

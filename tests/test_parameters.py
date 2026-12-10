@@ -3612,7 +3612,14 @@ class ParameterTests(unittest.TestCase):
         # One real existing program, with actual grant reads counted. Once
         # detached, only its selector rotates; a new link restores the same
         # capability and does not rely on its historical packed value.
-        profile = replace(prior.profile, settings=(), weekly_owners=(owner,))
+        # This narrow legacy journey deliberately isolates the owner selector.
+        # Full allocation discovery has its own independent inventory cases.
+        profile = replace(
+            prior.profile,
+            settings=(),
+            weekly_owners=(owner,),
+            additional_function_inventory=None,
+        )
         isolated = replace(
             prior,
             profile=profile,
@@ -13850,6 +13857,25 @@ class NativeFunctionInventoryTests(unittest.TestCase):
             snapshot.native_reference_observations(vendor, functions),
             {root: {("sensor_reference", reference.name, 3)}},
         )
+        expanded = parameters.reference_selector_layout(
+            layout, vendor, snapshot.selector_hints, profile=profile
+        )
+        snapshot = replace(snapshot, selector_total=len(expanded))
+        stored = snapshot.inventory_checkpoint()
+        restored = parameters.RelayDiscovery.restore_inventory(
+            stored, profile, controller, snapshot.changeset, vendor
+        )
+        self.assertEqual(restored.selector_hints, snapshot.selector_hints)
+        self.assertEqual(restored.cached_selectors, snapshot.selector_hints.keys())
+        self.assertEqual(restored.selector_coverage["observed"], 0)
+        self.assertEqual(restored.selector_coverage["pending"], 0)
+        self.assertEqual(restored.native_functions(vendor)[root]["status"], "unknown")
+        stored["selectors"][reference.name][0] += 1
+        restored = parameters.RelayDiscovery.restore_inventory(
+            stored, profile, controller, snapshot.changeset, vendor
+        )
+        self.assertNotIn(reference.name, restored.selector_hints)
+        self.assertEqual(restored.selector_coverage["pending"], 1)
         cached = parameters.invalidate_native_function_context(
             vendor, snapshot.selector_hints, changed, frozenset()
         )
@@ -13866,6 +13892,70 @@ class NativeFunctionInventoryTests(unittest.TestCase):
             ),
             {},
         )
+
+
+    def test_actor_registry_resolution_requires_exact_current_role(self):
+        from dataclasses import replace
+
+        catalog = importlib.import_module(f"{PACKAGE}.catalog")
+        config = parameters_configuration
+        source = catalog.source_for(0x7112, 0x2734DABC)
+        name = "Anlage_Wf1_Aktor1_Nr"
+        values = {
+            name: (100, 1),
+            name.removesuffix("_Nr") + "_Funktion": (101, 2),
+            "Aktor1_Funktion": (2660, 2),
+            "Aktor1_RelaisNr": (2661, 1),
+            "Aktor1_AusgangNr": (2662, 0),
+        }
+        definitions = tuple(
+            catalog.Definition(
+                key,
+                index,
+                "unspecified",
+                "Number",
+                {"type_chain": ["Number"], "rpt_storage": "preferences"},
+            )
+            for key, (index, _) in values.items()
+        )
+        vendor = catalog.Catalog(source.digest, definitions, source)
+        controller = config.DeviceIdentity(0, 0x7112, "Controller", "gateway")
+        hints = {
+            key: parameters.ParameterObservation(index, raw, "read")
+            for key, (index, raw) in values.items()
+        }
+        evidence = parameters.ParameterObservation(1971, 2, "read")
+        snapshot = parameters.RelayDiscovery(
+            parameters.PROFILES[0],
+            {},
+            {},
+            controller=controller,
+            changeset=0x2734DABC,
+            selector_hints=hints,
+            output_roles={"controller/R1": (evidence, None)},
+        )
+        self.assertEqual(
+            snapshot.native_actor_outputs(vendor, name, 1), ("controller/R1",)
+        )
+        self.assertEqual(snapshot.native_actor_outputs(vendor, name, 0), ())
+        self.assertEqual(snapshot.native_actor_outputs(vendor, name, 2), ())
+        self.assertEqual(
+            replace(
+                snapshot, cached_selectors=frozenset({"Aktor1_Funktion"})
+            ).native_actor_outputs(vendor, name, 1),
+            (),
+        )
+        for wrong in (
+            parameters.ParameterObservation(1972, 2, "read"),
+            parameters.ParameterObservation(1971, 3, "read"),
+            parameters.ParameterObservation(1971, None, "read_refused"),
+        ):
+            self.assertEqual(
+                replace(
+                    snapshot, output_roles={"controller/R1": (wrong, None)}
+                ).native_actor_outputs(vendor, name, 1),
+                (),
+            )
 
 
 class AssignmentProjectionTests(unittest.TestCase):

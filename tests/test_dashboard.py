@@ -946,6 +946,37 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(
             project(asset, [{**program, "capabilities": []}], (relation,)), {}
         )
+        read_only = {
+            **program,
+            "capabilities": [],
+            "native_function": {
+                "family": "weekly",
+                "status": "configured",
+                "initialized": True,
+                "number": 2,
+            },
+        }
+        self.assertEqual(
+            project(asset, [read_only], (relation,)),
+            {relation: {"source_object": "weekly"}},
+        )
+        for changes in ({"initialized": False}, {"status": "unused"}, {"number": 3}):
+            self.assertEqual(
+                project(
+                    asset,
+                    [
+                        {
+                            **read_only,
+                            "native_function": {
+                                **read_only["native_function"],
+                                **changes,
+                            },
+                        }
+                    ],
+                    (relation,),
+                ),
+                {},
+            )
         self.assertEqual(project({"physical_owner": None}, [program], (relation,)), {})
 
     def test_aggregate_packet_does_not_create_an_unobserved_module(self):
@@ -1363,6 +1394,11 @@ class DashboardTests(unittest.TestCase):
         self.assertIsNone(rows[0]["source_object"])
         self.assertEqual(rows[1]["resolution"], "unassigned")
         self.assertIsNone(rows[1]["source_object"])
+        (actor,) = project(
+            (), {}, True, stored=(("actor_reference", "Anlage_Wf1_Aktor1_Nr", 0),)
+        )
+        self.assertEqual(actor["resolution"], "unassigned")
+        self.assertIsNone(actor["source_object"])
         (unresolved,) = project(
             (), {}, True, stored=(("sensor_reference", sensor[1], None),)
         )
