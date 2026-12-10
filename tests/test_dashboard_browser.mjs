@@ -245,9 +245,29 @@ function journey(){
     click('[data-apply="select.shared_relay"]');
     await until(()=>calls.some(x=>x.type.endsWith("/action")&&x.entity_id==="select.shared_relay"&&x.value==="Off")&&!visible("Working…"),"Selected relay value was not dispatched and completed");
     check(!card("shared_b").querySelector('[data-input="number.shared_a"]'),"Parameter leaked into another function");
+    extraObjects=[
+      {id:"schedule_function",name:"Scheduled function",category:"logical",physical_owner:"controller",network_status:"active",capabilities:[
+        {entity_id:"sensor.schedule_link",name:"Schedule assignment",depth:"status",section:"overview",kind:"sensor",linked_program:3}]},
+      {id:"weekly_owner",name:"Week programme 3",category:"logical",physical_owner:"controller",object_kind:"weekly_program",object_number:3,network_status:"active",capabilities:[
+        {entity_id:"text.linked_week",name:"Monday",depth:"settings",section:"schedule",kind:"text",control:true,schedule:true,program:3,day:"Mo"}]},
+      {id:"weekly_other",name:"Other controller programme 3",category:"logical",physical_owner:"outputs",object_kind:"weekly_program",object_number:3,network_status:"active",capabilities:[
+        {entity_id:"text.other_week",name:"Monday",depth:"settings",section:"schedule",kind:"text",control:true,schedule:true,program:3,day:"Mo"}]}
+    ];
+    publish("sensor.schedule_link",state("3"));
+    publish("text.linked_week",state("08:00-10:00"));
+    publish("text.other_week",state("11:00-12:00"));
+    click("[data-refresh]");
+    await until(()=>card("schedule_function"),"Schedule inventory missing");
+    open("weekly_owner");click('[data-object-summary="weekly_other"]');
+    click('[data-object-summary="schedule_function"]');
+    check(card("schedule_function").querySelector('[data-edit="text.linked_week"]')&&!card("schedule_function").querySelector('[data-edit="text.other_week"]'),"Schedule link crossed physical controllers");
+    check(root.querySelectorAll('[data-edit="text.linked_week"]').length===1&&!card("weekly_owner").querySelector('[data-edit="text.linked_week"]'),"Duplicate native schedule editor");
+    check(card("weekly_owner").textContent.includes("08:00-10:00")&&card("weekly_other").querySelector('[data-edit="text.other_week"]'),"Native schedule readback or sibling schedule lost");
+    click('[data-object-summary="schedule_function"]');
+    check(card("weekly_owner").querySelector('[data-edit="text.linked_week"]'),"Native schedule editor did not return");
     extraObjects=[];
     click("[data-refresh]");
-    await until(()=>!query('[data-inspect="select.shared_relay"]'),"Temporary function inventory not cleared");
+    await until(()=>!card("schedule_function"),"Temporary function inventory not cleared");
     open("native");click('[data-edit="text.week"]');
     check(card("native").querySelector("[data-preview]"),"Schedule editor not inline");
     click("[data-preview]");await tick();

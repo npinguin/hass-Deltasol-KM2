@@ -426,7 +426,8 @@ test("function detail follows a positively observed shared program without dupli
   row.program=3;row.day="Mo";
   asset.capabilities=asset.capabilities.filter(item=>item!==row);
   asset.capabilities[0].linked_program=3;
-  p.current().objects.push({id:"program-owner",capabilities:[row]});
+  asset.physical_owner="controller";
+  p.current().objects.push({id:"program-owner",physical_owner:"controller",capabilities:[row]});
   p.object=asset.id;
   assert.equal(p.weekPrograms().length,1);
   assert.equal(p.weekPrograms()[0].number,3);
@@ -622,7 +623,7 @@ test("network click-through opens exact native object and clears unrelated page 
 });
 
 test("linked native schedule is reachable inline without installation Settings",()=>{
-  const p=model(true,true);p.render=()=>{};const asset=p.current().objects[0],row=p.row("text.week");row.program=3;row.day="Mo";asset.capabilities=[{entity_id:"sensor.temperature",depth:"status",section:"overview",linked_program:3}];p.current().objects.push({id:"program-owner",capabilities:[row]});
+  const p=model(true,true);p.render=()=>{};const asset=p.current().objects[0],row=p.row("text.week");row.program=3;row.day="Mo";asset.capabilities=[{entity_id:"sensor.temperature",depth:"status",section:"overview",linked_program:3}];asset.physical_owner="controller";p.current().objects.push({id:"program-owner",physical_owner:"controller",capabilities:[row]});
   p.tab="devices";p.object=asset.id;
   assert.equal(p.weekPrograms().length,1);
   assert.ok(p.objectDetail(asset).includes('data-edit="text.week"'));
@@ -1240,4 +1241,28 @@ test("native device rename is scoped and only updates through HA registry",async
   logical.relations[0].resolution="last_known";
   assert.ok(p.objectDetail(physical,logical).includes('data-input="select.shared"'));
   assert.ok(!p.objectDetail(logical).includes('data-input="select.shared"'));
+});
+
+ test("weekly program references stay controller-local and expose one editor across expanded objects",()=>{
+  const p=model(true,true),logical=p.current().objects[0],row=p.row("text.week");
+  row.program=3;row.day="Mo";logical.category="logical";logical.physical_owner="controller-a";
+  logical.capabilities=logical.capabilities.filter(item=>item!==row);logical.capabilities[0].linked_program=3;
+  const own={id:"weekly-a",category:"logical",physical_owner:"controller-a",object_kind:"weekly_program",capabilities:[row]};
+  const otherRow={...row,entity_id:"text.other_week"};
+  p._hass.states[otherRow.entity_id]={state:"11:00-12:00",attributes:{}};
+  const other={id:"weekly-b",category:"logical",physical_owner:"controller-b",object_kind:"weekly_program",capabilities:[otherRow]};
+  p.current().objects.push(own,other);p.tab="devices";p.object=logical.id;
+  assert.deepEqual(p.weekPrograms(logical.id).map(program=>program.owner),[own.id]);
+  assert.ok(p.objectDetail(logical).includes('data-edit="text.week"'));
+  assert.ok(!p.objectDetail(logical).includes('data-edit="text.other_week"'));
+  assert.ok(!p.objectDetail(own,logical).includes('data-edit="text.week"'));
+  assert.ok(p.objectDetail(own,logical).includes("08:00-10:00"));
+  assert.ok(p.objectDetail(other,logical).includes('data-edit="text.other_week"'));
+  assert.ok(p.objectDetail(own,null).includes('data-edit="text.week"'));
+  logical.physical_owner=null;
+  assert.equal(p.weekPrograms(logical.id).length,0);
+  logical.physical_owner="controller-a";
+  other.physical_owner="controller-a";
+  assert.equal(p.weekPrograms(logical.id).length,0);
+  assert.ok(p.objectDetail(own,logical).includes('data-edit="text.week"'));
 });

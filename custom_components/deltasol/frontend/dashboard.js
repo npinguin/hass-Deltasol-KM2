@@ -1509,16 +1509,23 @@ class ResolDashboard extends HTMLElement {
     const programs=new Map();
     for(const asset of assets)for(const row of asset.capabilities){
       if(!row.schedule||!row.program||!DAYS.includes(row.day))continue;
-      if(assetId&&asset.id!==assetId&&!linked.has(row.program))continue;
       const key=asset.id+":"+row.program;
-      if(!programs.has(key))programs.set(key,{number:row.program,days:new Map()});
+      if(!programs.has(key))programs.set(key,{key,owner:asset.id,physicalOwner:asset.physical_owner||(asset.category==="physical"?asset.id:null),number:row.program,days:new Map()});
       programs.get(key).days.set(row.day,row);
     }
-    return [...programs.values()].sort((a,b)=>a.number-b.number);
+    const all=[...programs.values()];
+    const owner=selected?.physical_owner||(selected?.category==="physical"?selected.id:null);
+    // Program numbers are controller-local. Without a unique verified owner
+    // show the native schedule only on its own object, never guess a link.
+    const scoped=all.filter(program=>owner&&program.physicalOwner===owner&&linked.has(program.number));
+    return all.filter(program=>!assetId||program.owner===assetId||
+      scoped.includes(program)&&scoped.filter(candidate=>candidate.number===program.number).length===1
+    ).sort((a,b)=>a.number-b.number);
   }
-  weekView(editable=true,assetId=this.object){
+  weekView(editable=true,assetId=this.object,selected=null){
     const programs=this.weekPrograms(assetId);
     if(!programs.length)return "";
+    const reserved=new Set(selected&&selected.id!==assetId?this.weekPrograms(selected.id).map(program=>program.key):[]);
     return '<h2 style="margin-top:24px">'+escape(this.t("schedule"))+'</h2><div class="grid">'+programs.map(program=>{
       const refs=[...new Set([...program.days.values()].flatMap(row=>row.shared_references||[]))];
       return '<section class="card"><h3>'+escape(this.t("program")+" "+program.number)+'</h3><p class="muted">'+escape(this.t("reference"))+' '+escape(refs.map(label=>this.weeklyOwnerLabel(label)).join(", ")||this.t("no_refs"))+'</p>'+DAYS.map(day=>{
@@ -1531,7 +1538,7 @@ class ResolDashboard extends HTMLElement {
           const a=minutes(pair[0]),b=minutes(pair[1]);
           return Number.isFinite(a)&&Number.isFinite(b)&&a>=0&&b<=1440&&b>a?'<span style="position:absolute;left:'+(a/14.4)+'%;width:'+((b-a)/14.4)+'%;height:100%;background:var(--primary-color)"></span>':"";
         }).join("");
-        return '<div class="line"><div class="grow"><strong>'+escape(this.t(day))+'</strong><div aria-hidden="true" style="height:10px;position:relative;border-radius:4px;overflow:hidden;background:var(--divider-color);margin:8px 0">'+bars+'</div><small>'+escape(this.valid(row)?value||this.t("no_intervals"):this.t("not_confirmed"))+'</small></div>'+(editable?this.control(row):"")+'</div>';
+        return '<div class="line"><div class="grow"><strong>'+escape(this.t(day))+'</strong><div aria-hidden="true" style="height:10px;position:relative;border-radius:4px;overflow:hidden;background:var(--divider-color);margin:8px 0">'+bars+'</div><small>'+escape(this.valid(row)?value||this.t("no_intervals"):this.t("not_confirmed"))+'</small></div>'+(editable&&!reserved.has(program.key)?this.control(row):"")+'</div>';
       }).join("")+'</section>';
     }).join("")+'</div>';
   }
@@ -1569,7 +1576,7 @@ class ResolDashboard extends HTMLElement {
       .filter(rel=>rel.kind!=="sensor_reference"&&rel.resolution==="linked"&&rel.source_object===asset.id)
       .map(rel=>rel.source_output_number);
     const operated=operation.map(row=>this.detail(row,row.depth!=="status")).join("")+(outputs.length?this.outputRows(outputs,true,reservedOutputs):"");
-    const schedule=ordinary.filter(row=>row.schedule&&(!row.program||!row.day)).map(row=>this.detail(row,true)).join("")+this.weekView(Boolean(this.current()?.settings)&&(this.object===asset.id||asset.object_kind==="weekly_program"),asset.id);
+    const schedule=ordinary.filter(row=>row.schedule&&(!row.program||!row.day)).map(row=>this.detail(row,true)).join("")+this.weekView(Boolean(this.current()?.settings)&&(this.object===asset.id||asset.object_kind==="weekly_program"),asset.id,selected);
     const configured=preferences.map(row=>this.detail(row,true)).join("")+schedule+(this.editor?.assetId===asset.id?this.editorView():"")+this.changesView(asset.id);
     const owner=this.current()?.objects.find(item=>item.id===asset.physical_owner);
     const ownership=this.category(asset)==="logical"?'<div class="line"><span>'+escape(this.t("physical_owner"))+'</span>'+(owner?'<button data-source-object="'+escape(owner.id)+'">'+escape(this.objectTitle(owner))+'</button>':escape(this.t("owner_unknown")))+'</div>':"";
