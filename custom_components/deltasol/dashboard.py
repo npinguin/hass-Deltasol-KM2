@@ -145,21 +145,25 @@ def network_object_status(asset, telemetry_current, parameter_current):
     """Distinguish confirmed configuration from actual operation and loss."""
     if asset["category"] == "gateway":
         return "active" if telemetry_current else "unavailable"
-    rows = [
-        row for row in asset["capabilities"] if row["depth"] != "diagnostics"
-    ]
+    rows = [row for row in asset["capabilities"] if row["depth"] != "diagnostics"]
+    activity = asset.pop("_activity", set())
     if asset["category"] == "logical":
-        activity = asset.pop("_activity", set())
-        if len(activity) == 1:
+        if parameter_current and len(activity) == 1:
             return next(iter(activity))
         if activity:
-            return "unresolved"
+            return "unresolved" if parameter_current else "unavailable"
         if not parameter_current and any(row["last_observed_at"] for row in rows):
             return "unavailable"
-        if rows and all(row["availability"] == "inactive" for row in rows):
-            return "inactive"
+        if any(
+            row["availability"] in ("parameter_unavailable", "telemetry_unavailable")
+            for row in rows
+        ):
+            return "unavailable"
         return "unresolved"
-    if telemetry_current and any(row["availability"] == "available" for row in rows):
+    if telemetry_current and (
+        asset.get("native_present")
+        or any(row["availability"] == "available" for row in rows)
+    ):
         return "active"
     if not telemetry_current or any(row["last_observed_at"] for row in rows):
         return "unavailable"
@@ -477,6 +481,10 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
         )
         objects = {}
         object_owners = {}
+        gateway_serial = (telemetry.api.product_details or {}).get("serial")
+        observed_keys = {
+            f"vbus:{device.native_key}" for device in telemetry.observed_inventory
+        }
         assignments = {}
         retained_assignments = {}
         visible_devices = {}
@@ -794,7 +802,7 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
                                 for domain, identifier in device.identifiers
                             )
                             or device.serial_number
-                            != (telemetry.api.product_details or {}).get("serial")
+                            != gateway_serial
                         )
                         else None
                     ),
@@ -807,6 +815,10 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
                         else "physical"
                     ),
                     "physical_owner": None,
+                    "native_present": any(
+                        domain == DOMAIN and identifier in observed_keys
+                        for domain, identifier in device.identifiers
+                    ),
                     "rename_allowed": bool(user.is_admin),
                     "capabilities": [],
                     "object_kind": None,
@@ -835,16 +847,25 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
                     object_owners.setdefault(device.id, set()).add(
                         f"vbus:{owner.native_key}"
                     )
-                if confirmed and role == "configured_activity":
-                    # The verified native enum, not its translated UI label.
-                    option = next(
-                        (label for label, raw in setting.options if raw == cap.raw),
-                        None,
-                    )
-                    if option in ("Deactivated", "Activated", "External switch"):
-                        asset.setdefault("_activity", set()).add(
-                            "inactive" if option == "Deactivated" else "active"
+                # Only the slot's own activity determines object status;
+                # a nested heating or pump function cannot deactivate its owner.
+                slot = setting.native_slot
+                if slot and setting.name == f"{slot[0]}_Aktiviert_Modus":
+                    if confirmed:
+                        option = next(
+                            (label for label, raw in setting.options if raw == cap.raw),
+                            None,
                         )
+                        if option in ("Deactivated", "Activated", "External switch"):
+                            asset.setdefault("_activity", set()).add(
+                                "inactive" if option == "Deactivated" else "active"
+                            )
+                    elif parameter_current and availability == "inactive":
+                        asset.setdefault("_activity", set()).add("inactive")
+                if confirmed and setting.weekly_slot is not None and cap.owners:
+                    asset.setdefault("_activity", set()).add(
+                        "active" if cap.active_owners else "inactive"
+                    )
             if kind and (
                 not asset["object_kind"]
                 or (confirmed and not asset["object_confirmed"])
@@ -955,6 +976,22 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
         )
         for asset in objects.values():
             device = devices.async_get(asset["id"])
+            if device and asset["category"] == "physical":
+                # Preserve native logical identity even while its settings
+                # are unavailable. This is the existing registry identifier,
+                # not a guessed device based on its display name.
+                for domain, identifier in device.identifiers:
+                    if domain != DOMAIN:
+                        continue
+                    match = re.fullmatch(
+                        r"(.+)_([0-9A-F]{2})_([0-9A-F]{4})_(?:function|weekly)_.+",
+                        identifier,
+                    )
+                    if match:
+                        asset["category"] = "logical"
+                        object_owners.setdefault(asset["id"], set()).add(
+                            "vbus:" + "/".join(match.groups())
+                        )
             if asset["category"] == "logical":
                 owners = {
                     owner_id
@@ -975,6 +1012,7 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
             asset["network_status"] = network_object_status(
                 asset, telemetry_current, parameter_current
             )
+            asset.pop("native_present", None)
             inherit_object_section(asset)
             asset["relations"] = project_assignments(
                 assignments.get(asset["id"], ()),
