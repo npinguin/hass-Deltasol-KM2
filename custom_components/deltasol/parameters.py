@@ -2323,6 +2323,20 @@ def invalidate_native_function_context(catalog, hints, fresh, cached, *, profile
             invalidated.update(
                 catalog.function_reference_fields.get(root, {}).keys() & hints.keys()
             )
+    # Additional profile objects have native presence selectors rather than
+    # a Type/Nr pair. An allocation change invalidates their old companions
+    # just as a typed slot change does; same-turn reads remain current.
+    if profile and profile.additional_function_inventory and fresh:
+        previous = profile.additional_function_inventory(
+            catalog, partial(selector_observed_value, hints)
+        )
+        current = profile.additional_function_inventory(
+            catalog, partial(selector_observed_value, {**hints, **fresh})
+        )
+        for slot, function in current.items():
+            if previous.get(slot, {}).get("status") != function["status"]:
+                prefix = slot + "_"
+                invalidated.update(name for name in hints if name.startswith(prefix))
     return cached.union(invalidated).difference(fresh)
 
 

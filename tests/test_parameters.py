@@ -13627,6 +13627,64 @@ class NativeFunctionInventoryTests(unittest.TestCase):
         self.assertEqual(empty["Solar_Kol1"]["status"], "unused")
         self.assertEqual(empty["Solar_Sp1"]["status"], "unused")
 
+        # A newly configured object must not inherit a previously read
+        # sensor assignment, store mode or weekly initialization.
+        old_hints = {
+            **hints,
+            "Solar_SystemId": parameters.ParameterObservation(3416, 1, "read"),
+        }
+        fresh = {
+            "Solar_SystemId": parameters.ParameterObservation(3416, 20201, "read"),
+            "Wsu2_Belegt": parameters.ParameterObservation(18427, 1, "read"),
+            "Solar_Kol1_Sensor1_Nr": hints["Solar_Kol1_Sensor1_Nr"],
+        }
+        cached = parameters.invalidate_native_function_context(
+            vendor, old_hints, fresh, frozenset(), profile=profile
+        )
+        self.assertIn("Solar_Kol2_Sensor1_Nr", cached)
+        self.assertIn("Solar_Sp1_Aktiviert_Modus", cached)
+        self.assertIn("Wsu2_Schaltuhr_Woche_Initialisiert", cached)
+        self.assertNotIn("Wsu1_Schaltuhr_Woche_Initialisiert", cached)
+        self.assertNotIn("Solar_Kol1_Sensor1_Nr", cached)
+        reconfigured = replace(
+            snapshot,
+            selector_hints={**old_hints, **fresh},
+            cached_selectors=cached,
+        )
+        functions = reconfigured.native_functions(vendor)
+        self.assertEqual(functions["Solar_Kol1"]["primary_reference"], 0)
+        self.assertIsNone(functions["Solar_Kol2"]["primary_reference"])
+        self.assertIsNone(functions["Solar_Sp1"]["activity_mode"])
+        self.assertEqual(functions["Wsu2"]["status"], "configured")
+        self.assertIsNone(functions["Wsu2"]["initialized"])
+        references = reconfigured.native_reference_observations(vendor, functions)
+        verified = reconfigured.native_verified_references(vendor, functions, references)
+        self.assertNotIn("Solar_Kol2", verified)
+
+        reread = {
+            "Solar_Kol2_Sensor1_Nr": parameters.ParameterObservation(3550, 4, "read"),
+            "Wsu2_Schaltuhr_Woche_Initialisiert": parameters.ParameterObservation(
+                18431, 0, "read"
+            ),
+        }
+        recovered = replace(
+            reconfigured,
+            selector_hints={**reconfigured.selector_hints, **reread},
+            cached_selectors=parameters.invalidate_native_function_context(
+                vendor, reconfigured.selector_hints, reread, cached, profile=profile
+            ),
+        )
+        functions = recovered.native_functions(vendor)
+        self.assertEqual(functions["Solar_Kol2"]["primary_reference"], 4)
+        self.assertFalse(functions["Wsu2"]["initialized"])
+        references = recovered.native_reference_observations(vendor, functions)
+        self.assertEqual(
+            recovered.native_verified_references(vendor, functions, references)[
+                "Solar_Kol2"
+            ],
+            {("sensor_reference", "Solar_Kol2_Sensor1_Nr", 4)},
+        )
+
     def test_solar_instance_uses_native_number_not_registration_position(self):
         from dataclasses import replace
 
