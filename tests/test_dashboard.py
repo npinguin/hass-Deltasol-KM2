@@ -225,6 +225,68 @@ class DashboardTests(unittest.TestCase):
             objects["existing"]["native_function"], functions["Anlage_Wf1"]
         )
 
+    def test_shared_heating_view_moves_only_permitted_existing_controls(self):
+        project = self.ns["project_native_inventory"]
+        controller = configuration.DeviceIdentity(0, 0x7112, "Controller", "gateway")
+        profile = parameters.PROFILES[0]
+        physical = SimpleNamespace(id="controller")
+        visible = {
+            ("deltasol", "vbus:" + controller.native_key): {"controller": physical}
+        }
+        root = "Heizung_RelaisPumpe1"
+        function = {
+            "type": "heating_pump",
+            "family": "heating_shared",
+            "slot": 1,
+            "number": 1,
+            "status": "configured",
+            "activity_mode": "enabled",
+        }
+        relay = {"entity_id": "select.pump", "control": True}
+        sensor = {"entity_id": "sensor.temperature", "control": False}
+        objects = {
+            "controller": {
+                "id": "controller",
+                "category": "physical",
+                "capabilities": [sensor, relay],
+            }
+        }
+        link = ("relay_assignment", root + "_Relais1_Nr", 15)
+        unrelated = ("relay_assignment", "Anlage_Wf1_Relais1_Nr", 2)
+        assignments = {"controller": {link, unrelated}}
+        # No positive registration means the existing control stays put.
+        project(
+            objects,
+            {root: {**function, "status": "unknown"}},
+            profile,
+            controller,
+            [controller],
+            visible,
+            False,
+            shared_controls={"select.pump": root},
+            relation_maps=(assignments,),
+        )
+        self.assertEqual(objects["controller"]["capabilities"], [sensor, relay])
+        project(
+            objects,
+            {root: function},
+            profile,
+            controller,
+            [controller],
+            visible,
+            False,
+            shared_controls={"select.pump": root, "select.denied": root},
+            relation_maps=(assignments,),
+        )
+        self.assertEqual(objects["controller"]["capabilities"], [sensor])
+        card = next(value for key, value in objects.items() if key != "controller")
+        self.assertEqual(card["capabilities"], [relay])
+        self.assertIs(card["capabilities"][0], relay)
+        self.assertFalse(card["rename_allowed"])
+        self.assertEqual(card["physical_owner"], "controller")
+        self.assertEqual(assignments["controller"], {unrelated})
+        self.assertEqual(assignments[card["id"]], {link})
+
     def test_solar_instance_reuses_existing_dedicated_object(self):
         project = self.ns["project_native_inventory"]
         controller = configuration.DeviceIdentity(0, 0x7112, "Controller", "gateway")
@@ -911,6 +973,12 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(result[observations[3]], {"source_slot": "virtual/Hk1"})
         self.assertEqual(result[observations[4]]["source_entity"], "sensor.pwm")
         self.assertEqual(result[observations[5]], {"source_slot": "virtual/R1"})
+        relay = ("relay_dependency", "relay", 15)
+        relay_source = "gateway/00/6651/output/R1/actual_speed"
+        sources[relay_source] = {("module", "sensor.speed")}
+        linked = project((relay,), snapshot, catalog, sources)
+        self.assertEqual(linked[relay]["source_entity"], "sensor.speed")
+        self.assertEqual(linked[relay]["source_port"], "output/R1")
         sources["gateway/00/6651/input/S1/temperature"].add(("other", "sensor.alias"))
         self.assertNotIn(
             "source_object",
@@ -1471,6 +1539,22 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(recovered["resolution"], "linked")
         self.assertEqual(recovered["source_object"], "module")
         self.assertNotIn("candidate_numbers", recovered)
+        (different_source,) = project(
+            conflict[:1],
+            sources,
+            True,
+            reference_sources={
+                conflict[0]: {
+                    "source_object": "other",
+                    "source_entity": "sensor.speed",
+                    "source_slot": "M1/R1",
+                }
+            },
+        )
+        self.assertEqual(different_source["resolution"], "ambiguous")
+        self.assertIsNone(different_source["source_object"])
+        self.assertNotIn("source_entity", different_source)
+        self.assertEqual(different_source["source_slot"], "M1/R1")
 
     def test_reference_inventory_redacts_sensitive_aliases_and_never_grants_access(
         self,

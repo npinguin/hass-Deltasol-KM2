@@ -622,7 +622,16 @@ def dashboard_meter_device(setting, binding, profile, inventory, visible_targets
 
 
 def project_native_inventory(
-    objects, functions, profile, controller, inventory, visible_targets, admin
+    objects,
+    functions,
+    profile,
+    controller,
+    inventory,
+    visible_targets,
+    admin,
+    *,
+    shared_controls=None,
+    relation_maps=(),
 ):
     """Reuse exact visible assets; show other configured slots without entities."""
     if not functions or controller is None or profile is None:
@@ -634,6 +643,16 @@ def project_native_inventory(
     for slot, function in functions.items():
         if function.get("identity_conflict"):
             continue
+        shared_rows = (
+            [
+                row
+                for row in objects[physical.id].get("capabilities", ())
+                if (shared_controls or {}).get(row["entity_id"]) == slot
+            ]
+            if function["family"] == "heating_shared"
+            and function["status"] == "configured"
+            else []
+        )
         native_slots = {slot}
         if function.get("native_alias"):
             native_slots.add(function["native_alias"])
@@ -691,9 +710,9 @@ def project_native_inventory(
             asset = objects[next(iter(candidates))]
             if asset.get("physical_owner") not in (None, physical.id):
                 continue
-        elif admin and function["status"] == "configured":
+        elif (admin or shared_rows) and function["status"] == "configured":
             # A view of a positively read slot, not a second registry entry.
-            # Never grant a rename/action or reveal a hidden native entity.
+            # Only already permitted native rows may carry an action.
             key = (
                 "native:"
                 + sha256(f"{controller.native_key}/{slot}".encode()).hexdigest()
@@ -713,6 +732,27 @@ def project_native_inventory(
             )
         else:
             continue
+        if shared_rows:
+            # Move only the existing permission-filtered presentation rows.
+            # Registry ownership, commands and physical source links stay
+            # with the controller; do not render the same control twice.
+            ids = {row["entity_id"] for row in shared_rows}
+            objects[physical.id]["capabilities"] = [
+                row
+                for row in objects[physical.id]["capabilities"]
+                if row["entity_id"] not in ids
+            ]
+            asset["capabilities"].extend(shared_rows)
+            for relations in relation_maps:
+                current = relations.get(physical.id, set())
+                moved = {
+                    relation
+                    for relation in current
+                    if relation[1].startswith(slot + "_")
+                }
+                if moved:
+                    relations[physical.id] = current - moved
+                    relations.setdefault(asset["id"], set()).update(moved)
         asset["category"] = "logical"
         asset["physical_owner"] = physical.id
         asset["native_serial"] = None
@@ -813,6 +853,7 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
         }
         assignments = {}
         retained_assignments = {}
+        shared_controls = {}
         semantic_sources = {}
         visible_devices = {}
         observations = {}
@@ -1202,6 +1243,16 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
                         (device.id, row.entity_id)
                     )
             confirmed = bool(cap and availability == "available")
+            binding = cap or known
+            if (
+                setting
+                and setting.native_slot
+                and setting.native_slot[1].startswith("Heizung_Relais")
+                and binding
+                and binding.controller == controller
+                and binding.changeset == snapshot.changeset
+            ):
+                shared_controls[row.entity_id] = setting.native_slot[0]
             if confirmed:
                 relations = assignments.setdefault(device.id, set())
                 relations.update(cap.assignment_observations)
@@ -1395,6 +1446,8 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
             telemetry.observed_inventory,
             visible_targets,
             user.is_admin,
+            shared_controls=shared_controls,
+            relation_maps=(assignments, retained_assignments),
         )
         stored_assignments = {}
         if engineering and native_functions:

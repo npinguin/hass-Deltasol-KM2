@@ -2318,11 +2318,11 @@ def native_reference_sources(observations, snapshot, catalog, semantic_sources):
             identity = None
             if output[2] in addresses and output[3]:
                 record["source_port"] = output[3]
-                if native[0] == "analog":
-                    identity = (
-                        f"{controller.key_for_address(addresses[output[2]])}/"
-                        f"{output[3]}/signal"
-                    )
+                measurement = "signal" if native[0] == "analog" else "actual_speed"
+                identity = (
+                    f"{controller.key_for_address(addresses[output[2]])}/"
+                    f"{output[3]}/{measurement}"
+                )
         else:
             continue
         sources = semantic_sources.get(identity, set()) if identity else set()

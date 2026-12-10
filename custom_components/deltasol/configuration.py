@@ -1334,6 +1334,17 @@ def project_assignments(
                 reference = (reference_sources or {}).get((kind, name, number), {})
                 if kind.startswith("relay_"):
                     source = output_sources.get(number)
+                    if source and reference.get("source_object") not in (
+                        None,
+                        source[0],
+                    ):
+                        ambiguous = True
+                        source = None
+                        reference = {
+                            key: reference[key]
+                            for key in ("source_slot", "source_port")
+                            if key in reference
+                        }
             else:
                 # A stored reference can explain its native namespace, not
                 # grant a relationship to an operational entity.
