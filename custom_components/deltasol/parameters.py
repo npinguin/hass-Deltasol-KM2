@@ -1388,7 +1388,23 @@ class RelayDiscovery:
                 or not setting.native_slot
             ):
                 continue
-            admitted = by_slot.setdefault(setting.native_slot[0], set())
+            root = setting.native_slot[0]
+            function = functions.get(root)
+            if function and (
+                function["status"] != "configured"
+                or function.get("identity_conflict")
+                or (
+                    setting.installed_by.name == root + "_Type"
+                    and (
+                        setting.installed_by.index != function.get("type_index")
+                        or not setting.installed_by.matches(
+                            {setting.installed_by.name: function.get("type_value")}
+                        )
+                    )
+                )
+            ):
+                continue
+            admitted = by_slot.setdefault(root, set())
             admitted.update(cap.assignment_observations)
             if setting.timer_reference and cap.program_reference:
                 admitted.add(

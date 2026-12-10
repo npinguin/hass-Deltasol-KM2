@@ -1566,3 +1566,16 @@ test("native function groups co-locate each sensor role and its settings without
   assert.equal(html.split('data-input="number.thermostat"').length-1,1);
   assert.ok(!html.includes(p.t("unconfirmed")));
 });
+
+
+test("linked actuator shows exact readback even without a relay mode entity",()=>{
+  const p=model(true,true);p._hass.language="en";p.tab="devices";
+  const source={id:"em1",name:"EM1",category:"physical",capabilities:[{entity_id:"sensor.actual_output",name:"R1 speed",kind:"sensor",depth:"status",section:"outputs",role:"actual_speed",output_number:1}]};
+  const asset={id:"wf6",name:"Function block",category:"logical",capabilities:[],relations:[{kind:"relay_assignment",number:15,source_object:source.id,source_entity:"sensor.actual_output",resolution:"linked"}]};
+  p.current().objects.push(asset,source);p.object=asset.id;
+  p._hass.states["sensor.actual_output"]={state:"73",attributes:{unit_of_measurement:"%"}};
+  const html=p.relationView(asset,asset.relations,false);
+  assert.ok(html.includes("73 %"));
+  assert.ok(html.includes("R1"));
+  assert.ok(!html.includes("data-input="));
+});

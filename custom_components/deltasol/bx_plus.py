@@ -868,10 +868,19 @@ def bx_plus_function_presentation(slot, function, name):
         or not isinstance(name, str)
         or function.get("status") != "configured"
         or function.get("identity_conflict")
-        or not name.startswith(slot + "_")
     ):
         return {}
-    suffix = name.removeprefix(slot + "_")
+    root = next(
+        (
+            root
+            for root in (function.get("native_alias"), slot)
+            if root and name.startswith(root + "_")
+        ),
+        None,
+    )
+    if root is None:
+        return {}
+    suffix = name.removeprefix(root + "_")
     kind = function.get("type")
     group = role = None
     if suffix in ("Aktiviert_Modus", "Aktiviert_SensorSchalter_Nr"):
@@ -962,6 +971,20 @@ def bx_plus_function_presentation(slot, function, name):
             group = "function_meter_inputs"
         elif re.fullmatch(r"O?Bezugsrelais1(?:_Nr)?", suffix):
             group = "function_reference_logic"
+    # Other supported native functions keep their exact type-specific
+    # condition fields together. Do not invent a more specific sensor role.
+    if group is None:
+        sensor = re.fullmatch(r"Sensor([1-4])_Nr", suffix)
+        if sensor:
+            group, role = "function_conditions", f"function_sensor_{sensor[1]}"
+        elif (
+            kind
+            and suffix.startswith(kind + "_")
+            and not suffix.endswith("_Nr")
+        ):
+            group = "function_conditions"
+        elif root == function.get("native_alias") and not suffix.endswith("_Nr"):
+            group = "function_conditions"
     return (
         {"function_group": group, **({"function_role": role} if role else {})}
         if group
