@@ -604,6 +604,7 @@ class Peer:
     stream_temperature_raw = None
     stream_http_polls = 0
     passive_connections = 0
+    passive_loss_closures = 0
     passive_command_attempts = 0
     writes = 0
     saves = 0
@@ -864,6 +865,7 @@ class VBusHandler(socketserver.StreamRequestHandler):
                     return
                 raw = Peer.stream_temperature_raw
                 if raw is None:
+                    Peer.passive_loss_closures += 1
                     return
                 self.wfile.write(stream_temperature_packet(raw))
         except (ConnectionResetError, BrokenPipeError):
@@ -8705,6 +8707,7 @@ async def native_passive_bootstrap(hass, entry, registry, directory):
         Peer.stream_temperature_raw = 471
         Peer.stream_http_polls = 0
         Peer.passive_connections = 0
+        Peer.passive_loss_closures = 0
         Peer.passive_command_attempts = 0
         hass.config_entries.async_update_entry(
             entry,
@@ -8775,9 +8778,13 @@ async def native_passive_bootstrap(hass, entry, registry, directory):
             f"elapsed={time.monotonic() - started:.2f}s HTTP={polls}",
             flush=True,
         )
+        # Snapshot the connection epoch before inducing a loss; the observer
+        # may reconnect while HTTP fallback is already being published.
+        connections = Peer.passive_connections
+        closures = Peer.passive_loss_closures
         Peer.stream_temperature_raw = None
         await await_source("http", 42, 12)
-        connections = Peer.passive_connections
+        assert Peer.passive_loss_closures > closures
         Peer.stream_temperature_raw = 496
         # The existing HTTP owner automatically reconnects the observer;
         # no native action, extra poller or test-only refresh is necessary.

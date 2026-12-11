@@ -303,7 +303,10 @@ def controller_discovery_summary(runtime, target):
             row, stamp = evidence or (None, None)
             status, raw = read_evidence(row, index, 0, 0xFFFF)
             valid = raw is not None
-            assigned = ActorReferences.assigned_role(raw)
+            historical = ("output", slot) in snapshot.cached_hardware if exact_layout else False
+            if historical:
+                status = "historical"
+            assigned = not historical and ActorReferences.assigned_role(raw)
             group = next(
                 (group for group in profile.groups if group.key == group_key), None
             )
@@ -316,7 +319,7 @@ def controller_discovery_summary(runtime, target):
                     "assigned_role"
                     if assigned
                     else "role_unclassified"
-                    if valid
+                    if valid and not historical
                     else "not_confirmed"
                 ),
                 "role": raw & 0xFF if assigned else None,
@@ -370,7 +373,10 @@ def controller_discovery_summary(runtime, target):
                 (0, 1) if name.endswith("_Moeglich") else (-(2**31), 2**31 - 1)
             )
             status, raw = read_evidence(row, index, lower, upper)
-            decoded = options.get(raw) if options is not None else None
+            historical = ("input", name) in snapshot.cached_hardware
+            if historical:
+                status = "historical"
+            decoded = options.get(raw) if options is not None and not historical else None
             entry["definitions"][name] = {
                 "index": index,
                 "type": kind,
@@ -384,7 +390,7 @@ def controller_discovery_summary(runtime, target):
                     "configured_type_observed"
                     if name.endswith("_Type") and decoded is not None
                     else "type_unclassified"
-                    if name.endswith("_Type") and raw is not None
+                    if name.endswith("_Type") and raw is not None and not historical
                     else "not_confirmed"
                 ),
                 "availability_status": (
@@ -393,7 +399,7 @@ def controller_discovery_summary(runtime, target):
                 "observed_at": stamp.isoformat() if stamp else None,
                 "evidence": (
                     "historical"
-                    if input_catalog_status != "catalog_verified" and evidence
+                    if historical or (input_catalog_status != "catalog_verified" and evidence)
                     else "catalog_verified"
                     if input_catalog_status == "catalog_verified"
                     else "catalog_unavailable"
@@ -513,7 +519,8 @@ def controller_discovery_summary(runtime, target):
         attempted = [
             status
             for status, stamp in records
-            if stamp is not None and status not in ("not_confirmed", "catalog_declared")
+            if stamp is not None
+            and status not in ("not_confirmed", "catalog_declared", "historical")
         ]
         read = attempted.count("read")
         return {

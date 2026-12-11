@@ -1612,6 +1612,33 @@ class ParameterTests(unittest.TestCase):
         self.assertFalse(other.output_roles)
         self.session.write_verified.assert_not_called()
 
+    def test_hardware_checkpoint_resumes_missing_roles_as_history(self):
+        self.session.read.return_value = 0x2734DABC
+        self.values["Relais_Virtuell_R1_AktorFunktion"] = (2517, 0x103)
+        first = self.api.discover(telemetry())
+        stored = json.loads(json.dumps(first.inventory_checkpoint()))
+        restored = parameters.RelayDiscovery.restore_inventory(
+            stored, first.profile, first.controller, first.changeset, None
+        )
+        slot = "virtual/R1"
+        self.assertEqual(restored.output_roles[slot], first.output_roles[slot])
+        self.assertIn(("output", slot), restored.cached_hardware)
+        self.assertFalse(restored.capabilities)
+        self.assertTrue(restored.hardware_pending)
+        renewed = parameters.read_hardware_registry(
+            self.session, first.profile, first.changeset, None, restored
+        )
+        self.assertEqual(renewed["output_roles"][slot], first.output_roles[slot])
+        self.assertIn(("output", slot), renewed["cached_hardware"])
+        self.assertGreater(len(renewed["output_roles"]), len(restored.output_roles))
+        stored["hardware"]["outputs"][slot][0] += 1
+        rejected = parameters.RelayDiscovery.restore_inventory(
+            stored, first.profile, first.controller, first.changeset, None
+        )
+        self.assertNotIn(slot, rejected.output_roles)
+        self.assertNotIn(("output", slot), rejected.cached_hardware)
+        self.session.write_verified.assert_not_called()
+
     def test_hardware_only_turn_preserves_configuration_rotation(self):
         self.session.read.return_value = 0x2734DABC
         first = self.api.discover(telemetry())
@@ -11764,6 +11791,7 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
             "MIN_SCAN_INTERVAL": 5,
             "OPERATIONAL_REFRESH_INTERVAL": timedelta(seconds=30),
             "INVENTORY_REFRESH_INTERVAL": timedelta(seconds=60),
+            "STATIC_PROPERTY_REFRESH_INTERVAL": timedelta(seconds=60),
             "DISCOVERY_BATCH_GAP_SECONDS": 5,
             "FAILED_OBJECTS_PER_REFRESH": 1,
             "RefreshScope": parameters.RefreshScope,

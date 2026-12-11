@@ -145,6 +145,7 @@ UNRESOLVED_MEASUREMENT_RETRY_SECONDS = 30
 OPERATIONAL_REFRESH_INTERVAL = timedelta(seconds=MIN_SCAN_INTERVAL)
 OPERATIONAL_REFRESH_LEAD = timedelta(seconds=3.5)
 INVENTORY_REFRESH_INTERVAL = timedelta(seconds=60)
+STATIC_PROPERTY_REFRESH_INTERVAL = timedelta(seconds=60)
 
 PLATFORMS: list[Platform] = [
     Platform.SENSOR,
@@ -716,6 +717,43 @@ async def _async_merge_checkpoint(runtime, changes):
                         ):
                             rows[key] = (stamp, row)
                 inventory[kind] = [row for _, row in rows.values()]
+            old_hardware = old["inventory"].get("hardware")
+            new_hardware = new["inventory"].get("hardware")
+            if isinstance(old_hardware, dict) and isinstance(new_hardware, dict):
+                hardware = dict(new_hardware)
+                old_digest = old_hardware.get("catalog_digest")
+                new_digest = new_hardware.get("catalog_digest")
+                # A missing optional catalogue must not erase the existing
+                # input checkpoint. A changed digest cannot inherit it.
+                if new_digest is None and old_digest is not None:
+                    hardware["catalog_digest"] = old_digest
+                    hardware["input_cursor"] = old_hardware.get("input_cursor", 0)
+                for kind in ("outputs", "inputs"):
+                    if (
+                        kind == "inputs"
+                        and new_digest is not None
+                        and new_digest != old_digest
+                    ):
+                        continue
+                    rows = {}
+                    for source in (old_hardware, new_hardware):
+                        entries = source.get(kind)
+                        if not isinstance(entries, dict):
+                            continue
+                        for name, row in entries.items():
+                            try:
+                                if not isinstance(row, list) or len(row) != 4:
+                                    continue
+                                stamp = datetime.fromisoformat(row[3])
+                                if stamp.tzinfo is None:
+                                    continue
+                            except (TypeError, ValueError):
+                                continue
+                            prior = rows.get(name)
+                            if prior is None or stamp >= prior[0]:
+                                rows[name] = (stamp, row)
+                    hardware[kind] = {name: row for name, (_, row) in rows.items()}
+                inventory["hardware"] = hardware
             changes = {
                 **changes,
                 "native_observations": {**new, "inventory": inventory},
@@ -5049,7 +5087,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                     due = previous.due_scope(
                         now,
                         operating_interval,
-                        INVENTORY_REFRESH_INTERVAL,
+                        STATIC_PROPERTY_REFRESH_INTERVAL,
                         lead=lead,
                         excluded_names=disabled,
                     )
@@ -5243,7 +5281,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                         due = result.due_scope(
                             datetime.now(UTC),
                             self._operational_refresh_interval(),
-                            INVENTORY_REFRESH_INTERVAL,
+                            STATIC_PROPERTY_REFRESH_INTERVAL,
                             lead=self._operational_refresh_lead(),
                             excluded_names=disabled,
                         )

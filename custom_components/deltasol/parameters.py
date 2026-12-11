@@ -986,6 +986,9 @@ class RelayDiscovery:
     )
     input_cursor: int = 0
     input_catalog_status: str = "not_confirmed"
+    # Restored role observations are scheduling/history evidence only.
+    cached_hardware: frozenset[tuple[str, str]] = frozenset()
+    input_catalog_digest: str | None = None
 
     @property
     def pending_module_registry(self):
@@ -1475,7 +1478,8 @@ class RelayDiscovery:
             slot = matches[0]
             evidence = self.output_roles.get(slot)
             if (
-                evidence is None
+                ("output", slot) in self.cached_hardware
+                or evidence is None
                 or evidence[0].status != "read"
                 or evidence[0].index != index
             ):
@@ -1734,7 +1738,21 @@ class RelayDiscovery:
                 "observed_at": stamp.isoformat() if stamp else None,
             }
 
+        def role_rows(roles):
+            return {
+                name: [row.index, row.value, row.status, stamp.isoformat()]
+                for name, (row, stamp) in roles.items()
+                if stamp is not None
+            }
+
         return {
+            "hardware": {
+                "outputs": role_rows(self.output_roles),
+                "inputs": role_rows(self.input_roles),
+                "output_cursor": self.output_cursor,
+                "input_cursor": self.input_cursor,
+                "catalog_digest": self.input_catalog_digest,
+            },
             "selectors": {
                 name: [row.index, row.value, row.status]
                 for name, row in self.selector_hints.items()
@@ -1891,6 +1909,86 @@ class RelayDiscovery:
                     selector_total=len(layout),
                     selector_cursor=cursor if valid_cursor else 0,
                 )
+        hardware = stored.get("hardware")
+        if isinstance(hardware, dict) and changeset == profile.configuration_changeset:
+            # Keep only exact positive evidence as a resumable historical cohort.
+            # Refused, unresolved and invalid rows need another live attempt.
+            def restore_roles(rows, expected):
+                result = {}
+                if not isinstance(rows, dict):
+                    return result
+                for name, (index, lower, upper) in expected.items():
+                    try:
+                        observed_index, raw, status, stamp = rows[name]
+                        if (
+                            type(observed_index) is not int
+                            or observed_index != index
+                            or status != "read"
+                            or type(raw) is not int
+                            or not lower <= raw <= upper
+                        ):
+                            continue
+                        observed_at = datetime.fromisoformat(stamp)
+                        if observed_at.tzinfo is None:
+                            continue
+                        result[name] = (
+                            ParameterObservation(index, raw, status),
+                            observed_at,
+                        )
+                    except (KeyError, TypeError, ValueError):
+                        continue
+                return result
+
+            def cursor(name, size):
+                value = hardware.get(name)
+                return value if type(value) is int and 0 <= value < size else 0
+
+            outputs = (
+                profile.native_output_registry() if profile.native_output_registry else {}
+            )
+            output_roles = restore_roles(
+                hardware.get("outputs"),
+                {slot: (row[1], 0, 0xFFFF) for slot, row in outputs.items()},
+            )
+            input_layout = {}
+            input_roles = {}
+            input_digest = None
+            if (
+                profile.native_input_registry
+                and isinstance(catalog, Catalog)
+                and catalog.matches(profile.address, changeset)
+                and hardware.get("catalog_digest") == catalog.digest
+            ):
+                input_layout = profile.native_input_registry(catalog)
+                input_digest = catalog.digest
+                input_roles = restore_roles(
+                    hardware.get("inputs"),
+                    {
+                        name: (
+                            row[1],
+                            0 if name.endswith("_Moeglich") else -(2**31),
+                            1 if name.endswith("_Moeglich") else 2**31 - 1,
+                        )
+                        for name, row in input_layout.items()
+                        if row[4] is not None
+                    },
+                )
+            snapshot = replace(
+                snapshot,
+                output_roles=output_roles,
+                output_cursor=cursor("output_cursor", len(outputs)),
+                input_layout=input_layout,
+                input_roles=input_roles,
+                input_cursor=cursor(
+                    "input_cursor", sum(row[4] is not None for row in input_layout.values())
+                ),
+                input_catalog_digest=input_digest,
+                input_catalog_status="catalog_verified" if input_digest else "not_confirmed",
+                cached_hardware=frozenset(
+                    [("output", name) for name in output_roles]
+                    + [("input", name) for name in input_roles]
+                ),
+            )
         for setting in settings_contracts:
             key = (setting.name, setting.index, setting.kind)
             contracts.setdefault(key, []).append(setting)
@@ -1958,10 +2056,40 @@ class RelayDiscovery:
             for name, row in restored.selector_hints.items()
             if name not in self.selector_hints
         }
-        if not relays and not settings and not selectors:
+        outputs = {
+            name: row
+            for name, row in restored.output_roles.items()
+            if name not in self.output_roles
+        }
+        compatible_inputs = (
+            self.input_catalog_digest is None
+            or self.input_catalog_digest == restored.input_catalog_digest
+        )
+        inputs = {
+            name: row
+            for name, row in restored.input_roles.items()
+            if compatible_inputs and name not in self.input_roles
+        }
+        if not relays and not settings and not selectors and not outputs and not inputs:
             return self
+        use_restored_layout = compatible_inputs and not self.input_layout
         return replace(
             self,
+            output_roles={**self.output_roles, **outputs},
+            output_cursor=self.output_cursor if self.output_roles else restored.output_cursor,
+            input_roles={**self.input_roles, **inputs},
+            input_layout=restored.input_layout if use_restored_layout else self.input_layout,
+            input_catalog_status=(
+                restored.input_catalog_status if use_restored_layout else self.input_catalog_status
+            ),
+            input_catalog_digest=(
+                restored.input_catalog_digest if use_restored_layout else self.input_catalog_digest
+            ),
+            input_cursor=self.input_cursor if self.input_roles else restored.input_cursor,
+            cached_hardware=self.cached_hardware.union(
+                [("output", name) for name in outputs],
+                [("input", name) for name in inputs],
+            ),
             selector_hints={**self.selector_hints, **selectors},
             cached_selectors=self.cached_selectors.union(selectors),
             selector_total=max(self.selector_total, restored.selector_total),
@@ -2305,6 +2433,8 @@ def read_hardware_registry(
         "input_roles": {},
         "input_cursor": 0,
         "input_catalog_status": "not_confirmed",
+        "cached_hardware": frozenset(),
+        "input_catalog_digest": None,
     }
     if changeset != profile.configuration_changeset:
         return result
@@ -2316,6 +2446,8 @@ def read_hardware_registry(
             input_roles=dict(previous.input_roles),
             input_cursor=previous.input_cursor,
             input_catalog_status=previous.input_catalog_status,
+            cached_hardware=previous.cached_hardware,
+            input_catalog_digest=previous.input_catalog_digest,
         )
     if session is None or session.post_write_recovery:
         return result
@@ -2327,17 +2459,27 @@ def read_hardware_registry(
         ):
             result["input_catalog_status"] = "catalog_incompatible"
         else:
-            if result["input_catalog_status"] != "catalog_verified":
+            if (
+                result["input_catalog_status"] != "catalog_verified"
+                or result["input_catalog_digest"] != catalog.digest
+            ):
                 layout = profile.native_input_registry(catalog)
                 result["input_roles"] = {
                     name: evidence
                     for name, evidence in result["input_roles"].items()
-                    if name in layout
+                    if result["input_catalog_digest"] in (None, catalog.digest)
+                    and name in layout
                     and layout[name] == result["input_layout"].get(name)
                 }
+                result["cached_hardware"] = frozenset(
+                    (kind, name)
+                    for kind, name in result["cached_hardware"]
+                    if kind != "input" or name in result["input_roles"]
+                )
                 result["input_layout"] = layout
                 result["input_cursor"] = 0
             result["input_catalog_status"] = "catalog_verified"
+            result["input_catalog_digest"] = catalog.digest
     inputs = (
         {
             name: row[1]
@@ -2354,8 +2496,16 @@ def read_hardware_registry(
     if not pending_inputs and not pending_outputs:
         if pending_only:
             return result
-        # Once the first pass completes, keep the ordinary periodic rotation.
-        pending_inputs, pending_outputs = inputs.keys(), outputs.keys()
+        # Renew retained evidence before revisiting already-current rows.
+        # Ordinary periodic reconciliation continues after that cohort.
+        pending_inputs = {
+            name for name in inputs if ("input", name) in result["cached_hardware"]
+        }
+        pending_outputs = {
+            name for name in outputs if ("output", name) in result["cached_hardware"]
+        }
+        if not pending_inputs and not pending_outputs:
+            pending_inputs, pending_outputs = inputs.keys(), outputs.keys()
 
     def turn(keys, cursor, count, pending):
         keys = tuple(keys)
@@ -2409,6 +2559,10 @@ def read_hardware_registry(
     for name in selected_inputs:
         lower, upper = (0, 1) if name.endswith("_Moeglich") else (-(2**31), 2**31 - 1)
         result["input_roles"][name] = checked(name, inputs[name], lower, upper)
+    result["cached_hardware"] = result["cached_hardware"].difference(
+        [("input", name) for name in selected_inputs],
+        [("output", slot) for slot in selected_outputs],
+    )
     return result
 
 
@@ -5142,6 +5296,13 @@ class RelayParameters:
                     ]
                     if missing:
                         batch = dict(missing[:INITIAL_SELECTORS_PER_REFRESH])
+                    elif cached_selectors:
+                        # Revalidate historical selectors once before renewing live rows.
+                        batch = dict(
+                            [row for row in selectors if row[0] in cached_selectors][
+                                :SELECTORS_PER_REFRESH
+                            ]
+                        )
                     else:
                         cursor %= len(selectors)
                         count = min(SELECTORS_PER_REFRESH, len(selectors))
