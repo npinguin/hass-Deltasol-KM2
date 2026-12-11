@@ -70,7 +70,8 @@
           "vbus_operational_minimum_seconds": "Intervalle VBus opérationnel minimal (secondes)",
           "static_refresh_seconds": "Actualisation des paramètres statiques (secondes)",
           "structural_refresh_seconds": "Intervalle de découverte structurelle (secondes)",
-          "performance_recalibration_days": "Intervalle de réétalonnage (jours)"
+          "performance_recalibration_days": "Intervalle de réétalonnage (jours)",
+          "http_packet_freshness_seconds": "Âge maximal des paquets HTTP (secondes)"
         },
         "data_description": {
           "vbus_password": "Distinct du mot de passe HTTP/web. Configurez-le dans les paramètres d'accès distant de la passerelle RESOL.",
@@ -84,7 +85,8 @@
           "vbus_operational_minimum_seconds": "0 = Automatique. Sinon 5–3600 secondes. Un intervalle mesuré sûr plus lent est prioritaire ; les commandes et la récupération restent indépendantes.",
           "static_refresh_seconds": "30–86400 secondes. Actualiser les paramètres statiques connus indépendamment de la découverte structurelle.",
           "structural_refresh_seconds": "60–86400 secondes. Réconcilier la structure périodiquement. Les découvertes incomplètes et manuelles ne sont pas reportées.",
-          "performance_recalibration_days": "1–30 jours. S’applique lorsque le réétalonnage périodique est activé."
+          "performance_recalibration_days": "1–30 jours. S’applique lorsque le réétalonnage périodique est activé.",
+          "http_packet_freshness_seconds": "0 = Automatique selon le renouvellement vérifié de la source, sinon 10–3600 secondes. Concerne les mesures, pas la vérification des écritures."
         }
       }
     }

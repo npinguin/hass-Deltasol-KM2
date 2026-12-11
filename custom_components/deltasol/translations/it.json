@@ -70,7 +70,8 @@
           "vbus_operational_minimum_seconds": "Intervallo VBus operativo minimo (secondi)",
           "static_refresh_seconds": "Aggiornamento parametri statici (secondi)",
           "structural_refresh_seconds": "Intervallo rilevamento strutturale (secondi)",
-          "performance_recalibration_days": "Intervallo ricalibrazione comunicazione (giorni)"
+          "performance_recalibration_days": "Intervallo ricalibrazione comunicazione (giorni)",
+          "http_packet_freshness_seconds": "Età massima dei pacchetti HTTP (secondi)"
         },
         "data_description": {
           "vbus_password": "Separata dalla password HTTP/web. Impostarla nella configurazione di accesso remoto del gateway RESOL.",
@@ -84,7 +85,8 @@
           "vbus_operational_minimum_seconds": "0 = Automatico. Altrimenti 5–3600 secondi. Un intervallo misurato sicuro più lento ha la precedenza; comandi e ripristino restano indipendenti.",
           "static_refresh_seconds": "30–86400 secondi. Aggiornare i parametri statici noti indipendentemente dal rilevamento strutturale.",
           "structural_refresh_seconds": "60–86400 secondi. Riconciliare la struttura periodicamente. Il rilevamento incompleto e manuale non viene rinviato.",
-          "performance_recalibration_days": "1–30 giorni. Si applica quando la ricalibrazione periodica è attiva."
+          "performance_recalibration_days": "1–30 giorni. Si applica quando la ricalibrazione periodica è attiva.",
+          "http_packet_freshness_seconds": "0 = Automatico in base al rinnovo verificato della sorgente, altrimenti 10–3600 secondi. Riguarda le misure, non la verifica delle scritture."
         }
       }
     }

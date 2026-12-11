@@ -70,7 +70,8 @@
           "vbus_operational_minimum_seconds": "Minimales betriebliches VBus-Intervall (Sekunden)",
           "static_refresh_seconds": "Aktualisierung statischer Parameter (Sekunden)",
           "structural_refresh_seconds": "Intervall der strukturellen Erkennung (Sekunden)",
-          "performance_recalibration_days": "Intervall der Kommunikationskalibrierung (Tage)"
+          "performance_recalibration_days": "Intervall der Kommunikationskalibrierung (Tage)",
+          "http_packet_freshness_seconds": "Maximales HTTP-Paketalter (Sekunden)"
         },
         "data_description": {
           "vbus_password": "Separat vom HTTP/Web-Passwort. In der Fernzugriff-Konfiguration des RESOL-Gateways einstellen.",
@@ -84,7 +85,8 @@
           "vbus_operational_minimum_seconds": "0 = Automatisch. Sonst 5–3600 Sekunden. Ein langsameres gemessenes sicheres Intervall hat Vorrang; Steuerung und Wiederherstellung bleiben unabhängig.",
           "static_refresh_seconds": "30–86400 Sekunden. Bekannte statische Parameter unabhängig von der strukturellen Erkennung aktualisieren.",
           "structural_refresh_seconds": "60–86400 Sekunden. Struktur regelmäßig abgleichen. Unvollständige und manuelle Erkennung werden nicht verschoben.",
-          "performance_recalibration_days": "1–30 Tage. Gilt bei aktivierter regelmäßiger Kommunikationskalibrierung."
+          "performance_recalibration_days": "1–30 Tage. Gilt bei aktivierter regelmäßiger Kommunikationskalibrierung.",
+          "http_packet_freshness_seconds": "0 = Automatisch anhand nachgewiesener Quellenerneuerung, sonst 10–3600 Sekunden. Betrifft Messwerte, nicht die Live-Schreibprüfung."
         }
       }
     }

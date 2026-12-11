@@ -176,12 +176,21 @@ class DashboardTests(unittest.TestCase):
                 "dashboard_option": True,
                 "engineering_option": True,
                 "http_minimum": 15,
+                "http_packet_freshness": 0,
+                "vbus_operational_minimum": 0,
+                "static_refresh": 60,
+                "structural_refresh": 60,
+                "performance_recalibration_days": 7,
                 "vbus_maximum": 20,
                 "performance_option": True,
                 "command_only_option": False,
             },
         )
         self.assertNotIn("not-exposed", repr(project(entry)))
+        entry.options["http_packet_freshness_seconds"] = 60
+        entry.options["structural_refresh_seconds"] = 900
+        self.assertEqual(project(entry)["http_packet_freshness"], 60)
+        self.assertEqual(project(entry)["structural_refresh"], 900)
         entry.options.pop("vbus_password")
         entry.data.pop("password")
         self.assertFalse(project(entry)["vbus_credentials"])

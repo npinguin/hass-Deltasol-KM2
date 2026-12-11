@@ -9956,6 +9956,7 @@ async def keep_connected_lifecycle(
                 "static_refresh_seconds",
                 "structural_refresh_seconds",
                 "performance_recalibration_days",
+                "http_packet_freshness_seconds",
             } <= {field.schema for field in dedicated_schema}
             assert ("vbus_command_only_test" in dedicated_schema) == bool(
                 entry.options.get("show_engineering")
@@ -10069,6 +10070,7 @@ async def keep_connected_lifecycle(
                 ("static_refresh_seconds", 60),
                 ("structural_refresh_seconds", 60),
                 ("performance_recalibration_days", 7),
+                ("http_packet_freshness_seconds", 0),
             ):
                 assert entry.options.get(key, expected) == options.get(key, expected)
             assert entry.runtime_data.capture.status == "complete"

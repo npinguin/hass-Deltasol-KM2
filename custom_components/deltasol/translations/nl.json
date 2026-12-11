@@ -70,7 +70,8 @@
           "vbus_operational_minimum_seconds": "Minimaal operationeel VBus-interval (seconden)",
           "static_refresh_seconds": "Statische parameters vernieuwen (seconden)",
           "structural_refresh_seconds": "Interval structurele Discovery (seconden)",
-          "performance_recalibration_days": "Interval communicatieherkalibratie (dagen)"
+          "performance_recalibration_days": "Interval communicatieherkalibratie (dagen)",
+          "http_packet_freshness_seconds": "Maximale HTTP-pakketleeftijd (seconden)"
         },
         "data_description": {
           "vbus_password": "Niet hetzelfde als het HTTP/webwachtwoord. Stel het in bij Toegang op afstand op de RESOL-gateway.",
@@ -84,7 +85,8 @@
           "vbus_operational_minimum_seconds": "0 = Automatisch. Anders 5–3600 seconden. Een trager gemeten veilig interval heeft voorrang; bediening en herstel blijven onafhankelijk.",
           "static_refresh_seconds": "30–86400 seconden. Vernieuw bekende statische parameters onafhankelijk van structurele Discovery.",
           "structural_refresh_seconds": "60–86400 seconden. Reconcilieer de structuur periodiek. Onvoltooide en manuele Discovery worden niet uitgesteld.",
-          "performance_recalibration_days": "1–30 dagen. Geldt wanneer periodieke communicatieherkalibratie is ingeschakeld."
+          "performance_recalibration_days": "1–30 dagen. Geldt wanneer periodieke communicatieherkalibratie is ingeschakeld.",
+          "http_packet_freshness_seconds": "0 = Automatisch op basis van bewezen bronvernieuwing, anders 10–3600 seconden. Bepaalt de actualiteit van metingen, niet de live schrijfverificatie."
         }
       }
     }

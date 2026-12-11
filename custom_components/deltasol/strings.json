@@ -70,7 +70,8 @@
           "vbus_operational_minimum_seconds": "Minimum operational VBus interval (seconds)",
           "static_refresh_seconds": "Static parameter refresh (seconds)",
           "structural_refresh_seconds": "Structural discovery interval (seconds)",
-          "performance_recalibration_days": "Communication recalibration interval (days)"
+          "performance_recalibration_days": "Communication recalibration interval (days)",
+          "http_packet_freshness_seconds": "Maximum HTTP packet age (seconds)"
         },
         "data_description": {
           "vbus_password": "Separate from the HTTP/web password. Set it in the RESOL gateway's Remote access configuration.",
@@ -84,7 +85,8 @@
           "vbus_operational_minimum_seconds": "0 = Automatic. Otherwise 5–3600 seconds. A slower measured safe cadence takes precedence; explicit control and recovery are unaffected.",
           "static_refresh_seconds": "30–86400 seconds. Refresh known static parameters independently of structural discovery.",
           "structural_refresh_seconds": "60–86400 seconds. Reconcile the structure periodically. Unfinished discovery and forced refresh are not postponed.",
-          "performance_recalibration_days": "1–30 days. Applies when periodic communication recalibration is enabled."
+          "performance_recalibration_days": "1–30 days. Applies when periodic communication recalibration is enabled.",
+          "http_packet_freshness_seconds": "0 = Automatic from verified source renewal, otherwise 10–3600 seconds. Affects measurement freshness, not live write verification."
         }
       }
     }
