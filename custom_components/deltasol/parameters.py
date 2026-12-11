@@ -6189,25 +6189,22 @@ class RelayParameters:
             if scoped and (key not in scope.objects or key not in selected)
         )
         pending_names = {setting.name for batch, _ in grants for setting in batch}
-        prior_live = (
-            previous
-            if progressive
-            and previous is not None
-            and previous.controller == snapshot.controller
-            and previous.changeset == changeset
-            else None
-        )
+        prior_live = previous if same_layout else None
+        known_before = prior_live.known_settings if prior_live is not None else {}
         invalidated = set()
+        invalidated_bindings = set()
         attempted = set()
         transport_failed = set()
 
         def invalidate(changed):
-            if changed:
-                dependents, _, _ = prior_live.affected_configuration(*changed)
-                affected = dependents | changed
-                invalidated.update(affected)
-                for name in affected:
-                    retry_counts.pop(name, None)
+            if not changed:
+                return set()
+            dependents, _, _ = prior_live.affected_configuration(*changed)
+            affected = dependents | changed
+            invalidated.update(affected)
+            for name in affected:
+                retry_counts.pop(name, None)
+            return dependents
 
         def settled(name):
             return (
@@ -6282,6 +6279,9 @@ class RelayParameters:
                 failed_objects=failures,
                 retry_counts=dict(retry_counts),
                 property_reasons=dict(reasons),
+                unverified_bindings=(
+                    snapshot.unverified_bindings | invalidated_bindings
+                ).difference(waiting, configuration),
                 # A foreground action can supersede this scan between grants.
                 # Only the final result commits the background rotation cursor.
                 inventory_cursor=(
@@ -6347,14 +6347,29 @@ class RelayParameters:
                 )
             else:
                 if prior_live is not None:
-                    invalidate(
+                    dependents = invalidate(
                         {
                             cap.setting.name
                             for uid, cap in observed.items()
-                            if uid in prior_live.configuration
-                            and prior_live.configuration[uid].raw != cap.raw
+                            if uid in known_before and known_before[uid].raw != cap.raw
                         }
                     )
+                    # An external edit can arrive through an ordinary due
+                    # read, outside the structural selector turn. Withdraw
+                    # only affected known contracts until freshly verified.
+                    # Siblings and the verified batch retain their evidence.
+                    for uid, cap in known_before.items():
+                        name = cap.setting.name
+                        if name not in dependents or uid in observed:
+                            continue
+                        configuration.pop(uid, None)
+                        times.pop(uid, None)
+                        invalidated_bindings.add(uid)
+                        if reasons.get(name) not in (
+                            "monitoring_disabled",
+                            "layout_mismatch",
+                        ):
+                            reasons.pop(name, None)
                 configuration.update(observed)
                 reasons.update(quality)
                 times.update(dict.fromkeys(observed, stamp))
@@ -6404,6 +6419,9 @@ class RelayParameters:
             failed_objects=remaining,
             retry_counts=retry_counts,
             property_reasons=reasons,
+            unverified_bindings=(
+                snapshot.unverified_bindings | invalidated_bindings
+            ).difference(configuration),
         )
 
     def read_configuration_batch(

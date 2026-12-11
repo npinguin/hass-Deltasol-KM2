@@ -5620,7 +5620,16 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                         self._control_recovery = False
                     self.update_interval = (
                         self._recovery_interval()
-                        if restoring or self.has_priority_control_work()
+                        if restoring
+                        or self.has_priority_control_work()
+                        or (
+                            getattr(result, "unverified_bindings", ())
+                            and result.restoration_read_names(
+                                first_attempt=True,
+                                inventory=self.telemetry.observed_inventory,
+                                catalog=self._configuration_catalog(),
+                            )
+                        )
                         else self._next_refresh_interval(result)
                     )
                 if getattr(self.runtime, "command_only", False) and not (

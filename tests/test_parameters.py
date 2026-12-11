@@ -8548,6 +8548,58 @@ class ParameterTests(unittest.TestCase):
             self.assertEqual(recovered.capabilities[UID].current_option, "Auto")
             self.assertEqual(recovered.configuration[setting_uid].raw, 1)
 
+    def test_external_scalar_change_withdraws_only_unverified_dependents(self):
+        setting = parameters_configuration.Setting
+        root = setting("Test_A", 100, "A", "switch", True)
+        dependent = setting(
+            "Test_B",
+            200,
+            "B",
+            "switch",
+            True,
+            dependencies=(parameters_configuration.Dependency(root.name, 100, (1,)),),
+        )
+        sibling = setting("Test_C", 300, "C", "switch", True)
+        profile = replace(parameters.PROFILES[0], settings=(root, dependent, sibling))
+        self.session.read.return_value = profile.configuration_changeset
+        self.values.update(
+            {row.name: (row.index, 1) for row in (root, dependent, sibling)}
+        )
+        with patch.object(parameters, "PROFILES", (profile,)):
+            initial = self.api.discover(telemetry())
+            ids = {
+                cap.setting.name: uid for uid, cap in initial.configuration.items()
+            }
+            self.values[root.name] = (100, 0)
+            changed = self.api.discover(
+                telemetry(),
+                previous=initial,
+                scope=parameters.RefreshScope(
+                    names=frozenset({root.name}), routine=True
+                ),
+            ).reconcile(initial)
+            self.assertEqual(changed.configuration[ids[root.name]].raw, 0)
+            uid = ids[dependent.name]
+            self.assertNotIn(uid, changed.configuration)
+            self.assertIn(uid, changed.unverified_bindings)
+            self.assertIsNone(changed.command_binding(uid))
+            self.assertEqual(
+                changed.last_observation(uid), initial.last_observation(uid)
+            )
+            self.assertEqual(
+                changed.last_observation(ids[sibling.name]),
+                initial.last_observation(ids[sibling.name]),
+            )
+            self.assertIn(dependent.name, changed.restoration_read_names())
+            recovered = self.api.discover(
+                telemetry(),
+                previous=changed,
+                scope=parameters.RefreshScope(names=frozenset({dependent.name})),
+            ).reconcile(changed)
+            self.assertNotIn(uid, recovered.configuration)
+            self.assertIsNone(recovered.command_binding(uid))
+            self.session.write_verified.assert_not_called()
+
     def test_named_refresh_preserves_sibling_in_same_object(self):
         setting = parameters_configuration.Setting
         first = setting("Test_A", 100, "A", "switch", True)
