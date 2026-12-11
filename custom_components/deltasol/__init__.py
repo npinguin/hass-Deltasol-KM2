@@ -75,12 +75,12 @@ from .const import (
     CONF_DASHBOARD,
     CONF_ENGINEERING,
     CONF_KEEP_CONNECTED,
+    CONF_PERFORMANCE_DAYS,
+    CONF_STATIC_REFRESH,
+    CONF_STRUCTURAL_REFRESH,
     CONF_VBUS_COMMAND_ONLY,
     CONF_VBUS_MAX_LOAD,
     CONF_VBUS_OPERATIONAL_MINIMUM,
-    CONF_STATIC_REFRESH,
-    CONF_STRUCTURAL_REFRESH,
-    CONF_PERFORMANCE_DAYS,
     CONF_VBUS_PASSWORD,
     CONF_VBUS_PERFORMANCE,
     DEFAULT_HTTP_MINIMUM_INTERVAL,
@@ -89,6 +89,7 @@ from .const import (
     DEFAULT_TIMEOUT,
     DOMAIN,
     MIN_SCAN_INTERVAL,
+    TIMING_OPTIONS,
     communication_options,
     timing_option,
 )
@@ -304,7 +305,9 @@ async def _async_setup_coordinator(hass, config_entry, coordinator):
         command_only=config_entry.options.get(CONF_VBUS_COMMAND_ONLY) is True,
         performance_test=VBusPerformanceTest(
             periodic=config_entry.options.get(CONF_VBUS_PERFORMANCE, True),
-            recurrence=timedelta(days=timing_option(config_entry.options, CONF_PERFORMANCE_DAYS)),
+            recurrence=timedelta(
+                days=timing_option(config_entry.options, CONF_PERFORMANCE_DAYS)
+            ),
             keep_connected=(
                 config_entry.options.get(CONF_KEEP_CONNECTED, True)
                 and not coordinator.api.dedicated_passive_stream
@@ -496,6 +499,8 @@ def _reload_config(entry):
         **entry.options,
     }
     options = communication_options(options)
+    for key, (default, _, _) in TIMING_OPTIONS.items():
+        options.setdefault(key, default)
     options.setdefault(CONF_VBUS_MAX_LOAD, 0)
     options.setdefault(CONF_VBUS_COMMAND_ONLY, False)
     options.setdefault(
@@ -2191,9 +2196,15 @@ class DeltasolTelemetryCoordinator(DataUpdateCoordinator):
         """Initialize coordinator."""
         self.hass = hass
         self.entry_id = config.entry_id
-        self.operational_minimum_seconds = timing_option(config.options, CONF_VBUS_OPERATIONAL_MINIMUM)
-        self.static_refresh_interval = timedelta(seconds=timing_option(config.options, CONF_STATIC_REFRESH))
-        self.structural_refresh_interval = timedelta(seconds=timing_option(config.options, CONF_STRUCTURAL_REFRESH))
+        self.operational_minimum_seconds = timing_option(
+            config.options, CONF_VBUS_OPERATIONAL_MINIMUM
+        )
+        self.static_refresh_interval = timedelta(
+            seconds=timing_option(config.options, CONF_STATIC_REFRESH)
+        )
+        self.structural_refresh_interval = timedelta(
+            seconds=timing_option(config.options, CONF_STRUCTURAL_REFRESH)
+        )
         self._inventory_source = None
         self._inventory = {}
         self._module_groups_data = None
@@ -2254,7 +2265,9 @@ class DeltasolTelemetryCoordinator(DataUpdateCoordinator):
                 0,
             ),
             periodic=config.options.get(CONF_VBUS_PERFORMANCE, True),
-            recurrence=timedelta(days=timing_option(config.options, CONF_PERFORMANCE_DAYS)),
+            recurrence=timedelta(
+                days=timing_option(config.options, CONF_PERFORMANCE_DAYS)
+            ),
         )
         self.http_startup_trial = False
         self._http_runtime = None
@@ -3776,7 +3789,9 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
         if len(self._operating_timing_cycles) == 2:
             return max(
                 minimum,
-                timedelta(seconds=max(target for target, _ in self._operating_timing_cycles)),
+                timedelta(
+                    seconds=max(target for target, _ in self._operating_timing_cycles)
+                ),
             )
         return max(minimum, OPERATIONAL_REFRESH_INTERVAL)
 
@@ -3808,6 +3823,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
         )
         if (
             result.selector_coverage["pending"] > 0
+            or result.selector_coverage.get("cached", 0) > 0
             or result.inventory_cursor is not None
             or result.inventory_pending is not None
             or result.hardware_pending
@@ -3817,11 +3833,16 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             return timedelta(seconds=max(1, min(MIN_SCAN_INTERVAL, interval)))
         if self._last_full_attempt is not None:
             # A scoped read must not reset the full-scan deadline.
-            remaining = getattr(self, "structural_refresh_interval", INVENTORY_REFRESH_INTERVAL).total_seconds() - (
-                monotonic() - self._last_full_attempt
-            )
+            remaining = getattr(
+                self, "structural_refresh_interval", INVENTORY_REFRESH_INTERVAL
+            ).total_seconds() - (monotonic() - self._last_full_attempt)
             interval = min(interval, remaining)
-        interval = min(interval, getattr(self, "static_refresh_interval", STATIC_PROPERTY_REFRESH_INTERVAL).total_seconds())
+        interval = min(
+            interval,
+            getattr(
+                self, "static_refresh_interval", STATIC_PROPERTY_REFRESH_INTERVAL
+            ).total_seconds(),
+        )
         test = self.runtime.performance_test
         if test.live_timing_context and (
             self._last_full_attempt is None
@@ -4958,12 +4979,15 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                     previous is not None
                     and (
                         previous.selector_coverage["pending"] > 0
+                        or previous.selector_coverage.get("cached", 0) > 0
                         or previous.inventory_cursor is not None
                         or previous.inventory_pending is not None
                     )
                 )
                 or monotonic() - self._last_full_attempt
-                >= getattr(self, "structural_refresh_interval", INVENTORY_REFRESH_INTERVAL).total_seconds()
+                >= getattr(
+                    self, "structural_refresh_interval", INVENTORY_REFRESH_INTERVAL
+                ).total_seconds()
             )
             scope = None
             optional_scope = None
@@ -5131,7 +5155,9 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                     due = previous.due_scope(
                         now,
                         operating_interval,
-                        getattr(self, "static_refresh_interval", STATIC_PROPERTY_REFRESH_INTERVAL),
+                        getattr(
+                            self, "static_refresh_interval", STATIC_PROPERTY_REFRESH_INTERVAL
+                        ),
                         lead=lead,
                         excluded_names=disabled,
                     )
@@ -5325,7 +5351,11 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                         due = result.due_scope(
                             datetime.now(UTC),
                             self._operational_refresh_interval(),
-                            getattr(self, "static_refresh_interval", STATIC_PROPERTY_REFRESH_INTERVAL),
+                            getattr(
+                                self,
+                                "static_refresh_interval",
+                                STATIC_PROPERTY_REFRESH_INTERVAL,
+                            ),
                             lead=self._operational_refresh_lead(),
                             excluded_names=disabled,
                         )

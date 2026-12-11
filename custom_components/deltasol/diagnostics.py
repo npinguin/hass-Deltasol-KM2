@@ -13,7 +13,7 @@ from .configuration import (
     project_assignments,
 )
 from .const import CONF_VBUS_PASSWORD, DOMAIN
-from .discovery import compare_captures, verified_performance_sample
+from .discovery import PERFORMANCE_PERIOD, compare_captures, verified_performance_sample
 from .parameters import (
     OBSERVED_MODES,
     RelayDiscovery,
@@ -938,10 +938,22 @@ def vbus_communication_summary(runtime):
             **(
                 {
                     "effective_background_gap_seconds": relay._background_read_gap(),
-                    "operational_minimum_seconds": getattr(relay, "operational_minimum_seconds", 0),
-                    "static_refresh_seconds": getattr(relay, "static_refresh_interval", None).total_seconds() if getattr(relay, "static_refresh_interval", None) is not None else None,
-                    "structural_refresh_seconds": getattr(relay, "structural_refresh_interval", None).total_seconds() if getattr(relay, "structural_refresh_interval", None) is not None else None,
-                    "performance_recalibration_days": runtime.performance_test.recurrence.days,
+                    "operational_minimum_seconds": getattr(
+                        relay, "operational_minimum_seconds", 0
+                    ),
+                    "static_refresh_seconds": (
+                        relay.static_refresh_interval.total_seconds()
+                        if getattr(relay, "static_refresh_interval", None) is not None
+                        else None
+                    ),
+                    "structural_refresh_seconds": (
+                        relay.structural_refresh_interval.total_seconds()
+                        if getattr(relay, "structural_refresh_interval", None) is not None
+                        else None
+                    ),
+                    "performance_recalibration_days": getattr(
+                        runtime.performance_test, "recurrence", PERFORMANCE_PERIOD
+                    ).days,
                     "operational_target_seconds": (
                         relay._operational_refresh_interval().total_seconds()
                     ),

@@ -12815,6 +12815,7 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
             "communication_options": importlib.import_module(
                 f"{PACKAGE}.const"
             ).communication_options,
+            "TIMING_OPTIONS": importlib.import_module(f"{PACKAGE}.const").TIMING_OPTIONS,
             "datetime": datetime,
             "UTC": UTC,
             "CONF_DASHBOARD": "enable_dashboard",
@@ -12862,6 +12863,9 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
             data=base.data, options={**legacy, "vbus_maximum_load": 0}
         )
         self.assertEqual(reload_config(base), reload_config(automatic))
+        for key, (default, _, _) in namespace["TIMING_OPTIONS"].items():
+            same = SimpleNamespace(data=base.data, options={**legacy, key: default})
+            self.assertEqual(reload_config(base), reload_config(same))
         command_only_off = SimpleNamespace(
             data=base.data, options={**legacy, "vbus_command_only_test": False}
         )

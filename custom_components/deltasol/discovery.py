@@ -1235,9 +1235,7 @@ class VBusPerformanceTest:
         if self.active or self.requested:
             return None
         if self.periodic and self.latest:
-            return (
-                datetime.fromisoformat(self.latest["finished_at"]) + self.recurrence
-            )
+            return datetime.fromisoformat(self.latest["finished_at"]) + self.recurrence
         return None
 
     def due(self, now):

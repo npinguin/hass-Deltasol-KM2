@@ -9951,6 +9951,12 @@ async def keep_connected_lifecycle(
             assert "keep_connected" not in dedicated_schema
             assert "scan_interval" in dedicated_schema
             assert "vbus_maximum_load" in dedicated_schema
+            assert {
+                "vbus_operational_minimum_seconds",
+                "static_refresh_seconds",
+                "structural_refresh_seconds",
+                "performance_recalibration_days",
+            } <= {field.schema for field in dedicated_schema}
             assert ("vbus_command_only_test" in dedicated_schema) == bool(
                 entry.options.get("show_engineering")
                 or entry.options.get("vbus_command_only_test")
@@ -10058,6 +10064,13 @@ async def keep_connected_lifecycle(
             assert entry.options["vbus_maximum_load"] == int(
                 options.get("vbus_maximum_load", 0)
             )
+            for key, expected in (
+                ("vbus_operational_minimum_seconds", 0),
+                ("static_refresh_seconds", 60),
+                ("structural_refresh_seconds", 60),
+                ("performance_recalibration_days", 7),
+            ):
+                assert entry.options.get(key, expected) == options.get(key, expected)
             assert entry.runtime_data.capture.status == "complete"
             restored = entry.runtime_data.capture
             assert (restored.started_at, restored.offset) == capture_marker

@@ -795,6 +795,10 @@ class HttpTimingTests(unittest.TestCase):
         self.assertEqual(restored.last_result, timing.last_result)
         self.assertEqual(restored.latest["finished_at"], verified_at)
         self.assertEqual(restored.next_due(), timing.next_due())
+        changed = discovery.HttpTiming(minimum_interval=0, recurrence=timedelta(days=14))
+        changed.restore(timing.checkpoint(), "gateway")
+        self.assertEqual(changed.next_due(), self.now + timedelta(days=14))
+        self.assertEqual(changed.latest["finished_at"], verified_at)
 
     def test_cache_widens_without_fabricating_success(self):
         timing = self.timing
@@ -1160,6 +1164,8 @@ class VBusPerformanceTests(unittest.TestCase):
                 test.finish(reason, self.now)
                 self.assertFalse(test.requested)
                 self.assertEqual(test.next_due(), self.now + timedelta(days=7))
+                test.recurrence = timedelta(days=14)
+                self.assertEqual(test.next_due(), self.now + timedelta(days=14))
 
     def test_active_workload_survives_growth_beyond_batch_limit(self):
         test = discovery.VBusPerformanceTest(periodic=False)
@@ -2102,6 +2108,7 @@ class StartupCommissioningTests(unittest.IsolatedAsyncioTestCase):
             "timedelta": timedelta,
             "monotonic": lambda: 100,
             "MIN_SCAN_INTERVAL": 5,
+            "STATIC_PROPERTY_REFRESH_INTERVAL": timedelta(seconds=60),
         }
         exec(  # noqa: S102
             compile(ast.Module(body=nodes, type_ignores=[]), str(path), "exec"),
@@ -2127,6 +2134,13 @@ class StartupCommissioningTests(unittest.IsolatedAsyncioTestCase):
         for seconds in (1, 5, 60, 120):
             owner.telemetry.update_interval = timedelta(seconds=seconds)
             self.assertEqual(interval(owner, result), timedelta(seconds=10))
+        owner.structural_refresh_interval = timedelta(seconds=900)
+        self.assertEqual(interval(owner, result), timedelta(seconds=30))
+        owner.static_refresh_interval = timedelta(seconds=30)
+        result.operational_deadline.return_value = 120
+        self.assertEqual(interval(owner, result), timedelta(seconds=30))
+        result.operational_deadline.return_value = 30
+        owner.structural_refresh_interval = timedelta(seconds=60)
         result.inventory_cursor = "remaining"
         self.assertEqual(interval(owner, result), timedelta(seconds=5))
         result.inventory_cursor = None

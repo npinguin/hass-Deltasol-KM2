@@ -1018,7 +1018,10 @@ class RelayDiscovery:
             or self.changeset != profile.configuration_changeset
         ):
             return False
-        if self.pending_module_registry:
+        if self.pending_module_registry or any(
+            kind == "output" or self.input_catalog_status == "catalog_verified"
+            for kind, _ in self.cached_hardware
+        ):
             return True
         if profile.native_output_registry and (
             profile.native_output_registry().keys() - self.output_roles.keys()
@@ -2560,8 +2563,6 @@ def read_hardware_registry(
     pending_inputs = inputs.keys() - result["input_roles"].keys()
     pending_outputs = outputs.keys() - result["output_roles"].keys()
     if not pending_inputs and not pending_outputs:
-        if pending_only:
-            return result
         # Renew retained evidence before revisiting already-current rows.
         # Ordinary periodic reconciliation continues after that cohort.
         pending_inputs = {
@@ -2571,6 +2572,8 @@ def read_hardware_registry(
             name for name in outputs if ("output", name) in result["cached_hardware"]
         }
         if not pending_inputs and not pending_outputs:
+            if pending_only:
+                return result
             pending_inputs, pending_outputs = inputs.keys(), outputs.keys()
 
     def turn(keys, cursor, count, pending):
