@@ -2922,9 +2922,7 @@ def pending_selector_batch(selectors, catalog, hints, cached, profile):
     discovery budget and guaranteed progress before cached revalidation.
     """
     missing = {name: index for name, index in selectors if name not in hints}
-    eligible = missing or {
-        name: index for name, index in selectors if name in cached
-    }
+    eligible = missing or {name: index for name, index in selectors if name in cached}
     limit = INITIAL_SELECTORS_PER_REFRESH if missing else SELECTORS_PER_REFRESH
     preferred = {}
     if cached and isinstance(catalog, Catalog):
